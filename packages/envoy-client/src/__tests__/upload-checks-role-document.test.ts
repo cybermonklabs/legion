@@ -3,9 +3,9 @@ import type { Artifact } from "@legion/contracts";
 import { artifactKindConflictRule } from "@legion/contracts";
 import { artifactNameExistsProblem } from "../dispatch-commands/upload-checks";
 
-// Dispatch takes a Markdown upload under the name of an issue's plan, Verification document or
-// decisions document that an earlier upload stored as a file or a picture as that artifact's next
-// version, and makes it the document (R15, storeArtifact in
+// Dispatch takes a Markdown upload under the name of an issue's plan or Verification document
+// that an earlier upload stored as a file or a picture as that artifact's next version, and makes
+// it the document (R15, storeArtifact in
 // packages/envoy/internal/dispatch/api/artifacts.go). So `dispatch artifact`'s refusal of such an
 // upload advises the replacement, never another name. The upload that makes the document names no
 // token: Dispatch refuses one 409 PRECONDITION_FAILED, since no document stands there yet, so the
@@ -53,7 +53,6 @@ const TOKEN = `sha256:${"a".repeat(64)}`;
 const ROLE_DOCUMENTS = [
   ["plan-md", "plan.md"],
   ["verification-md", "verification.md"],
-  ["decisions-md", "decisions.md"],
 ] as const;
 
 const HELD_AS = [

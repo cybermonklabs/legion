@@ -14,17 +14,23 @@ import (
 // answer, the starting one too, null when not set.
 func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 	t.Parallel()
-	completedAt, age, read, unread := "2026-11-19T00:00:00Z", 0.5, true, false
+	completedAt, age, read, unread, cutover := "2026-11-19T00:00:00Z", 0.5, true, false, ""
 	full := listenerwire.Health{
-		CICache:         "not_applicable",
-		Error:           "durable consumer unavailable: refused",
-		Google:          &unread,
-		MissingBuckets:  []string{"envoy_known_sessions"},
-		DurableLag:      &listenerwire.DurableLag{},
-		OIDC:            &read,
-		RoleClaimRepair: &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120},
-		SessionCache:    &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
-		Status:          listenerwire.HealthDegraded,
+		Bucket:               "envoy_sessions",
+		CICache:              "not_applicable",
+		ConsumerNames:        "UNKNOWN",
+		ConsumerNamesUnknown: "the durable consumer's read failed",
+		Cutover:              &cutover,
+		Error:                "durable consumer unavailable: refused",
+		Google:               &unread,
+		Key:                  "envoy.bucket",
+		MissingBuckets:       []string{"envoy_known_sessions"},
+		DurableLag:           &listenerwire.DurableLag{},
+		OIDC:                 &read,
+		Reason:               "cutover not done",
+		RoleClaimRepair:      &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120},
+		SessionCache:         &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
+		Status:               listenerwire.HealthDegraded,
 	}
 	got, err := json.Marshal(full)
 	if err != nil {
@@ -42,20 +48,26 @@ func TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid(t *testing.T) {
 		t.Fatalf("encode the role claim repair: %v", err)
 	}
 	contract := map[string]string{
-		"ci_cache":             `"not_applicable"`,
-		"error":                `"durable consumer unavailable: refused"`,
-		"google":               `false`,
-		"missing_buckets":      `["envoy_known_sessions"]`,
-		"num_ack_pending":      `0`,
-		"num_pending":          `0`,
-		"oidc":                 `true`,
-		"role_claim_repair":    string(repair),
-		"session_cache_ready":  `false`,
-		"session_cache_size":   `0`,
-		"session_gone_horizon": `"1h0m0s"`,
-		"session_max_age":      `"2h0m0s"`,
-		"session_watch_error":  `""`,
-		"status":               `"degraded"`,
+		"bucket":                 `"envoy_sessions"`,
+		"ci_cache":               `"not_applicable"`,
+		"consumer_names":         `"UNKNOWN"`,
+		"consumer_names_unknown": `"the durable consumer's read failed"`,
+		"cutover":                `""`,
+		"error":                  `"durable consumer unavailable: refused"`,
+		"google":                 `false`,
+		"key":                    `"envoy.bucket"`,
+		"missing_buckets":        `["envoy_known_sessions"]`,
+		"num_ack_pending":        `0`,
+		"num_pending":            `0`,
+		"oidc":                   `true`,
+		"reason":                 `"cutover not done"`,
+		"role_claim_repair":      string(repair),
+		"session_cache_ready":    `false`,
+		"session_cache_size":     `0`,
+		"session_gone_horizon":   `"1h0m0s"`,
+		"session_max_age":        `"2h0m0s"`,
+		"session_watch_error":    `""`,
+		"status":                 `"degraded"`,
 	}
 	for key, value := range contract {
 		if field, ok := fields[key]; !ok {

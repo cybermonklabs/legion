@@ -1122,8 +1122,8 @@ membytes() {
 # container_env ROLE: ROLE's environment, one NAME=value a line. Empty for a container that takes
 # none. Dispatch presents its machine's Google identity to the listener it calls (the
 # deployment's dispatch_service_account, an identity token for VM_LISTENER_AUDIENCE the metadata
-# server mints), the identity that listener takes a send's role mark from: without it Dispatch
-# refuses every send for a `role:` route, which the replay's role-routed issues make.
+# server mints), the identity that listener takes every send's source dispatch and a send's role
+# mark from: without it Dispatch refuses every send before it calls the listener.
 VM_LISTENER_AUDIENCE=envoy-listener-loadtest
 container_env() {
   local role=$1
@@ -1476,6 +1476,19 @@ db_rename() {
 
 # ---- Dispatch -----------------------------------------------------------------------------------
 
+# wait_hub_listener_ready: /readyz returns 200 only once the listener finishes startup on the
+# bus. /healthz alone also answers 200 during startup, before the notification stream exists.
+wait_hub_listener_ready() {
+  local vm url deadline=$((EPOCHSECONDS + HEALTHZ_SECONDS))
+  vm=$(container_vm hub-listener)
+  url="http://127.0.0.1:$(listener_port hub-listener)/readyz"
+  until on_vm_for 15 "$vm" curl -fsS --max-time 5 "$url" >/dev/null 2>&1; do
+    ((EPOCHSECONDS < deadline)) ||
+      die "hub-listener /readyz on the $vm VM did not confirm startup within $HEALTHZ_SECONDS s; check its log before starting Dispatch"
+    sleep "$HEALTHZ_POLL_SECONDS"
+  done
+}
+
 # wait_healthz: poll Dispatch's /healthz until it answers ok, within HEALTHZ_SECONDS. A container
 # that is no longer running never will answer, so each poll reads its state first and refuses at
 # once with the end of its log, rather than spending the whole bound on a question already
@@ -1741,6 +1754,7 @@ cmd_up() {
   # so a Dispatch started before it has nothing to trust and every embed fails.
   stub_embed_start
   for role in "${CONTAINERS[@]%% *}"; do
+    if [ "$role" = dispatch ]; then wait_hub_listener_ready; fi
     container_start "$role"
     [ "$role" != nats ] || nats_provision
   done
@@ -2177,7 +2191,10 @@ reset_deployment() {
     container_start "$role"
     steps+=("start $role")
   done
-  # 6. and 7. Dispatch, and the wait on /healthz.
+  # 6. The listener must have provisioned the stream before Dispatch starts.
+  wait_hub_listener_ready
+  steps+=("hub-listener ready")
+  # 7. Dispatch, and the wait on /healthz.
   container_start dispatch
   steps+=("start dispatch")
   wait_healthz

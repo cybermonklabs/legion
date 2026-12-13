@@ -1,7 +1,5 @@
 package testenvoy_test
 
-//ci:builds packages/envoy ./cmd/listener ./internal/testnats/cmd/fixturebuckets startCheckoutListener calls testbuild.EnvoyBinary and testbuild.ProvisionFixtureBuckets (`packages/daemon/internal/testbuild/testbuild.go#ProvisionFixtureBuckets`), which run go build ./cmd/listener and ./internal/testnats/cmd/fixturebuckets in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
-
 import (
 	"context"
 	"encoding/json"

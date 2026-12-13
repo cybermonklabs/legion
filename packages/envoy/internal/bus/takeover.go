@@ -137,15 +137,15 @@ type TakeoverRecord struct {
 	Role     string `json:"role"`
 	Previous string `json:"previous"`
 	// ClaimedAt is when the claim route wrote the record, before its claim write, in milliseconds
-	// since the epoch on the listener's clock: the time the copy's hour and the record's end are
-	// counted from.
+	// since the epoch on the listener's clock: the time a copy's keep window and the record's end
+	// are counted from.
 	ClaimedAt int64 `json:"claimed_at"`
 	// Next is the stream sequence on the previous holder's agent subject the next pass reads from,
 	// and 0 while no pass has found where to start.
 	Next uint64 `json:"next,omitempty"`
 	// FloorMissed is set by a pass that found neither the previous holder's session consumer nor
-	// a resume record of its floor, so the pass after it starts from the hour before the claim
-	// when it finds neither again.
+	// a resume record of its floor, so the pass after it starts from KeptRoleWindowMax (three
+	// hours) before the claim when it finds neither again.
 	FloorMissed bool `json:"floor_missed,omitempty"`
 	// Finished is set by the pass that ends the record: one that started more than the record's
 	// life after ClaimedAt and read to the end of the previous holder's subject. No pass runs for
@@ -434,16 +434,13 @@ func (c *Client) ProbeConsumerCalls(ctx context.Context) error {
 // (CONSUMER.INFO, read by ackFloor's rules, which every restart of a session consumer reads its
 // floor by) while the consumer exists, else the floor the listener recorded when it deleted the
 // consumer (the session resume lane), read with the stream identity check the resume lane's own
-// readers make. A consumer that does not exist and no record that counts is no floor known, which
-// is no error. Every other failure of a read is its error, ErrConsumerNotGranted for a consumer
-// read the connection's user may not make among them.
+// readers make. The consumer is s-<session id> in the fixed mode and the session's current in the
+// fresh mode (SessionConsumers.Info). A consumer that does not exist and no record that counts is
+// no floor known, which is no error. Every other failure of a read is its error,
+// ErrConsumerNotGranted for a consumer read the connection's user may not make among them.
 func (c *Client) SessionReadFloor(ctx context.Context, sessionID string) (uint64, bool, error) {
-	name, err := sessionConsumerNameOf(sessionID)
-	if err != nil {
-		return 0, false, err
-	}
 	consumers := sessionConsumersOn(c, 0, nil)
-	info, err := consumers.info(ctx, name)
+	info, err := consumers.Info(ctx, sessionID)
 	if err == nil {
 		return ackFloor(info), true, nil
 	}

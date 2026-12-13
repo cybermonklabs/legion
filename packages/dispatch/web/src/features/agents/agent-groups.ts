@@ -1,5 +1,7 @@
-import type { Agent } from "../../api/types";
+import type { Agent, UserAgentStates } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
+import type { NeedsYouBySession } from "./ask-tally";
+import { orderAgents } from "./logic/agent-order";
 
 /** Dispatch activity this recent is a session someone is working with right now. */
 const ACTIVE_WITHIN_MS = 2 * 60_000;
@@ -65,3 +67,44 @@ export function agentGroup(
   }
   return now - agent.last_seen < QUIET_AFTER_MS ? "idle" : "quiet";
 }
+
+/**
+ * Every listed session in its group (`agent-groups.ts`), each group in `orderAgents` order. The
+ * pin orders a group's rows and no longer moves a row between groups (INFRA-812's D3): a pinned
+ * session Dispatch has not heard from for ten minutes is first among the Quiet rows, not lifted
+ * out of them.
+ */
+export function groupAgents(
+  agents: readonly Agent[],
+  pinned: readonly string[],
+  needsYou: NeedsYouBySession,
+  states: UserAgentStates,
+  now: number
+): Record<AgentGroup, Agent[]> {
+  const grouped: Record<AgentGroup, Agent[]> = {
+    active: [],
+    idle: [],
+    "needs-you": [],
+    quiet: [],
+  };
+  for (const agent of agents) {
+    const unread = states[agent.session_id]?.unread_replies ?? 0;
+    grouped[agentGroup(agent, needsYou.get(agent.session_id) ?? 0, unread, now)].push(agent);
+  }
+  for (const group of AGENT_GROUPS) {
+    grouped[group] = orderAgents(grouped[group], pinned, needsYou);
+  }
+  return grouped;
+}
+
+/** Every group open, which is how each load finds them and what a search goes back to. A fresh
+ *  object each time, because it becomes state the toggles then change. */
+export function everyGroupOpen(): Record<AgentGroup, boolean> {
+  return { active: true, idle: true, "needs-you": true, quiet: true };
+}
+
+/** The group filter's option labels: the control hands its values over as strings, and a string
+ *  that names no group has no label. */
+export const GROUP_FILTER_LABELS: ReadonlyMap<string, string> = new Map(
+  Object.entries(AGENT_GROUP_LABELS)
+);

@@ -424,6 +424,30 @@ describe("Mermaid diagrams", () => {
     }
   });
 
+  test("a source a reader opened stays open when surrounding text changes", async () => {
+    await warmMarkdownRenderer();
+    const user = userEvent.setup();
+    const diagram = fence("sequenceDiagram\n  Alice->>Bob: Retained");
+    const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} preservePaintedNodes />);
+    try {
+      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      const first = disclosureIn(figuresIn(view.container)[0]);
+      expect(first?.open).toBe(false);
+      await clickTheSummary(user, figuresIn(view.container)[0]);
+      expect(first?.open).toBe(true);
+
+      view.rerender(
+        <MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} preservePaintedNodes />
+      );
+      const repainted = disclosureIn(figuresIn(view.container)[0]);
+      expect(repainted).toBe(first);
+      expect(repainted?.open).toBe(true);
+      expect(view.container).toHaveTextContent("Lead, and more of it:");
+    } finally {
+      view.unmount();
+    }
+  });
+
   // A thread collapsed and expanded again mounts the body afresh, with the source drawn before,
   // so the disclosure is built inside the layout effect, from the cache. It is built open.
   test("a source a reader opened is open again after the body is mounted afresh", async () => {
@@ -650,8 +674,8 @@ describe("Mermaid diagrams", () => {
     );
     try {
       await turnsUntil(
-        () => FakeWorker.sent.some((sent) => sent.includes("Stuck")),
         "the stuck source to be posted to the worker",
+        () => FakeWorker.sent.some((sent) => sent.includes("Stuck")),
         { each: () => act(() => jest.advanceTimersByTime(1)) }
       );
       await tick(48, 1);

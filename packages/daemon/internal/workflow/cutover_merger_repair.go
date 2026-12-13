@@ -52,9 +52,11 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // tree runs (record.RunningRoots), since a lingering tree's claims wait for its re-admission and
 // a queued root's members for its promotion, each of which starts every mid-phase member (admit's
 // startMidPhaseMembers); its phase is not finished (PhaseFinished), since a merged pull request's
-// merge closes the issue and leaves the merger nothing to do; and the owner's claim at the issue's
-// generation stands suspended. Of those owners it selects each merger the old build left so, by
-// all of these:
+// merge takes the issue out of merging — into `verifying`, where its close waits for its checks,
+// or into `done` where nothing holds that close — and leaves the merger nothing to do, as a merge
+// into another issue's branch (record.PullRequest.MergedIntoIssueBase) does too, though it moves
+// nothing; and the owner's claim at the issue's generation stands suspended. Of those owners it
+// selects each merger the old build left so, by all of these:
 //   - the issue stands in merging, whose owner is the merger. The migration put every
 //     awaiting_merge issue there, and a hold from merging is the architect's to retry, which
 //     starts the merger (restart).
@@ -86,9 +88,10 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // merger's phases row and builds the start with the builder of booted's resume by rule
 // (startSuspendedOwner), from the entry that row names: a merger behind that entry (OwedEntry) is
 // sent the work of that entry at that entry (sendOwedEntry), and a merger level with it is sent
-// the merging resume task (ResumeTask) at entry 0. It builds the start that way, and not as
-// one fixed request, for the reason booted gives: the resume task tells a claim to carry on work
-// it already holds, so a merger behind its entry would spend its first turn on the wrong prompt,
+// the merging resume task (ResumeTask), with that entry fencing its row and entry zero on its
+// delivery. It builds the start that way, rather than as one fixed request, because the resume
+// task tells a claim to carry on work it already holds. A merger behind its entry would instead
+// spend its first turn on the wrong prompt,
 // and the completion it answered with would be refused as behind that entry. Neither start raises
 // an entry, and both carry booted's ruleResume mark, since each starts a claim the daemon itself
 // suspended and the mark tells the outbox to finish the row rather than retry a claim that spends
@@ -184,7 +187,7 @@ func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspende
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: cutoverMergerTold}); err != nil {
 		return err
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner.token, issue.Key, claim.RoleMerger, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, owner.token, issue, claim.RoleMerger)
 	if err != nil {
 		return err
 	}

@@ -87,7 +87,7 @@ export function ThreadTitle({
   href?: string;
   /** What a plain click on the link does instead of following it: below 1280 px the Inbox opens
    *  the row in place. A click with a modifier or another button still follows the link. */
-  onOpen?: () => void;
+  onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
   thread: MyReplyRow;
 }): ReactNode {
   const agentText = useAgentText();
@@ -97,7 +97,7 @@ export function ThreadTitle({
       : (event: MouseEvent<HTMLAnchorElement>) => {
           if (!isPlainClick(event.nativeEvent)) return;
           event.preventDefault();
-          onOpen();
+          onOpen(event.nativeEvent);
         };
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);
@@ -120,6 +120,7 @@ export function ThreadTitle({
         source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
         surface="inbox-thread-title"
         tree={thread.subject_tree}
+        wholeText
       />
     ) : (
       <span className="inline min-w-0 truncate italic" data-post-deleted="" title={deletedWords}>

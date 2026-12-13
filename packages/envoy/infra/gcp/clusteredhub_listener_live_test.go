@@ -41,7 +41,7 @@ import (
 // not what these tests read — they read the listener's own behaviour against a bus with
 // JetStream — and the versions the hub actually deploys are TestClusteredNatsHubChart's and
 // TestClusteredNatsHubCluster's to prove. The listener is built from packages/envoy/cmd/listener
-// in the workspace of packages/envoy/go.work, as core/permissions_live_test.go's buildEnvoyCommand
+// under the repository's root go.work, as core/permissions_live_test.go's buildEnvoyCommand
 // builds it, and a build that fails fails the test the same way.
 const (
 	// clusteredHubListenerLiveHost is the one name ENVOY_ALLOWED_HOSTS carries here: the tailnet
@@ -75,7 +75,10 @@ const (
 
 // liveListenerClient reads the listener's HTTP answers. Every read is one answer counted by its
 // caller, so no assertion here passes on an empty set.
-var liveListenerClient = &http.Client{Timeout: 10 * time.Second}
+var liveListenerClient = &http.Client{
+	Transport: http.DefaultTransport.(*http.Transport).Clone(),
+	Timeout:   10 * time.Second,
+}
 
 // buildLiveListener builds the listener of this checkout, as core/permissions_live_test.go's
 // buildEnvoyCommand does; gcp and core are the same two directories below packages/envoy.
@@ -108,31 +111,43 @@ func liveListenerEnv(t *testing.T, port int, natsURL string, allowUnauthenticate
 	return env
 }
 
-// startLiveListener starts a listener of the pod's environment on a port reservePorts reserved and
-// waits for its /healthz to answer 200, so it returns a process that is serving. It returns the
-// process and the port it serves on. The listener binds ENVOY_LISTEN_HOST=0.0.0.0 as the pod does,
-// so it binds the port itself rather than inherit a cmdtest.HoldPort socket, which listens on
-// loopback alone.
-//
-// The server is provisioned first (bustest.ProvisionURL), as `envoy-infra buckets` does before a
-// hub's first listener starts: no listener creates a bucket it copies, and one started without them
-// waits at its start, so the listener runs with the pod's environment and nothing else. That acts
-// once per server, so a second listener's start leaves the first one's buckets as they are.
+// startLiveListener starts a listener of the pod's environment and waits for its /healthz to
+// answer 200, returning the process and its port (startReservedListener).
+// The server is provisioned first (bustest.ProvisionURL): no listener creates a bucket it copies,
+// and one started without them waits at its start. Provisioning acts once per server, so a second
+// listener's start leaves the first one's buckets as they are.
 func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Process, int) {
 	t.Helper()
 	bustest.ProvisionURL(t, natsURL, 1)
-	port := reservePorts(t, 1)[0]
-	cmd := exec.Command(binary)
-	cmd.Env = liveListenerEnv(t, port, natsURL, true)
-	process := startReady(t, name, cmd, func(*cmdtest.Process) error {
-		status, body, err := liveListenerHealthz(port)
-		if err != nil {
-			return err
-		}
-		if status != http.StatusOK {
-			return fmt.Errorf("/healthz answered %d: %s", status, body)
-		}
-		return nil
+	return startReservedListener(t, name, binary, func(port int) []string {
+		return liveListenerEnv(t, port, natsURL, true)
+	})
+}
+
+// The listener binds ENVOY_LISTEN_HOST=0.0.0.0, as the pod does.
+// It cannot inherit a cmdtest.HoldPort socket because that socket listens on loopback alone.
+//
+// A bind failure opens no NATS connection because the listener binds before connecting (cmd/listener/main.go).
+func startReservedListener(t *testing.T, name, binary string, env func(port int) []string) (*cmdtest.Process, int) {
+	t.Helper()
+	var process *cmdtest.Process
+	var port int
+	startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
+		port = reservePorts(t, 1)[0]
+		cmd := exec.Command(binary)
+		cmd.Env = env(port)
+		var err error
+		process, err = startReady(t, name, cmd, func(*cmdtest.Process) error {
+			status, body, err := liveListenerHealthz(port)
+			if err != nil {
+				return err
+			}
+			if status != http.StatusOK {
+				return fmt.Errorf("/healthz answered %d: %s", status, body)
+			}
+			return nil
+		})
+		return []*cmdtest.Process{process}, err
 	})
 	return process, port
 }
@@ -260,6 +275,7 @@ func nonLoopbackIPv4(t *testing.T) string {
 // the open port to the tailnet entry's pods is the policy, and what keeps a rebound name from
 // using it is this fence.
 func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
+	t.Parallel()
 	binary := buildLiveListener(t)
 	_, natsURL := testnats.Start(t)
 
@@ -346,6 +362,7 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 // rendered environment carries no open flag and that the token check is what lets it bind off
 // loopback at all.
 func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.T) {
+	t.Parallel()
 	binary := buildLiveListener(t)
 	_, natsURL := testnats.Start(t)
 	// No listener creates a bucket it copies, so the server holds them before the listener starts,
@@ -381,18 +398,8 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 	}
 
 	answers, listeners := 0, 0
-	port := reservePorts(t, 1)[0]
-	cmd := exec.Command(binary)
-	cmd.Env = envFor(port)
-	process := startReady(t, "the listener that requires a token", cmd, func(*cmdtest.Process) error {
-		status, body, err := liveListenerHealthz(port)
-		if err != nil {
-			return err
-		}
-		if status != http.StatusOK {
-			return fmt.Errorf("/healthz answered %d: %s", status, body)
-		}
-		return nil
+	process, port := startReservedListener(t, "the listener that requires a token", binary, func(port int) []string {
+		return envFor(port)
 	})
 	listeners++
 	require.NotZero(t, liveListenerLogLines(process, "oidc "+issuer.URL()+" for "+clusteredListenerAccount),
@@ -444,6 +451,7 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 // land inside durableBindDeadline, the 135 s at which the second listener would give up its start
 // instead (cmd/listener/durable.go).
 func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
+	t.Parallel()
 	binary := buildLiveListener(t)
 	_, natsURL := testnats.Start(t)
 

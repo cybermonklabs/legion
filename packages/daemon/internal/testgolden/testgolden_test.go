@@ -101,3 +101,32 @@ func TestCheckFailsOnADifferenceNamingItsFirstLineAndTheRewrite(t *testing.T) {
 		}
 	}
 }
+
+// CheckText pins the text it is given byte for byte, reindenting nothing: a compact JSON
+// document that another language's test reads as the very text a wire carried stays compact.
+// It writes the text with update, passes over the file it wrote, and fails on one byte changed,
+// naming the file and the command that writes it again.
+func TestCheckTextPinsTheTextItIsGivenByteForByte(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "payload.json")
+	const text = `{"kind":"tick","origin":"daemon"}` + "\n"
+	CheckText(t, path, []byte(text), true, "go test -update")
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != text {
+		t.Fatalf("CheckText wrote %q, want %q", written, text)
+	}
+	const rewrite = "go test ./internal/example/ -update"
+	recorder := &failures{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		CheckText(recorder, path, []byte(text), false, rewrite)
+		CheckText(recorder, path, []byte(`{"kind":"tick","origin":"agent"}`+"\n"), false, rewrite)
+	}()
+	<-done
+	if len(recorder.reported) != 1 || !strings.Contains(recorder.reported[0], path) || !strings.Contains(recorder.reported[0], "`"+rewrite+"`") {
+		t.Fatalf("CheckText reported %q, want nothing over the file that matches and one failure naming %s and the rewrite over one that differs", recorder.reported, path)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,10 +132,10 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 // request on its own branch (a's #44, b's #45); c is done and keeps its pull request #46 open, on
 // the issue's branch, which it took; z needs all three and waits. The issue stands in reviewing, b's
 // phase. A CI settlement of a's head is told to a's tester, the implementer whose code it ran on and
-// the architect, and never to b's reviewer. A person's request for changes on b's pull request
-// returns b to its implementer's step and leaves a testing. A request for changes on c's pull
-// request is recorded on c's row and moves no task. Each fact writes its own pull request's row and
-// leaves the other two as they were.
+// the architect, each message naming a's pull request and head, and never to b's reviewer. A
+// person's request for changes on b's pull request returns b to its implementer's step and leaves
+// a testing. A request for changes on c's pull request is recorded on c's row and moves no task.
+// Each fact writes its own pull request's row and leaves the other two as they were.
 //
 // Each of a and b runs a step of its own role: two tasks whose steps share a role share that
 // role's phases row, which is keyed by the issue and the role.
@@ -160,12 +161,19 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	seeded := pullRequestsOf(t, pool, root.Key)
 	mustTake(t, "the settlement of a's head", apply("a-settled", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 44, HeadSHA: "head-a",
 		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 1}}, Generation: 1, Snapshot: "head-a-1", Failing: []string{"unit"}}))
-	told := "Pull request #44: CI settled at head-a: \"build\" succeeded, \"unit\" failed. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
-	var want []record.RoleMessage
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: told})
+	var told, want []string
+	for _, message := range roleMessagesOf(t, pool, root.Key) {
+		if !strings.Contains(message.Body, "sjawhar/legion#44") || !strings.Contains(message.Body, "head-a") {
+			t.Fatalf("the settlement of a's head sent %q, want each message to name a's pull request sjawhar/legion#44 at head-a", message.Body)
+		}
+		told = append(told, message.Role)
 	}
-	assertRoleMessages(t, pool, root.Key, want)
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+		want = append(want, roleToken(t, role))
+	}
+	if !slices.Equal(told, want) {
+		t.Fatalf("the settlement of a's head was told to %q, want %q: a's tester, its implementer and the architect, never b's reviewer", told, want)
+	}
 	settled := pullRequestsOf(t, pool, root.Key)
 	assertOtherRowsKept(t, "the settlement of a's head", 44, seeded, settled)
 
@@ -201,19 +209,21 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 }
 
 // A fact of a stopped task's pull request moves no task, and the merge of the pull request of the
-// task that merges closes the issue even where that task was stopped at its merge, as on the base:
-// the merge is the one fact GitHub never sends again, and it puts the work on main. Task a needs b,
-// so a is the plan's one task that merges (record.StoredPlan.MergingTask); a's pull request is #42
-// on the issue's branch and b's is #45 on legion/LEGION-208.b.
+// task that merges is the issue's merge even where that task was stopped at its merge: the merge is
+// the one fact GitHub never sends again, and it puts the work on main. So a is done and the issue
+// stands in verifying, where its close waits as after any merge (closeMerged), not in merging. Task
+// a needs b, so a is the plan's one task that merges (record.StoredPlan.MergingTask); a's pull
+// request is #42 on the issue's branch and b's is #45 on legion/LEGION-208.b.
 //   - b stopped at its review while a waits on it: a person's request for changes on #45, a push
 //     to its head and its merge each leave a waiting and b stopped at its review, and the issue
 //     open.
-//   - a stopped at its merge, b done: the merge of #42 closes the issue and a is done.
+//   - a stopped at its merge, b done: the merge of #42 moves the issue into verifying, at status
+//     testing, and a is done.
 //
 // The fault it catches is a merge handler that drops the merge of a stopped task, so an issue whose
-// task was stopped at its merge stays open for ever (its control: the handler drops that merge,
+// task was stopped at its merge never reaches its close (its control: the handler drops that merge,
 // under which the second subtest's issue stays in merging).
-func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeClosesTheIssue(t *testing.T) {
+func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	seed := func(t *testing.T, a, b planTask, standing phase.Phase) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
@@ -259,8 +269,8 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeClosesTheIssue(t *testing
 		a.state, a.place, b.state = record.TaskStopped, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone
 		pool, engine, apply := seed(t, a, b, phase.Merging)
 		mustTake(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
-		if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Done {
-			t.Fatalf("after the merge of #42 LEGION-208 stands in %s at status %s, want done: the merge of the task that merges closes the issue though the task was stopped at its merge",
+		if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Verifying || issue.Status != "testing" {
+			t.Fatalf("after the merge of #42 LEGION-208 stands in %s at status %s, want verifying at status testing: the merge of the task that merges is the issue's merge though the task was stopped at its merge, and its close waits",
 				issue.Phase, issue.Status)
 		}
 		if got := tasksOf(t, pool, engine, "LEGION-208")["a"]; got.State != record.TaskDone {

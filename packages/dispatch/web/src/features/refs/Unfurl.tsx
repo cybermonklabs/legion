@@ -1,4 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
+import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
@@ -19,6 +20,7 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { ReferenceHostIs } from "./reference-host";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute, referenceHref } from "./routes";
+import { targetTextIsWhole } from "./target-text-extent";
 import {
   readTextReferences,
   type TextReading,
@@ -111,6 +113,9 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
             </span>
             {description === undefined ? null : (
+              // A block of a document, a comment or a message is a piece cut from inside a whole
+              // text; every other target's text, a part of an ask's among them, is a whole
+              // stored text (`targetTextIsWhole`).
               <MarkdownPreview
                 className={CARD_BODY_CLASS}
                 lines={2}
@@ -118,6 +123,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 source={cardRecord(card.route)}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
+                wholeText={targetTextIsWhole(card.route)}
               />
             )}
           </>
@@ -129,22 +135,9 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
   );
 }
 
-/** The one reader this change does not fold: a GitHub issue or pull-request URL, matched here
- *  and read from GitHub's own API. Why it is drawn this way is the reading list's
- *  `github-reference-card` (`DISPATCH_READING_SURFACES`). */
-function githubReference(value: string): string | undefined {
-  try {
-    const url = new URL(value);
-    if (url.hostname !== "github.com") {
-      return undefined;
-    }
-    const match = url.pathname.match(/^\/([^/]+)\/([^/]+)\/(?:issues|pull)\/(\d+)$/);
-    return match === null ? undefined : `/repos/${match[1]}/${match[2]}/issues/${match[3]}`;
-  } catch {
-    return undefined;
-  }
-}
-
+/** The card of a GitHub issue or pull-request URL the body wrote, `href`, read from GitHub's own
+ *  API at `path`. Why it is drawn this way is the reading list's `github-reference-card`
+ *  (`DISPATCH_READING_SURFACES`). */
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
   const issue = useQuery({
     ...GITHUB,
@@ -170,6 +163,7 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
             lines={2}
             markdown={issue.data.body}
             surface="github-reference-card"
+            wholeText
           />
         )}
       </a>
@@ -207,12 +201,19 @@ function referenceWords(body: string, references: readonly TextReference[]): Ref
     reference,
     start: reference.start,
   }));
-  for (const span of referenceSpans(body, "https://github.com/")) {
-    const path = githubReference(span.value);
-    if (path !== undefined) {
+  // Every URL span, `http://` and `https://` alike (a span that is no `dispatch://` one starts
+  // with `http`), is read by the web app's one reading of a GitHub address, so a plain `http://`
+  // address and a host in another case card as the issue page reads them. The card asks
+  // GitHub's issues endpoint, which answers for a pull request too.
+  for (const span of referenceSpans(body, "http")) {
+    const address = parseGitHubAddress(span.value);
+    if (address !== undefined) {
       words.push({
         end: span.start + span.value.length,
-        github: { href: span.value, path },
+        github: {
+          href: span.value,
+          path: `/repos/${address.owner}/${address.name}/issues/${address.number}`,
+        },
         start: span.start,
       });
     }
@@ -370,15 +371,19 @@ export function UnfurlRead({
  * from the text alone, and the queries behind the key, the `#id` or the id prefix
  * (`useTextReferences`) are started only for a body that passed it. Almost every body is prose
  * and starts none. The rendered body mounts `UnfurlRead` with its own readings instead
- * (`MarkdownBody`), having started those queries for the links in the text itself.
+ * (`MarkdownBody`), having started those queries for the links in the text itself. `body` is a
+ * whole stored text, so both readings read it as one (`TextExtent.wholeText`).
  */
 export function Unfurl({ body, source, surface }: UnfurlProps): ReactNode {
   const origins = dispatchOrigins();
-  const written = useMemo(() => readTextReferences(body, { origins }), [body, origins]);
+  const written = useMemo(
+    () => readTextReferences(body, { origins }, { wholeText: true }),
+    [body, origins]
+  );
   const shaped = useMemo(
     () => soleReference(body, referenceWords(body, written.references)) !== undefined,
     [body, written]
   );
-  const { reading } = useTextReferences(shaped ? body : "", source);
+  const { reading } = useTextReferences(shaped ? body : "", source, { wholeText: true });
   return <UnfurlRead body={body} reading={reading} surface={surface} written={written} />;
 }

@@ -24,10 +24,11 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	engine := stepEngine(nil)
 	moved := 0
 	for i, row := range Table {
-		from, _, _, runs := placeOnWalk(todaysWalk(), row.From)
+		s, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
 		if !runs {
 			continue
 		}
+		from := s.place
 		moved++
 		name := fmt.Sprintf("%s --%s--> %s", row.From, row.Trigger, row.To)
 		key := fmt.Sprintf("LEGION-%d", 400+i)
@@ -37,9 +38,9 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 		seedTreeLifecycle(t, pool, key)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 400 + i,
 			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
-		target := phase.Phase("")
+		target := record.TaskPlace{}
 		if row.Trigger == TriggerBackward {
-			target = row.To
+			target = row.ToPlace
 		}
 		var named StepEnd
 		var found bool
@@ -95,10 +96,11 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 	engine := stepEngine(nil)
 	held := 0
 	for i, row := range Table {
-		from, _, _, runs := placeOnWalk(todaysWalk(), row.From)
+		s, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
 		if !runs {
 			continue
 		}
+		from := s.place
 		name := fmt.Sprintf("%s --%s--> %s", row.From, row.Trigger, row.To)
 		key, child := fmt.Sprintf("LEGION-%d", 600+i), fmt.Sprintf("LEGION-%d", 900+i)
 		issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",
@@ -108,9 +110,9 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 600 + i,
 			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
 		seedMirrorChild(t, pool, child, "todo", key)
-		target := phase.Phase("")
+		target := record.TaskPlace{}
 		if row.Trigger == TriggerBackward {
-			target = row.To
+			target = row.ToPlace
 		}
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			pr, err := engine.store.PullRequest(ctx, tx, key)

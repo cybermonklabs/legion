@@ -469,6 +469,12 @@ case $url in
     fi
     ;;
   */healthz) print_file "$FAKE_DIR/healthz" ;;
+  */readyz)
+    if [ -f "$FAKE_DIR/listener-starting" ]; then
+      rm -- "$FAKE_DIR/listener-starting"
+      exit 22 # the first /readyz answers 503
+    fi
+    ;;
   *debug/pprof/*)
     # A read of the profiling port on Dispatch's own machine always answers. A read of any other
     # port is one through the step's tunnel, and answers only while the fake tunnel that forwards
@@ -1281,9 +1287,9 @@ line_at() {
 
 # actions: the ordered actions of the deployment, one word per line, from every fake's log: a
 # container stopped or started, the database dropped or made, the JetStream store emptied, the
-# buckets a listener copies made on NATS and the wait on /healthz. It is how a test asserts the
-# order of a reset, and its callers read what it says whole, for the reason sudo_log's own
-# comment gives.
+# buckets a listener copies made on NATS and the waits on /readyz and /healthz. It is how a test
+# asserts the order of a reset, and its callers read what it says whole, for the reason sudo_log's
+# own comment gives.
 actions() {
   awk -F'\t' '
     $1 == "docker" && $3 ~ /^rm -f / { n = split($3, a, " "); print "stop " a[n]; next }
@@ -1296,6 +1302,7 @@ actions() {
     $1 == "ssh" && $3 ~ /rm -rf --/ { print "wipe-jetstream"; next }
     $1 == "fixturebuckets" { print "provision-nats"; next }
     $1 == "curl" && $2 ~ /healthz/ { print "healthz"; next }
+    $1 == "curl" && $2 == "http://127.0.0.1:9030/readyz" { print "hub-listener readyz"; next }
   ' "$fake/actions.log"
 }
 
@@ -1385,6 +1392,7 @@ pass "up refuses a --config that is not a readable JSON file, before it reaches 
 # ---- (b) up starts every container to the specification -------------------------------------------
 
 reset_fake
+: >"$fake/listener-starting"
 run_vm up --config "$config"
 ((RC == 0)) || fail "up failed: see the output above"
 
@@ -1432,6 +1440,10 @@ order=$(actions | grep -E '^(start |provision-nats$)' | sed 's/^start //')
 grep -qxF "fixturebuckets	$nats_target	-url nats://127.0.0.1:4222" "$fake/actions.log" ||
   fail "up did not run fixturebuckets on the NATS machine against NATS on that machine's loopback: $(grep_first '^fixturebuckets' "$fake/actions.log")"
 pass "up gives NATS the buckets a listener copies, on the NATS machine against its own loopback, after NATS starts and before any listener does"
+readiness_order=$(actions | grep -E '^(start (hub-listener|dispatch)|hub-listener readyz)$')
+[ "$readiness_order" = "$(printf '%s\n' 'start hub-listener' 'hub-listener readyz' 'hub-listener readyz' 'start dispatch')" ] ||
+  fail "up did not retry hub-listener /readyz and wait for it before starting Dispatch: $readiness_order"
+pass "up waits for the hub listener's /readyz before starting Dispatch, even if the first request is refused"
 grep -q 'stub-embed' "$fake/loadgen.log" || fail "up did not start the stub embedder"
 stub_at=$(line_at 'loadgen	stub-embed')
 dispatch_at=$(line_at 'docker	.*run --name dispatch ')
@@ -1687,6 +1699,7 @@ pass "check exits non-zero when a VM's maxRunDuration is not 259200 s"
 restore_up
 seeded_run
 : >"$fake/actions.log"
+: >"$fake/listener-starting"
 run_vm reset --config "$config"
 ((RC == 0)) || fail "reset failed: see the output above"
 want=$(
@@ -1696,6 +1709,7 @@ want=$(
   printf 'stop hub-listener\nstart hub-listener\n'
   printf 'stop load-listener-%s\nstart load-listener-%s\n' 1 1 2 2 3 3 4 4
   printf 'stop dispatch-listener\nstart dispatch-listener\n'
+  printf 'hub-listener readyz\nhub-listener readyz\n'
   printf 'stop dispatch\nstart dispatch\n'
   printf 'healthz\n'
 )
@@ -1704,7 +1718,7 @@ got=$(actions)
 $got
 Want:
 $want"
-pass "reset stops Dispatch and the listeners, drops and makes the database from the template, restarts NATS on an emptied JetStream store and gives it the buckets a listener copies, then the four load listeners, the Dispatch listener and Dispatch, and waits on /healthz, in that order"
+pass "reset stops Dispatch and the listeners, drops and makes the database from the template, restarts NATS on an emptied JetStream store and gives it the buckets a listener copies, starts the listeners, waits for the hub listener's /readyz, starts Dispatch and waits on /healthz, in that order"
 
 record=$(ls "$(run_dir)"/logs/reset-*.json | tail -n1)
 [ "$(jq -r '.steps | length' "$record")" -ge 14 ] || fail "reset's record does not list its steps"

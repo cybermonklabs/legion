@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  HistoricalIssueTreeReadSchema and HistoricalIssueTreeAnswerSchema read the issue tree at a stored
+  version: strict objects, the closed history enums, and the Dispatch-As-Of-Absent pointers held to
+  the members the body leaves out; a member the body holds where it does not apply is refused. The
+  identity rule, its block-id prefix, its projection-id pattern, the history enums and the
+  inventory of the answer's members (HISTORICAL_TREE_SHAPES, which only the api package's tests
+  compile) are generated into Go. AnchorSchema and every deployed schema keep their shapes. No
+  server answers the tree at a version yet.
+time: 2026-12-07T12:33:51Z
+custom:
+    Issue: pr7759

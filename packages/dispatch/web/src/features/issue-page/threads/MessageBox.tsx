@@ -1,4 +1,5 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
@@ -12,11 +13,13 @@ import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
+import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
 import { registeredAgent } from "../../refs/agent-registry";
 import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
+import { ownWords, useQuoteIntake, useQuotePlacement, withQuote } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { authorText, pageChrome } from "../page-structure";
@@ -73,7 +76,9 @@ function listedRecipient(agents: readonly Agent[], target: string): Agent | unde
  * refusal says why beside Retry with the words kept. A box with no address yet, New thread's
  * before the reader chose its agent, offers no Send (R10). A box whose message answers none, New
  * thread's, writes a new thread: its write is named New thread and its refusal says the message
- * was not sent, where a reply's says the reply was not.
+ * was not sent, where a reply's says the reply was not. A Quote reply on an entry of its record
+ * hands the box its words by the box's send name (`quoteInto`), which go at the end of what it
+ * holds; a quote alone is the words a reply answers, and the box offers no Send for it.
  *
  * Where the session the registry lists for the thread's target advertises no delivery mode
  * (`deliveryModesOf`), the box says before the send that a send to it records a failed attempt,
@@ -110,6 +115,10 @@ export function MessageBox({
   const name = composerNameOf(sendKey);
   const body = unsent.useUnsent(name)?.body ?? "";
   const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const node = field.current;
+    return () => cancelListTabExit(node);
+  }, []);
   const { sending } = useSending(sendKey);
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
   const { agents, current } = useAgents(false);
@@ -136,9 +145,22 @@ export function MessageBox({
   useEffect(() => {
     if (autoFocus) field.current?.focus();
   }, [autoFocus]);
+  // Quote reply (`threads/quote-reply.ts`): the quote goes at the end of the
+  // words, and the cursor waits on the empty line under it once the field holds it
+  // (`useQuotePlacement`). One handed over while the box is mounted wakes it, and one handed
+  // before it mounted is taken as it mounts.
+  const placeQuote = useQuotePlacement(field, body);
+  useQuoteIntake(name, (blocks) => {
+    const quoted = withQuote(unsent.read(name)?.body ?? "", blocks);
+    if (quoted === null) return;
+    unsent.write(name, { body: quoted.text, replacement: "" });
+    placeQuote(quoted);
+  });
   const words = body.trim();
+  // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
+  const empty = ownWords(body).trim() === "";
   const send = () => {
-    if (words === "" || sending || address === undefined) return;
+    if (empty || sending || address === undefined) return;
     write.mutate({ body, input: messageInput(words, address) });
   };
   return (
@@ -162,6 +184,7 @@ export function MessageBox({
             unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
           }}
           onKeyDown={(event) => {
+            if (textareaListKey(event, event.currentTarget)) return;
             if (submitOnModifiedEnter(event)) return;
             if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
               event.preventDefault();
@@ -176,7 +199,7 @@ export function MessageBox({
         <div className={pageComposer.controls}>
           <button
             className={`${pageSend} disabled:cursor-default disabled:opacity-50`}
-            disabled={words === "" || sending || address === undefined}
+            disabled={empty || sending || address === undefined}
             type="submit"
             {...pageChrome}
           >

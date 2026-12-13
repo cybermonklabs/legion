@@ -34,9 +34,10 @@ import (
 
 // stagedServer is one server of a stagedHub: a nats-server named as a hub pod, on ports of its
 // own, on the nats.conf of the stage it has reached, with the route variables a pod has from the
-// env stage on. Its client and monitoring ports listen at host, a loopback address of the test's
-// own, so a client another test left dialing 127.0.0.1 cannot reach them and write a line into the
-// log the check reads (requireNoStrayReaches). Its route port listens on 127.0.0.1, its pod IP here
+// env stage on. Each start lets the kernel choose its client and monitoring ports at host,
+// a loopback address of the test's own. A client another test left dialing 127.0.0.1 cannot
+// reach them and write a line into the log the check reads (requireNoStrayReaches).
+// Its route port listens on 127.0.0.1, its pod IP here
 // (stagedHub.Pods): the check takes a route connection from a pod IP as the hub's own, and a route
 // from 127.0.0.1 reads as from 127.0.0.1 on any loopback (on the Linux kernel's loopback every
 // connection does, whatever 127/8 address it dials; under gVisor a connection comes from the
@@ -129,14 +130,38 @@ type stagedHub struct {
 	passwordVar, routesVar string
 }
 
-// newStagedHub starts the three servers on the env render, with the route password and the route
-// URLs in their environment, and waits for their mesh.
 func newStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServer, password string) *stagedHub {
+	t.Helper()
+	return startStagedHub(t, func() *stagedHub {
+		return prepareStagedHub(t, renders, natsServer, password)
+	})
+}
+
+// prepare must return an unstarted fixture.
+func startStagedHub(t *testing.T, prepare func() *stagedHub) *stagedHub {
+	t.Helper()
+	var h *stagedHub
+	startFirstTime(t, "the staged hub", func() ([]*cmdtest.Process, error) {
+		h = prepare()
+		started := make([]*cmdtest.Process, 0, len(h.servers))
+		for _, s := range h.servers {
+			err := h.tryStart(t, s)
+			started = append(started, s.proc)
+			if err != nil {
+				return started, err
+			}
+		}
+		return started, nil
+	})
+	h.awaitMesh(t)
+	return h
+}
+
+func prepareStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServer, password string) *stagedHub {
 	t.Helper()
 	r := renders["env"]
 	require.Equal(t, r.authConf, renders["authorization"].authConf, "the stages change no user")
 	host := testport.LoopbackIP().String()
-	drawn := reservePortsOn(t, host, 6)
 	routePorts := reservePorts(t, 3)
 	h := &stagedHub{renders: renders, natsServer: natsServer, release: r.release}
 	var urls []string
@@ -146,16 +171,13 @@ func newStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServ
 	}
 	h.passwordVar, h.routesVar = "NATS_ROUTE_PASSWORD="+password, "NATS_ROUTE_URLS=["+strings.Join(urls, ", ")+"]"
 	for i := range 3 {
-		s := &stagedServer{name: fmt.Sprintf("%s-%d", r.release, i), dir: t.TempDir(), host: host, client: drawn[2*i], monitor: drawn[2*i+1], route: routePorts[i]}
-		s.args = routeServerArgs(t, r, s.dir, s.host, s.client, s.monitor)
+		s := &stagedServer{name: fmt.Sprintf("%s-%d", r.release, i), dir: t.TempDir(), host: host, route: routePorts[i]}
+		// NATS uses -1 for a listener's port 0. Neither endpoint is named before this start.
+		s.args = routeServerArgs(t, r, s.dir, s.host, -1, -1)
 		s.vars = []string{"SERVER_NAME=" + s.name, h.passwordVar, h.routesVar}
 		h.writeConf(t, s, "env")
 		h.servers = append(h.servers, s)
 	}
-	for _, s := range h.servers {
-		h.start(t, s)
-	}
-	h.awaitMesh(t)
 	return h
 }
 
@@ -173,20 +195,42 @@ func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	writeRouteServerConf(t, h.renders[stage], s.dir, "127.0.0.1", s.route, local)
 }
 
-// start runs s on its arguments and route variables, in UTC, the zone of the hub's nats image,
-// which sets none and in which the check reads the log's times; records its start as the API
-// server reports a container's, to the second, cut down; and stamps its output from its start.
+// Restarts keep the route endpoint named in the other servers' environments.
+// The recorded start uses UTC with one-second precision, as the API server reports it.
+// Output timestamps follow the container runtime's convention.
 func (h *stagedHub) start(t *testing.T, s *stagedServer) {
+	t.Helper()
+	require.NoError(t, h.tryStart(t, s))
+}
+
+// tryStart sets s.proc even when startup fails.
+func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
 	t.Helper()
 	cmd := exec.Command(h.natsServer, s.args...)
 	cmd.Env = append(withoutRouteVars(os.Environ()), append(s.vars, "TZ=UTC")...)
 	s.startedAt = time.Now().UTC().Truncate(time.Second)
 	p := startLogged(t, s.name, cmd)
+	s.proc = p
 	s.stamps = stampOutput(p)
 	if err := awaitReady(p, listeningForRoutes(s.route)); err != nil {
-		t.Fatalf("%s did not start: %v\n%s", s.name, err, p.Output.String())
+		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, p.Output.String())
 	}
-	s.proc = p
+	out := p.Output.String()
+	s.client = natsListenPort(t, out, "Listening for client connections on "+s.host+":")
+	s.monitor = natsListenPort(t, out, "Starting http monitor on "+s.host+":")
+	return nil
+}
+
+// Call it after the route listener is ready, when both earlier listeners have bound.
+func natsListenPort(t *testing.T, out, notice string) int {
+	t.Helper()
+	_, after, ok := strings.Cut(out, "[INF] "+notice)
+	require.True(t, ok, "the server logged %q:\n%s", notice, out)
+	value, _, _ := strings.Cut(after, "\n")
+	port, err := strconv.Atoi(strings.TrimSpace(value))
+	require.NoError(t, err, "the port in %q", notice+value)
+	require.Positive(t, port, "the port in %q", notice+value)
+	return port
 }
 
 // reload moves every server, one at a time, onto the stage's nats.conf by the reload the chart's
@@ -420,17 +464,31 @@ func (r rotatedLog) Log(ctx context.Context, pod string) ([]byte, error) {
 func startPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) (*cmdtest.Process, string) {
 	t.Helper()
 	host := testport.LoopbackIP().String()
-	drawn := reservePortsOn(t, host, 2)
-	route := reservePorts(t, 1)[0]
+	// Neither endpoint needs a fixed port. Read the monitoring port after NATS binds it.
 	var urls []string
 	for _, port := range routeTo {
 		urls = append(urls, fmt.Sprintf("nats://127.0.0.1:%d", port))
 	}
-	p := startReady(t, name, exec.Command(natsServer, "-n", name, "-a", host, "-p", strconv.Itoa(drawn[0]), "-m", strconv.Itoa(drawn[1]),
-		"--cluster_name", "envoy-nats", "--cluster", "nats://"+net.JoinHostPort(routeHost, strconv.Itoa(route)),
-		"--cluster_advertise", net.JoinHostPort(routeHost, strconv.Itoa(route)), "--routes", strings.Join(urls, ",")),
-		listeningForRoutesOn(routeHost, route))
-	return p, net.JoinHostPort(host, strconv.Itoa(drawn[1]))
+	p := startRoutePeer(t, name, routeHost, func(route int) *exec.Cmd {
+		return exec.Command(natsServer, "-n", name, "-a", host, "-p", "-1", "-m", "-1",
+			"--cluster_name", "envoy-nats", "--cluster", "nats://"+net.JoinHostPort(routeHost, strconv.Itoa(route)),
+			"--cluster_advertise", net.JoinHostPort(routeHost, strconv.Itoa(route)), "--routes", strings.Join(urls, ","))
+	})
+	monitor := natsListenPort(t, p.Output.String(), "Starting http monitor on "+host+":")
+	return p, net.JoinHostPort(host, strconv.Itoa(monitor))
+}
+
+// command must use port 0 for its client and monitoring listeners.
+func startRoutePeer(t *testing.T, name, routeHost string, command func(route int) *exec.Cmd) *cmdtest.Process {
+	t.Helper()
+	var p *cmdtest.Process
+	startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
+		route := reservePorts(t, 1)[0]
+		var err error
+		p, err = startReady(t, name, command(route), listeningForRoutesOn(routeHost, route))
+		return []*cmdtest.Process{p}, err
+	})
+	return p
 }
 
 // peerID is the server id of the peer whose monitoring endpoint is monitor, a host:port.

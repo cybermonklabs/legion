@@ -9,7 +9,9 @@
 # It builds natsd, fixturebuckets and the listener from this checkout, or uses binaries from the
 # directory LEGION_ENVOY_STACK_BIN names. --base-rev and --listener-bin still choose the listener.
 # It starts natsd on loopback, provisions its buckets with fixturebuckets, then starts the listener
-# on loopback, as packages/envoy-client/test/envoy-stack.ts does. Real client processes drive each row:
+# on loopback, as packages/envoy-client/test/envoy-stack.ts does. natsd listens on a loopback
+# address it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log.
+# Real client processes drive each row:
 #
 #   - one Bun process per Oh My Pi Envoy extension instance (scripts/role-takeover/omp-client.ts),
 #     each loading this checkout's extensions/envoy.ts against the stand-in host the package's own
@@ -312,6 +314,30 @@ cleanup() {
   for pid in "${service_pids[@]:-}"; do stop_pid "$pid"; done
   if ((passed == 1)); then
     rm -rf "$work"
+  elif [[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
+    local destination file relative retained=1
+    destination="$(mktemp -d "${TEST_UNDECLARED_OUTPUTS_DIR}/role-takeover.XXXXXX")"
+    if [[ -n "$destination" ]]; then
+      # Only regular diagnostics survive Bazel's removal of TMPDIR: no FIFOs, binaries or homes.
+      while IFS= read -r -d '' file; do
+        relative="${file#"$work"/}"
+        if ! mkdir -p "${destination}/$(dirname -- "$relative")" ||
+          ! cp -- "$file" "${destination}/${relative}"; then
+          printf 'smoke-role-takeover: could not retain %s\n' "$file" >&2
+          retained=0
+        fi
+      done < <(
+        find "$work" -maxdepth 1 -type f -name '*.out' -print0
+        find "${work}/logs" "${work}/proxies" -type f -print0
+      )
+      if ((retained == 1)); then
+        printf 'smoke-role-takeover: diagnostics copied to %s\n' "$destination"
+      else
+        printf 'smoke-role-takeover: some diagnostics could not be copied to %s\n' "$destination" >&2
+      fi
+    else
+      printf 'smoke-role-takeover: could not retain diagnostics outside %s\n' "$work" >&2
+    fi
   else
     printf 'smoke-role-takeover: kept %s (each client'"'"'s stdout, the listener and natsd logs, and every proxy'"'"'s request log)\n' "$work"
   fi
@@ -372,10 +398,7 @@ evidence() {
 }
 
 # end_row: prints the row's verdict line, `PASS: <row> — <evidence>` or `FAIL: <row> — <its first
-# failure>`, as the row ends. CI's harness pool stamps each line with the time it was written, and
-# .github/scripts/harness_case_times.py reads a row's verdict line as the moment the row ended, so
-# a verdict printed later would give the row a false time. The end of the run lists each failed
-# row again, in a form that reader takes for no case.
+# failure>`, as the row ends. The end of the run lists each failed row again.
 end_row() {
   local outcome=PASS detail="$current_evidence"
   if [[ -n "$current_failure" ]]; then
@@ -453,14 +476,13 @@ set_natsd_argv "$natsd_exe" "${work}/nats-store" monitor
 service_pids+=($!)
 wait_for 60 natsd_serving "${work}/logs/natsd.log" ||
   refuse "natsd did not start: $(tail -n 5 "${work}/logs/natsd.log")"
-nats_port="" monitor_port=""
-if ! natsd_port "${work}/logs/natsd.log" client nats_port ||
-  ! natsd_port "${work}/logs/natsd.log" monitor monitor_port; then
-  refuse "natsd is serving but reported no client or monitoring port: $(tail -n 5 "${work}/logs/natsd.log")"
-fi
-readonly nats_port monitor_port
-readonly nats_url="nats://127.0.0.1:${nats_port}"
-note "natsd serves ${nats_url} (monitoring 127.0.0.1:${monitor_port})"
+natsd_address "${work}/logs/natsd.log" client nats_address ||
+  refuse "natsd named no client address: $(tail -n 5 "${work}/logs/natsd.log")"
+natsd_address "${work}/logs/natsd.log" monitor monitor_address ||
+  refuse "natsd named no monitor address: $(tail -n 5 "${work}/logs/natsd.log")"
+readonly nats_address monitor_address
+readonly nats_url="nats://${nats_address}"
+note "natsd serves ${nats_url} (monitoring ${monitor_address})"
 provision_natsd "$fixturebuckets_exe" "$nats_url" "${work}/logs/fixturebuckets.log" ||
   refuse "fixturebuckets could not provision natsd: $(tail -n 5 "${work}/logs/fixturebuckets.log")"
 

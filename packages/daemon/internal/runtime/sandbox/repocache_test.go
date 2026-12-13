@@ -22,18 +22,22 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -480,6 +484,108 @@ func TestEnsureRepositoryCacheReplacesADriftedPodKeepingTheSandbox(t *testing.T)
 			}
 		})
 	}
+}
+
+// A Running reconcile can recreate an evicted cache pod from the old template even after the
+// daemon suspends the Sandbox. The daemon must wait for the controller to remove that pod and
+// acknowledge the new Suspended generation before it installs the new template and sets Running.
+func TestEnsureRepositoryCacheWaitsForSuspensionBeforeRetemplatingAfterEviction(t *testing.T) {
+	t.Parallel()
+	const uid = "uid-cache"
+	name := CacheSandboxName(testProject, cacheRepo)
+	before := reserveCacheCPU(t, cacheObject(t, cacheRepo, uid, modeRunning, ""), "7")
+	runningGeneration := before.GetGeneration()
+	suspendedGeneration := runningGeneration + 1
+	before.Object["status"] = map[string]any{"conditions": []any{map[string]any{
+		"type": conditionSuspended, "status": string(metav1.ConditionTrue), "reason": "PodTerminated",
+		"lastTransitionTime": rigNow.Format(time.RFC3339), "observedGeneration": runningGeneration - 1,
+	}}}
+	evicted := cachePod(cacheRepo, "uid-pod-old", uid, testImage, corev1.PodRunning)
+	creating, create := make(chan struct{}), make(chan struct{})
+	var premature atomic.Bool
+	acknowledged := func(s *sandbox) bool {
+		if s == nil || s.UID != uid {
+			return false
+		}
+		// The Running patch preserves this condition but advances the Sandbox generation.
+		c := meta.FindStatusCondition(s.Status.Conditions, conditionSuspended)
+		return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == suspendedGeneration
+	}
+	g := newRig(t, []k8sruntime.Object{before, evicted}, func(g *rig, _ *Options) {
+		g.beforePodCreate = func(s *sandbox) {
+			if s.Name == name && s.Generation == runningGeneration {
+				close(creating)
+				select {
+				case <-create:
+				case <-g.ctx.Done():
+				}
+			}
+		}
+		g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+			patch := a.(k8stesting.PatchAction)
+			if patch.GetName() == name && modePatched(t, string(patch.GetPatch()), modeRunning) {
+				s := g.sandbox(name)
+				if !acknowledged(s) || s.Generation != suspendedGeneration || s.mode() != modeSuspended || g.pod(name) != nil {
+					premature.Store(true)
+					return true, nil, errors.New("Running patch before the controller removed the pod and confirmed this suspension")
+				}
+			}
+			return false, nil, nil
+		})
+	})
+	pods, err := g.kube.Tracker().Watch(podsGVR, testNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pods.Stop)
+
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the Running reconcile to choose to recreate the evicted cache pod", creating)
+	g.eventually("the pod store to lose the evicted cache pod", func() bool { return g.r.storedPod(name) == nil })
+
+	ensured := make(chan error, 1)
+	go func() { ensured <- g.r.EnsureRepositoryCache(g.ctx, cacheRepo) }()
+	g.eventually("the new Suspended generation in the cache Sandbox store", func() bool {
+		s, err := g.r.storedSandbox(name)
+		return err == nil && s != nil && s.mode() == modeSuspended && s.Generation == suspendedGeneration
+	})
+	g.step(fc, premature.Load)
+	if premature.Load() {
+		t.Fatal(testwait.Receive(t, "the premature cache replacement", ensured))
+	}
+	close(create)
+
+	testwait.Receive(t, "the eviction event", pods.ResultChan())
+	late := testwait.Receive(t, "the old reconcile's cache pod creation", pods.ResultChan())
+	latePod, ok := late.Object.(*corev1.Pod)
+	if late.Type != watch.Added || !ok || latePod.Name != name {
+		t.Fatalf("after eviction got a %s event for %T, want the old reconcile's cache pod creation", late.Type, late.Object)
+	}
+	cpu := latePod.Spec.Containers[0].Resources.Requests.Cpu()
+	if cpu.Cmp(resource.MustParse("7")) != 0 {
+		t.Fatalf("the late cache pod requested %s CPU, want 7 from the old template", cpu)
+	}
+	g.eventually("the cache store to see the suspension acknowledged and the late pod gone", func() bool {
+		s, err := g.r.storedSandbox(name)
+		pod := g.r.storedPod(name)
+		return err == nil && acknowledged(s) && (pod == nil || pod.UID != latePod.UID)
+	})
+	fc.Advance(recheckInterval)
+	if err := testwait.Receive(t, "the cache replacement", ensured); err != nil {
+		t.Fatal(err)
+	}
+	if s := g.sandbox(name); s == nil || s.UID != uid || s.mode() != modeRunning {
+		t.Fatalf("after replacement got Sandbox %+v, want the same Sandbox %s Running", s, uid)
+	}
+	g.eventually("a new cache pod from the configured template", func() bool {
+		pod := g.pod(name)
+		return ownedBy(pod, uid) && pod.UID != latePod.UID &&
+			equality.Semantic.DeepEqual(pod.Spec.Containers[0].Resources, g.r.cacheConfig.Resources)
+	})
 }
 
 // reserveCacheCPU is the cache Sandbox u with its pod template's cache container reserving cpu,
@@ -1447,8 +1553,8 @@ func TestRepositoryCacheBucketAccountReconciliation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// written is the configuration the Sandbox's pod template was written under, and runs
-		// the account its live pod runs as: "" for a Sandbox whose pod is not made yet, whose rig
-		// runs no controller, so none is.
+		// the account its live pod runs as: "" for a Sandbox with no pod. Its controller
+		// acknowledges suspension but does not create pods.
 		written func(*Options)
 		runs    string
 		// configured is the configuration the ensure runs under, and replaced whether it makes
@@ -1478,7 +1584,7 @@ func TestRepositoryCacheBucketAccountReconciliation(t *testing.T) {
 			objects := []k8sruntime.Object{cacheObjectOf(t, configuredRuntime(t, tc.written), cacheRepo, "uid-cache", modeRunning, "")}
 			options := []rigOption{withOptions(tc.configured)}
 			if tc.runs == "" {
-				options = append(options, withoutController())
+				options = append(options, withHeld())
 			} else {
 				live := cachePod(cacheRepo, "uid-pod-old", "uid-cache", testImage, corev1.PodRunning)
 				live.Spec.ServiceAccountName = tc.runs

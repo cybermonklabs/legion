@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "leasetime",
+    srcs = ["leasetime.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/leasetime",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "leasetime_test",
+    srcs = ["leasetime_test.go"],
+    embed = [":leasetime"],
+)

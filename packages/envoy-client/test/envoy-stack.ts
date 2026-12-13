@@ -8,8 +8,9 @@ import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
 // LEGION_ENVOY_STACK_BIN names an absolute directory holding natsd, fixturebuckets and listener
-// built from this checkout. The stall job builds them once before its suites start. Each stack
-// uses those binaries without running Go.
+// built from this checkout. The stall job links them once before its Bazel step, which passes the
+// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN). Each stack uses those
+// binaries without running Go, so none links them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
@@ -18,15 +19,19 @@ const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
  */
 export const envoyStackEnabled = LEGION_E2E_ENVOY_STACK === "1";
 
-/** A natsd with JetStream and an Envoy listener on it, both on loopback ports of their own. */
+/**
+ * A natsd with JetStream and an Envoy listener on it, both on loopback ports of their own. natsd
+ * listens on a loopback address it claims for itself (127.0.0.1 off Linux), which it names in its
+ * log, so no client of another stack on the machine reaches it.
+ */
 export interface EnvoyStack {
   /** The listener's base URL, `http://127.0.0.1:<port>`. */
   readonly envoyUrl: string;
-  /** natsd's client URL, `nats://127.0.0.1:<port>`. */
+  /** natsd's client URL, `nats://<address>:<port>`. */
   readonly natsUrl: string;
-  /** natsd's client address, `127.0.0.1:<port>`, for a proxy to front. */
+  /** natsd's client address, `<address>:<port>`, for a proxy to front. */
   readonly natsHostPort: string;
-  /** natsd's monitoring base URL, `http://127.0.0.1:<port>` (`/connz`, `/jsz`). */
+  /** natsd's monitoring base URL, `http://<address>:<port>` (`/connz`, `/jsz`). */
   readonly monitorUrl: string;
   /**
    * Names the first of natsd and the listener found ended, with its exit code or signal and the
@@ -110,25 +115,33 @@ export const STOP_GRACE_MS = 10_000;
 export interface GoBuild {
   /** The directory the binaries go in, one named after each package's own directory. */
   readonly bin: string;
-  /** The main packages of {@link ENVOY_MODULE} to build. */
+  /** The main packages of the selected Go module to build. */
   readonly packages: readonly string[];
   /** The rig, as "the <stack> stack" in the error a missing `go` raises. */
   readonly stack: string;
-  /** What that same error says the rig would have built ("natsd and the listener"). */
+  /**
+   * What that same error says the rig would have built ("natsd, fixturebuckets and the listener").
+   */
   readonly binaries: string;
+  /** The Go module to build from. Left out, this checkout's {@link ENVOY_MODULE}. */
+  readonly module?: string;
+  /** An explicit build environment. Left out, the existing caller environment is preserved. */
+  readonly env?: Readonly<Record<string, string>>;
   /** Aborted to stop the build: `go` is sent SIGINT, and the build throws. */
   readonly signal?: AbortSignal;
 }
 
-/** Builds `build.packages` from this checkout into `build.bin`, a binary each. */
+/** Builds `build.packages` from `build.module` into `build.bin`, a binary each. */
 export async function buildGoBinaries(build: GoBuild): Promise<void> {
   if (Bun.which("go") === null) {
     throw new Error(`the ${build.stack} stack needs go on PATH to build ${build.binaries}`);
   }
+  const module = build.module ?? ENVOY_MODULE;
   // An -o ending in a separator names a directory: each main package's binary goes in it, named
   // after the package's directory.
   const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {
-    cwd: ENVOY_MODULE,
+    cwd: module,
+    ...(build.env === undefined ? {} : { env: { ...build.env } }),
     stdout: "pipe",
     stderr: "pipe",
     // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
@@ -140,9 +153,7 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
     throw new Error(`go build ${build.packages.join(" ")} was stopped: its start was stopped`);
   }
   if (code !== 0) {
-    throw new Error(
-      `go build ${build.packages.join(" ")} in ${ENVOY_MODULE} exited ${code}: ${stderr}`
-    );
+    throw new Error(`go build ${build.packages.join(" ")} in ${module} exited ${code}: ${stderr}`);
   }
 }
 
@@ -271,6 +282,23 @@ export async function readInRow<T>(
   }
   throwIfRowEnded(ended, doing);
   return value;
+}
+
+/** Stops waiting when `stopped` aborts. The operation still owns its eventual cleanup. */
+export async function untilStopped<T>(
+  stopped: AbortSignal | undefined,
+  operation: () => Promise<T>
+): Promise<T> {
+  if (stopped === undefined) return operation();
+  if (stopped.aborted) throw new Error("stopped");
+  const cancelled = Promise.withResolvers<never>();
+  const stop = (): void => cancelled.reject(new Error("stopped"));
+  stopped.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([operation(), cancelled.promise]);
+  } finally {
+    stopped.removeEventListener("abort", stop);
+  }
 }
 
 /**
@@ -408,8 +436,9 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
  * processes that started, and rejects. An abort after the start resolves changes nothing.
  *
  * No port is free between its choice and its server's bind. natsd takes no socket, so it binds
- * ports the kernel chooses (`-p -1 -m -1`, nats-server's RANDOM_PORT) and the stack reads them
- * from natsd's own log; the listener serves on a socket the stack holds ({@link startOnHeldPort}).
+ * ports the kernel chooses (`-p -1 -m -1`, nats-server's RANDOM_PORT) on the loopback address it
+ * claims, and the stack reads address and ports from natsd's own log; the listener serves on a
+ * socket the stack holds ({@link startOnHeldPort}).
  */
 export async function startEnvoyStack(options: EnvoyStackOptions): Promise<EnvoyStack> {
   const { PATH = "" } = process.env;
@@ -582,13 +611,14 @@ export function startStoppableEnvoyStack(options: Omit<EnvoyStackOptions, "signa
 
 /**
  * The client and monitoring addresses natsd reports in `log` once it has bound them and is ready,
- * each as `127.0.0.1:<port>`, or undefined before then. It logs the ports it bound, which are the
- * kernel's choice, "Starting http monitor on 127.0.0.1:<port>" and "Listening for client
- * connections on 127.0.0.1:<port>", and then "Server is ready", so a log that holds that last line
+ * each as `<address>:<port>`, or undefined before then. Given no -a, natsd listens on a loopback
+ * address it claims for itself, and it logs that address with each port it bound, which are the
+ * kernel's choice: "Starting http monitor on <address>:<port>" and "Listening for client
+ * connections on <address>:<port>", and then "Server is ready", so a log that holds that last line
  * holds both addresses whole.
  */
-function natsdAddresses(log: string): { client: string; monitor: string } | undefined {
-  // startServer creates the log before natsd starts, so it is there to read.
+export function natsdAddresses(log: string): { client: string; monitor: string } | undefined {
+  // Each caller creates the log before natsd starts, so it is there to read.
   const text = readFileSync(log, "utf8");
   if (!text.includes("Server is ready")) return undefined;
   const client = /Listening for client connections on (\S+:\d+)/.exec(text)?.[1];

@@ -163,7 +163,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 // reason instead, as R5 has it, while the controller's copy of it carries the failure record,
 // since that copy is all the controller is told of what killed that architect
 // (dispatch://INFRA-1117 R9), and so names no sentence in its reason; and the one that ends a
-// closed issue's production-check look carries no failure record either, since its reason
+// merged issue's production-check look carries no failure record either, since its reason
 // already names the cause.
 func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 	t.Parallel()
@@ -534,7 +534,7 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 		t.Fatalf("retry: %v", err)
 	}
 	task := startTask(t, pool, phase.RoleFor(phase.Implementing))
-	if !strings.Contains(task, "Pull request: #42.") {
+	if !strings.Contains(task, "Pull request: sjawhar/legion#42.") {
 		t.Fatalf("task = %q, want it to name pull request #42", task)
 	}
 }
@@ -590,8 +590,12 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Pass: counted.Pass, Rounds: counted.Rounds,
 				ConflictRounds: counted.ConflictRounds, BackwardMoves: counted.BackwardMoves, CapTold: counted.CapTold})
 			todo := func(seq int64, own bool) intake.DispatchIssue {
-				return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-					Title: "root", Rank: "U", HandedOver: true, DaemonActor: own, StatusMove: own}
+				fact := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
+					Title: "root", Rank: "U", HandedOver: true, DaemonActor: own}
+				if own {
+					fact.StatusMoveSeq = seq
+				}
+				return fact
 			}
 
 			apply("todo", todo(5, tc.own))

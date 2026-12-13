@@ -6,7 +6,9 @@
 package legionclaim
 
 import (
+	"cmp"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -14,6 +16,21 @@ import (
 // LEGION_ROLES in packages/contracts). A role the deployment defines in its settings is a role of
 // an issue too (IsRole), and every reader that orders roles puts such a role after the six.
 var Roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
+
+// CompareRoles orders two roles of an issue as every reader of an issue's roles lists them:
+// Legion's six in the order of Roles, then every other role by name. It answers as cmp.Compare
+// does: negative where a comes first, positive where b does, and zero for one role.
+func CompareRoles(a, b string) int {
+	return cmp.Or(cmp.Compare(roleRank(a), roleRank(b)), strings.Compare(a, b))
+}
+
+// roleRank is role's place in Roles, every other role after the six.
+func roleRank(role string) int {
+	if rank := slices.Index(Roles, role); rank >= 0 {
+		return rank
+	}
+	return len(Roles)
+}
 
 // roleGrammar is the grammar of an issue's role, one of Roles or a role the deployment defines:
 // the role grammar, which Dispatch's step write takes too (internal/dispatch/workflowstore), every
@@ -65,4 +82,12 @@ func CutClaimToken(token string) (project, issue, agent string, ok bool) {
 		return "", "", "", false
 	}
 	return match[1], strings.ToUpper(match[2]) + "-" + match[3], match[4], true
+}
+
+// RoleToken is the token of role on issue under the Legion project token project,
+// legion-<project>-<issue lower-cased>-<role>, the shape CutClaimToken reads back. It is the one
+// builder of a role token in Envoy, which the Legion agent registry's entries and Dispatch's
+// collaborators view both take.
+func RoleToken(project, issue, role string) string {
+	return "legion-" + project + "-" + strings.ToLower(issue) + "-" + role
 }

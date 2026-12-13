@@ -5,6 +5,7 @@
 // Playwright is resolved from packages/dispatch, the package that owns the browser suite, and
 // launched on the Chromium the rig names: a pod has no Playwright browser of its own (INFRA-42).
 import { createRequire } from "node:module";
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "../../../packages/contracts/src/dispatch-api-limits";
 import { readAgentReplay } from "./agent-replay";
 import { currentNumber, PERSON, type Rig, until } from "./session-settings-common";
 
@@ -198,6 +199,7 @@ export class Browser {
   async replay(session: string): Promise<{ kind: string; seq: number; [key: string]: unknown }[]> {
     const socket = new URL("/ws/live", this.#rig.dispatchUrl);
     socket.protocol = socket.protocol === "https:" ? "wss:" : "ws:";
+    socket.searchParams.set(LIVE_SOCKET_WEB_BUILD_PARAM, "dev");
     const replay = await this.page.evaluate(readAgentReplay, {
       emptyAfterMs: 5_000,
       sessionId: session,

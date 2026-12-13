@@ -58,12 +58,12 @@
 // refuses under the run's grant is sent again for up to refusalWait, since a grant just applied
 // reaches a hub at its next reload (untilGranted).
 //
-// Until the auth service's cutover lets the operator connect through the auth service, no hub
-// has the buckets user's key (the deployment repository declares that user with none), so
-// `create --break-glass` runs the same create as a listener's NATS user, which may create these
-// buckets, taking its replies on nats.go's default inbox prefix, which that user may receive on,
-// and logging the operator who runs it (createCommand). The pull request that removes the create
-// grant from the listener users at the cutover deletes the flag with it.
+// Until the auth service's cutover lets the operator connect through the auth service, an operator
+// who holds no key of the buckets user - the deployment repository declares that user with none -
+// runs `create --break-glass` as the NATS user of a listener of the same hub. That user may create
+// these buckets and receive replies on nats.go's default inbox prefix. The run logs the operator
+// (createCommand). The pull request that removes the create grant from listener users at the
+// cutover deletes the flag with it.
 package buckets
 
 import (

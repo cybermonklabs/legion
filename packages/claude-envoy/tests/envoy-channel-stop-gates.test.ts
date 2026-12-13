@@ -6,7 +6,6 @@ import { agentStreamControlSubject } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import { modSocketPath } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
 import {
@@ -30,6 +29,7 @@ import {
   directSubject,
   FakeNats,
   noInterest,
+  openDelivery,
   recordingClient,
   sessionOptions,
   settled,
@@ -37,6 +37,7 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
+import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 
@@ -420,7 +421,7 @@ test("a delivery queued before the stop that fails after the stop began says not
   const stderr = stderrWrites()
   try {
     const delivered = channel.delivery
-      .enqueue({ subject: directSubject, raw: deliveryRaw })
+      .enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
       .catch(() => false)
     await writing.promise
     booting.abort()
@@ -440,7 +441,7 @@ test("control: a delivery that fails with no stop begun says so on stderr", asyn
   const stderr = stderrWrites()
   try {
     const delivered = channel.delivery
-      .enqueue({ subject: directSubject, raw: deliveryRaw })
+      .enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
       .catch(() => false)
     await writing.promise
     failing.resolve()
@@ -499,8 +500,11 @@ async function heldFrameSession() {
     /** Queues a frame the notifier holds, then, behind it, the outage notice of a follow whose
      *  registration the listener refuses: the refusal tells the session as it is answered, so
      *  the notice is queued once the follow settles. Answers the frame's delivery. */
-    noticeBehindHeldFrame: async (): Promise<{ readonly delivered: Promise<boolean> }> => {
-      const delivered = channel.delivery.enqueue({ subject: directSubject, raw: deliveryRaw })
+    noticeBehindHeldFrame: async () => {
+      const delivered = channel.delivery.enqueue(
+        { subject: directSubject, raw: deliveryRaw },
+        openDelivery,
+      )
       await writing.promise
       refusing = true
       await channel.follow(["notifications.team.r24-queued-notice"]).catch(() => [])
@@ -653,8 +657,7 @@ test(
     })
     let mod: FakeMod | undefined
     try {
-      const socketPath = modSocketPath(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-      if (socketPath === undefined) throw new Error("the session names no mod socket")
+      const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
       const never = new Promise<never>(() => undefined)
       mod = await startFakeMod(socketPath, {
         sessionId,
@@ -701,8 +704,7 @@ test(
     })
     let mod: FakeMod | undefined
     try {
-      const socketPath = modSocketPath(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-      if (socketPath === undefined) throw new Error("the session names no mod socket")
+      const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
       mod = await startFakeMod(socketPath, {
         sessionId,
         answers: {

@@ -104,7 +104,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		IssueKey: new("T-1"), Type: "ask.opened", Actor: asker,
 		Payload: model.NewAskEventPayload(model.Ask{
 			ID: askID, IssueKey: new("T-1"), Author: asker, Question: "Which region goes first?", State: "open",
-		}, model.ReferenceChanges{}),
+		}, model.ReferenceChanges{}, ""),
 	})
 	handler := answerRoute(t, database, broker)
 	answerAs(t, handler, askID, "alice",
@@ -189,7 +189,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.AskAnsweredEventPayload{
-					AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+					AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 					NamedTargets:    tc.named,
 				},
 			})

@@ -13,6 +13,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -309,6 +312,7 @@ func TestAStartThatBeganToWaitAfterADeclineOpensTheRoundWhateverItsRowsAge(t *te
 	rig.startTried(row, checkerWaits, true)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	rig.wantPodWaitToldNothing("the round opened")
 }
 
 // A start's wait keeps its date across a restart of the daemon: the date is its row's
@@ -446,6 +450,71 @@ func TestASlotWaitOutdatesAStandingDecline(t *testing.T) {
 	rig.startWaitsClaim(claim.RoleImplementer, second, implementerWaits, true)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+}
+
+// Every wait on the pod that dates its round (waitBegan, through waitReasons) is a wait a notice
+// names (waitingRoles), with what the pod lacks of it, since both read one rule of what a pod lacks
+// of a start (startPodLack): a start whose role the pod lacks, one whose slot it lacks, one on a
+// task's own branch it cannot adopt, and one that waits on both its role and its branch are each
+// dated and named; a start of a role and slot the pod holds, one on a branch the pod adopts, and
+// one on a branch that another pod than the issue's cannot adopt are neither. The control is
+// waitingRoles reading what the pod lacks of a start without its branch, as it did, so a wait on a
+// branch that waitBegan dates is named without its branch, or not at all.
+func TestEveryWaitThatDatesAPodsRoundIsNamedWithWhatThePodLacks(t *testing.T) {
+	t.Parallel()
+	const taskBranch = "legion/" + podUpdateIssue + ".b"
+	since := time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC)
+	implementer := claim.Agent(claim.RoleImplementer)
+	for _, tc := range []struct {
+		name  string
+		pod   podFacts
+		start record.WaitingStart
+		// want is what the pod lacks of the start: zero where the start waits on nothing of it.
+		want startLack
+	}{
+		{name: "a role the pod lacks", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
+			start: record.WaitingStart{Role: checkerRole, Slot: claim.Agent(checkerRole)},
+			want:  startLack{PodLack: runtime.PodLack{Role: true}}},
+		{name: "a slot the pod lacks", pod: podFacts{lacks: map[claim.Role]string{"implementer-2": podUpdatePod}},
+			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: "implementer-2"},
+			want:  startLack{PodLack: runtime.PodLack{Slot: true}}},
+		{name: "a task branch the pod cannot adopt", pod: podFacts{lacksTaskBranch: podUpdatePod},
+			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, Branch: taskBranch},
+			want:  startLack{Branch: true}},
+		{name: "a role and a task branch the pod lacks", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, lacksTaskBranch: podUpdatePod},
+			start: record.WaitingStart{Role: checkerRole, Slot: claim.Agent(checkerRole), Branch: taskBranch},
+			want:  startLack{PodLack: runtime.PodLack{Role: true}, Branch: true}},
+		{name: "a role and a slot the pod holds", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
+			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer}},
+		{name: "a task branch the pod adopts", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
+			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, Branch: taskBranch}},
+		{name: "a task branch another pod cannot adopt", pod: podFacts{lacksTaskBranch: "another-pod"},
+			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, Branch: taskBranch}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rt := tc.pod.over(fake.NewRuntime())
+			s := &supervision{runtime: rt, log: quietLogger()}
+			start := tc.start
+			start.Since = since
+			waiting := []record.WaitingStart{start}
+			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting)
+			named := s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting)
+			if !tc.want.Any() {
+				if !dated.IsZero() || len(named) != 0 {
+					t.Errorf("waitBegan = %s and waitingRoles = %+v, want neither to read a wait: the pod lacks nothing of %+v", dated, named, start)
+				}
+				return
+			}
+			if !dated.Equal(since) {
+				t.Errorf("waitBegan = %s, want the start's own %s: the pod lacks %+v of it", dated, since, tc.want)
+			}
+			want := []podWaiter{{role: start.Role, slot: start.Slot, branch: start.Branch, lack: tc.want}}
+			if !slices.Equal(named, want) {
+				t.Errorf("waitingRoles = %+v, want %+v: the wait waitBegan dates, with what the pod lacks of it", named, want)
+			}
+		})
+	}
 }
 
 // bootIssuePodDrift, the boot reading by the issue where no claim records a pod (podlessBootReading),

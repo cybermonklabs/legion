@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -40,7 +41,7 @@ func gitCredentialBundle(t *testing.T) (root, defaultDir string) {
 		"acme":        ghconfig.Render("ghs_acme_write", "implement", expires),
 		"sjawhar":     ghconfig.Render("ghs_sjawhar_write", "implement", expires),
 		"example-org": ghconfig.Render("ghs_example_org_write", "implement", expires),
-	}}); err != nil {
+	}}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root, ghconfig.Dir(root, "acme")
@@ -85,7 +86,7 @@ func TestGitCredentialAnswersFromTheOwnersDirectory(t *testing.T) {
 	// A managed user's directory is written on its own (ghconfig.Write) rather than through
 	// WriteBundle, so the row reading it reads this command's own check of the path's owner and
 	// not the bundle's.
-	if _, err := ghconfig.Write(ghconfig.Dir(root, "mona-cat_octo"), ghconfig.Render("ghs_mona_cat_octo_write", "implement", time.Now().Add(time.Hour))); err != nil {
+	if _, err := ghconfig.Write(ghconfig.Dir(root, "mona-cat_octo"), ghconfig.Render("ghs_mona_cat_octo_write", "implement", time.Now().Add(time.Hour)), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	both := map[string]string{"GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root}
@@ -305,7 +306,7 @@ func renamedCredentialBundle(t *testing.T, served []ghrepo.Repository, renames g
 		t.Fatalf("build the bundle: %v", err)
 	}
 	root = filepath.Join(t.TempDir(), "gh")
-	if _, err := ghconfig.WriteBundle(root, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root, ghconfig.Dir(root, bundle.Default)
@@ -358,9 +359,7 @@ func forkRequest(path string) string {
 
 // forkReadPane sets the environment the helper's fork read runs in: LEGION_GH_OWNERS_DIR names
 // root, GH_CONFIG_DIR names configDir, or nothing where configDir is "", and XDG_STATE_HOME names
-// a directory of the test's own. The fork read never reads XDG_STATE_HOME; a row run through
-// `legion gh auth git-credential` needs it, since runGh writes its call log there
-// (appendGhCallLog).
+// a directory of the test's own for the fork read's session budget and call log.
 func forkReadPane(t *testing.T, root, configDir string) {
 	t.Helper()
 	t.Setenv("LEGION_GH_OWNERS_DIR", root)
@@ -398,7 +397,7 @@ func forkBundle(t *testing.T, dflt string, owners ...string) (root, defaultDir s
 	for _, owner := range owners {
 		dirs[owner] = ghconfig.Render(forkToken(owner), "implement", time.Now().Add(time.Hour))
 	}
-	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: dflt, Dirs: dirs}); err != nil {
+	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: dflt, Dirs: dirs}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root, ghconfig.Dir(root, dflt)
@@ -823,7 +822,7 @@ func TestGitCredentialsForkReadKeepsTheAirlockAndItsBundleForAPlaceholderToken(t
 			root := filepath.Join(t.TempDir(), "gh")
 			if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
 				"acme": ghconfig.Render(tc.token, "implement", time.Now().Add(time.Hour)),
-			}}); err != nil {
+			}}, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("HTTPS_PROXY", airlock)
@@ -949,11 +948,11 @@ func TestGitCredentialAnswersNothingWhenTheForkReadFails(t *testing.T) {
 	if token, err := ghconfig.TokenFromHosts([]byte(rendered.Hosts)); err != nil || token != lineBreakToken {
 		t.Fatalf("the hosts.yml rendered for %q reads back as %q, %v", lineBreakToken, token, err)
 	}
-	if _, err := ghconfig.Write(lineBreak, rendered); err != nil {
+	if _, err := ghconfig.Write(lineBreak, rendered, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(t.TempDir(), "acme")
-	if _, err := ghconfig.Write(outside, ghconfig.Render("ghs_outside_the_bundle_write", "implement", time.Now().Add(time.Hour))); err != nil {
+	if _, err := ghconfig.Write(outside, ghconfig.Render("ghs_outside_the_bundle_write", "implement", time.Now().Add(time.Hour)), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	// fork-of-a-served-repository.http with its body's opening brace replaced by `<`, as a
@@ -1142,14 +1141,14 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		answered, _ := startGitCredentialGet(t, forkRequest("outside-author/sample-project"))
 		got := testwait.Receive(t, "legion git-credential get to answer once the fork read's bound of 2 s passed", answered)
 		answersNothingForTheFork(t, got.code, got.stdout, got.stderr, root, "outside-author/sample-project")
-		// The guard gives curl what is left of the read's 2 s when curl starts, and names it in
-		// whole seconds (leakguard's Guard.run), so a loaded machine that starts curl late names
-		// less; one that leaves curl too little refuses the read before curl starts (curlTime).
+		// The guard gives curl what is left of the read's 2 s when curl starts. Its stop says that
+		// in seconds or milliseconds (leakguard's stoppedError.said and spoken), so a loaded
+		// machine that starts curl late names less; one that leaves curl too little refuses the
+		// read before curl starts (curlTime).
 		if said := forkReadStopped.FindStringSubmatch(got.stderr); said != nil {
-			ran, _ := strconv.Atoi(said[1])
-			bound, _ := strconv.Atoi(said[2])
-			if bound <= 0 || bound > 2 || ran < bound {
-				t.Errorf("the helper printed %q: curl ran %d s under a bound of %d s, want a bound more than 0 and no more than the read's 2 s, and a run no shorter than it", got.stderr, ran, bound)
+			ran, bound := forkReadTime(said[1], said[2]), forkReadTime(said[3], said[4])
+			if bound <= 0 || bound > 2*time.Second || ran < bound {
+				t.Errorf("the helper printed %q: curl ran %s under a bound of %s, want a bound more than 0 and no more than the read's 2 s, and a run no shorter than it", got.stderr, ran, bound)
 			}
 		} else if strings.Contains(got.stderr, forkReadNoTime) {
 			t.Logf("the read's 2 s left curl too little before it started: %q", got.stderr)
@@ -1184,9 +1183,15 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 	})
 }
 
-// forkReadStopped is how the helper says a fork read its bound stopped: the whole seconds curl ran,
-// and the bound the guard gave it (leakguard's stoppedError).
-var forkReadStopped = regexp.MustCompile(`curl ran (\d+) s and was stopped by its bound of (\d+) s`)
+// forkReadStopped is how the helper says a fork read its bound stopped: how long curl ran, and the
+// bound the guard gave it, each in whole seconds or milliseconds (leakguard's stoppedError).
+var forkReadStopped = regexp.MustCompile(`curl ran (\d+) (s|ms) and was stopped by its bound of (\d+) (s|ms)`)
+
+// forkReadTime is a time forkReadStopped read, count in unit, s or ms, the two the pattern takes.
+func forkReadTime(count, unit string) time.Duration {
+	took, _ := time.ParseDuration(count + unit)
+	return took
+}
 
 // forkReadNoTime is how the helper says a fork read whose bound left curl too little time before
 // curl started (leakguard's curlTime).
@@ -1248,7 +1253,7 @@ func TestGitCredentialMakesNoReadForAServedOwner(t *testing.T) {
 			"sjawhar": ghconfig.Render(forkToken("sjawhar"), "implement", expires),
 		},
 		Pairs: []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")},
-	}); err != nil {
+	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	// A bundle whose pairs file holds a line that is no pair.

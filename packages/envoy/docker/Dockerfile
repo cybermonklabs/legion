@@ -36,6 +36,7 @@ COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
+COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
 # proof-sdk-upstream is file:./proof-sdk-<commit>.tgz, a dependency of that manifest rather than a
 # registry fetch: the upstream editor sources, which the install below reads from the context.
@@ -101,11 +102,8 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 RUN go mod download
-# No download of the envoy-infra module's own dependencies here: its go.mod requires the Pulumi
-# SDKs and the rest of the Pulumi plugin's, 0.8 GB of module cache that /usr/local/bin/envoy-infra
-# never compiles, so `go build` and the notices step below fetch only the modules its packages import.
-# The module is built in its workspace (infra/go.work, which binds it and the envoy module at
-# /src), as the envoy-infra release builds it.
+# Downloading all of infra's requirements would fetch Pulumi SDKs envoy-infra never compiles.
+# Its build and notices below fetch only the dependencies its packages import.
 
 # The whole module, so a binary that imports a new package of it builds here with no edit to this
 # file, as the worker image's `COPY packages/envoy packages/envoy` builds agent-secrets. This
@@ -114,6 +112,10 @@ RUN go mod download
 # internal/smoke, deploy, the changelog fragments, and of infra (the envoy-infra module) all but
 # its module files and Go sources.
 COPY packages/envoy ./
+# A module-mode build of infra applies none of the Envoy module's replaces, and its `go list -m`
+# names only infra, so the notices step would treat the Envoy module as third-party code. This
+# workspace of the two, in infra alone, leaves the four Envoy binaries on packages/envoy's go.mod.
+RUN cd infra && go work init . ..
 # The Go contracts files are generated from packages/contracts/schemas; never
 # trust the copy checked into the tree over a fresh regeneration.
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
@@ -121,8 +123,10 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
 # the Go modules the five binaries below compile in (with the build's CGO_ENABLED and the image's
-# own GOARCH, which decide them) and of the npm packages the SPA inlines and the typeface it ships. Fails the build when a
-# module's or a package's license cannot be determined.
+# own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
+# and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
+# (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
+# package's license cannot be determined.
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
@@ -132,7 +136,8 @@ RUN mkdir -p /out \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
       "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets" /tmp/go-notices \
       "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
-      "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices
+      "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
+      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
 
 # The legion commit this image is built from, which envoy-dispatch's /healthz reports as
 # `commit` and envoy-broker's Dispatch reads name in their User-Agent, and which every binary below

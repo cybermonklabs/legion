@@ -6,13 +6,9 @@ import {
   isPrimaryDocumentArtifactRoute,
   issueTabForRoute,
 } from "../refs/page-routes";
-import { DECISIONS_DOCUMENT_SLUG } from "../refs/routes";
 
 /** The tabs of the issue page that draw one document of the issue. */
-export type DocumentTab = Extract<
-  IssueTab,
-  "spec" | "verification" | "plan" | "decisions" | "artifacts"
->;
+export type DocumentTab = Extract<IssueTab, "spec" | "verification" | "plan" | "artifacts">;
 
 /** What the issue page draws at a route. */
 export interface IssueDocuments {
@@ -21,9 +17,9 @@ export interface IssueDocuments {
   /** Whether the route names the spec by its slug (`artifacts/<slug>`), which the Spec tab draws. */
   isPrimaryArtifactRoute: boolean;
   /** The document each tab draws: the Spec tab the spec, the Verification and Plan tabs the
-   *  issue's document of that role, the Decisions tab its `decisions.md`, and the Artifacts tab the
-   *  document the route names by slug, which is none on the list of the artifacts and on the
-   *  spec's own slug (the Spec tab draws it there). */
+   *  issue's document of that role, and the Artifacts tab the document the route names by slug,
+   *  which is none on the list of the artifacts and on the spec's own slug (the Spec tab draws it
+   *  there). */
   drawn: Record<DocumentTab, Artifact | undefined>;
 }
 
@@ -35,11 +31,7 @@ export function issueDocuments(
   issue:
     | Pick<
         IssueDetails,
-        | "artifacts"
-        | "primary_artifact_id"
-        | "verification_artifact_id"
-        | "plan_artifact_id"
-        | "decisions_artifact_id"
+        "artifacts" | "primary_artifact_id" | "verification_artifact_id" | "plan_artifact_id"
       >
     | undefined
 ): IssueDocuments {
@@ -56,9 +48,6 @@ export function issueDocuments(
       spec: primaryArtifact,
       verification: roleDocument(issue, "verification"),
       plan: roleDocument(issue, "plan"),
-      decisions: issue?.artifacts?.find(
-        (artifact) => artifact.slug === DECISIONS_DOCUMENT_SLUG && artifact.kind === "doc"
-      ),
       artifacts:
         route.kind === "artifact" && !isPrimaryArtifactRoute ? selectedArtifact : undefined,
     },

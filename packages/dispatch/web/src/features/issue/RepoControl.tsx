@@ -1,3 +1,7 @@
+import {
+  GITHUB_REPOSITORY_NAME_PATTERN,
+  parseGitHubRepository,
+} from "@legion/contracts/github-repository-names";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
@@ -26,7 +30,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { EVENT_FRESH } from "../refs/reference-target";
-import { NOT_OWNER_NAME, wholeValue } from "../settings/classes";
+import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
 import {
   badgeReachHandlers,
@@ -108,27 +112,6 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
     placeText: "inline-flex min-w-0 max-w-full",
   },
 };
-
-/** The grammar a repository GitHub could hold is written in, which is the grammar the server
- *  holds an issue's repository to (`parseIssueRepo`, `issue_repo.go`, through
- *  `refs.ParseGitHubRepo`, whose rule is copied from the daemon's `ghrepo`): an owner is a letter
- *  or digit and then up to 38 letters, digits, hyphens and underscores - as GitHub serves logins,
- *  which is looser than its sign-up form, since `hello--world`, `artofcode-` and a managed user's
- *  `mona-cat_octo` are all served - and a repository name is at most 100 letters, digits, `.`,
- *  `-` and `_`, and is neither `.` nor `..`. It is written here rather than taken from
- *  `ownerRepoPattern`, the looser `owner/name` shape the Settings forms share, because those
- *  forms leave a name outside GitHub's grammar to the server, and show its refusal.
- *
- *  The hyphen is written `\-` in both classes because this is also the box's `pattern`, which a
- *  browser compiles with the `v` flag, and under that flag a bare hyphen in a class is a syntax
- *  error: the browser then ignores the attribute and logs the error, and only the check below
- *  holds the box. */
-const ownerRepoPattern = "[A-Za-z0-9][A-Za-z0-9_\\-]{0,38}/(?!\\.{1,2}$)[A-Za-z0-9._\\-]{1,100}";
-
-/** `ownerRepoPattern` as a test of a whole value: the check this control makes before it writes,
- *  at the box or in the list. The server says the same thing as `NOT_OWNER_NAME` in its own words
- *  for anything that reaches it. */
-const ownerRepo = wholeValue(ownerRepoPattern);
 
 /** What clearing the issue's own repository does: the clear control's `title`, and inside
  *  `NoTooltips`, where no control carries a `title`, that control's description. */
@@ -260,11 +243,12 @@ export function RepoControl({
  * of values: any `owner/name` may be given, which is what the server takes. So a typed text that
  * matches no option gets a row of its own, `Use "<typed>"`. A pick writes at once through
  * `useIssueRepo`, and a pick of the value the issue holds writes nothing. A typed text GitHub could
- * hold no repository at (`ownerRepo` above) writes nothing: the list stays open with the text in
- * its box and says so under the options until the text changes. A typed text that passes is
- * written as typed, less the spaces at its ends, and the server's own refusal shows beside the
- * trigger with the write rolled back (`useIssueFieldWrite`). Leaving the list picks nothing; a
- * typed repository is given by its row or Enter.
+ * hold no repository at (`parseGitHubRepository` in `@legion/contracts`, which is
+ * `refs.ParseGitHubRepo`'s rule) writes nothing: the list stays open with the text in its box and
+ * says so under the options until the text changes. A typed text that passes is written as typed,
+ * less the spaces at its ends, and the server's own refusal shows beside the trigger with the write
+ * rolled back (`useIssueFieldWrite`). Leaving the list picks nothing; a typed repository is given
+ * by its row or Enter.
  *
  * The item renders whenever the issue can carry a repository, which is always: a project with no
  * default repository has nothing to suggest, and its issues still take any repository. The
@@ -336,12 +320,13 @@ function RepositoryList({
   // so it shows none.
   const title =
     repo !== null ? repo : resolvedRepo !== null ? "Inherited or the project's default" : "";
-  // What is read is what the server reads: it drops a `.git` suffix before it judges the name
-  // (canonicalRepo), so a clone URL's name is no longer to the list than to the server. The list
-  // offers no row for a text that names an option, so the typed text is never the value the
-  // issue holds.
+  // A typed value the server would refuse is refused here, by the server's own rule
+  // (`parseGitHubRepository`), which reads the name as the server stores it, with one `.git`
+  // trimmed, so a clone URL's name is not longer to the list than to the server. The list offers
+  // no row for a text that names an option, so the typed text is never the value the issue holds;
+  // what passes is written as typed, and the server stores and answers its canonical form.
   const give = (typed: string): boolean => {
-    if (!ownerRepo.test(typed.replace(/\.git$/i, ""))) {
+    if (parseGitHubRepository(typed) === undefined) {
       setRefused(true);
       return false;
     }
@@ -431,11 +416,10 @@ function RepositoryList({
  *
  * What is typed is written when the box is left or Enter is pressed, never per keystroke, since
  * `owner/name` is only a repository once the whole of it is there; Escape restores what the issue
- * holds. A value GitHub could hold no repository at - one that is not `owner/name`, or one whose
- * owner or name is outside GitHub's own grammar (`ownerRepoPattern` above) - is refused here, at
- * the box, with what was typed still in it, and the write path (`useIssueRepo`,
- * `useIssueFieldWrite`) is unchanged, so the optimistic write, the rollback and the server's own
- * refusal - `INVALID_ISSUE` for anything that reaches it - show as they did.
+ * holds. A value GitHub could hold no repository at - one the server's own rule refuses
+ * (`parseGitHubRepository` in `@legion/contracts`, which is `refs.ParseGitHubRepo`'s rule, and
+ * which the box's `pattern` states as well) - is refused here, at the box, with what was typed
+ * still in it.
  *
  * The item renders whenever the issue can carry a repository, which is always: a project with no
  * default repository has nothing to suggest, and its issues still take any repository. The
@@ -601,9 +585,11 @@ function RepositoryBox({
       return;
     }
     const typed = draft.trim();
-    // What is read is what the server reads: it drops a `.git` suffix before it judges the name
-    // (canonicalRepo), so a clone URL's name is no longer to the box than to the server.
-    if (typed !== "" && !ownerRepo.test(typed.replace(/\.git$/i, ""))) {
+    // A draft the server would refuse is refused here, by the server's own rule
+    // (`parseGitHubRepository`), which reads the name as the server stores it, with one `.git`
+    // trimmed, so a clone URL's name is no longer to the box than to the server. What was typed
+    // is written as typed, and the server stores and answers its canonical form.
+    if (typed !== "" && parseGitHubRepository(typed) === undefined) {
       setRefused(true);
       return;
     }
@@ -778,7 +764,7 @@ function RepositoryBox({
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
                 onTouchStart={(event) => event.stopPropagation()}
-                pattern={ownerRepoPattern}
+                pattern={GITHUB_REPOSITORY_NAME_PATTERN}
                 placeholder={resolvedRepo ?? "owner/name"}
                 ref={box}
                 spellCheck={false}

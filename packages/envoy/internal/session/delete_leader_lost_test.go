@@ -61,6 +61,8 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 		err := call(ctx)
 		answers <- answer{err: err, at: time.Now()}
 	}()
+	// The two waits below only observe the send and the reconnect: a run where either comes later
+	// than leaderReadLostBound/4 after began fails at the check after them either way.
 	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the relay to count a send of "+relay.Subject(), func() bool { return relay.Sent() >= 1 })
 	before := conn.Stats().Reconnects
 	relay.Drop()
@@ -70,12 +72,7 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 		t.Fatalf("the connection reconnected %s after %s began, past a quarter of its %s bound: the row cannot tell a call that failed at the reconnect from one that failed at its bound",
 			took.Round(time.Millisecond), what, leaderReadLostBound)
 	}
-	var got answer
-	select {
-	case got = <-answers:
-	case <-time.After(leaderReadLostBound + time.Second):
-		t.Fatalf("%s whose connection was cut has not answered %s after it began", what, leaderReadLostBound+time.Second)
-	}
+	got := testwait.Receive(t, what+" whose connection was cut to answer", answers)
 	if took := got.at.Sub(began); !errors.Is(got.err, bus.ErrRequestLostWithConnection) || took >= leaderReadLostBound/2 {
 		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v before half its %s bound",
 			what, got.err, took.Round(time.Millisecond), got.at.Sub(reconnected).Round(time.Millisecond), bus.ErrRequestLostWithConnection, leaderReadLostBound)
@@ -87,9 +84,7 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 // deleted it at its revision, where a read that answered the key absent deletes nothing.
 func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if leader, err := registry.watcher.KV().ReadFromLeader(ctx, sessionID); err != nil || leader.Kind != bus.LeaderMarker {
+	if leader, err := registry.watcher.KV().ReadFromLeader(testwait.Context(t), sessionID); err != nil || leader.Kind != bus.LeaderMarker {
 		t.Fatalf("the leader's newest message for %s after the delete made again = kind %d, %v; want the delete marker (kind %d)", sessionID, leader.Kind, err, bus.LeaderMarker)
 	}
 }
@@ -105,7 +100,7 @@ func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 // and deletes it. Control: with Delete's read made without bus.BoundedOn, it waits out its bound
 // and the row fails.
 func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	// Not parallel: the delete and reconnect must return within wall-clock bounds.
+	// Not parallel: the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
 	const sessionID = "ses_delete_leader_lost"
 	relay, conn, registry := relayedDeletes(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, sessionID,
 		SessionEntry{Port: 13381, MachineID: "test-machine"})
@@ -114,9 +109,7 @@ func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *
 		return registry.Delete(ctx, sessionID)
 	})
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if err := registry.Delete(again, sessionID); err != nil {
+	if err := registry.Delete(testwait.Context(t), sessionID); err != nil {
 		t.Fatalf("the delete of %s again after the reconnect: %v", sessionID, err)
 	}
 	requireDeleted(t, registry, sessionID)
@@ -133,7 +126,7 @@ func TestASessionDeleteLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *
 // deletes it. Control: with DeleteIf's read made without bus.BoundedOn, it waits out its bound and
 // the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	// Not parallel: the delete and reconnect must return within wall-clock bounds.
+	// Not parallel: the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
 	const (
 		sessionID = "ses_delete_if_first_read_lost"
 		instance  = "instance-stopping"
@@ -147,9 +140,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnec
 		return err
 	})
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if outcome, err := registry.DeleteIf(again, sessionID, stop); err != nil || outcome != EntryDeleted {
+	if outcome, err := registry.DeleteIf(testwait.Context(t), sessionID, stop); err != nil || outcome != EntryDeleted {
 		t.Fatalf("the conditional delete of %s again after the reconnect = %s, %v; want %s", sessionID, outcome, err, EntryDeleted)
 	}
 	requireDeleted(t, registry, sessionID)
@@ -168,7 +159,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheReconnec
 // instance. Control: with DeleteIf's read made without bus.BoundedOn, it waits out its bound and
 // the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	// Not parallel: the delete and reconnect must return within wall-clock bounds.
+	// Not parallel: the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
 	const sessionID = "ses_delete_if_leader_read_lost"
 	relay, conn, registry := relayedDeletes(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, sessionID,
 		SessionEntry{Port: 13381, MachineID: "test-machine", ClientInstanceID: "instance-live"})
@@ -179,9 +170,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheReconne
 		return err
 	})
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if outcome, err := registry.DeleteIf(again, sessionID, stop); err != nil || outcome != EntryKeptForAnotherInstance {
+	if outcome, err := registry.DeleteIf(testwait.Context(t), sessionID, stop); err != nil || outcome != EntryKeptForAnotherInstance {
 		t.Fatalf("the conditional delete of %s again after the reconnect = %s, %v; want %s", sessionID, outcome, err, EntryKeptForAnotherInstance)
 	}
 }
@@ -202,7 +191,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheReconne
 // it. Control: with DeleteIf's fenced delete made without bus.BoundedOn, it waits out its bound and
 // the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	// Not parallel: the delete and reconnect must return within wall-clock bounds.
+	// Not parallel: the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
 	const (
 		sessionID = "ses_delete_if_fenced_read_lost"
 		instance  = "instance-stopping"
@@ -225,9 +214,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFail
 		t.Fatalf("the stop cut under its fenced delete's leader read made %d fenced deletes, want the one the heartbeat beat (1)", got)
 	}
 
-	again, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
-	defer cancel()
-	if outcome, err := registry.DeleteIf(again, sessionID, stop); err != nil || outcome != EntryDeleted {
+	if outcome, err := registry.DeleteIf(testwait.Context(t), sessionID, stop); err != nil || outcome != EntryDeleted {
 		t.Fatalf("the conditional delete of %s again after the reconnect = %s, %v; want %s", sessionID, outcome, err, EntryDeleted)
 	}
 	requireDeleted(t, registry, sessionID)

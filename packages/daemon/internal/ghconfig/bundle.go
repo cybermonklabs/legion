@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
@@ -147,6 +148,51 @@ func ReadPairs(root string) ([]ghrepo.Rename, error) {
 	return ParsePairs(data)
 }
 
+// PrepushRepositoriesFile is a pod's gh bundle's second file of its own in the root, beside
+// PairsFile: the deployment's trusted list (`prepush_repositories` in `legion.yaml`), the
+// repository URLs a push from the pod runs the push step for, one URL a line, in configured order
+// and each ending in a newline, and empty for a deployment that trusts none. The pod projects it
+// read-only from the role's Secret (sandbox's PrepushRepositoriesKey), so no role can change it.
+// A pane's bundle holds none (WriteBundle writes PairsFile alone), since no push step runs in a
+// pane. Its name holds a dot, which no GitHub login does, so it can never collide with an owner's
+// directory.
+const PrepushRepositoriesFile = "prepush-repositories.txt"
+
+// RenderPrepushRepositories is urls as PrepushRepositoriesFile holds them, and "" for none. No
+// URL the loader takes holds a space or a control character (config's prepushURL), so each is
+// one line whole.
+func RenderPrepushRepositories(urls []string) string {
+	var text strings.Builder
+	for _, url := range urls {
+		text.WriteString(url)
+		text.WriteString("\n")
+	}
+	return text.String()
+}
+
+// ReadPrepushRepositories is the list the file at path holds, one URL a line as
+// RenderPrepushRepositories wrote it, blank lines ignored. A path with no file holds none, as an
+// empty file does: a pod launched before the list existed projects none, and trusts no
+// repository. A file that cannot be read is an error. It is read as ReadPairs reads its file,
+// following the link a pod's Secret volume makes of a file at its top, waiting on no pipe and
+// refusing anything that is no regular file (readRegularFollowing).
+func ReadPrepushRepositories(path string) ([]string, error) {
+	data, err := readRegularFollowing(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var urls []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if url := strings.TrimSpace(line); url != "" {
+			urls = append(urls, url)
+		}
+	}
+	return urls, nil
+}
+
 // RouteDir is the directory that answers for the repository owner/name in a bundle routing by
 // pairs, lowercased: the `to` owner of the pair whose `from` is that repository, compared
 // without case as GitHub compares a repository's two halves, and owner's own directory for
@@ -252,19 +298,16 @@ func (b Bundle) Validate() error {
 // directory reached through a link, or be a link itself, so it is resolved once
 // (filepath.EvalSymlinks) before the cleaning reads it, and RemoveTree, which refuses a parent
 // that is a link, takes the directory that link names.
-func WriteBundle(root string, bundle Bundle) (changed []string, err error) {
+func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []string, err error) {
 	if err := bundle.Validate(); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(root, 0o700); err != nil {
+	if err := modes.MakeDir(root, modes.Dir()); err != nil {
 		return nil, err
 	}
 	// Sorted, so the directories a log line names come in one order.
 	for _, name := range bundle.DirNames() {
-		dirChanged, err := Write(Dir(root, name), bundle.Dirs[name])
+		dirChanged, err := Write(Dir(root, name), bundle.Dirs[name], modes)
 		if err != nil {
 			return nil, fmt.Errorf("write %s's gh files: %w", name, err)
 		}
@@ -276,7 +319,7 @@ func WriteBundle(root string, bundle Bundle) (changed []string, err error) {
 	// by: the two wrappers read what a configured rename moved from here and from nowhere else,
 	// and an empty file says that nothing is routed, where a missing one says only that nothing
 	// wrote it.
-	if _, err := replaceFile(filepath.Join(root, PairsFile), RenderPairs(bundle.Pairs)); err != nil {
+	if _, err := replaceFile(filepath.Join(root, PairsFile), RenderPairs(bundle.Pairs), modes); err != nil {
 		return nil, fmt.Errorf("write the gh bundle's %s: %w", PairsFile, err)
 	}
 	resolved, err := filepath.EvalSymlinks(root)
@@ -316,7 +359,8 @@ func WriteBundle(root string, bundle Bundle) (changed []string, err error) {
 	return changed, nil
 }
 
-// EmptyBundle makes root an empty 0700 directory, removing whatever an earlier run wrote there:
+// EmptyBundle makes root an empty directory at the mode a pane reads it by (0700 without a pane
+// user), removing whatever an earlier run wrote there:
 // the gh directory of a controller whose gh acts as nobody (a project with no GitHub owner to
 // mint for, or a daemon with no GitHub App), which GH_CONFIG_DIR still names so that no gh
 // configuration elsewhere is read in its place, emptied so that no token an earlier run wrote
@@ -325,11 +369,8 @@ func WriteBundle(root string, bundle Bundle) (changed []string, err error) {
 // may sit under a state directory reached through a link or be a link itself, is resolved once
 // (filepath.EvalSymlinks) first, so RemoveTree, which refuses a parent that is a link, takes the
 // directory that link names. Each error names the path it failed on.
-func EmptyBundle(root string) error {
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(root, 0o700); err != nil {
+func EmptyBundle(root string, modes paneuser.Modes) error {
+	if err := modes.MakeDir(root, modes.Dir()); err != nil {
 		return err
 	}
 	resolved, err := filepath.EvalSymlinks(root)

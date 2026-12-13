@@ -177,8 +177,8 @@ func missingBucketHealth(names []string) healthAnswer {
 // missing (awaitCopiedBuckets), optionalCopiedBucket never among them: 503 "waiting", naming them
 // in "error" and listing them in "missing_buckets".
 // The wait comes before both starting gates open (openWebhooks, openV1Routes), so every webhook and /v1
-// route answers 503 "service starting" until they exist: the listener serves nothing, and each
-// reader of /healthz's status is told so:
+// route answers 503 "service starting" until they exist: the listener serves nothing. Each reader
+// of /healthz's status that asks once a read of the buckets has found one missing is told so:
 //   - GKE's readiness probe (curl -fsS, infra/gcp) takes the pod out of service, and a rollout
 //     waits instead of replacing a pod that serves with one that serves nothing; its startup and
 //     liveness probes read /livez, so the waiting pod is not restarted;
@@ -187,6 +187,12 @@ func missingBucketHealth(names []string) healthAnswer {
 //   - the docker provider's wait for a healthy container (infra/host) fails `pulumi up`;
 //   - a Docker or compose health check (curl -f) reads the container unhealthy, so
 //     `docker compose up --wait` fails instead of passing a listener that serves nothing.
+//
+// Until a read finds a bucket missing, /healthz answers as for a start missing no bucket
+// (healthzHandler; 200 "starting" in the fixed naming mode). The start's first read comes after
+// the connect, the spent-proof bucket's open and the durable check, and a read that fails finds
+// nothing missing. A check that passes in that window counts the listener ready or healthy, so
+// each reader above can still let a rollout replace a pod that serves.
 //
 // None of them can repair the wait: only the operator's `envoy-infra buckets create` does, and the
 // ERROR the wait logs for each bucket (missingBuckets.report) pages for it.
@@ -230,9 +236,11 @@ func monitoredBuckets(copied []string, known *session.KnownSessions) []string {
 
 // openExisting opens a store with open, which opens its buckets only if they exist, and when one
 // went missing after the start's wait found it (bus.ErrBucketMissing) waits for it again with
-// wait (awaitCopiedBuckets) and opens it again, so a bucket deleted between the wait and the open
-// holds the start at its gates, every route answering 503 and /healthz naming the bucket, and
-// never ends it. Any other error is the open's, and wait's error ends the wait.
+// wait (awaitCopiedBuckets) and opens it again. A bucket deleted between the wait and the open holds
+// the start behind the gates still shut when the open runs: /v1 for every store, and the webhook
+// routes too for the CI store, which opens before them. Those routes answer 503 while /healthz
+// names the bucket; the missing bucket never ends the start. Any other error is the open's, and
+// wait's error ends the wait.
 func openExisting[T any](wait func() error, open func() (T, error)) (T, error) {
 	for {
 		opened, err := open()

@@ -23,6 +23,8 @@
 -- one found without it). A daemon of an earlier release running on this schema writes
 -- approved_version alone and leaves the new columns as they are, so a cross-column check would
 -- refuse its write of a gate whose approval a changes request clears.
+--
+-- It carries no way back.
 alter table design_gates add column approved_seq bigint check (approved_seq > 0);
 alter table design_gates add column approved_at timestamptz;
 

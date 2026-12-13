@@ -1,3 +1,6 @@
+/** @stack real which person a question reaches is the server's own expression over three tables,
+ *  and each of the two writes that move it must reach the open Inboxes, issue page and document
+ *  page over the live socket with no reload */
 import {
   createArtifactAsk,
   createAsk,
@@ -16,13 +19,13 @@ import { asUser } from "./users";
 
 /**
  * dispatch://INFRA-3090 from the browser: every project names a default assignee, and the person
- * a question reaches is three steps resolved as the question is read - the person it was handed
- * to, the assignee of its issue, then the default assignee of its project
+ * a question reaches is three steps resolved as the question is read - its explicit recipient,
+ * the assignee of its issue, then the default assignee of its project
  * (`askedOfPersonExpression`, `packages/envoy/internal/dispatch/api/ask_rows.go`). So no question
  * reaches nobody.
  *
  * This row drives the last two steps between two people's open Inboxes, with no reload at all: a
- * question on an issue nobody holds sits in the list of the person its project names, moves when
+ * question without an explicit recipient on an unassigned issue sits in the project default's list, moves when
  * that default moves, and moves back when somebody is written on the issue itself. Each move
  * reaches the open pages over the live socket alone. Each reader holds one Inbox read that names
  * no assignee, so both lists hold the question, with the person it waits on, all along; what
@@ -32,10 +35,11 @@ import { asUser } from "./users";
  * of the issue (`inboxRowsOf`). `e2e/refetch-budget.e2e.ts` holds a third reader to what each
  * write costs her.
  *
- * The second row holds the issue page and the document page to the same move: each draws the
- * question's Asked-of badge from its own ask list, which the default write reads again when it
- * holds a question nobody handed on (`issueAskListsDecidedByDefault` and
- * `DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT`, beside `inboxRowsDecidedByDefault`).
+ * The second row holds the issue page and the document page to the same move: each draws whose
+ * turn the question is, where it is not the reader's own, from its own ask list, which the
+ * default write reads again when it holds a question without an explicit recipient
+ * (`issueAskListsDecidedByDefault` and `DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT`, beside
+ * `inboxRowsDecidedByDefault`).
  */
 
 /** The agent that asks the question: an autonomous session, which holds no issue and names
@@ -71,16 +75,14 @@ async function conversationCard(page: Page, issueKey: string, askId: string): Pr
 // SLOW(>=2s): two browser contexts and three pages, then two live moves, each of which both open
 // Inboxes and their counts must follow with no reload and none of which the page may send a read
 // for before the write's event reaches it.
-test("a question on an issue nobody holds follows its project's default assignee between two open Inboxes", async ({
+test("a question without an explicit recipient on an unassigned issue follows its project's default assignee between two open Inboxes", async ({
   browser,
 }, testInfo) => {
   // CORE names alice: a project created by a person names that person when the call names
   // nobody, which is the step the server took here.
   const project = await createProject({ key: "CORE", name: "Core" });
   expect(project.default_assignee).toBe("alice");
-  // The issue holds nobody, so its question reaches the project's default and no earlier step of
-  // the chain can answer for it. A create always lands on a person, so it is created and then
-  // cleared.
+  // Clear the issue's assignee so its question follows the project's default.
   const created = await createIssue({ project: "CORE", title: "Nobody holds this" }, asker);
   const issue = await patchIssue(created.key, { assignee: null }, asker);
   expect(issue.assignee).toBeNull();
@@ -139,14 +141,14 @@ test("a question on an issue nobody holds follows its project's default assignee
 
 // SLOW(>=2s): two browser contexts and three pages, one of them the live document, then one live
 // move both open pages must follow with no reload.
-test("issue and document pages follow a default move: a question's Asked-of badge names the new default on the issue page and on the document page", async ({
+test("issue and document pages follow a default move: a question's card names the new default as the person it waits on, on the issue page and on the document page", async ({
   browser,
 }, testInfo) => {
   // CORE names alice, as the row above has it.
   const project = await createProject({ key: "CORE", name: "Core" });
   expect(project.default_assignee).toBe("alice");
-  // A question on an issue nobody holds, and one on a project document: no step of the chain
-  // above the project's default answers for either.
+  // A question without an explicit recipient on an unassigned issue, and one on a project
+  // document: no step of the chain above the project's default answers for either.
   const created = await createIssue({ project: "CORE", title: "Nobody holds this" }, asker);
   const issue = await patchIssue(created.key, { assignee: null }, asker);
   expect(issue.assignee).toBeNull();
@@ -167,22 +169,26 @@ test("issue and document pages follow a default move: a question's Asked-of badg
   const alice = await asUser(browser, "alice");
   const bob = await asUser(browser, "bob");
   try {
-    // 1. Alice reads the issue's page and the document's page, two tabs of one context, and
-    // each names her as the person its question is asked of.
+    // 1. Alice reads the issue's page and the document's page, two tabs of one context. Each
+    // question waits on her, so neither card names whose turn it is: a card names the turn only
+    // where it is not the reader's own.
     const issuePage = await alice.newPage();
     const issueCard = await conversationCard(issuePage, issue.key, issueAsk.id);
     const docPage = await alice.newPage();
     await docPage.goto(`/projects/CORE/documents/${runbook.artifact.slug}`);
     const docCard = needsYouCards(docPage).getByTestId(`ask-${docAsk.id}`);
-    await expect(issueCard).toContainText("Asked of alice");
-    await expect(docCard).toContainText("Asked of alice");
+    await expect(issueCard).toBeVisible();
+    await expect(docCard).toBeVisible();
+    await expect(issueCard.getByTestId(`turn-${issueAsk.id}`)).toHaveCount(0);
+    await expect(docCard.getByTestId(`turn-${docAsk.id}`)).toHaveCount(0);
 
     // 2. Bob names himself CORE's default from the Settings page, in a page of his own.
     await nameDefaultFromSettings(await bob.newPage(), "alice", "bob");
 
-    // 3. Without a reload, each page names bob: the issue page first, then the document page.
-    await expect(issueCard).toContainText("Asked of bob");
-    await expect(docCard).toContainText("Asked of bob");
+    // 3. Without a reload, each page names bob as the person it now waits on: the issue page
+    // first, then the document page.
+    await expect(issueCard.getByTestId(`turn-${issueAsk.id}`)).toContainText("Waiting on bob");
+    await expect(docCard.getByTestId(`turn-${docAsk.id}`)).toContainText("Waiting on bob");
     for (const [name, page] of [
       ["issue", issuePage],
       ["document", docPage],
