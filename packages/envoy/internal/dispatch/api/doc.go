@@ -430,7 +430,9 @@
 //
 // POST /api/v1/agents/{session_id}/stream/_test/publish requires the person scope.
 // It feeds the in-memory agent relay. With as=drop, it ends the viewer streams as dropped.
-// The dashboard subscribes again and rebuilds from replay.
+// The dashboard subscribes again and rebuilds from replay. With as=interrupt, it sets the stop
+// answer the relay gives that session, which only POST /api/v2/agents/{session_id}/interrupts
+// turns into withdrawals.
 //
 // POST /api/v1/writes/_test/slow controls a keyed write delay on the current process.
 //

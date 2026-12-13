@@ -728,7 +728,8 @@ type credentialApproverQuery struct {
 // /api/v2/_test/agents/{session_id}/stream/publish's.
 type publishFrameQuery struct {
 	// As says what the posted bytes are: `replay` a transcript frame, `drop` an ended view,
-	// `history` an earlier page, `responder` the {"responding"} body; absent, one ordinary frame.
+	// `history` an earlier page, `responder` the {"responding"} body, `interrupt` the stop answer
+	// the relay gives the session (an empty body removes it); absent, one ordinary frame.
 	As string `query:"as"`
 	// Before selects the cursor under `as=history`. An empty body removes the answer for it.
 	Before string `query:"before"`

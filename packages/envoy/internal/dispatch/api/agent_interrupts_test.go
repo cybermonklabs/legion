@@ -1514,3 +1514,110 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 		}
 	})
 }
+
+func postStopAnswer(t *testing.T, on http.Handler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+interruptTestSession+"/stream/_test/publish?as=interrupt", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	on.ServeHTTP(response, request)
+	return response
+}
+
+func setStopAnswer(t *testing.T, on http.Handler, body string) {
+	t.Helper()
+	if response := postStopAnswer(t, on, body); response.Code != http.StatusOK {
+		t.Fatalf("set the stop answer %q: status=%d body=%s, want 200", body, response.Code, response.Body)
+	}
+}
+
+func stopAsThePage(t *testing.T, on http.Handler, turn string) *httptest.ResponseRecorder {
+	t.Helper()
+	return dispatchRequest(t, on, http.MethodPost, "/api/v2"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
+}
+
+// The hook sets only the relay's answer, so every withdrawal and event here is the stop route's.
+// The nothing_to_stop and no-answer controls show a row cannot see a withdrawal the product did
+// not make.
+func TestTheStopRouteRecordsTheWithdrawalsOfAStopAnswerTheTestHookSets(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, agentStream: agentstream.NewMemory(), envoyURL: withdrawalListenerURL(t)})
+	named := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	other := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	withdrawnAt := func(message model.Message) *time.Time {
+		t.Helper()
+		return readWithdrawnMessage(t, handler, message.ID).Deliveries[0].WithdrawnAt
+	}
+
+	setStopAnswer(t, handler, `{"v":1,"outcome":"stopped","withdrawn":["`+named.ID+`"]}`)
+	if events, at := withdrawalEvents(t, database), withdrawnAt(named); len(events) != 0 || at != nil {
+		t.Fatalf("the hook alone appended %+v and withdrew the message at %v, want nothing before the stop", events, at)
+	}
+	expectInterrupt(t, stopAsThePage(t, handler, "turn"), "turn", agentstream.Stopped, []string{named.ID}, "")
+	if namedAt, otherAt := withdrawnAt(named), withdrawnAt(other); namedAt == nil || otherAt != nil {
+		t.Fatalf("withdrawal marks: named message %v, other message %v; want the named message's attempt alone withdrawn", namedAt, otherAt)
+	}
+	want := model.MessageWithdrawnEventPayload{MessageID: named.ID, Attempt: 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: "turn"}
+	if events := withdrawalEvents(t, database); len(events) != 1 || events[0].Payload != want || events[0].Actor.ID != "alice" {
+		t.Fatalf("withdrawal events = %+v, want one %+v from alice", events, want)
+	}
+
+	setStopAnswer(t, handler, `{"v":1,"outcome":"nothing_to_stop"}`)
+	expectInterrupt(t, stopAsThePage(t, handler, "idle"), "idle", agentstream.NothingToStop, nil, "")
+	setStopAnswer(t, handler, "")
+	gone := stopAsThePage(t, handler, "gone")
+	expectStopRefusal(t, gone, apicode.AgentNoAnswer, "no session is listening")
+	expectStopCause(t, gone, "no responder")
+	if events, otherAt := withdrawalEvents(t, database), withdrawnAt(other); len(events) != 1 || otherAt != nil {
+		t.Fatalf("after the controls: events %+v, other message withdrawn at %v; want the stop's one event and the other message kept", events, otherAt)
+	}
+}
+
+// A test hook refuses a body it cannot use, so a row's mistake fails at the hook rather than as
+// the stop route's no-answer refusal.
+func TestTheInterruptTestHookRefusesAnAnswerTheStopRouteCannotReadOrAMemberItDoesNotDeclare(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, _, _ := newTestServer(t, testServerOptions{testHooks: true, agentStream: stream})
+	const answer = `{"v":1,"outcome":"nothing_to_stop"}`
+	setStopAnswer(t, handler, answer)
+
+	undeclared := postStopAnswer(t, handler, `{"v":1,"outcome":"stopped","withdrawn":[],"withdrawan":[]}`)
+	if undeclared.Code != http.StatusBadRequest || !strings.Contains(undeclared.Body.String(), "withdrawan") {
+		t.Fatalf("an answer with a member it does not declare: status=%d body=%s, want 400 naming withdrawan", undeclared.Code, undeclared.Body)
+	}
+	_, cases := agentstreamtest.StopCases(t)
+	for _, row := range cases {
+		if row.Valid {
+			continue
+		}
+		if response := postStopAnswer(t, handler, string(row.Value)); response.Code != http.StatusBadRequest {
+			t.Errorf("an answer the stop route cannot read (%s): status=%d body=%s, want 400", row.Name, response.Code, response.Body)
+		}
+	}
+	if got, err := stream.Interrupt(t.Context(), t.Context(), interruptTestSession, "turn"); err != nil || string(got) != answer {
+		t.Fatalf("after the refusals the session answers %s (%v), want the answer set before them, %s", got, err, answer)
+	}
+}
+
+// The in-memory row is the control that proves each refusal belongs to the interrupt arm.
+func TestTheInterruptTestHookIsServedOnlyWithTestHooksOnTheInMemoryRelay(t *testing.T) {
+	t.Parallel()
+	const answer = `{"v":1,"outcome":"nothing_to_stop"}`
+
+	off, _, _ := newTestServer(t, testServerOptions{agentStream: agentstream.NewMemory()})
+	if response := postStopAnswer(t, off, answer); response.Code != http.StatusNotFound {
+		t.Fatalf("the hook without test hooks: status=%d body=%s, want 404", response.Code, response.Body)
+	}
+	expectStopRefusal(t, stopAsThePage(t, off, "turn"), apicode.AgentNoAnswer, "no session is listening")
+
+	relayed := agentstream.NewMemory()
+	other, _, _ := newTestServer(t, testServerOptions{testHooks: true, agentStream: interruptSource{Source: relayed, answer: relayed.Interrupt}})
+	expectStopRefusal(t, postStopAnswer(t, other, answer), apicode.StreamUnavailable, "not from a test hook")
+	expectStopRefusal(t, stopAsThePage(t, other, "turn"), apicode.AgentNoAnswer, "no session is listening")
+
+	memory, _, _ := newTestServer(t, testServerOptions{testHooks: true, agentStream: agentstream.NewMemory()})
+	setStopAnswer(t, memory, answer)
+	expectInterrupt(t, stopAsThePage(t, memory, "turn"), "turn", agentstream.NothingToStop, nil, "")
+}
