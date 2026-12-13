@@ -6,6 +6,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// EndHoldRead limits diagnostic end-hold reads to Issue when it is nonempty and supplies the
+// pull requests already read for that scope (Store.PullRequestSetsAndMergesOf). Missing entries
+// mean no pull request, not an instruction to read again. A nil *EndHoldRead reads every supplied
+// issue and obtains each task's pull request from the store.
+type EndHoldRead struct {
+	Issue  string
+	Sets   map[string][]PullRequest
+	Merges map[string]PullRequest
+}
+
 // EndHoldsOf reads what holds each issue of issues that stands held before its retro for its fix
 // or for its CI where it keeps no slot (HoldForFix, HoldForCI), by key, for the held list to name
 // beside the word the ladder gives such an issue (LineFacts.EndHolds; HeldFixRunning,
@@ -15,17 +25,21 @@ import (
 //   - for a fix, the check and the head of the fix of the issue's task that reads its job or runs
 //     (Store.RunningFix), the task being the one task of the plan at the issue's generation
 //     (Store.Plan, StoredPlan.Task), as the workflow's walk names it;
-//   - for CI, each check a CI job runs that has not passed at the head of the issue's open pull
-//     request (CIWaits over Store.HeadStates).
+//   - for CI, each check a CI job runs that has not passed at the head of the task's own open
+//     pull request (CIWaits over Store.HeadStates), reusing read's pull requests where supplied.
 //
 // An issue whose hold has nothing to name — no plan rows, no fix of its task that still runs, no
 // open pull request, no set of checks held at the head, or no check left to pass there — has no
 // entry, and its row names nothing. The map is never nil, so the caller can tell facts already
-// read from facts never read (blockers.JudgeLine). Each issue held so costs two or three reads,
-// and every other issue none.
-func EndHoldsOf(ctx context.Context, tx pgx.Tx, store Store, issues []Issue) (map[string][]string, error) {
+// read from facts never read (blockers.JudgeLine). read scopes only these details, never the
+// admission decision or waiting line. Each issue held so costs two or three reads without cached
+// pull requests, and every other issue none.
+func EndHoldsOf(ctx context.Context, tx pgx.Tx, store Store, issues []Issue, read *EndHoldRead) (map[string][]string, error) {
 	holds := map[string][]string{}
 	for _, issue := range issues {
+		if read != nil && read.Issue != "" && issue.Key != read.Issue {
+			continue
+		}
 		if !InWorkflow(issue) || KeepsSlot(issue) {
 			continue
 		}
@@ -35,7 +49,7 @@ func EndHoldsOf(ctx context.Context, tx pgx.Tx, store Store, issues []Issue) (ma
 		case HeldFor(issue, HoldForFix):
 			held, err = fixHolding(ctx, tx, store, issue)
 		case HeldFor(issue, HoldForCI):
-			held, err = ciHolding(ctx, tx, store, issue)
+			held, err = ciHolding(ctx, tx, store, issue, read)
 		default:
 			continue
 		}
@@ -106,8 +120,9 @@ func RunsBesideStep(issue *Issue, fix *TaskFix) bool {
 }
 
 // ciHolding is each check that has not passed at the task's own open pull request's head
-// (CIWaits). PullRequestRowOfTask reads no settled-head memory, since this writes nothing back.
-func ciHolding(ctx context.Context, tx pgx.Tx, store Store, issue Issue) ([]string, error) {
+// (CIWaits). With no cached read, PullRequestRowOfTask reads no settled-head memory, since this
+// writes nothing back.
+func ciHolding(ctx context.Context, tx pgx.Tx, store Store, issue Issue, read *EndHoldRead) ([]string, error) {
 	task := issue.ViewTask
 	if task == "" {
 		stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -122,7 +137,13 @@ func ciHolding(ctx context.Context, tx pgx.Tx, store Store, issue Issue) ([]stri
 			task = one.Task
 		}
 	}
-	pr, err := store.PullRequestRowOfTask(ctx, tx, issue.Key, task)
+	var pr *PullRequest
+	var err error
+	if read == nil {
+		pr, err = store.PullRequestRowOfTask(ctx, tx, issue.Key, task)
+	} else {
+		pr = read.pullRequest(issue, task)
+	}
 	if err != nil || pr == nil || pr.State != PullRequestOpen {
 		return nil, err
 	}
@@ -131,4 +152,28 @@ func ciHolding(ctx context.Context, tx pgx.Tx, store Store, issue Issue) ([]stri
 		return nil, err
 	}
 	return CIWaits(head), nil
+}
+
+// pullRequest is the task's own pull request from the cached read. An issue with no named task
+// has already resolved its plan's one task (or no plan), so its merge is that task's own row.
+// A named task can be another task of a multi-task plan: use the same ownPullRequest ranking
+// among its rows, not the issue's merge or the first open pull request of its set.
+func (read *EndHoldRead) pullRequest(issue Issue, task string) *PullRequest {
+	if pr, ok := read.Merges[issue.Key]; ok && (issue.ViewTask == "" || pr.Task == task) {
+		return &pr
+	}
+	if task == "" {
+		return nil
+	}
+	set := read.Sets[issue.Key]
+	rows := make([]pullRequestRow, 0, len(set))
+	for i := range set {
+		if set[i].Task == task {
+			rows = append(rows, pullRequestRow{PullRequest: set[i], held: true, taskBase: issue.DefaultBranch})
+		}
+	}
+	if at := ownPullRequest(rows, task); at >= 0 {
+		return &rows[at].PullRequest
+	}
+	return nil
 }

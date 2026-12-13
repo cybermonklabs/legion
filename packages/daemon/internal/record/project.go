@@ -901,11 +901,11 @@ type LineFacts struct {
 	// keeps no slot, by key (EndHoldsOf): the check and the head of the fix of its task that reads
 	// its job or runs, or each check a CI job runs that has not passed at its task's head. The held
 	// list names it beside the issue's word (HeldFixRunning, HeldCIAtHead, HeldIssue.HeldBy), and
-	// nothing else reads it, so the line cannot change for it. Only the caller fills it — the judgement
-	// every reader of the line comes through (blockers.JudgeLine), which reads it once for a set of
-	// facts, since nothing an admission pass writes moves a fix or a check — and a caller that
-	// builds the line itself, a test or a reader with no transaction, leaves each such row naming
-	// nothing.
+	// nothing else reads it, so the line cannot change for it. The caller may supply details for
+	// just the issue being projected, reusing its already-read pull requests (EndHoldRead).
+	// Otherwise blockers.JudgeLine reads complete details once for a set of facts, since nothing
+	// an admission pass writes moves a fix or a check. A caller that builds the line itself, a
+	// test or a reader with no transaction, leaves each such row naming nothing.
 	EndHolds map[string][]string
 	// Rule is the slot rule the line and every judgement over these facts read (SlotRule): the
 	// admission pass's own rule for the facts it judges, and the daemon's for the facts the state

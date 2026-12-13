@@ -83,7 +83,7 @@ func TestWhatHoldsATasksEndIsReadFromTheStore(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := EndHoldsOf(ctx, tx, records, issues)
+		got, err := EndHoldsOf(ctx, tx, records, issues, nil)
 		must(t, err)
 		want := map[string][]string{
 			"LEGION-80": {fixCheck, fixHeadX},
@@ -92,7 +92,7 @@ func TestWhatHoldsATasksEndIsReadFromTheStore(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("EndHoldsOf = %v, want %v", got, want)
 		}
-		none, err := EndHoldsOf(ctx, tx, records, issues[len(issues)-1:])
+		none, err := EndHoldsOf(ctx, tx, records, issues[len(issues)-1:], nil)
 		must(t, err)
 		if none == nil || len(none) != 0 {
 			t.Fatalf("EndHoldsOf of an issue held for no end = %#v, want an empty map", none)
@@ -135,10 +135,18 @@ func TestEndHoldsReadTheNamedTasksFixAndPullRequest(t *testing.T) {
 	})
 	issue.ViewTask = "a"
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := EndHoldsOf(ctx, tx, records, []Issue{issue})
+		got, err := EndHoldsOf(ctx, tx, records, []Issue{issue}, nil)
 		must(t, err)
 		if !reflect.DeepEqual(got[issue.Key], []string{"k-a"}) {
 			t.Fatalf("the CI hold of task a = %v, want its own failed check, not task b's passing head", got)
+		}
+		sets, merges, err := records.PullRequestSetsAndMergesOf(ctx, tx, []string{issue.Key})
+		must(t, err)
+		cached := &EndHoldRead{Issue: issue.Key, Sets: sets, Merges: merges}
+		got, err = EndHoldsOf(ctx, tx, records, []Issue{issue}, cached)
+		must(t, err)
+		if !reflect.DeepEqual(got[issue.Key], []string{"k-a"}) {
+			t.Fatalf("the cached CI hold of task a = %v, want its own failed check, not task b's passing head", got)
 		}
 		fix, err := TaskFixOf(ctx, tx, records, issue)
 		must(t, err)
@@ -146,6 +154,11 @@ func TestEndHoldsReadTheNamedTasksFixAndPullRequest(t *testing.T) {
 			t.Fatalf("the named task's fix = %+v, want task a's fix on a plan of two tasks", fix)
 		}
 		issue.ViewTask = "b"
+		got, err = EndHoldsOf(ctx, tx, records, []Issue{issue}, cached)
+		must(t, err)
+		if len(got) != 0 {
+			t.Fatalf("the cached CI hold of task b = %v, want no hold at its passing head", got)
+		}
 		if fix, err := TaskFixOf(ctx, tx, records, issue); err != nil || fix != nil {
 			t.Fatalf("task b's fix = %+v, %v, want none, not task a's fix", fix, err)
 		}

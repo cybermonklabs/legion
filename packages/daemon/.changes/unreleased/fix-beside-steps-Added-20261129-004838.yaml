@@ -20,6 +20,8 @@ body: |-
   last step passed, is held before its merge and its retro while a fix of it runs (`fix`), and
   until each check a CI job runs passes at its head (`ci`); an unmarked run takes no fix
   and is held for neither.
+  An issue-record read includes that issue's hold detail without reading other issues' pull
+  requests; full admission and state diagnostics remain complete.
   The supervisor's launch and delivery-entry fences judge a fix's start against the running fix
   too, so the implementer can start beside another phase or while the issue is held for that fix.
   `retry_or_escalate` and `legion claims retry` answer either hold

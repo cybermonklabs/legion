@@ -265,7 +265,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// cap readers make (record.HoldersOf), so the number the state gives is the number the pass
 	// admitted under. It is read before the claims, since a reader of one issue's claims
 	// (Inputs.ClaimsOf) reads its tree's members only where the judgement names its tree live.
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	// End-hold details are diagnostic only: read them for the requested record, or every live
+	// issue for the full state, using the pull requests already read above. Admission still
+	// judges the whole project, including for an unrecorded or missing record request.
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now,
+		&record.EndHoldRead{Issue: in.Issue, Sets: sets, Merges: merges})
 	if err != nil {
 		return api.State{}, err
 	}

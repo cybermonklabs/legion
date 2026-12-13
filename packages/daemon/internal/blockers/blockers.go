@@ -430,9 +430,10 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // all. The facts come back with the held set, the child waits and the started issues' waits
 // filled, so the release, the promotion, the architect's notice and the state's `blocked` all
 // answer from the one judgement. They come back with what holds each task's end as well
-// (record.LineFacts.EndHolds, record.EndHoldsOf), which only the held rows name: it is read once
-// for a set of facts, so a later judgement of the same pass that is handed them reads it no more,
-// since nothing an admission pass writes moves a fix or the state of a check.
+// (record.LineFacts.EndHolds, record.EndHoldsOf), which only the held rows name. When the caller
+// supplies those details, including a demand-scoped map, they stand without another read.
+// Otherwise they are read once for a set of facts, so later judgements of the same pass read no
+// more, since nothing an admission pass writes moves a fix or the state of a check.
 // slots is the project's own slots (record.OwnSlots), which record.Waiting reads as the set of
 // issues already holding one and the stored decision must cover as its holders.
 //
@@ -475,7 +476,7 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	facts.Held = HeldIssues(rows, issues)
 	facts.ChildWaits = record.ChildWaitsOf(facts)
 	if facts.EndHolds == nil {
-		if facts.EndHolds, err = record.EndHoldsOf(ctx, tx, store, issues); err != nil {
+		if facts.EndHolds, err = record.EndHoldsOf(ctx, tx, store, issues, nil); err != nil {
 			return rows, facts, nil, nil, fmt.Errorf("read what holds the end of each task of %s: %w", project, err)
 		}
 	}

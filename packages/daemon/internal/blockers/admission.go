@@ -46,7 +46,7 @@ type AdmissionJudgement struct {
 func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	slots []record.Slot, cap int, now time.Time,
 ) (AdmissionJudgement, error) {
-	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, slots, cap, now)
+	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, slots, cap, now, nil)
 }
 
 // JudgeAdmissionUnder is JudgeAdmission for a reader that judges under rule, as
@@ -54,8 +54,10 @@ func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project 
 // them, so the line, the waits and the held words of the block are rule's. The state projection
 // judges under the rule it was handed (projection.Inputs.SlotRule), which for the daemon is its
 // own, and JudgeAdmission judges under the daemon's own.
+// endHolds supplies demand-scoped diagnostic details and cached pull requests; nil reads complete
+// details from the store. It never scopes the records or facts used to decide admission.
 func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	rule record.SlotRule, slots []record.Slot, cap int, now time.Time,
+	rule record.SlotRule, slots []record.Slot, cap int, now time.Time, endHolds *record.EndHoldRead,
 ) (AdmissionJudgement, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
@@ -64,6 +66,12 @@ func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, pro
 	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, steps, rule)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
+	}
+	if endHolds != nil {
+		facts.EndHolds, err = record.EndHoldsOf(ctx, tx, store, issues, endHolds)
+		if err != nil {
+			return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: read what holds the end of each task of %s: %w", project, project, err)
+		}
 	}
 	own := record.OwnSlots(issues, slots)
 	rows, facts, line, dropped, err := JudgeLine(ctx, tx, store, project, issues, own, facts, nil, now)
