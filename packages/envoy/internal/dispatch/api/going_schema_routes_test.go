@@ -1365,6 +1365,15 @@ var goingSchemaRuleRefuses = map[string]struct {
 		},
 		why: "project names a CI job's record of a check of the spec files, which only that job's results token writes and no session holds, and could_not_run is that record's verdict alone, since a role's result on an issue is pass or fail: the rule (goingResultProblem) refuses both beside a record on an issue",
 	},
+	"dispatch_edit_comment": {
+		refuses: func(arguments map[string]any) bool {
+			_, blocks := arguments["blocks"]
+			_, etag := arguments["etag"]
+			_, revision := arguments["base_revision"]
+			return blocks && !etag && !revision
+		},
+		why: "blocks are read at a revision, which base_revision or the read an etag answered names, and a call that varies blocks alone names neither: the rule refuses it, as the route refuses blocks with neither (400 INVALID_COMMENT)",
+	},
 }
 
 // goingSchemaRuleRefused reports whether refused, GoingCaller's refusal of a call of tool, refuses

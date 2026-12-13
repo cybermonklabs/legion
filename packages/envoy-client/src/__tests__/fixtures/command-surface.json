@@ -1,6 +1,6 @@
 {
-  "commands": 181,
-  "refusals": 41,
+  "commands": 201,
+  "refusals": 44,
   "runs": [
     {
       "tool": "dispatch_accept_message_delivery",
@@ -40,6 +40,21 @@
     },
     {
       "tool": "dispatch_accept_suggestion",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch accept-suggestion was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch accept-suggestion --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_accept_suggestion",
       "call": "valid",
       "args": {
         "comment": "<id>"
@@ -47,7 +62,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/comments/0190c7d2-1111-7222-8333-444444444444/accept",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/accept",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -70,7 +85,7 @@
       ],
       "outcome": "result",
       "text": [
-        "{\"route\":\"POST /api/v1/comments/{id}/accept\"}"
+        "Accepted suggestion 01234567-0000-4000-8000-000000000001 on DSP-1: its replacement is in the document, as a new version, and its thread is resolved."
       ]
     },
     {
@@ -344,6 +359,177 @@
       "outcome": "result",
       "text": [
         "Uploaded design.md as version 1, a document (kind doc; artifact slug design-md; dispatch://DSP-1/artifact/design-md)"
+      ]
+    },
+    {
+      "tool": "dispatch_artifact_delete",
+      "call": "valid",
+      "args": {
+        "artifact": "design.md",
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/v1/artifacts/01234567-0000-4000-8000-000000000002",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "design.md (design-md) of DSP-1 was already deleted by session session-1 at 2026-01-02T03:04:05Z; this delete changed nothing. dispatch artifact-restore --issue DSP-1 --artifact design-md brings it back."
+      ]
+    },
+    {
+      "tool": "dispatch_artifact_rename",
+      "call": "valid",
+      "args": {
+        "artifact": "plan.md",
+        "issue": "DSP-1",
+        "name": "Rollout plan.md"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000b",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "name": "Rollout plan.md"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Renamed plan.md (document id 01234567-0000-4000-8000-00000000000b) to Rollout plan.md on DSP-1; its slug stays plan-md, so every reference to it still reads it."
+      ]
+    },
+    {
+      "tool": "dispatch_artifact_restore",
+      "call": "valid",
+      "args": {
+        "artifact": "design.md",
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/artifacts/01234567-0000-4000-8000-000000000002/restores",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Restored design.md (design-md) of DSP-1: it reads again with every version, comment, ask, review and link it kept. dispatch doc-read --issue DSP-1 --artifact design-md reads it."
       ]
     },
     {
@@ -1614,7 +1800,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Edited comment 01234567-0000-4000-8000-000000000001 on DSP-1."
+        "Edited comment 01234567-0000-4000-8000-000000000001 on DSP-1 through PATCH without an ETag precondition."
       ]
     },
     {
@@ -2633,6 +2819,29 @@
       ]
     },
     {
+      "tool": "dispatch_list_document_versions",
+      "call": "valid",
+      "args": {
+        "document": "<id>"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/artifacts/0190c7d2-1111-7222-8333-444444444444/versions",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/artifacts/{id}/versions\"}"
+      ]
+    },
+    {
       "tool": "dispatch_list_issue_messages",
       "call": "valid",
       "args": {
@@ -2656,6 +2865,29 @@
       ]
     },
     {
+      "tool": "dispatch_list_issue_steps",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1/steps",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"issue\":\"DSP-1\",\"tasks\":[{\"task\":\"default\",\"steps\":[{\"issue\":\"DSP-1\",\"task\":\"default\",\"kind\":\"step\",\"generation\":1,\"attempt\":1,\"returned_to\":null,\"report\":null,\"id\":\"01234567-0000-4000-8000-000000000001\",\"step\":2,\"role\":\"implementer\",\"type\":\"implementation\",\"agent\":\"legion-dsp-dsp-1-implementer\",\"session\":\"session-1\",\"model\":\"anthropic/claude-opus-5\",\"set_model\":\"anthropic/claude-opus-5\",\"answers\":[{\"model\":\"anthropic/claude-opus-5\",\"calls\":3},{\"model\":\"anthropic/claude-sonnet-4-5\",\"calls\":1}],\"started_at\":\"2026-01-02T03:04:05Z\",\"ended_at\":\"2026-01-02T03:04:05Z\",\"result\":\"passed\",\"start_commit\":\"1111111111111111111111111111111111111111\",\"end_commit\":\"1111111111111111111111111111111111111111\",\"fix_check\":\"k-ci\"},{\"issue\":\"DSP-1\",\"task\":\"default\",\"kind\":\"step\",\"generation\":1,\"attempt\":1,\"returned_to\":null,\"report\":null,\"id\":\"01234567-0000-4000-8000-000000000002\",\"step\":3,\"role\":\"tester\",\"type\":\"testing\",\"agent\":\"legion-dsp-dsp-1-tester\",\"session\":\"\",\"model\":\"\",\"set_model\":\"\",\"answers\":null,\"started_at\":\"2026-01-02T03:04:05Z\",\"ended_at\":null,\"result\":\"\",\"start_commit\":\"1111111111111111111111111111111111111111\",\"end_commit\":null,\"fix_check\":null}]}]}"
+      ]
+    },
+    {
       "tool": "dispatch_list_issue_subscribers",
       "call": "valid",
       "args": {
@@ -2676,6 +2908,27 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/issues/{key}/subscribers\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_list_lens_kinds",
+      "call": "valid",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/lens-kinds",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/lens-kinds\"}"
       ]
     },
     {
@@ -2829,6 +3082,29 @@
       "outcome": "result",
       "text": [
         "[{\"project\":\"CORE\",\"repo\":\"acme/infra\",\"branch\":\"main\",\"enabled\":true,\"created_by\":{\"kind\":\"user\",\"login\":\"sjawhar\"},\"created_at\":\"2026-01-02T03:04:05Z\",\"last_sync_at\":\"2026-01-02T03:04:05Z\",\"last_commit\":\"abc1234\",\"last_error\":null,\"components\":3}]"
+      ]
+    },
+    {
+      "tool": "dispatch_list_project_issues",
+      "call": "valid",
+      "args": {
+        "project": "DSP"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/projects/DSP/issues",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/projects/{key}/issues\"}"
       ]
     },
     {
@@ -3897,6 +4173,31 @@
       ]
     },
     {
+      "tool": "dispatch_read_agent_states",
+      "call": "valid",
+      "args": {
+        "id": [
+          "session-0123456789abcdef"
+        ]
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/agents/states?id=session-0123456789abcdef",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/agents/states\"}"
+      ]
+    },
+    {
       "tool": "dispatch_read_ask",
       "call": "valid",
       "args": {
@@ -3917,6 +4218,27 @@
       "outcome": "result",
       "text": [
         "{\"ask\":{\"id\":\"01234567-0000-4000-8000-000000000001\",\"issue_key\":\"DSP-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"session-1\"},\"question\":\"Which way should the release go?\",\"options\":[],\"multiple\":false,\"urgency\":\"med\",\"anchor\":null,\"state\":\"open\",\"answer\":null,\"kind\":\"question\",\"waiting_on\":\"human\",\"opened_event_id\":1,\"created_at\":\"2026-01-02T03:04:05Z\",\"updated_at\":\"2026-01-02T03:04:05Z\"},\"replies\":[],\"edits\":[],\"answers\":[],\"followers\":[],\"claimant\":null,\"route\":null,\"route_status\":null,\"route_holder\":null}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_asks_waiting_count",
+      "call": "valid",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/me/asks/waiting-count",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/me/asks/waiting-count\"}"
       ]
     },
     {
@@ -4055,6 +4377,29 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/comments/{id}/blocks\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_comment_body",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/comments/0190c7d2-1111-7222-8333-444444444444/body",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/comments/{id}/body\"}"
       ]
     },
     {
@@ -4333,6 +4678,31 @@
       ]
     },
     {
+      "tool": "dispatch_read_event_pages",
+      "call": "valid",
+      "args": {
+        "issue": [
+          "DSP-1"
+        ]
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/events/pages?issue=DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/events/pages\"}"
+      ]
+    },
+    {
       "tool": "dispatch_read_first_architecture_source",
       "call": "valid",
       "args": {
@@ -4353,6 +4723,33 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/projects/{key}/architecture-source\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_forward_merge",
+      "call": "valid",
+      "args": {
+        "base": "main",
+        "from": "1111111111111111111111111111111111111111",
+        "owner": "acme",
+        "repo": "infra",
+        "to": "2222222222222222222222222222222222222222"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/repositories/acme/infra/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/repositories/{owner}/{repo}/forward-merge\"}"
       ]
     },
     {
@@ -4496,6 +4893,27 @@
       ]
     },
     {
+      "tool": "dispatch_read_legion_admission_blocks",
+      "call": "valid",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/legion/admission-blocks",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/legion/admission-blocks\"}"
+      ]
+    },
+    {
       "tool": "dispatch_read_legion_board",
       "call": "valid",
       "args": {
@@ -4564,6 +4982,30 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/projects/{key}/legion/observations\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_merge_bot_groups",
+      "call": "valid",
+      "args": {
+        "day": "2026-12-07",
+        "repo": "acme/infra"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/merge-bot/groups?day=2026-12-07&repo=acme/infra",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/merge-bot/groups\"}"
       ]
     },
     {
@@ -4700,6 +5142,27 @@
       ]
     },
     {
+      "tool": "dispatch_read_openapi",
+      "call": "valid",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/openapi",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/openapi\"}"
+      ]
+    },
+    {
       "tool": "dispatch_read_priority_history",
       "call": "valid",
       "args": {
@@ -4720,6 +5183,29 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/priorities/{id}/history\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_project_asks_waiting_count",
+      "call": "valid",
+      "args": {
+        "project": "DSP"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/projects/DSP/asks/waiting-count",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/projects/{key}/asks/waiting-count\"}"
       ]
     },
     {
@@ -4795,6 +5281,29 @@
       ]
     },
     {
+      "tool": "dispatch_read_role_holder_sessions",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1/role-holder-session-set",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/issues/{key}/role-holder-session-set\"}"
+      ]
+    },
+    {
       "tool": "dispatch_read_role_holders",
       "call": "valid",
       "args": {
@@ -4836,6 +5345,50 @@
       "outcome": "result",
       "text": [
         "{\"route\":\"GET /api/v1/search/coverage\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_session_ask_counts",
+      "call": "valid",
+      "args": {},
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/me/asks/by-session",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v1/me/asks/by-session\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_read_source_map",
+      "call": "valid",
+      "args": {
+        "chunk": "index-example.js.map"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/source-maps/index-example.js.map",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"route\":\"GET /api/v2/source-maps/{file}\"}"
       ]
     },
     {
@@ -4951,6 +5504,21 @@
     },
     {
       "tool": "dispatch_reject_suggestion",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch reject-suggestion was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch reject-suggestion --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_reject_suggestion",
       "call": "valid",
       "args": {
         "comment": "<id>"
@@ -4958,7 +5526,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/comments/0190c7d2-1111-7222-8333-444444444444/reject",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reject",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4981,7 +5549,7 @@
       ],
       "outcome": "result",
       "text": [
-        "{\"route\":\"POST /api/v1/comments/{id}/reject\"}"
+        "Rejected suggestion 01234567-0000-4000-8000-000000000001 on DSP-1: it is out of the document, and its thread is resolved."
       ]
     },
     {
@@ -5082,7 +5650,7 @@
       ],
       "outcome": "result",
       "text": [
-        "{\"route\":\"DELETE /api/v1/artifacts/{id}\"}"
+        "\"\""
       ]
     },
     {
@@ -5157,7 +5725,22 @@
       ],
       "outcome": "result",
       "text": [
-        "{\"route\":\"PATCH /api/v1/artifacts/{id}\"}"
+        "{\"id\":\"0190c7d2-1111-7222-8333-444444444444\",\"issue_key\":\"DSP-1\",\"project\":\"DSP\",\"slug\":\"plan-md\",\"ref_key\":\"DSP-1/plan-md\",\"name\":\"design.md\",\"kind\":\"doc\",\"primary\":false,\"created_by\":{\"kind\":\"session\",\"id\":\"session-1\"},\"created_at\":\"2026-01-02T03:04:05Z\",\"versions\":[{\"number\":1,\"named\":false,\"summary\":null,\"authors\":[{\"kind\":\"session\",\"id\":\"session-1\"}],\"created_at\":\"2026-01-02T03:04:05Z\",\"size\":12}]}"
+      ]
+    },
+    {
+      "tool": "dispatch_reopen_comment",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch reopen-comment was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch reopen-comment --comment 01234567-0000-4000-8000-000000000001"
       ]
     },
     {
@@ -5169,7 +5752,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/comments/0190c7d2-1111-7222-8333-444444444444/reopen",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reopen",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -5192,7 +5775,7 @@
       ],
       "outcome": "result",
       "text": [
-        "{\"route\":\"POST /api/v1/comments/{id}/reopen\"}"
+        "Reopened comment 01234567-0000-4000-8000-000000000001 on DSP-1."
       ]
     },
     {
@@ -5425,6 +6008,41 @@
       "outcome": "result",
       "text": [
         "{\"key\":\"DSP-1\"}"
+      ]
+    },
+    {
+      "tool": "dispatch_restore_document",
+      "call": "valid",
+      "args": {
+        "document": "<id>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/artifacts/0190c7d2-1111-7222-8333-444444444444/restores",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{\"id\":\"01234567-0000-4000-8000-000000000002\",\"issue_key\":\"DSP-1\",\"project\":\"DSP\",\"slug\":\"design-md\",\"ref_key\":\"DSP-1/design-md\",\"name\":\"design.md\",\"kind\":\"doc\",\"primary\":false,\"created_by\":{\"kind\":\"session\",\"id\":\"session-1\"},\"created_at\":\"2026-01-02T03:04:05Z\",\"versions\":[{\"number\":1,\"named\":false,\"summary\":null,\"authors\":[{\"kind\":\"session\",\"id\":\"session-1\"}],\"created_at\":\"2026-01-02T03:04:05Z\",\"size\":12}]}"
       ]
     },
     {

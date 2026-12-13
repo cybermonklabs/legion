@@ -650,7 +650,7 @@ func goingCallAnswerOf(recorded *recordedAnswer) agentwire.CallAnswer {
 		status = http.StatusOK
 	}
 	return agentwire.CallAnswer{Status: status, Body: recorded.body.Bytes(), Cut: recorded.cut,
-		ContentType: recorded.header.Get("Content-Type")}
+		ContentType: recorded.header.Get("Content-Type"), ETag: recorded.header.Get("ETag")}
 }
 
 // routeSends is the requests a route call sends, and whether the tool writes. A write tool is one

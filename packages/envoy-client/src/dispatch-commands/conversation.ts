@@ -1,12 +1,18 @@
 import {
   type Artifact,
+  type Comment,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type MessageDelivery,
   type MessageDeliveryMode,
 } from "@legion/contracts";
 import { commandLine, commandName } from "../dispatch-command";
-import type { AsOfRead, DispatchClient } from "../dispatch-http";
+import {
+  type AsOfRead,
+  type DispatchClient,
+  DispatchNoRouteError,
+  isNoRoute,
+} from "../dispatch-http";
 import {
   dispatchChildRef,
   dispatchIssueRef,
@@ -19,6 +25,8 @@ import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
 import {
   type CommandContext,
   type DispatchToolResult,
+  defined,
+  optionalNumber,
   optionalString,
   optionalStringArray,
   stringArg,
@@ -158,17 +166,96 @@ function messageIssueKey(message: { readonly issue_key: string | null }): string
   return message.issue_key;
 }
 
-/** `dispatch resolve-comment`: close a comment thread on an issue or a document. */
-export async function resolveCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input } = context;
+/**
+ * The write `write` makes of the comment the call's `comment` argument names, resolved as every
+ * comment argument is (`resolveCommentArgument`), with the label and the details of the comment's
+ * owner. A Dispatch `404 NOT_FOUND` of the write names the comment (`refuseMissingPost`).
+ */
+async function writeOnComment<T extends Pick<Comment, "id" | "issue_key" | "artifact_id">>(
+  context: CommandContext,
+  write: (id: string) => Promise<T>
+): Promise<{
+  readonly comment: T;
+  readonly label: string;
+  readonly details: Record<string, unknown>;
+}> {
+  const { args, client, input } = context;
   const reference = stringArg(args, "comment");
   const { id, document } = await resolveCommentArgument(input.tool, reference, client);
-  const comment = await client.resolveComment(id, actor).catch((error: unknown) => {
+  const comment = await write(id).catch((error: unknown) => {
     throw refuseMissingPost(error, { kind: "comment", id });
   });
-  const { label, details } = await commentOwnerResult(client, comment, document);
+  return { comment, ...(await commentOwnerResult(client, comment, document)) };
+}
+
+/** `dispatch resolve-comment`: close a comment thread on an issue or a document. */
+export async function resolveCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.resolveComment(id, actor)
+  );
   return withWriteRecipients(
     { text: `Resolved comment ${comment.id} on ${label}.`, details },
+    comment
+  );
+}
+
+/** `dispatch reopen-comment`: open a resolved comment thread again. */
+export async function reopenCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.reopenComment(id, actor)
+  );
+  return withWriteRecipients(
+    { text: `Reopened comment ${comment.id} on ${label}.`, details },
+    comment
+  );
+}
+
+/** What an accept says of the live document after its answer's `lost`: nothing where the live
+ *  document holds the accepted text, or where an answer names no `lost`; otherwise that the
+ *  caller should read the document again. `null` is a check that reached no verdict, as an
+ *  edit's `lost_ops` reads it (`docEditCommand`). */
+function acceptedTextLine(lost: boolean | null | undefined): string {
+  if (lost === true) {
+    return " A change made at the same time has already taken the accepted text out of the live document: read it again.";
+  }
+  if (lost === null) {
+    return " Dispatch could not confirm that the live document still holds the accepted text, because the document is being reloaded or holds a tree too deep to read: read it again.";
+  }
+  return "";
+}
+
+/** `dispatch accept-suggestion`: write a suggestion's replacement into its document. */
+export async function acceptSuggestionCommand(
+  context: CommandContext
+): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.acceptSuggestion(id, actor)
+  );
+  return withWriteRecipients(
+    {
+      text: `Accepted suggestion ${comment.id} on ${label}: its replacement is in the document, as a new version, and its thread is resolved.${acceptedTextLine(comment.lost)}`,
+      details,
+    },
+    comment
+  );
+}
+
+/** `dispatch reject-suggestion`: take a suggestion out of its document. */
+export async function rejectSuggestionCommand(
+  context: CommandContext
+): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.rejectSuggestion(id, actor)
+  );
+  return withWriteRecipients(
+    {
+      text: `Rejected suggestion ${comment.id} on ${label}: it is out of the document, and its thread is resolved.`,
+      details,
+    },
     comment
   );
 }
@@ -290,25 +377,73 @@ export async function followersCommand(context: CommandContext): Promise<Dispatc
   };
 }
 
-/** `dispatch edit-comment`: the author replaces the body of their own comment. */
+/** An ETag selects the conditional body PUT, which answers a body singleton with no owner fields.
+ *  Without one, PATCH carries block identities at base_revision but does not guard the body. */
 export async function editCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, configUrl } = context;
   const reference = stringArg(args, "comment");
   const { id, document } = await resolveCommentArgument(input.tool, reference, client);
+  // The tool's schema already held blocks to its shape.
+  const blocks = args["blocks"] as
+    | readonly { readonly id: string; readonly from: number }[]
+    | undefined;
+  const etag = optionalString(args, "etag");
+  if (etag !== undefined) {
+    const answer = await client
+      .editComment(id, {
+        body: stringArg(args, "body"),
+        actor,
+        ...defined("blocks", blocks),
+        etag,
+      })
+      .catch((error: unknown) => {
+        throw conditionalEditRefusal(error, configUrl, id);
+      });
+    return withWriteRecipients(
+      {
+        text: `Saved comment ${answer.id} through conditional PUT with If-Match ${etag}.`,
+        details: { comment: answer.id, route: "PUT /api/v2/comments/{id}/body" },
+      },
+      answer
+    );
+  }
   const comment = await throughPostCorrections(
     input.tool,
     configUrl,
-    client.editComment(id, { body: stringArg(args, "body"), actor }),
+    client.editComment(id, {
+      body: stringArg(args, "body"),
+      actor,
+      ...defined("blocks", blocks),
+      ...defined("base_revision", optionalNumber(args, "base_revision")),
+    }),
     { kind: "comment", id }
   );
   const { label, details } = await commentOwnerResult(client, comment, document);
   // The answer proves the edit landed and nothing else. A build that takes the edit and keeps no
-  // earlier body answers the same way (dispatch://INFRA-1523), so a sentence here about the kept
-  // body would be this command telling a person something its own answer does not show.
+  // earlier body answers the same way, so a sentence here about the kept body would be this
+  // command telling a person something its own answer does not show.
   return withWriteRecipients(
-    { text: `Edited comment ${comment.id} on ${label}.`, details },
+    {
+      text: `Edited comment ${comment.id} on ${label} through PATCH without an ETag precondition.`,
+      details,
+    },
     comment
   );
+}
+
+/** Missing conditional routes refuse the edit without replacing it with an unguarded PATCH. */
+function conditionalEditRefusal(error: unknown, url: string, id: string): unknown {
+  if (
+    error instanceof DispatchNoRouteError ||
+    isNoRoute(error) ||
+    (dispatchAnswered(error, 404) && error.code === "NO_ROUTE")
+  ) {
+    return new Error(
+      `This Dispatch (${url}) has no PUT /api/v2/comments/{id}/body. ` +
+        "Nothing was written, and the command did not fall back to PATCH."
+    );
+  }
+  return refuseMissingPost(error, { kind: "comment", id });
 }
 
 /** What each delete command says the delete leaves readable: no read of the post gives its body

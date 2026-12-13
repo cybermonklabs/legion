@@ -1,6 +1,8 @@
 kind: Fixed
 body: |-
     Preserve explicitly empty query filters on route-backed Dispatch reads while still refusing empty path identifiers.
+    Send edit-comment --etag through the conditional v2 body PUT with If-Match, never an unguarded PATCH fallback. Unconditioned edits retain PATCH with carried blocks and base_revision.
+    Keep bound reads' response ETags in result details without changing their JSON text. read-comment-body also prints its ETag after the JSON for a conditional edit.
 time: 2026-12-13T01:08:38Z
 custom:
     Issue: INFRA-1588

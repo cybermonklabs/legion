@@ -6,10 +6,10 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_remove_document = dispatchToolEntry{
-	next: &tool_dispatch_rebuild_document,
+	next: &tool_dispatch_restore_document,
 	tool: DispatchTool{
 		Name:        "dispatch_remove_document",
-		Description: "Remove a document of an issue that is still untouched: made by typing a title and never written in, with nothing in Dispatch pointing at it. Dispatch refuses any other document (409 ARTIFACT_NOT_UNTOUCHED) and a project's document (400 ARTIFACT_PROJECT_DOCUMENT). Use it only when a person asks to delete that document. Undo does not bring it back.",
+		Description: "Soft-delete a document of an issue or project, on an open or closed issue, written in or not. Dispatch preserves its contents and history, including every version, comment, ask, review, check result and link. The delete withdraws its open block asks and approval requests, and leaves answered asks answered. A deleted document is absent from ordinary lists and search. Most reads and writes return 410 ARTIFACT_DELETED, naming who deleted it and when. Its events, comments, asks, reviews, check results and references remain readable. A second delete changes nothing. Dispatch refuses primary and role documents with 409 ARTIFACT_NOT_DELETABLE, and files, pictures and agent conversation files with 400 ARTIFACT_KIND_MISMATCH. Use it only when a person asks to delete that document. The bar's Undo does not restore it. Restore it explicitly with dispatch restore-document.",
 		Arguments: []ToolField{
 			{Name: "document", Kind: ToolFieldString, Required: true, Description: "The document's id, or a unique prefix of it of 8 characters or more."},
 		},

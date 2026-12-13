@@ -225,9 +225,9 @@ func (rig goingAgentRig) endFrame(t *testing.T, run string) agentwire.EndFrame {
 }
 
 // TestTheAgentActsAsThePerson: the agent acts as the person who started the run, with a tool for
-// each thing the person can read or change (check c12): every /api/v1 route of the table, the
-// version the bar's tools call (every /api/v2 route is outside its reach), that a person's
-// credential can call is a row of a tool, or a route goingExcludedRoutes leaves out for one of
+// each thing the person can read or change (check c12): every route of the table that a person's
+// credential can call is a row of a tool, an equivalent mount whose predecessor has a tool,
+// or a route goingExcludedRoutes leaves out for one of
 // the eight kinds going_tools.go names - R12's six (a credential, an agent token, a sign-in, a
 // test hook, the bar's own route, and a route only the Legion daemon writes, either one whose
 // declaration states the daemon's gate, DaemonWrites, or one of the two publications the

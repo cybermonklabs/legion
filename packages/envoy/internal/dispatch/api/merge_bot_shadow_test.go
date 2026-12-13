@@ -128,6 +128,14 @@ func (run shadowRun) item() map[string]any {
 // otherRuns holds non-merge-group events, defaulting to push where a test specifies none.
 func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun) (http.Handler, *store.Store) {
 	t.Helper()
+	handler, database, _ := shadowRegisteredServer(t, records, groupRuns, otherRuns)
+	return handler, database
+}
+
+// shadowRegisteredServer is shadowServer with the registered server returned too, so the bar
+// and a direct request can read the same report through the same route table.
+func shadowRegisteredServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun) (http.Handler, *store.Store, *server) {
+	t.Helper()
 	available := slices.Clone(groupRuns)
 	for _, run := range otherRuns {
 		if run.event == "" {
@@ -175,13 +183,13 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
-	handler, database, _ := newTestServer(t, testServerOptions{
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app:              &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
 		githubAPIBase:    githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
 		mergeWindowRepos: []string{shadowRepo},
 	})
 	records.seed(t, database)
-	return handler, database
+	return handler, database, served
 }
 
 // shadowOf reads the shadow report of shadowDay through the route, as login.

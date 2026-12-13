@@ -48,16 +48,18 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 	return s.loadComment(ctx, tx, id)
 }
 
-// correctionActor is the caller of a correction: an edit or a delete, of a comment
-// (editCommentAs, deleteCommentAs) or of an issue message (editMessageAs, deleteMessageAs,
-// message_corrections.go), for the /api/v1 and the /api/v2 route of each, which resolve it before
-// the shared work runs. The author of a post is a session or a person, so all four read
-// both.
+// correctionActor is the writer of a write that records who made it and takes every credential:
+// a correction, an edit or a delete, of a comment (editCommentAs, deleteCommentAs) or of an issue
+// message (editMessageAs, deleteMessageAs, message_corrections.go); a document's title correction
+// (renameArtifactTo, artifact_rename.go); and a suggestion's accept and reject and a thread's
+// reopen (commentActionAs, reopenCommentAs). The /api/v1 and the /api/v2 route of each resolve it
+// before the shared work runs. The author of a post is a session or a person, so the corrections
+// read both, and each of the others records the one it resolves.
 //
 // The session comes first, through requireActor: the one the credential proves, or the one the
 // body names, which is how a bearer names its writer on every other write it makes, the post's
-// own create among them. A caller that names a session acts as that session, and the author
-// check compares that session with the author.
+// own create among them. A caller that names a session acts as that session: a correction's
+// author check compares that session with the author, and the other writes record it.
 //
 // What is left is a credential that proves no session on a call that names none either. Where
 // it holds the person scope it is a person's own - their browser's cookie, or a personal token
@@ -66,10 +68,12 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 // such a token could correct nothing: bearerSessionActor would ask its body to name a session
 // (400 ACTOR_KIND), and a session is not the author of the comment its owner wrote in a
 // browser (403 NOT_AUTHOR). Every other credential that proves no session - the deployment's
-// shared token, a pod's service-account token - holds no person scope and keeps that refusal.
+// shared token, a pod's service-account token - holds no person scope, and names its session in
+// the body or is refused 400 ACTOR_KIND.
 // The ask reword reaches the person along its own path: rewordAsk resolves the actor with
-// requireActor and resolves the person beside it, and falls back to that person only where the
-// session it resolved is not the ask's author (asks.go).
+// requireActor and, where the credential holds the person scope (callerHoldsScope), the person
+// beside it, and falls back to that person only where the session it resolved is not the ask's
+// author (asks.go).
 //
 // The person's act names the agent beside them, from `?session=` (actingPerson). The body
 // names no writer at all in that arm, so actSessionFromBody would have nothing to read.
@@ -115,7 +119,7 @@ func (s *server) lockedCommentForCorrection(
 		return model.Comment{}, false
 	}
 	if !comment.Author.SameAs(actor) {
-		writeError(w, r, apicode.NotAuthor, "only the comment author may "+verb+" it")
+		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
 		return model.Comment{}, false
 	}
 	if comment.DeletedAt != nil {
@@ -125,14 +129,43 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
+// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
+// "message" - whose writer is not its author: the refusal of lockedCommentForCorrection and of
+// lockedMessageForCorrection (message_corrections.go), on /api/v1 and /api/v2 alike. Its message
+// names both writers the author check compared, the author Dispatch records and the writer this
+// request resolved to (correctionActor), so a caller refused learns which writer it was taken
+// for and whose post it tried to change.
+func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
+	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
+		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
+		kind, verb, writerNamed(author), writerNamed(writer)))
+}
+
+// writerNamed names a writer as a refusal reads it: a person as `person <login>`, in the canonical
+// form the author check compares (model.Actor.SameAs), a session as `session <id>`, and a writer
+// of any other kind, such as Dispatch's own `system`, by its kind and id. A person's actor may
+// carry the agent that acted for them (model.ActorAct); the writer is the person all the same,
+// as the author check reads it, so the act is not named.
+func writerNamed(actor model.Actor) string {
+	switch actor.Kind {
+	case "user":
+		return "person " + model.CanonicalLogin(actor.ID)
+	case "session":
+		return "session " + actor.ID
+	}
+	return actor.Kind + " " + actor.ID
+}
+
 // lockOwnerOfComment reads the comment and locks its owner, answering whether that owner is
-// open.
+// open. A deleted project document is not refused here: resolving, reopening, editing, deleting
+// and delivering an existing comment write no document text, and accept/reject check the anchored
+// document's mark themselves.
 func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 	unlockedComment, err := s.loadComment(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
-	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx))
+	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx), readsDeleted)
 	return open, err
 }
 
@@ -153,35 +186,17 @@ func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
 // bar's undo reads (goingUndoer).
 const codeCommentChanged = "COMMENT_CHANGED"
 
-// reopenComment is POST /api/v1/comments/{id}/reopen. Its optional body names the acting session
-// where the caller's credential proved none (actSessionFromBody), as the person routes take it.
-// The route took no body before it took this one, so a body off the network that does not decode
-// is ignored, as an empty one is, and the thread reopened as it was; a request the command bar
-// sends in-process is held to its body (decodeJSON), since sender and route are one build. The
-// command bar's undo makes the reopen conditional (goingCondition.ExpectResolvedAt, on the
-// request's context): the thread must still hold the resolution of that moment, as the comment's
-// read answers resolved_at, when the reopen takes the comment's lock, or it is refused, 409
-// COMMENT_CHANGED, with nothing written. Every other caller reopens whatever resolution the thread
-// holds. At /api/v1 it answers as the resolve does (resolvedComment): the comment as the reopen
-// left it, and the resolution it found under the comment's lock, which the command bar's undo of
-// the reopen reads.
+// reopenComment is POST /api/v1/comments/{id}/reopen, which commentAction answers: the writer is
+// resolved from its optional body's actor through correctionActor, which takes a person's own
+// credential that names no writer as that person. The command bar's undo makes the reopen
+// conditional (goingCondition.ExpectResolvedAt, on the request's context): the thread must still
+// hold the resolution of that moment, as the comment's read answers resolved_at, when the reopen
+// takes the comment's lock, or it is refused, 409 COMMENT_CHANGED, with nothing written. Every
+// other caller reopens whatever resolution the thread holds. At /api/v1 it answers as the resolve
+// does (resolvedComment): the comment as the reopen left it, and the resolution it found under the
+// comment's lock, which the command bar's undo of the reopen reads.
 func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	var input actorInput
-	if goingServedInProcess(r.Context()) {
-		if !s.decodeOptionalJSON(w, r, &input) {
-			return
-		}
-	} else if r.ContentLength != 0 && decodeJSON(r, &input) != nil {
-		input = actorInput{}
-	}
-	if actor, ok = actSessionFromBody(w, r, actor, input.Actor); !ok {
-		return
-	}
-	s.reopenCommentAs(w, r, actor)
+	s.commentAction(w, r, "reopen")
 }
 
 // reopenCommentAs reopens the comment thread the path's {id} names as actor, once the route has
@@ -304,8 +319,12 @@ type editCommentInput struct {
 // editComment is PATCH /api/v1/comments/{id}. The command bar's undo of an edit makes the edit
 // conditional (goingCondition.ExpectBody, on the request's context): the comment must still hold
 // the body the edit it undoes wrote when this edit takes the comment's owner lock, or it is
-// refused, 409 COMMENT_CHANGED, with nothing written. It answers the comment as the edit left it,
-// with the body the edit replaced beside it (commentEdited), which that undo writes back.
+// refused, 409 COMMENT_CHANGED, with nothing written. A forward edit the bar sends with an etag
+// carries that tag on the same context (goingCondition.CommentBodyETag), and the edit is held to
+// it as PUT /api/v2/comments/{id}/body holds its If-Match (editCommentAs): no network request can
+// set either, so this route's wire behaviour is the same for every other caller. It answers the
+// comment as the edit left it, with the body the edit replaced beside it (commentEdited), which
+// that undo writes back.
 func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
@@ -319,7 +338,11 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input, nil)
+	var match *ifMatch
+	if etag := goingConditionOf(r).CommentBodyETag; etag != nil {
+		match = &ifMatch{*etag}
+	}
+	s.editCommentAs(w, r, actor, input, match)
 }
 
 // editCommentAs rewrites the body of the comment the path's {id} names as input asks, by actor,
@@ -328,15 +351,19 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 // answers the comment, beside it at /api/v1 the body the edit replaced (commentEdited), or the
 // refusal.
 //
-// match is the ETags a PUT of the body names in If-Match, and nil for both PATCH routes, which
-// write over whatever the comment holds and read base_revision only as the revision their carried
-// blocks were read at. With match the edit is held to it under the owner lock
+// match is the ETags the edit is held to: those a PUT of the body names in If-Match, or the one
+// the command bar's PATCH carries on its context (editComment), and nil for every other PATCH,
+// which writes over whatever the comment holds and reads base_revision only as the revision its
+// carried blocks were read at. With match the edit is held to it under the owner lock
 // (commentBodyPrecondition), which reads the body as GET /api/v2/comments/{id}/body answers it and
 // compares its ETag; its carried blocks take the revision of that read, the one the matching ETag
-// names, as their base, a body that changes nothing answers that read and writes nothing
-// (commentBodyUnchanged), and it answers the body it wrote under its new ETag, read in its own
-// transaction once its writes have run.
+// names, as their base, and a body that changes nothing commits nothing (commentBodyUnchanged), so
+// no landing of the bar records a write Undo could take back. The PUT answers the body as GET
+// /api/v2/comments/{id}/body does, under its new ETag, read in its own transaction once its writes
+// have run; the PATCH answers as it answers every edit.
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
+	// The body route is the one PUT that edits a comment; both PATCH routes answer the comment.
+	answersBody := r.Method == http.MethodPut
 	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
 	// differently in every other reader of the stored text. The carried offsets below are the
@@ -387,7 +414,18 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		input.BaseRevision = &present.revision
 		if commentBodyUnchanged(actor, comment, input, present) {
-			writeCommentBody(w, present)
+			if answersBody {
+				writeCommentBody(w, present)
+				return
+			}
+			// The comment as it stands, with the body it already held as the one replaced: the
+			// transaction commits nothing, so no landing or event records a write.
+			unchanged, err := s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			WriteJSON(w, http.StatusOK, commentEdited{shapedComment: newShapedComment(unchanged, wantsDisplayTrees(r)), Previous: editedPostBody{Body: comment.Body}})
 			return
 		}
 	}
@@ -490,7 +528,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if match != nil {
+	if answersBody {
 		var written commentBodyV2
 		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -615,7 +653,16 @@ func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 	return s.queueEvent(ledger, event)
 }
 
+// commentAction answers POST /api/v1/comments/{id}/resolve, /accept, /reject and /reopen: the
+// work commentActionAs does, or reopenCommentAs for a reopen, by the writer resolved from the
+// optional body's actor. A resolve resolves it through requireActor; an accept, a reject and a
+// reopen through correctionActor, which also takes a person's own credential that names no writer
+// as that person. A path id that is no id is refused 400 COMMENT_ID_INPUT before the body is read
+// (requireUUIDPath).
 func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action string) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+		return
+	}
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {
 		return
@@ -625,9 +672,13 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 	if action == "resolve" {
 		actor, ok = s.requireActor(w, r, input.Actor)
 	} else {
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.correctionActor(w, r, input.Actor)
 	}
 	if !ok {
+		return
+	}
+	if action == "reopen" {
+		s.reopenCommentAs(w, r, actor)
 		return
 	}
 	s.commentActionAs(w, r, actor, action)
@@ -649,12 +700,6 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.writeHandlerError(w, r, refusal)
 			return
 		}
-	}
-	// Read before the transaction opens (specWriterOf), for the check of the accept and the
-	// reject below; the resolve writes no document text and reads nothing for it.
-	var writer specWriter
-	if action != "resolve" {
-		writer = s.specWriterOf(r, actor)
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -735,6 +780,17 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
 			return
 		}
+		// Both write the suggestion's document, so a document its delete marked refuses both,
+		// 410 ARTIFACT_DELETED, before the suggestion's own state is read: the decision is the
+		// document's to take once it is restored. The mark is read under the owner's lock
+		// lockedComment took, which the delete and the restore take too. A resolve writes no
+		// document text and stands.
+		if comment.Anchor != nil {
+			if _, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 		if comment.Suggestion.Accepted != nil {
 			writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
 			return
@@ -752,13 +808,6 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			projectionKind = kind
 		}
 		if comment.Anchor != nil {
-			// The check of who writes an issue's spec or Verification document, on the document
-			// the suggestion is anchored in, before the document call. The accept and the reject
-			// need the person scope at the route's gate, so the check passes them at once.
-			if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, comment.Anchor.ArtifactID); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
 			var markErr error
 			if action == "accept" {
 				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)

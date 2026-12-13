@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Codex's Dispatch tool allows the new route-backed commands as ordinary session commands:
+  read-merge-bot-groups, read-openapi, list-document-versions, read-comment-body,
+  read-role-holder-sessions, list-issue-steps, read-legion-admission-blocks, list-lens-kinds,
+  list-project-issues, read-forward-merge, read-source-map, read-event-pages, read-agent-states,
+  read-session-ask-counts, read-asks-waiting-count, read-project-asks-waiting-count and
+  restore-document. remove-document now soft-deletes issue and project documents while
+  preserving their contents and history. restore-document restores them explicitly. The
+  command bar's Undo does not restore a deleted document.
+time: 2026-12-13T03:45:51Z
+custom:
+  Issue: bar-v2-person-reads
