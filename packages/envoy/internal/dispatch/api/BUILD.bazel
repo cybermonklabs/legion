@@ -13,6 +13,7 @@ go_library(
         "agents.go",
         "agents_known.go",
         "anchors.go",
+        "answer_agreements.go",
         "answers.go",
         "api_version.go",
         "approval_gate.go",
@@ -284,6 +285,7 @@ go_library(
         "route_api_v1_asks_open+get.go",
         "route_api_v1_asks_{id}+get.go",
         "route_api_v1_asks_{id}+patch.go",
+        "route_api_v1_asks_{id}_agreement+put.go",
         "route_api_v1_asks_{id}_answer+post.go",
         "route_api_v1_asks_{id}_asked-of+put.go",
         "route_api_v1_asks_{id}_decline+post.go",
@@ -404,6 +406,7 @@ go_library(
         "route_api_v1_me_agent-tokens_{id}+patch.go",
         "route_api_v1_me_agents_state+get.go",
         "route_api_v1_me_agents_{session_id}_state+put.go",
+        "route_api_v1_me_agreements+get.go",
         "route_api_v1_me_answers+get.go",
         "route_api_v1_me_asks_{id}_snooze+delete.go",
         "route_api_v1_me_asks_{id}_snooze+put.go",
@@ -917,6 +920,7 @@ go_test(
         "anchor_mark_flush_test.go",
         "anchored_write_concurrency_test.go",
         "anchors_test.go",
+        "answer_agreements_test.go",
         "answer_ended_by_delete_test.go",
         "answer_node_test.go",
         "answer_question_references_test.go",
@@ -1254,6 +1258,7 @@ go_test(
         "issue_ask_repair_test.go",
         "issue_ask_repair_xid_window_test.go",
         "issue_assignee_test.go",
+        "issue_attribute_test.go",
         "issue_children_test.go",
         "issue_claim_liveness_test.go",
         "issue_claim_test.go",
@@ -1861,6 +1866,7 @@ go_test(
         ":commands_go_srcs",  # keep
         "//:bun_install_inputs",  # keep
         "//packages/cipher-client:srcs",  # keep
+        "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_historical_tree_any",  # keep

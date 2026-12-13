@@ -221,9 +221,10 @@ func mustSlug(name string) string {
 	return slug
 }
 
-// Loader is the policy.Loader over store, with services registered.
+// Loader is the policy.Loader over store, its configuration the namespace under Prefix with
+// services registered.
 func Loader(store secretstore.Store, services ...string) policy.Loader {
-	return policy.Loader{Store: store, Prefix: Prefix, Services: services}
+	return policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: Prefix, RegisteredServices: services}}
 }
 
 // Current loads store's policy, as the broker does at boot; Refresh rereads it after store
@@ -324,10 +325,11 @@ func Narrowed(s memory.Secret) memory.Secret {
 	return s
 }
 
-// MeteredCurrent is Current with the policy's two metrics on registry, as cmd/cipherd/main.go
+// MeteredCurrent is Current with the policy's metrics on registry, as cmd/cipherd/main.go
 // registers them: broker_policy_store_reads_total counted from the first load on
-// (policy.NewStoreReads), and broker_unservable_secrets once that load answered
-// (policy.NewUnservableSecrets).
+// (policy.NewStoreReads), and broker_policy_revision, broker_policy_age_seconds and
+// broker_unservable_secrets once that load answered (policy.NewPolicyGauges,
+// policy.NewUnservableSecrets).
 func MeteredCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, services ...string) *policy.Current {
 	t.Helper()
 	return MeteredProfiledCurrent(t, store, registry, "", services...)
@@ -344,13 +346,14 @@ func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *met
 	return Metered(t, loader, registry)
 }
 
-// Metered is loader's policy with the policy's two metrics on registry, as MeteredCurrent says,
+// Metered is loader's policy with the policy's metrics on registry, as MeteredCurrent says,
 // for a caller that sets more of the loader than Loader does, as cmd/cipherd/main.go sets its
 // ProjectChecks.
 func Metered(t testing.TB, loader policy.Loader, registry *metrics.Registry) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)
 	cur := current(t, loader)
+	policy.NewPolicyGauges(registry, cur)
 	policy.NewUnservableSecrets(registry, cur)
 	return cur
 }
