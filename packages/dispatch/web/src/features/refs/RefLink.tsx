@@ -12,6 +12,7 @@ import { createContext, type ReactNode, useContext, useLayoutEffect, useState } 
 import { dispatchOrigins, hereHref } from "../../api/origins";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { borderDefault } from "../../theme/shell-classes";
+import { isDocumentBlock } from "./block-reference";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import {
@@ -114,7 +115,7 @@ export interface HeldReferenceName {
 
 /** How a host whose words already name every reference they cite names the one `route` names:
  *  undefined where it holds no name for it. */
-export type HeldReferenceNaming = (route: DispatchReferenceRoute) => HeldReferenceName | undefined;
+type HeldReferenceNaming = (route: DispatchReferenceRoute) => HeldReferenceName | undefined;
 
 /** The naming of the host a body is drawn in, where that host names every reference its words
  *  cite by a read of its own: a row of the issue page (`issue-page/RowText.tsx`, `useRowNames`).
@@ -123,20 +124,27 @@ export type HeldReferenceNaming = (route: DispatchReferenceRoute) => HeldReferen
 export const HeldReferenceNames = createContext<HeldReferenceNaming | undefined>(undefined);
 
 /** What the reads of one link answer (`useLinkReads`). */
-export interface LinkReads {
+interface LinkReads {
   readonly href: string | undefined;
   readonly label: ReferenceLabel;
   readonly target: ReferenceTarget;
 }
 
+/** Whether the link to `route` whose words read as `reads` reads the label the naming rule draws
+ *  (`useReferenceLabel`): every link does but one whose words its author wrote, which keeps them,
+ *  and even that one where it names a block of a document, whose deletion it draws beside them. */
+export function linkReadsLabel(reads: ReferenceReading, route: DispatchReferenceRoute): boolean {
+  return reads !== "words" || isDocumentBlock(route);
+}
+
 /**
  * The reads the link to `route` makes (`RefLink`): its target, for no text of its own
- * (`useReferenceTarget`); where it is `labelled`, which a link whose words its author wrote is
- * not, the label the naming rule draws (`useReferenceLabel`), a post as its citation only where
- * the words are its `address`; and its href (`useReferenceHref`). Under a host that names the link
- * (`held`) nothing is read for it but its href. The names a body reads before the engine draws its
- * links are read through this one hook too (`early-name-reads.tsx`), so each is read under the
- * link's own keys and options, and the link finds it answered or still out.
+ * (`useReferenceTarget`); where it is `labelled` (`linkReadsLabel`), the label the naming rule
+ * draws (`useReferenceLabel`), a post as its citation only where the words are its `address`; and
+ * its href (`useReferenceHref`). Under a host that names the link (`held`) nothing is read for it
+ * but its href. The names a body reads before the engine draws its links are read through this
+ * one hook too (`early-name-reads.tsx`), so each is read under the link's own keys and options,
+ * and the link finds it answered or still out.
  */
 export function useLinkReads(
   route: DispatchReferenceRoute,
@@ -222,17 +230,20 @@ export function RefLink({
   wordsKept?: boolean;
 }): ReactNode {
   // A link whose words its author wrote keeps them, so it reads no label and makes none of the
-  // reads a citation names a post by; every other reads by the naming rule.
+  // reads a citation names a post by, but for a block of a document, whose deletion it shows
+  // beside those words (`linkReadsLabel`); every other reads by the naming rule.
+  const documentBlock = isDocumentBlock(route);
   const { href, label, target } = useLinkReads(route, {
     address,
     held: held !== undefined,
-    labelled: reads !== "words",
+    labelled: linkReadsLabel(reads, route),
   });
   const { missing, picture } = target;
   // A host that names the link names it in place of the label, and gives in place of the
   // target's read whether it holds a record of the party and an issue's status and title. A link
-  // whose words its author wrote is named by neither.
-  const hostName = reads === "words" ? undefined : held?.(route);
+  // whose words its author wrote is named by neither, but for a block of a document, which the
+  // host tells whether it is deleted.
+  const hostName = reads === "words" && !documentBlock ? undefined : held?.(route);
   const words = held === undefined ? label.text : hostName?.words;
   const deleted = held === undefined ? label.deleted : hostName?.deleted === true;
   const known = held === undefined ? target.known : hostName?.known === true;
@@ -304,6 +315,12 @@ export function RefLink({
           />{" "}
         </>
       )}
+      {reads === "words" && documentBlock && !missing && deleted && words !== undefined ? (
+        <>
+          {drawnName(words, true)}
+          {" · "}
+        </>
+      ) : null}
       <IssueMarked issue={issue}>
         {wordsKept ? null : named === undefined ? (
           markedWords(text, marked)

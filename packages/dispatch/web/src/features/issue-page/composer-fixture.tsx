@@ -1,13 +1,12 @@
 import { spyOn } from "bun:test";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import {
   architectureTree,
   issueCollaborators,
@@ -15,8 +14,10 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
+import { ownerCommentsQuery } from "../../api/queries";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
+import { namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
@@ -67,7 +68,7 @@ export const STATEMENT_QUOTE = "The page draws one box. It sits at the foot.";
 /** The statement's words as a new version of the spec writes them. */
 export const STATEMENT_REWRITTEN = "The page draws **one** box, at the foot.";
 
-/** The record a statement's words are a block of: the issue's spec (`tree-drafts.ts`). */
+/** The record a statement's words are a block of: the issue's spec (`outline-core.ts`). */
 export const SPEC_SOURCE = { id: "artifact-spec", issue: KEY, kind: "artifact" } as const;
 
 /** The reads the box and the writer draw from, under the keys the outline reads them by: a
@@ -278,6 +279,9 @@ function ViewRows(): ReactNode {
   );
 }
 
+/** A fixed outline, or the outline projected from each answer of the comments read. */
+export type BoxTree = TreeNode | ((comments: readonly CommentWithTrees[]) => TreeNode);
+
 /** The body and the foot of the page: the outline, or a view's rows while a view is on, and the
  *  box after them, as `IssueOutlinePage.tsx` draws the stage and the foot slot. */
 function Page({
@@ -287,11 +291,16 @@ function Page({
 }: {
   held: { writer?: OutlineWriter };
   place: Place;
-  root: TreeNode;
+  root: BoxTree;
 }): ReactNode {
   held.writer = useOutlineWriter();
+  const comments = useQuery({
+    ...ownerCommentsQuery({ issue: KEY }),
+    enabled: typeof root === "function",
+  });
+  const tree = typeof root === "function" ? root(comments.data ?? []) : root;
   // The conversation's current point, as the body slot reads it from the whole tree (R12).
-  const point = useCurrentPoint(root);
+  const point = useCurrentPoint(tree);
   return (
     <div data-issue-page="">
       {place.viewOn === true ? (
@@ -307,9 +316,9 @@ function Page({
           isClosed={place.closed === true}
           onEditing={() => {}}
           point={point}
-          published={publishedTree(root)}
+          published={publishedTree(tree)}
           reveal={undefined}
-          root={root}
+          root={tree}
           rootRow
         />
       )}
@@ -317,7 +326,7 @@ function Page({
         documentOpen={place.documentOpen === true}
         isClosed={place.closed === true}
         issueKey={KEY}
-        tree={root}
+        tree={tree}
         viewOn={place.viewOn === true}
       />
     </div>
@@ -334,6 +343,8 @@ export interface BoxPage {
   /** Draws the outline from another tree on the same mount, as the read a landed write makes
    *  does. */
   readonly redrawOutline: (drawn: TreeNode) => void;
+  /** Remounts the writer and its box under the same router entry, as a stored page choice does. */
+  readonly remountWriter: () => void;
   readonly view: RenderResult;
   readonly writer: () => OutlineWriter;
 }
@@ -346,20 +357,21 @@ export function drawBoxPage(
   client: QueryClient,
   reads: BoxReads,
   place: Place = {},
-  root: TreeNode = outline()
+  root: BoxTree = outline()
 ): BoxPage {
   client.setQueryData(["asks", KEY], reads.asks);
   client.setQueryData(["comments", KEY], reads.comments);
   client.setQueryData(["issue-messages", KEY], []);
-  client.setQueryData(["agents"], [plannerAgent()]);
+  seedChunk(client, namesValues({ sessions: [plannerAgent().session_id] }), [plannerAgent()]);
   const held: { writer?: OutlineWriter } = {};
+  let writerMount = 0;
   const draw = (at: Place, drawn = root) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
             <NoTooltips>
-              <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+              <OutlineWriterProvider issueKey={KEY} key={writerMount} openAsks={[]}>
                 <IssueScope />
                 <Page held={held} place={at} root={drawn} />
               </OutlineWriterProvider>
@@ -378,6 +390,10 @@ export function drawBoxPage(
     },
     redraw: (at) => view.rerender(draw(at)),
     redrawOutline: (drawn) => view.rerender(draw(place, drawn)),
+    remountWriter: () => {
+      writerMount += 1;
+      view.rerender(draw(place));
+    },
     view,
     writer: () => {
       if (held.writer === undefined) throw new Error("the page drew no writer");
@@ -394,19 +410,23 @@ export function drawBoxPage(
 export function answerBoxReads(reads: BoxReads) {
   const commentsRead = spyOn(api, "listComments").mockImplementation(async () => reads.comments);
   const searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
+  const registry = answerRegistry([plannerAgent()]);
   const others = [
     spyOn(api, "listIssueAsks").mockImplementation(async () => reads.asks),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]),
+    registry.listAgents,
+    registry.listAgentStates,
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
     spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
-    spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-      blocks: [],
-      indexed: false,
-      item: graphNode({ id, kind: "comment" }),
-    })),
+    // The editor's read of a comment's body, which a save is held to: its body as `reads` holds
+    // it, not indexed, under ETag "0".
+    spyOn(api, "getCommentBody").mockImplementation(async (id) => {
+      const comment = reads.comments.find((row) => row.id === id);
+      if (comment === undefined) throw new Error(`no comment ${id} in the reads`);
+      return { answer: { blocks: [], body: comment.body, id, indexed: false }, etag: '"0"' };
+    }),
   ];
   return {
     commentsRead,

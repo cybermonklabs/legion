@@ -16,7 +16,7 @@ import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
+import { projectIssuesQueryKey, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
@@ -68,6 +68,7 @@ import {
 import {
   type BoardColumn,
   type BoardLane,
+  boardStatusDrawsCards,
   dropTarget,
   groupIssuesByLane,
   groupIssuesByStatus,
@@ -83,9 +84,10 @@ import {
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
-import { useIssueFilters } from "./issue-filters";
+import { useBoardIssues } from "./issue-filters";
+import { issueIsUnread } from "./issue-unread";
 import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
-import { issueIsUnread, UnreadDot } from "./UnreadDot";
+import { UnreadDot } from "./UnreadDot";
 
 const boardCollisionDetection: CollisionDetection = (args) => {
   const pointerCollisions = pointerWithin(args);
@@ -303,6 +305,9 @@ const BoardLaneRow = memo(function BoardLaneRow({
   userState: UserState | undefined;
 }): ReactNode {
   const count = boardLane.columns.reduce((total, column) => total + column.issues.length, 0);
+  const drawsCard = boardLane.columns.some(
+    (column) => column.issues.length > 0 && !isCollapsed(column.status)
+  );
   return (
     <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
       <h2
@@ -311,23 +316,20 @@ const BoardLaneRow = memo(function BoardLaneRow({
         {laneLabel(boardLane.lane)}
         <Pill>{count}</Pill>
       </h2>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
       <div
+        aria-label={drawsCard ? undefined : `${laneLabel(boardLane.lane)} lane columns`}
         className={`overflow-x-auto pb-3 ${dragging ? "" : "snap-x snap-mandatory"}`}
         data-layout-scroll="board"
         data-testid="board-lane-scroll-container"
+        role={drawsCard ? undefined : "group"}
         // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
         // Chromium and WebKit do not: -1 takes that stop away while the lane draws a card, whose
         // link still takes the focus by Tab and is scrolled into view. A collapsed rail draws no
         // card. A lane that draws none keeps the browser's default, so a reader can still reach it
         // and scroll it by keys: the board's `j`/`k`/`h`/`l` keys rove within one lane and never
-        // into another.
-        tabIndex={
-          boardLane.columns.some(
-            (column) => column.issues.length > 0 && !isCollapsed(column.status)
-          )
-            ? -1
-            : undefined
-        }
+        // into another. That stop is a named group, never a stop that reads as nothing.
+        tabIndex={drawsCard ? -1 : undefined}
       >
         <div className="flex w-max items-stretch gap-4">
           {boardLane.columns.map((column) =>
@@ -394,17 +396,12 @@ export function IssueBoard({
 }): ReactNode {
   const queryClient = useQueryClient();
   const openedLabels = useOpenedGroups();
-  const filters = useIssueFilters();
+  // Every issue of the project, which the filters read, and the list the Board draws: the plain
+  // project list, or the server-filtered list while labels are active - shared keys, shared
+  // caches (`useBoardIssues`, which the shell's early reads make too).
+  const { all: allIssues, filters, issues } = useBoardIssues(project);
   const { activeFilterCount, activeFilters, labels, matches, setLabels } = filters;
-  // The same query-key pair the List keeps: the plain project list, or the server-filtered
-  // list while labels are active - shared keys, shared caches.
   const queryKey = projectIssuesQueryKey(project, labels);
-  const allIssues = useQuery(projectIssuesQuery(project, []));
-  const labelledIssues = useQuery({
-    ...projectIssuesQuery(project, labels),
-    enabled: labels.length > 0,
-  });
-  const issues = labels.length === 0 ? allIssues : labelledIssues;
   const userState = useQuery(userStateQuery());
   const availableLabels = useMemo(
     () =>
@@ -551,7 +548,7 @@ export function IssueBoard({
    *  hidden. The render below and the roving keys read the same rule. Memoised so a toggle
    *  that does not change `showEdges` leaves `BoardLaneRow`'s memo intact. */
   const isCollapsed = useCallback(
-    (status: IssueStatus) => !showEdges && (status === "icebox" || status === "done"),
+    (status: IssueStatus) => boardStatusDrawsCards(status, showEdges) === false,
     [showEdges]
   );
 

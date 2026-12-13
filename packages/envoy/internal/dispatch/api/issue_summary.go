@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The summary reads serve what a rendered dispatch:// reference shows, an issue's title and status
@@ -18,8 +20,9 @@ import (
 // an issue's route roster. They are open to every signed-in caller, as those reads are.
 
 // issueSummary is GET /api/v1/issues/{key}/summary: the issue's key, project, title and status,
-// and its documents and files in the order the full read lists its artifacts, so an issue link and
-// its documents' links share one read. A retired document is in neither list.
+// and its documents and files in the order the full read lists its artifacts, a deleted or
+// retired document left out as the full read leaves it out, so an issue link and its documents'
+// links share one read.
 type issueSummary struct {
 	Key       string                 `json:"key"`
 	Project   string                 `json:"project"`
@@ -103,7 +106,9 @@ func (s *server) loadIssueSummariesByKey(ctx context.Context, keys []string) ([]
 	}
 	rows, err = s.deps.Store.Pool.Query(ctx, `
 		select a.issue_key, a.id::text, a.slug, a.name, a.kind, `+summaryLatestVersion+`, a.is_primary
-		from artifacts a where a.issue_key = any($1) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.created_at, a.id
+		from artifacts a where a.issue_key = any($1)
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.created_at, a.id
 	`, keys)
 	if err != nil {
 		return nil, err
@@ -125,6 +130,10 @@ func (s *server) loadIssueSummariesByKey(ctx context.Context, keys []string) ([]
 	return slices.DeleteFunc(summaries, func(summary issueSummary) bool { return summary.Key == "" }), nil
 }
 
+// getProjectDocumentSummary answers GET /api/v1/projects/{key}/artifacts/{slug}/summary: the
+// project document the full read resolves the reference to, read as the full read refuses it - a
+// document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), by its slug or its
+// filename alike.
 func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -140,22 +149,37 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 // loadDocumentSummary is the read behind GET /api/v1/projects/{key}/artifacts/{slug}/summary: the
 // project document project's slug names, by the rules the full read resolves that reference by
 // (resolveDocumentReference), and its refusals: 404 ARTIFACT_NOT_FOUND for a slug that names
-// nothing, 400 ARTIFACT_REFERENCE_AMBIGUOUS for a filename two documents share.
+// nothing, 400 ARTIFACT_REFERENCE_AMBIGUOUS for a filename two documents share, 410
+// ARTIFACT_DELETED for a document its delete marked.
 // getProjectDocumentSummary answers it, and a landing carries it for each project document its
 // texts cite (landingCited).
 func (s *server) loadDocumentSummary(ctx context.Context, project, slug string) (documentSummary, error) {
 	q := s.deps.Store.Pool
 	read := func(predicate string, value string) (documentSummary, error) {
 		var summary documentSummary
+		var deletedAt *time.Time
+		var deletedBy []byte
 		err := q.QueryRow(ctx, `
-			select a.id::text, coalesce(a.project_key, ''), a.slug, a.name, a.kind, `+summaryLatestVersion+`
-			from artifacts a where `+predicate, value).Scan(
+			select a.id::text, coalesce(a.project_key, ''), a.slug, a.name, a.kind, `+summaryLatestVersion+`,
+			       ad.deleted_at, ad.deleted_by
+			from artifacts a left join artifact_deletions ad on ad.artifact_id = a.id where `+predicate, value).Scan(
 			&summary.ID, &summary.Project, &summary.Slug, &summary.Name, &summary.Kind, &summary.LatestVersion,
+			&deletedAt, &deletedBy,
 		)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return documentSummary{}, errorf(apicode.ArtifactNotFound, "artifact not found")
 		}
-		return summary, err
+		if err != nil {
+			return documentSummary{}, err
+		}
+		deleted := model.Artifact{Slug: summary.Slug, Name: summary.Name}
+		if deleted.DeletedAt, deleted.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+			return documentSummary{}, err
+		}
+		if refusal := artifactDeletedError(deleted); refusal != nil {
+			return documentSummary{}, refusal
+		}
+		return summary, nil
 	}
 	return resolveDocumentReference(ctx, s, q, artifactTarget{Project: project}, slug,
 		func(refKey string) (documentSummary, error) { return read(`a.ref_key = $1`, refKey) },

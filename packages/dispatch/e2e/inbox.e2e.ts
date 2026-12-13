@@ -2,7 +2,8 @@
  *  live room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { agentRow, setInterests, setLiveSessions } from "./agents";
+import { userPreferenceStorageKey } from "../web/src/features/shell/user-preference-key";
+import { agentRow, listedSession, setInterests, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
   createAsk,
@@ -19,11 +20,15 @@ import {
   putIssueState,
   putProjectDefaultAssignee,
   replyToCommentDelivery,
+  snoozeAsk,
+  unsnoozeAsk,
 } from "./api";
+import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { listTrigger, pickFromList } from "./filters";
+import { controlRow, listTrigger, pickFromList } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -34,12 +39,23 @@ import {
   openFilterFields,
   pickAssignee,
 } from "./inbox-filter";
-import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
+import {
+  askCard,
+  askControls,
+  backToList,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
-import { isLanding, landingWithout } from "./landing";
+import { onBody } from "./keyboard-issue";
+import { inboxLandingWithout, isLanding, rewriteLanding, watchLandings } from "./landing";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
+import { sessionIds } from "./session-ids";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -89,41 +105,45 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     // column, which draws the row it is given.
     const blockingAccent = await askCard(page, blocking.id);
     await expect(blockingAccent).toHaveAccessibleName("Urgency: Blocking");
-    await expect(blockingAccent).toContainText("BLOCKING");
+    await expect(blockingAccent).not.toContainText("BLOCKING");
     const highAccent = await askCard(page, high.id);
     await expect(highAccent).toHaveAccessibleName("Urgency: High");
-    await expect(highAccent).toContainText("HIGH");
+    await expect(highAccent).not.toContainText("HIGH");
     const mediumAccent = await askCard(page, medium.id);
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
-    // The card spends no word on a medium question - its accent is the whole mark - while the
-    // row it belongs to wears the urgency mark the list gained, which is the word itself
-    // (`RowUrgencyMark`, outside the card).
+    // The card spends no word on a question's urgency - its accent is the whole mark, and its
+    // accessible name says it - while the row it belongs to wears the urgency
+    // mark the list gained, which is the word itself (`RowUrgencyMark`, outside the card).
+    await expect(highAccent.getByText("High", { exact: true })).toHaveCount(0);
     await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 
     const blockingCard = await askCard(page, blocking.id);
     // The ask's own reference is on the provenance line; the session's own handles - its ID,
-    // its title, its tmux target - fold behind the author chip, so the line fits a phone and a
-    // 280 px margin without pushing the reference out of reach (LEGION-67).
+    // its title, its tmux target - are in the popover the chevron beside the asker's name opens,
+    // so the line fits a phone and a 280 px margin without pushing the reference out of reach
+    // (LEGION-67).
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
     await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(1);
     await blockingCard.getByRole("button", { expanded: false, name: /e2e-session/ }).click();
-    const copyButtons = blockingCard.getByRole("button", { name: /^Copy / });
-    await expect(copyButtons).toHaveCount(4);
+    const handles = page
+      .getByRole("dialog")
+      .filter({ has: page.getByRole("button", { name: "Copy session ID e2e-session" }) });
+    const copyButtons = handles.getByRole("button", { name: /^Copy / });
+    await expect(copyButtons).toHaveCount(3);
     expect(
       await copyButtons.evaluateAll((buttons) => buttons.map((button) => button.ariaLabel))
     ).toEqual([
-      `Copy reference ${reference}`,
       "Copy session ID e2e-session",
       "Copy session title e2e-session-title",
       "Copy tmux target dev:4.7",
     ]);
-    await blockingCard.getByRole("button", { name: "Copy session ID e2e-session" }).click();
-    await expect(blockingCard.getByText("Copied", { exact: true })).toBeVisible();
-    await blockingCard
-      .getByRole("button", { name: "Copy session title e2e-session-title" })
-      .click();
-    await blockingCard.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await handles.getByRole("button", { name: "Copy session ID e2e-session" }).click();
+    await expect(handles.getByText("Copied", { exact: true })).toBeVisible();
+    await handles.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
+    await handles.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await page.keyboard.press("Escape");
+    await expect(handles).toHaveCount(0);
     await blockingCard.getByRole("button", { name: `Copy reference ${reference}` }).click();
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
@@ -186,8 +206,7 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await showFewer.click();
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply"]);
 
-    await card.getByLabel("Your answer").fill("Fresh reply");
-    await card.getByRole("button", { name: "Ask back" }).click();
+    await askBack(card, "Fresh reply");
     await expect.poll(replyBodies).toEqual(["Newest reply", "Fresh reply"]);
     const after = testInfo.outputPath(`ask-thread-after-${testInfo.project.name}.png`);
     await page.screenshot({ path: after, fullPage: true });
@@ -257,7 +276,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
   // The landing answers with no Inbox list, so the page reads that list on its own route
-  // (`landingWithout`, `e2e/landing.ts`, which says why that is the page's own fallback), and
+  // (`inboxLandingWithout`, `e2e/landing.ts`, which says why that is the page's own fallback), and
   // that read is held below. This row and the next are about what the page does with an Inbox
   // RESPONSE that is older than an event: the freshness marker an event sets while an Inbox read
   // is in flight, and what a later response does with it
@@ -265,7 +284,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
   // with the page's live socket already open - a landing cannot stand in for it, since a page
   // whose landing is still out has no socket and no card to mark - and every refresh the Inbox
   // makes after its first load is exactly this read.
-  await landingWithout(page, "inbox");
+  await inboxLandingWithout(page, "inbox");
   // Only the first response is held on the pre-event snapshot; a refresh the client issues
   // after the event reaches the real server, exactly as a browser's would.
   let heldFirstInbox = false;
@@ -327,7 +346,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   });
   // The reloaded page below reads its Inbox list on its own route, which is the read this row
   // holds, for the reason the row above gives.
-  await landingWithout(page, "inbox");
+  await inboxLandingWithout(page, "inbox");
   await page.goto("/");
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   inboxReads = 0;
@@ -385,10 +404,10 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     );
     // The held Inbox response must not land until the browser has handled the hidden ask's
     // event. A fixed delay is a race under load, and the hidden ask shows nothing to wait on.
-    // Nor can an Inbox card or the sidebar's rows, which wait for the held first load: it is
-    // never cancelled. alice's own pin, written after the reply, makes the page read the pinned
-    // list again, which the sidebar reads beside the held Inbox. Event ids are delivered in
-    // order, so that read proves the frame before it was processed.
+    // Nor can an Inbox card, which waits for the held first load: it is never cancelled. alice's
+    // own pin, written after the reply, makes the page read the pinned list again, which the
+    // sidebar reads while the Inbox read is held. Event ids are delivered in order, so that read
+    // proves the frame before it was processed.
     const pinnedReadAgain = page.waitForRequest(pinnedRead);
     await putIssueState(visibleIssue.key, { pinned: true });
     await pinnedReadAgain;
@@ -423,6 +442,204 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     releaseList.resolve();
     await alice.close();
   }
+});
+
+// SLOW(>=2s): Two fresh contexts read real landing bodies and cross the server's ordered event feed.
+test("an Inbox event refreshes a later card and leaves an uncached Inbox unread", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const visibleIssue = await createIssue({ project: "CORE", title: "Landed visible ask" });
+  const hiddenIssue = await createIssue({ project: "CORE", title: "Landed hidden ask" });
+  await patchIssue(hiddenIssue.key, { assignee: "bob" });
+  const visibleAsk = await createAsk(visibleIssue.key, { question: "Drawer question" }, session);
+  const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Later card question" }, session);
+  const cases: unknown[] = [];
+
+  for (const subcase of ["landed body", "uncached body"] as const) {
+    await test.step(subcase, async () => {
+      const landed = subcase === "landed body";
+      const ask = landed ? hiddenAsk : visibleAsk;
+      const issue = landed ? hiddenIssue : visibleIssue;
+      const fresh = landed ? "Fresh later-card reply." : "Fresh uncached-drawer reply.";
+      const alice = await asUser(browser, "alice");
+      const page = await alice.newPage();
+      const landings = watchLandings(page);
+      const landingReads: string[] = [];
+      const inboxReads: string[] = [];
+      const askReads: string[] = [];
+      const pinnedReads: string[] = [];
+      const eventOrder: string[] = [];
+      const order: string[] = [];
+      const inboxReadsAtReply: number[] = [];
+      const releaseInbox = Promise.withResolvers<void>();
+      const pinnedRead = (request: { method(): string; url(): string }) => {
+        const url = new URL(request.url());
+        return (
+          request.method() === "GET" &&
+          url.pathname === "/api/v1/issues" &&
+          url.searchParams.get("pinned") === "true"
+        );
+      };
+      page.on("request", (request) => {
+        if (request.method() !== "GET") return;
+        const url = new URL(request.url());
+        const read = `GET ${url.pathname}${url.search}`;
+        if (isLanding(url)) landingReads.push(read);
+        if (url.pathname === "/api/v1/inbox") {
+          inboxReads.push(read);
+          order.push("Inbox read");
+        }
+        if (url.pathname === `/api/v1/asks/${ask.id}`) {
+          askReads.push(read);
+          order.push("ask read");
+        }
+        if (pinnedRead(request)) {
+          pinnedReads.push(read);
+          order.push("pinned read");
+        }
+      });
+      page.on("websocket", (socket) => {
+        if (new URL(socket.url()).pathname !== "/ws/live") return;
+        socket.on("framereceived", ({ payload }) => {
+          const frame = JSON.parse(String(payload)) as {
+            readonly type?: string;
+            readonly id?: string;
+            readonly event?: {
+              readonly type?: string;
+              readonly issue_key?: string;
+              readonly payload?: { readonly ask_id?: string };
+            };
+          };
+          if (frame.type !== "event" || frame.event === undefined) return;
+          const event = frame.event;
+          eventOrder.push(`${frame.id} ${event.type} ${event.issue_key ?? ""}`);
+          if (event.type === "comment.created" && event.payload?.ask_id === ask.id) {
+            inboxReadsAtReply.push(inboxReads.length);
+            order.push("reply frame");
+          }
+        });
+      });
+
+      try {
+        await page.goto(landed ? "/" : "/settings");
+        if (landed) {
+          await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
+          await expect(inboxRow(page, hiddenAsk.id)).toHaveCount(0);
+          await expect(page.getByTestId(`ask-${hiddenAsk.id}`)).toHaveCount(0);
+        } else {
+          await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+        }
+        const answers = await landings();
+        expect(answers).toHaveLength(1);
+        const landing = answers[0];
+        expect(landingReads).toHaveLength(1);
+        expect(new URL(landingReads[0]?.slice(4) ?? "", page.url()).searchParams.get("page")).toBe(
+          landed ? "inbox" : "shell"
+        );
+        if (landed) {
+          expect(landing?.page.inbox?.inbox, "the actual landing carries the hidden ask").toEqual(
+            expect.arrayContaining([expect.objectContaining({ id: hiddenAsk.id })])
+          );
+        } else {
+          expect(landing?.page.inbox, "the shell landing seeds no Inbox body").toBeNull();
+        }
+        expect(inboxReads, "no Inbox read is in flight before the event").toEqual([]);
+        expect(askReads, "the later card has not read its thread").toEqual([]);
+        order.push("landing drawn");
+
+        // Hold only reads started AFTER the event. A newer response would clear the marker
+        // before the hidden card mounts, testing a different path from the landed body.
+        if (landed) {
+          await page.route("**/api/v1/inbox", async (route) => {
+            await releaseInbox.promise;
+            await route.continue();
+          });
+        }
+        await createComment(issue.key, { ask_id: ask.id, body: fresh }, session);
+        // The pin is written after the reply. Its read proves the earlier event was processed,
+        // not merely received: the live feed delivers event ids in order.
+        const processed = page.waitForRequest(pinnedRead);
+        await putIssueState(visibleIssue.key, { pinned: landed });
+        await processed;
+        expect(
+          inboxReadsAtReply,
+          "the reply arrives with no earlier Inbox fetch in flight"
+        ).toEqual([0]);
+        expect(order.indexOf("reply frame")).toBeGreaterThan(order.indexOf("landing drawn"));
+        expect(order.lastIndexOf("pinned read")).toBeGreaterThan(order.indexOf("reply frame"));
+
+        let card: Locator;
+        if (landed) {
+          await expect(page.getByTestId(`ask-${hiddenAsk.id}`)).toHaveCount(0);
+          expect(askReads, "the processed event leaves the filtered-out card unmounted").toEqual(
+            []
+          );
+          await clearAssigneeFilter(page);
+          await closeAssigneeFilter(page);
+          card = await askCard(page, hiddenAsk.id);
+          await expect
+            .poll(
+              () => askReads.length,
+              "the later card reads the ask instead of its old Inbox seed"
+            )
+            .toBe(1);
+        } else {
+          expect(inboxReads, "a processed event starts no uncached Inbox read").toEqual([]);
+          const drawerRead = page.waitForResponse(
+            (response) => new URL(response.url()).pathname === "/api/v1/inbox"
+          );
+          order.push("open drawer");
+          await peekTrigger(page).click();
+          const response = await drawerRead;
+          expect(response.ok()).toBe(true);
+          expect(JSON.stringify(await response.json())).toContain(fresh);
+          card = page.getByRole("dialog", { name: "Inbox" }).getByTestId(`ask-${visibleAsk.id}`);
+          expect(
+            inboxReads,
+            "opening the drawer starts its first ordinary Inbox read"
+          ).toHaveLength(1);
+          expect(order.indexOf("Inbox read")).toBeGreaterThan(order.indexOf("open drawer"));
+        }
+        await expect(card.getByText(fresh, { exact: true })).toBeVisible();
+        cases.push({
+          subcase,
+          count: 1,
+          provenance: landed
+            ? "actual Inbox landing; later Inbox responses held"
+            : "fresh shell landing",
+          landingInboxRows: landing?.page.inbox?.inbox?.map((row) => row.id) ?? null,
+          landingReads: [...landingReads],
+          inboxReads: [...inboxReads],
+          askReads: [...askReads],
+          pinnedReads: [...pinnedReads],
+          counts: {
+            landings: landingReads.length,
+            inbox: inboxReads.length,
+            ask: askReads.length,
+            pinned: pinnedReads.length,
+          },
+          inboxReadsAtReply,
+          eventOrder,
+          order,
+          freshVisibleContent: await card.getByText(fresh, { exact: true }).innerText(),
+        });
+        if (landed && inboxReads.length > 0) {
+          const refreshed = page.waitForResponse(
+            (response) => new URL(response.url()).pathname === "/api/v1/inbox"
+          );
+          releaseInbox.resolve();
+          await refreshed;
+        }
+      } finally {
+        releaseInbox.resolve();
+        await alice.close();
+      }
+    });
+  }
+  console.log(
+    `INBOX-LANDED-AND-UNCACHED-EVENTS ${JSON.stringify({ rows: 1, subcases: cases.length, cases })}`
+  );
 });
 
 test("a quote-anchored inbox ask names and opens its document", async ({ browser }, testInfo) => {
@@ -622,8 +839,7 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     // for the row she is on.
     const card = await askCard(page, clarifying.id);
     const thread = card.getByTestId(`thread-${clarifying.id}`);
-    await card.getByLabel("Your answer").fill("Ship what, exactly?");
-    await card.getByRole("button", { name: "Ask back" }).click();
+    await askBack(card, "Ship what, exactly?");
     await expect(thread.getByText("Ship what, exactly?")).toBeVisible();
     await expect(card).toBeVisible();
 
@@ -677,7 +893,8 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     await expect(rows.nth(1)).toHaveAttribute("data-inbox-row", untouched.id);
     const handedBack = await askCard(page, clarifying.id);
     await expect(handedBack.getByText("The release candidate.")).toBeVisible();
-    await expect(page.getByTestId(`turn-${clarifying.id}`)).toHaveText("Waiting on you");
+    // Her own question again: a card names whose turn it is only where it is not the reader's.
+    await expect(page.getByTestId(`turn-${clarifying.id}`)).toHaveCount(0);
 
     const questionShaped = await createAsk(
       issue.key,
@@ -685,13 +902,14 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
       session
     );
     // No reload: the new ask reaches the open list on the event feed, and the card below is
-    // what waits for it.
+    // what waits for it. The ask offers options and none is picked, so the split button's action
+    // is Ask back, and one press of it sends the question.
     const questionCard = await askCard(page, questionShaped.id);
-    await questionCard.getByLabel("Your answer").fill("How does this fit our release plan?");
-    await questionCard.getByRole("button", { exact: true, name: "Answer" }).click();
-    const clarification = questionCard.getByRole("button", { name: "Ask back instead" });
-    await expect(clarification).toBeFocused();
-    await clarification.press("Enter");
+    await questionCard
+      .getByLabel("Ask a question back")
+      .fill("How does this fit our release plan?");
+    await expect(questionCard.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
+    await questionCard.getByRole("button", { exact: true, name: "Ask back" }).click();
     await expect(questionCard.getByTestId(`thread-${questionShaped.id}`)).toContainText(
       "How does this fit our release plan?"
     );
@@ -1106,9 +1324,23 @@ test("a credential request seeded after the Inbox loads appears, and counts, wit
     const page = await alice.newPage();
     await page.clock.install();
     const empty = page.getByText("Nothing needs you");
+    const credentialReads: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/v1/credential-requests") {
+        credentialReads.push(`${request.method()} ${url.pathname}${url.search}`);
+      }
+    });
+    const initialLanding = page.waitForResponse((response) => isLanding(new URL(response.url())));
     await page.goto("/");
     await expect(empty).toBeVisible();
     await expectInboxCount(page, 0);
+    const initial = await (await initialLanding).json();
+    expect(
+      initial.page.credential_requests,
+      "the actual Inbox landing seeds the empty broker list"
+    ).toEqual({ pending: [] });
+    expect(credentialReads, "the seeded credential key sends no initial direct read").toEqual([]);
 
     await setPendingCredentialRequests([
       {
@@ -1135,6 +1367,97 @@ test("a credential request seeded after the Inbox loads appears, and counts, wit
     await expect(requests).toHaveCount(0);
     await expect(empty).toBeVisible();
     await expectInboxCount(page, 0);
+    console.log(`INBOX-SEEDED-CREDENTIAL-FRESHNESS\n${credentialReads.join("\n")}`);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): The cold Inbox reads a real landing, then the missing list through the fake broker.
+test("an Inbox landing with null credential requests reads the list directly after landing", async ({
+  browser,
+}) => {
+  await setPendingCredentialRequests(
+    ["FIRST_NULL_PART_KEY", "SECOND_NULL_PART_KEY"].map((identifier, index) => ({
+      approve_url: `https://secrets.internal.example/approve/null-part-${index}`,
+      approver: "alice",
+      dispatch_scopes: null,
+      identifiers: [identifier],
+      kind: "agent_secret" as const,
+      reason: "",
+      record_id: `null-part-${index}`,
+      requested_at: new Date().toISOString(),
+      session: { enrollment: null, request: null },
+    }))
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const landings = watchLandings(page);
+    const landingReads: string[] = [];
+    const credentialReads: string[] = [];
+    const order: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET") return;
+      const url = new URL(request.url());
+      const read = `GET ${url.pathname}${url.search}`;
+      if (isLanding(url)) {
+        landingReads.push(read);
+        order.push("landing requested");
+      }
+      if (url.pathname === "/api/v1/credential-requests") {
+        credentialReads.push(read);
+        order.push("credentials requested");
+      }
+    });
+    page.on("response", (response) => {
+      if (isLanding(new URL(response.url()))) order.push("landing answered");
+    });
+    await rewriteLanding(page, (answer) => ({
+      ...answer,
+      page: { ...answer.page, credential_requests: null },
+    }));
+
+    await page.goto("/");
+    await expect(page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })).toBeVisible();
+    const answers = await landings();
+    expect(answers).toHaveLength(1);
+    const landing = answers[0];
+    expect(landingReads).toHaveLength(1);
+    expect(new URL(landingReads[0]?.slice(4) ?? "", page.url()).searchParams.get("page")).toBe(
+      "inbox"
+    );
+    expect(landing?.page.inbox, "the actual Inbox body is not replaced").toMatchObject({
+      inbox: [],
+    });
+    expect(landing?.page.credential_requests).toBeNull();
+    await expect
+      .poll(
+        () => credentialReads.length,
+        "the null landing part starts the ordinary credential read"
+      )
+      .toBe(1);
+    expect(order).toEqual(["landing requested", "landing answered", "credentials requested"]);
+    expect(credentialReads).toEqual(["GET /api/v1/credential-requests?approver=me"]);
+    const requests = page.getByRole("region", { name: "Credential requests" });
+    await expect(requests.getByRole("link")).toHaveCount(2);
+    await expect(requests).toContainText("FIRST_NULL_PART_KEY");
+    await expect(requests).toContainText("SECOND_NULL_PART_KEY");
+    await expectInboxCount(page, 2);
+    console.log(
+      `INBOX-NULL-CREDENTIAL-FALLBACK ${JSON.stringify({
+        rows: 1,
+        landingReads,
+        credentialReads,
+        landingCredentialPart: landing?.page.credential_requests,
+        order,
+        counts: {
+          landings: landingReads.length,
+          credentials: credentialReads.length,
+          displayedRows: 2,
+        },
+      })}`
+    );
   } finally {
     await alice.close();
   }
@@ -1164,15 +1487,14 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
         failures.push(`${response.status()} ${new URL(response.url()).pathname}`);
       }
     });
-    // Every read of the pending credential list, by whichever request carries it: the landing,
-    // whose one answer carries the list beside the rest of the shell and seeds it under the key
-    // the Inbox reads it by (`web/src/api/queries.ts`, `seedShell`), and the list's own route,
-    // which the page asks for every read after that. The page's first read is let through and
-    // every read after it is held, which is the measurement: a refresh that put the list back
-    // to loading would take the empty state off the screen for as long as the hold lasts.
+    // Count each read that actually carries this Inbox's credential list: its landing page part
+    // on the first load, and the direct credential route on later polls and refreshes. Hold all
+    // but the first so a refresh that incorrectly drops the held empty answer is observable.
     let credentialCalls = 0;
     await page.route(
-      (url) => url.pathname === "/api/v1/credential-requests" || isLanding(url),
+      (url) =>
+        url.pathname === "/api/v1/credential-requests" ||
+        (isLanding(url) && url.searchParams.get("page") === "inbox"),
       async (route) => {
         credentialCalls += 1;
         if (credentialCalls > 1) await held.promise;
@@ -1324,7 +1646,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
   browser,
 }, testInfo) => {
   // CORE names carol, a third person: creating it as her is how the server takes a default, and
-  // it keeps every question nobody was handed out of the two lists this row reads.
+  // it keeps every question without an explicit recipient out of the two lists this row reads.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   // Nothing here is Alice's: Bob's own issue (a human's issue is assigned to its creator), an
   // issue the shared token created (which falls to CORE's default), and a project-document ask
@@ -1440,7 +1762,7 @@ test("an agent's issue reaches the Inbox of the person its own project names, an
 test("the assignee filter takes several people and Unassigned, narrows its rows, and lives in the address", async ({
   browser,
 }) => {
-  // CORE names carol: the question on an issue nobody holds and the document's both reach her,
+  // CORE names carol: the questions without explicit recipients on an unassigned issue and the document both reach her,
   // as the server's last step resolves them, so each of the three people here holds one row.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   const hers = await createIssue({ project: "CORE", title: "Alice's issue" });
@@ -1900,8 +2222,9 @@ test("an ask card's time stays with its author, never opening a line of its own 
 
 // Below 1280 px the Inbox page lists short rows and reads the row a reader opens in place of the
 // list (INFRA-5200). The controls the card used to carry in its row are the reading view's: its
-// head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer and Reaches.
-// These rows press each of them there, on a phone, and read the write back from the server.
+// head's priority and Snooze, and the card's own split button - Answer, and Ask back and Decline
+// to answer in its menu - and the asker's popover, which holds Reaches. These
+// rows press each of them there, on a phone, and read the write back from the server.
 
 // SLOW(>=2s): two questions seeded, then a priority and an answer written through the reading
 // view and each read back from the server.
@@ -1939,12 +2262,18 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 
+    // More lies over the top of the item, where the card's first line and its asker stand: the
+    // reader shuts it before reaching for who the question reaches, in the asker's popover.
+    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+    await more.click();
+    await expect(more).toHaveAttribute("aria-expanded", "false");
     const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
-    const reaches = card
-      .getByRole("region", { name: "Recipients" })
-      .getByRole("button", { name: /^Reaches/ });
-    await reaches.click();
-    await expect(reaches).toHaveAttribute("aria-expanded", "true");
+    const recipients = await openAskRecipients(card);
+    await expect(recipients).toContainText("Reaches");
+    const asker = card.locator('[data-control="panel-trigger"]');
+    await expect(asker).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
 
     await card.getByRole("radio", { name: "Ship" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -1969,7 +2298,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
   await createProject({ key: "CORE", name: "Core" });
   const options = [{ label: "Ship" }, { label: "Hold" }];
   const asked = await createIssue({ project: "CORE", title: "Ask back" });
-  const askBack = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
+  const askedBack = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
   const deferred = await createIssue({ project: "CORE", title: "Snooze" });
   const snoozed = await createAsk(deferred.key, { options, question: "Ship the mirror?" }, session);
   const declinedIssue = await createIssue({ project: "CORE", title: "Decline" });
@@ -1985,10 +2314,9 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
-    const backCard = await askCard(page, askBack.id);
-    await backCard.getByLabel("Your answer").fill("Ship what, exactly?");
-    await backCard.getByRole("button", { name: "Ask back" }).click();
-    await expect.poll(() => getAsk(askBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
+    const backCard = await askCard(page, askedBack.id);
+    await askBack(backCard, "Ship what, exactly?");
+    await expect.poll(() => getAsk(askedBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
     await assertPageFits(page);
 
     const put = page.waitForRequest(
@@ -2003,7 +2331,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
 
     const declineCard = await askCard(page, declined.id);
-    await declineCard.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+    await pressMenuItem(declineCard, "decline");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).click();
     await expect(dialog).toHaveCount(0);
@@ -2016,6 +2344,99 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect(inboxRow(page, snoozed.id)).toHaveCount(0);
     await expect(inboxList(page).getByRole("button", { name: "Later (1)" })).toBeVisible();
     await assertPageFits(page);
+  } finally {
+    await alice.close();
+  }
+});
+
+// @webkit: The Playwright configuration's focused-control-removal clause covers Un-snooze going
+// below; the doc of `components/focus-place.ts` states the hand-off rule.
+// SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
+test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
+  browser,
+}) => {
+  const planner = listedSession(sessionIds.planner, `Planner ${"W".repeat(90)}`);
+  await setLiveSessions([planner]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Keep the chip's click in its place" });
+  const asker = {
+    actor: {
+      id: planner.session_id,
+      kind: "session" as const,
+      origin: { session_title: planner.title },
+    },
+    as: "agent" as const,
+  };
+  const first = await createAsk(issue.key, { question: "Which rollout should go first?" }, asker);
+  await snoozeAsk(first.id, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
+  const alice = await asUser(browser, "alice");
+  try {
+    const other = await alice.newPage();
+    await other.goto("/agents");
+    const preference = userPreferenceStorageKey("alice", "shell.sidebar");
+    await other.evaluate((key) => localStorage.setItem(key, "hidden"), preference);
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 2400 });
+    await page.goto(`/?agent=${planner.session_id}`);
+    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await selectRow(page, first.id);
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    const bar = controlRow(page.getByTestId("main-content"));
+    const chip = bar.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
+    const live = bar.getByRole("link", {
+      exact: true,
+      name: `Open live conversation with ${planner.title}`,
+    });
+    await expect(chip).toBeVisible();
+    await expect(live).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const geometry = await live.evaluate((link) => {
+      const box = link.parentElement;
+      const room = box?.parentElement?.parentElement;
+      if (box === null || room === undefined || room === null) {
+        throw new Error("The live link has no chip box or strip room");
+      }
+      return {
+        chip: box.getBoundingClientRect().width,
+        room: room.getBoundingClientRect().width,
+      };
+    });
+    const width = Math.ceil(2400 - geometry.room + geometry.chip + 40);
+    expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
+      1280
+    );
+    await page.setViewportSize({ height: 900, width });
+    await expect(chip).toBeVisible();
+    await expect(live).toBeVisible();
+    const viewport = page.viewportSize();
+    const barWidth = await bar.evaluate((node) => node.getBoundingClientRect().width);
+    const opened = alice.waitForEvent("page");
+    await live.click({ modifiers: ["ControlOrMeta"] });
+    await (await opened).close();
+    await expect(chip).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`agent=${planner.session_id}`));
+
+    const unsnooze = inboxPane(page).getByRole("button", { name: /^Un-snooze / });
+    await unsnooze.focus();
+    await expect(unsnooze).toBeFocused();
+    await page.mouse.move(0, 0);
+    await unsnoozeAsk(first.id);
+    await expect(unsnooze).toHaveCount(0);
+    await expect.poll(() => onBody(page)).toBe(true);
+    await expect(chip).toBeVisible();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await other.evaluate((key) => localStorage.setItem(key, "shown"), preference);
+    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await expect
+      .poll(() => bar.evaluate((node) => node.getBoundingClientRect().width))
+      .toBeLessThan(barWidth);
+    await expect(chip).toHaveCount(0);
+    await expect(live).toHaveCount(0);
+    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
+    expect(page.viewportSize()).toEqual(viewport);
+    await expectStillOnBody(page, offsets, before, "another tab's sidebar took the chip away");
   } finally {
     await alice.close();
   }

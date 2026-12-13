@@ -28,7 +28,6 @@ import { measureNearWords } from "../clamp-fixtures";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { NO_FAILED_READS } from "../outline-reads";
 import {
   BLOCK_ATTRIBUTE_LABELS,
   CHECK_WHEN_WORDS,
@@ -51,6 +50,7 @@ import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
+import { NO_FAILED_READS } from "../tree-read-state";
 import {
   type FailedRead,
   queryTyped,
@@ -886,7 +886,7 @@ const UNTITLED: Actor = { id: "0f8e2c4a-1111-4222-8333-444455556666", kind: "ses
 const DELETED_AT = "2026-11-05T12:00:00Z";
 const EDITED_AT = "2026-11-05T13:00:00Z";
 
-/** A comment a session nobody named deleted, as the model holds it (`tree-drafts.ts`'s
+/** A comment a session nobody named deleted, as the model holds it (`outline-core.ts`'s
  *  `addTurns`): its delete, and the deleted line as its text, the actor named as no registry
  *  knows it and the time as stored, with no reading. */
 function deletedComment(id: string, children: readonly TreeNode[] = []): TreeNode {

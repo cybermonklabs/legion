@@ -17,19 +17,35 @@ const (
 	BoardRankAlone Setting = "board_rank_alone"
 )
 
-// SettingColumn is the SQL of a project's setting with its default, for a query that reads the
-// projects table as p: a project with no stored value reads priority_first.
-const SettingColumn = "coalesce(p.rank_order, 'priority_first')"
+// Settings are the settings a project stores; project_rank_orders.rank_order's check accepts these
+// and null.
+var Settings = []Setting{PriorityFirst, BoardRankAlone}
 
-// ParseSetting accepts the two stored settings. The database read supplies the default for null
+// SettingColumn is the SQL of a project's setting with its default, for a query that reads the
+// projects table as p and joins SettingJoin, or for a statement that reads the setting off
+// SettingTable's own row, as an insert into it returns the row: a project with no row of
+// project_rank_orders, or with a row that holds null, reads priority_first. A query of projects
+// names both, SettingJoin right after its projects p.
+const SettingColumn = "coalesce(rank_setting.rank_order, 'priority_first')"
+
+// SettingTable is project_rank_orders under the alias SettingColumn reads.
+const SettingTable = "project_rank_orders as rank_setting"
+
+// SettingJoin joins a query's projects p to its row of project_rank_orders, which SettingColumn
+// reads. It is a join, not a subquery in SettingColumn, so a list of projects reads every setting
+// in one join rather than a subquery per project row (api's
+// TestTheProjectListRunsNoSubqueryPerProject). The alias rank_setting is no alias of a query
+// that names it.
+const SettingJoin = `
+		left join ` + SettingTable + ` on rank_setting.project_key = p.key`
+
+// ParseSetting supplies no default: the database read does, for a project with no stored setting
 // (SettingColumn).
 func ParseSetting(value string) (Setting, error) {
-	switch setting := Setting(value); setting {
-	case PriorityFirst, BoardRankAlone:
+	if setting := Setting(value); slices.Contains(Settings, setting) {
 		return setting, nil
-	default:
-		return "", fmt.Errorf("unknown delivery rank setting %q", value)
 	}
+	return "", fmt.Errorf("unknown delivery rank setting %q", value)
 }
 
 // Base is one issue's rank as its own project's setting reads it.

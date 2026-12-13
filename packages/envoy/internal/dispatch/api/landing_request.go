@@ -30,9 +30,8 @@ type landingRequest struct {
 	inbox inboxNarrowing
 }
 
-// landingPageList is the four pages of a landing (landing.go's page constants) as a LANDING_INPUT
-// refusal names them, in that order.
-var landingPageList = strings.Join([]string{landingPageIssue, landingPageBoard, landingPageInbox, landingPageDocument}, ", ")
+// landingPageList names the accepted page kinds in a LANDING_INPUT refusal.
+var landingPageList = strings.Join([]string{landingPageIssue, landingPageBoard, landingPageInbox, landingPageDocument, landingPageShell}, ", ")
 
 // landingTabs are the three tabs whose reads a landing carries (landing.go's tab constants) in
 // the order a LANDING_INPUT refusal names them, and landingTabList is that list joined for those
@@ -101,8 +100,8 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 				"page=document needs project and slug, the project's key and the document's slug")
 			return landingRequest{}, false
 		}
-	case landingPageInbox:
-		// The Inbox is the caller's own; it needs nothing of the query.
+	case landingPageInbox, landingPageShell:
+		// Neither page needs an identifier from the query.
 	default:
 		writeError(w, r, apicode.LandingInput,
 			fmt.Sprintf("page %q is no landing of this dashboard: it is %s", read.page, landingPageList))

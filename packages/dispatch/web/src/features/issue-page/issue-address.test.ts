@@ -3,8 +3,9 @@ import { screen, waitFor } from "@testing-library/react";
 
 import type { Message } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
-import { historyItem, pathToTarget } from "./address-target";
+import { pathToTarget } from "./address-target";
 import { conversationPath } from "./decisions-filter/decisions-parts";
+import { historyItem } from "./history-threads";
 import { drawsDashboard, issueAddress, presetPath } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { type NodeType, PRESET_ORDER, type Preset } from "./page-words";

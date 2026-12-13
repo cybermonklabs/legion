@@ -2,8 +2,7 @@
  *  What the machine pages draw from one fixed answer: the servers, strips and pane boxes of a
  *  seeded tmux layout, the lines the page writes when it has nothing to draw, the addresses a
  *  window pick writes, and the reads the page makes. Every row here asserts the drawing and
- *  nothing the server decides, so each runs against a recording of the agent registry - which a
- *  cold page reads inside `GET /api/v1/landing` (`web/src/api/queries.ts`, `seedShell`) - rather
+ *  nothing the server decides, so each runs against a recording of `GET /api/v1/agents` rather
  *  than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  *
  *  What is not here is what the clock decides: a pane's state and a drawing's age are read from
@@ -19,7 +18,6 @@ import { expect, type Page } from "@playwright/test";
 
 import type { TmuxPlace } from "../web/src/api/types";
 import { agentFilter, openAgentFilters, setLiveSessions } from "./agents";
-import { LANDING_PATH } from "./landing";
 import {
   assertPaneProportions,
   DAEMON_SOCKET,
@@ -331,9 +329,10 @@ function recordRequests(page: Page): Recorded[] {
  *  Agents page and a session's live view. */
 const APP_PAGE_PATH = /^\/machines(\/[^/]+)?$|^\/agents$|^\/agents\/[^/]+\/live$/;
 
-/** A path a route of these pages' own would be named by. The pages read the agents list, the
- *  per-person agent state and the Inbox tally, all three of which the application shell already
- *  makes; what they must not do is ask for a route of their own. */
+/** A path a route of these pages' own would be named by. The pages read the agents list and the
+ *  per-person agent state, and a machine's page each session's count of asks too
+ *  (`GET /api/v1/me/asks/by-session`, the Agents page's read); what they must not do is ask for a
+ *  route of their own. */
 const OWN_ROUTE = /machine|tmux|pane|window/i;
 
 test.describe("@machines-readonly", () => {
@@ -387,17 +386,9 @@ test.describe("@machines-readonly", () => {
       const read = [
         ...new Set(made.filter((r) => r.path.startsWith("/api/")).map((r) => r.path)),
       ].sort();
-      // The agents list is the one read the drawing itself needs, and it is the shell's own. On
-      // a cold page that read is `GET /api/v1/landing`: its answer carries the registry and
-      // seeds it under the key every surface reads it by (`web/src/api/queries.ts`, `seedShell`),
-      // so a page that asked the landing has read the registry. A page that asked
-      // `/api/v1/agents` for it instead - a warm tab, or a Dispatch older than the landing route
-      // - made the same read under its own route. Either is that read, and neither is a route of
-      // this page's own.
-      expect(
-        read.filter((path) => path === LANDING_PATH || path === "/api/v1/agents"),
-        "the page read the agent registry"
-      ).not.toEqual([]);
+      // The agents list is the one read the drawing itself needs (`MachinePage`'s `useAgentRows`),
+      // and the landing carries no agent list, so the page reads it on its own route.
+      expect(read).toContain("/api/v1/agents");
       expect(
         read.filter((path) => OWN_ROUTE.test(path)),
         "the page asked for a route of its own"

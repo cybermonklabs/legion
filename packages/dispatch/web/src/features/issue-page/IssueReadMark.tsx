@@ -20,7 +20,7 @@ import { useSendMarkOnce } from "../writes/useSendMarkOnce";
  * reads the issue through its head. It is the rule the panel's old list of the conversation kept
  * - the newest conversation three-quarters on screen for a second - moved to where the newest of
  * the conversation now is, the end of the outline, which the outline draws its turns last at
- * (`tree-drafts.ts`'s `ROOT_ORDER`). A single watermark cannot say "I read the third thread
+ * (`outline-core.ts`'s `ROOT_ORDER`). A single watermark cannot say "I read the third thread
  * only", so nothing above the end writes it, and under-marking never hides an unread one.
  *
  * The mark is a quiet write of the one write store (`useSendMarkOnce`): made as the person
@@ -38,11 +38,11 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const head = useQuery(issueHeadEventQuery(issueKey));
   const headSeq = head.data?.[0]?.seq ?? 0;
   // The reads the outline draws the conversation from, under the keys and by the requests it
-  // makes them with (`useIssueTree.ts`), as `outline-reads.ts` holds them. Until each holds an
-  // answer the outline is short of what it will draw - its empty line, or the documents' rows
-  // alone - and the end under it stands on screen with none of the conversation above it, so the
-  // dwell waits on them, as main's Conversation tab draws no end of the conversation before its
-  // reads answer. One whose first read failed holds none, and the issue is not marked read over
+  // makes them with (`useIssueTree.ts`). Until each holds an answer the outline is short of what
+  // it will draw - its empty line, or the documents' rows alone - and the end under it stands on
+  // screen with none of the conversation above it, so the dwell waits on them, as main's
+  // Conversation tab draws no end of the conversation before its reads answer. One whose first
+  // read failed holds none, and the issue is not marked read over
   // rows never drawn. An answer held is enough: a refetch that fails keeps the rows the outline
   // drew. The outline makes these reads and keeps them fresh, so the mark's mount asks for none
   // of them again (`refetchOnMount: false`), and one the outline is already making is that same

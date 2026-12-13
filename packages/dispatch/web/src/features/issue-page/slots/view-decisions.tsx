@@ -9,6 +9,7 @@ import { useAddressTarget } from "../address-target";
 import { DecisionsFilterBody } from "../decisions-filter/DecisionsFilterBody";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
+import { buildIssueTree } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -18,7 +19,12 @@ import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
 /** Filled by INFRA-1196 part Q, "The Decisions view". */
-export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+export function ViewDecisionsSlot({
+  acts,
+  issue,
+  onAddressDrawn,
+  route,
+}: ViewSlotProps): ReactNode {
   // The Decisions view (part Q's R1): the issue's asks and decisions as one list in parts, drawn
   // from the issue's one tree as the Decisions view leaves it. The stage draws this slot only
   // where the address opens Decisions (`slots/stage.tsx`).
@@ -32,7 +38,7 @@ export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its list, since
   // every reference its rows draw waits on those names.
-  const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
+  const { failed, names, published, readsSettled, root } = useOutlineReads(issue, buildIssueTree);
   // Who is reading, whose own answers carry the ink rule and whose decisions stand under "Your
   // decisions": the shell's one read of who is signed in, so it costs no request of its own, and
   // kept fresh as the tree keeps it (`EVENT_FRESH`), so a press of Decisions reads it no second
@@ -46,7 +52,7 @@ export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
   // Whether the list draws the node the address names, which the stage is told by the rule for
   // refused reads (`useTellsAddressDrawn`). The list draws a line of its own for the decisions
   // read and the asks read (`DecisionsFilterBody`), each under the key the outline draws its line
-  // under (`outline-reads.ts`). Where the view may tell, the body says whether it draws the node
+  // under (`tree-read-state.ts`). Where the view may tell, the body says whether it draws the node
   // (`onRevealDrawn`): only the body knows the rows it draws, and which nodes are a write-up of
   // an answered question - a `reading` node under it - which is no row here, so that an address
   // naming one lands on the row of the question it answers where the list draws one. Where the
@@ -70,6 +76,7 @@ export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
   return (
     <NoTooltips>
       <DecisionsFilterBody
+        {...(acts === undefined ? {} : { addressActs: acts })}
         artifacts={artifacts}
         emptyLine={
           address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match

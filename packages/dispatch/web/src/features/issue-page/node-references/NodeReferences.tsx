@@ -50,7 +50,7 @@ const NO_TARGETS: readonly ReferenceTarget[] = [];
  * The words of the comments, messages and questions of the focused row's own issue, by their
  * ids (`issueItemWords`), while the list is open. They come from the reads the outline is drawn
  * from, under their own keys and with their own functions (`api/queries.ts`'s `ownerAsksQuery`
- * and `ownerCommentsQuery`, and `useIssueTree.ts`'s messages read), watched and never
+ * and `ownerCommentsQuery`, and `issue-tree-reads.ts`'s messages read), watched and never
  * asked for, so they cost no request; while a read has no answer its items have no words
  * here. A row whose address names no issue has no items to read.
  */

@@ -227,6 +227,15 @@ export function storedReading(markdown: string, holder?: object): DisplayTree {
   return entry.reading;
 }
 
+/**
+ * The reader of a stored text (`storedReading`), as a caller that cannot import this module hands
+ * it on: a module the app's entry reaches imports its type alone, since importing any value of
+ * this module loads the GFM and front matter parse it builds as it loads (`STORED_TEXT_PARSE`),
+ * and the page that draws a stored text's reading, whose chunk carries the parse, hands the
+ * reader in (`issue-page/issue-tree-reads.ts`'s `StoredReaderContext`).
+ */
+export type StoredReader = typeof storedReading;
+
 /** Whether `markdown` holds nothing the parse could read as markup (`MARKUP`), so that its
  *  reading is its paragraphs' words alone (`plainReading`). */
 export function isPlainText(markdown: string): boolean {

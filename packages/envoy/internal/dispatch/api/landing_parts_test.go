@@ -77,7 +77,7 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 	// comparison below prove nothing of that part.
 	unheld := readLanding(t, handler, target)
 	unheldPage := unheld.partOf(t, "issue")
-	for _, member := range []string{"inbox", "pinned_issues", "projects", "agent_states", "unread_replies", "priority_summary"} {
+	for _, member := range []string{"pinned_issues", "projects", "agent_states", "unread_replies", "priority_summary"} {
 		if string(unheld.Shell[member]) == "null" {
 			t.Fatalf("GET %s with nothing held: shell.%s is null, want what its route answers", target, member)
 		}
@@ -150,7 +150,7 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 	// cite, and the members its outline names. A part read past the watch is one the two checks
 	// above do not hold to the bound.
 	for _, name := range []string{
-		"shell.inbox", "shell.pinned_issues", "shell.projects", "shell.agent_states", "shell.unread_replies",
+		"shell.pinned_issues", "shell.projects", "shell.agent_states", "shell.unread_replies",
 		"shell.priority_summary",
 		"issue.detail", "issue.decisions", "issue.user_state", "issue.comments", "issue.ask_threads", "issue.handoffs",
 		"issue.open_asks", "issue.messages", "issue.threads",

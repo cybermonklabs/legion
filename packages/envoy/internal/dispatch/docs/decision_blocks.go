@@ -53,13 +53,13 @@ func (r *settlementReconciliation) reconcileDecisionBlocks(ctx context.Context, 
 		if node.Type != decisionType {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated := seen[id]; id == "" || repeated {
 			return true
 		}
 		seen[id] = struct{}{}
 		for _, name := range server {
-			if value, carried := node.Attrs[name]; carried && value != nil {
+			if value, carried := node.Attrs.Block[name]; carried && value != nil {
 				decisions = append(decisions, claimed{node: node, id: id})
 				break
 			}
@@ -115,17 +115,17 @@ func (r *settlementReconciliation) reconcileDecisionBlocks(ctx context.Context, 
 		r.repair(decision.node, decision.id, func(node *pmdoc.Node) bool {
 			changed := false
 			for _, name := range server {
-				carried, present := node.Attrs[name]
+				carried, present := node.Attrs.Block[name]
 				if !present || carried == nil {
 					continue
 				}
 				stored, holds := want[name]
 				switch {
 				case !holds:
-					delete(node.Attrs, name)
+					delete(node.Attrs.Block, name)
 					changed = true
 				case carried != stored:
-					node.Attrs[name] = stored
+					node.Attrs.Block[name] = stored
 					changed = true
 				}
 			}

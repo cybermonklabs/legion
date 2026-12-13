@@ -125,8 +125,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	}
 	// openedReads is GET /api/v1/landing for the Inbox opened on alice's thread item, held to the
 	// part that carries what its reading column reads of that thread (page.inbox.opened_reads)
-	// alone: the shell's inbox carries the ask's thread too, and would stand in for a part that
-	// lost it.
+	// alone: the Inbox page's rows carry the ask's thread too and could hide a lost thread here.
 	openedReads := func(item string) func(*testing.T, int) *httptest.ResponseRecorder {
 		target := "/api/v1/landing?" + url.Values{"page": {landingPageInbox}, "item": {item}, "column": {"1"}}.Encode()
 		return func(t *testing.T, pass int) *httptest.ResponseRecorder {
@@ -208,22 +207,20 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"GET /api/v1/issues/{key}/messages messageThreadPage 200": {getPage(issueMessages + "?order=activity"), always("message", "session")},
 		"GET /api/v1/issues/{key}/asks askThreadPage 200":         {getPage("/api/v1/issues/" + f.issue + "/asks?order=activity&thread=1"), always("ask")},
 
-		// The issue page's landing at its Conversation, which carries the issue's comments
-		// (issue.comments), the open ask with its thread in the shell's inbox, every ask with its
-		// thread in the Conversation's own part (issue.ask_threads), and each unread ask and
-		// comment thread of the caller's with its replies (issue.thread_reads), each read through
-		// its route's loader. A landing of the issue at any other tab holds no reply beyond these.
+		// The Conversation landing carries comments and callbacks, asks with their threads and
+		// unread thread reads through the same loaders as their direct routes.
 		"GET /api/v1/landing 200": {get("/api/v1/landing?page=issue&tab=conversation&key=" + f.issue), always("comment", "callback", "ask")},
 	}
 	// also are further reads of an answer of answers, each held to the replies it carries as the
 	// answer's own row is. The Inbox's landing carries what its reading column reads of the thread
 	// it opens (inbox.opened_reads), each read through its route's loader: the issue's comments
 	// for alice's comment thread, and the issue's messages for her message thread. The ask she
-	// replied to waits on her, so her Inbox lists it as the ask itself, which the shell's inbox
-	// carries with its thread, and not as a thread of hers; an ask's thread that the column opens
+	// replied to waits on her, so the Inbox page carries it with its own thread, not as a thread
+	// of hers; an ask's thread that the column opens
 	// is read by the loader of GET /api/v1/asks/{id}, whose answer this census reads above.
 	also := map[string][]answerRead{
 		"GET /api/v1/landing 200": {
+			{get("/api/v1/landing?page=inbox"), always("ask")},
 			{openedReads("reply:" + f.posts["comment"]), always("comment", "callback")},
 			{openedReads("reply:" + f.posts["message"]), always("message", "session")},
 		},

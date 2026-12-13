@@ -10,10 +10,11 @@ import { blockFragment, parseBlockReference } from "./block-reference";
 
 /**
  * The kinds of node a reference names by the node's own id in the store, with no issue key or
- * project in the address: where such a node stands is a tuple, so a move changes no address. An
- * interaction, a lens, a risk and a constraint are `dispatch://<kind>/<uuid>`, the uuid as the
- * store writes it, and a lens kind is `dispatch://lens_kind/<slug>`, its slug as an artifact's is
- * written. A finding of a lens is a block of the lens, `dispatch://lens/<uuid>#b-<block id>`, and a
+ * project in the address. An interaction, a lens, a risk, a constraint and a recorded result are
+ * `dispatch://<kind>/<uuid>`, the uuid as the store writes it. A standing node's location is a
+ * part_of tuple, so a move changes no address; a result's location is recorded in check_results.
+ * A lens kind is `dispatch://lens_kind/<slug>`, its slug as an artifact's is written.
+ * A finding of a lens is a block of the lens, `dispatch://lens/<uuid>#b-<block id>`, and a
  * lens records no revision of its findings, so a pinned one names nothing. This is the twin of the
  * server's `text.parseStoreAddress` (`internal/dispatch/text/refs.go`), and both are tested
  * against the shared text table (`DISPATCH_TEXT_REFERENCES`).
@@ -23,7 +24,7 @@ import { blockFragment, parseBlockReference } from "./block-reference";
  */
 const STORE_ADDRESS = {
   /** The kinds addressed by a uuid. */
-  uuidKinds: ["interaction", "lens", "risk", "constraint"],
+  uuidKinds: ["interaction", "lens", "risk", "constraint", "result"],
   /** The kind addressed by its slug. */
   slugKind: "lens_kind",
   /** The kind whose blocks a reference names: a finding of a lens. */
@@ -48,7 +49,7 @@ function isStoreId(kind: string, id: string): boolean {
  * The reference `value` names when it is a `dispatch://` reference to a node addressed by its
  * store id alone, written canonically (a finding's block id as `encodeBlockId` writes it), or
  * undefined when it names no such node. Text cites one only within the bounds the graph's index
- * keys, as the server's `text.inBound` reads them: a finding's block id of at most
+ * keys, as the server's `text.InBound` reads them: a finding's block id of at most
  * MAX_BLOCK_ID_BYTES, and a target id (`<kind id>`, or `lens/<uuid>#<block id>` for a finding)
  * that fits.
  */

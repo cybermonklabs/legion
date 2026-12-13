@@ -197,10 +197,7 @@ func (c blockIDCarrier) carryID(next, live *Node) {
 	if !storable || c.named[id] > 0 {
 		return
 	}
-	if next.Attrs == nil {
-		next.Attrs = Attrs{}
-	}
-	next.Attrs[BlockIDAttr] = id
+	next.Attrs = next.Attrs.withID(id)
 }
 
 // childEqualityFactor is computeChildEqualityFactor over two trees: how many of next's and live's
@@ -263,15 +260,10 @@ func unchangedNode(next, live *Node) bool {
 // agent composing a document body cannot know the answer a person gave: an answered ask whose
 // question text is unchanged must still read as unchanged, or it takes a fresh id, orphans the row
 // holding that answer and opens a second row on the same question.
-func unchangedAttrs(nodeType string, next, live Attrs) bool {
-	if !IsTypedBlock(nodeType) {
-		return attrsEqualButBlockID(next, live)
+func unchangedAttrs(next, live *Node) bool {
+	typ, typed := typedBlock(next.Type)
+	if !typed {
+		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}
-	if id, _ := next[BlockIDAttr].(string); id == "" {
-		typ, _ := typedBlock(nodeType)
-		return attrsEqualBut(next, live, func(name string) bool {
-			return name == BlockIDAttr || typ.Attributes.Get(name).Server
-		})
-	}
-	return attrsEqualOutsideServerState(nodeType, next, live)
+	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, next.ID() == "")
 }

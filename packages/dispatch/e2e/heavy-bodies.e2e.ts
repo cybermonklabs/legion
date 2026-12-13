@@ -43,7 +43,7 @@ import {
   plainList,
 } from "./heavy-bodies";
 import { expectSettled, markdownBody } from "./heavy-bodies-page";
-import { issueLandingWithout, landingWithout } from "./landing";
+import { inboxLandingWithout, issueLandingWithout } from "./landing";
 import { expectUnderTheBound, measureDraw, record } from "./main-thread-hold";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -367,10 +367,8 @@ test("the Inbox's ask card draws a reply of 8,000 list items without holding the
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The landing's shell carries the ask and its reply, so the row answers them null and the
-    // page reads them on the inbox route, where the record starts (`landingWithout`,
-    // `e2e/landing.ts`).
-    await landingWithout(page, "inbox");
+    // Leave the Inbox page's rows unread so the measurement starts on their direct request.
+    await inboxLandingWithout(page, "inbox");
     const card = page.getByTestId(`ask-${ask.id}`);
     const measured = await measureDraw(page, {
       drawn: async () => {
@@ -438,17 +436,9 @@ const AT_REST_MS = 600;
 /**
  * `measure` once it has answered the same thing for `AT_REST_MS`, which is where the page has
  * come to rest; `undefined` where it never answered one.
- *
  * The two rows below measure a place, let a long body format above it, and measure again, so
- * anything else that moves the page between the two reads is read as the late paint's doing. The
- * deep link they land on marks the conversation read, and the `New` mark leaving each of the 13
- * cards once the server answers (`ConversationTab`'s `item.unread`) is 24 px a card: the document
- * loses 312 px and the browser's own scroll anchoring scrolls by it, leaving the card the reader
- * is on 24 px lower than it first rendered. Measured in WebKit on this pod
- * (sjawhar/legion#2519), that landed 600-700 ms after the first read in 2 runs of 21, and the
- * late paint itself moved the content under it by 0 px in the failing runs exactly as in the
- * passing ones. So the first read waits for the page to stop moving; what the paint does to it
- * is what these rows measure.
+ * anything else that moves the page between the two reads is read as the late paint's doing.
+ * The first read waits for the page to stop moving so these rows measure what the paint does to it.
  */
 async function atRest(
   measure: () => Promise<number | undefined>,

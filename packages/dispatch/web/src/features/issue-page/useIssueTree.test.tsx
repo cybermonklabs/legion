@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
@@ -36,10 +36,16 @@ import {
   useKnownEditedReferences,
   useKnownReferences,
 } from "../refs/reference-names";
+import { namedBy, pathToTarget } from "./address-target";
 import { decisionsRead } from "./decisions-filter/decisions-fixtures";
-import type { TreeNode } from "./issue-tree";
+import { issueAddress } from "./issue-address";
+import { buildIssueTree, type TreeNode } from "./issue-tree";
+import { issueTreeNamesQuery } from "./issue-tree-reads";
+import { drawnOutlineRows } from "./outline-scope";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
+import { presetView } from "./presets";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { DRAWN_LEVELS, NOTHING_OPENED } from "./tree-fold";
 import { nodesInOrder } from "./tree-keys";
 import { useIssueTree } from "./useIssueTree";
 import { check, result, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
@@ -107,6 +113,7 @@ const issue: IssueDetails = {
   artifacts: [plan],
   assignee: null,
   blocked_by: [],
+  needs: [],
   children: [],
   claim: null,
   closed_at: null,
@@ -726,6 +733,7 @@ const specOnly: IssueDetails = {
 const specOnlyLanding: LandingResponse = {
   page: {
     board: null,
+    credential_requests: null,
     document: null,
     inbox: null,
     issue: {
@@ -762,9 +770,6 @@ const specOnlyLanding: LandingResponse = {
   },
   shell: {
     agent_states: null,
-    agents: null,
-    credential_requests: null,
-    inbox: null,
     pinned_issues: null,
     priority_summary: null,
     projects: null,
@@ -914,6 +919,95 @@ test("on a cold landing of an issue with a plan, a Verification document and a d
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
+    client.clear();
+  }
+});
+
+test("a children landing selects the task's text-only session from its seeded names on its first reading", () => {
+  const session = "dispatch://agent/landing-outline-text";
+  const words = `Count the waves as https://dispatch.example.test/issues/CORE-9 measures them, with [@Outline](${session}).`;
+  const reading: DisplayTree = {
+    content: [
+      {
+        content: [
+          { text: "Count the waves as ", type: "text" },
+          {
+            marks: [
+              { attrs: { href: "https://dispatch.example.test/issues/CORE-9" }, type: "link" },
+            ],
+            text: "https://dispatch.example.test/issues/CORE-9",
+            type: "text",
+          },
+          { text: " measures them, with ", type: "text" },
+          {
+            marks: [{ attrs: { href: session }, type: "link" }],
+            text: "@Outline",
+            type: "text",
+          },
+          { text: ".", type: "text" },
+        ],
+        type: "paragraph",
+      },
+    ],
+    type: "doc",
+  };
+  const branched: IssueDetails = {
+    ...issue,
+    children: [
+      {
+        active_at: issue.created_at,
+        external_links: [],
+        key: "CORE-2",
+        status: "todo",
+        subtree_done: 0,
+        subtree_total: 0,
+        title: "Count the child's waves",
+      },
+    ],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The landing seeds each address's cites answer, not the tree's combined query key.
+  const own = `dispatch://${KEY}`;
+  client.setQueryData(referenceTargetsQuery([own], { cites: true }).queryKey, {
+    targets: [{ gone: false, kind: "issue", name: issue.title, ref: own, status: issue.status }],
+  });
+  client.setQueryData(referenceTargetsQuery([TASK_REF], { cites: true }).queryKey, {
+    targets: [
+      { gone: false, kind: "block", name: words, ref: TASK_REF, text_tree: reading },
+      { gone: false, kind: "issue", name: "Count the waves", ref: "dispatch://CORE-9" },
+    ],
+  });
+  const names = new QueryObserver(client, {
+    ...issueTreeNamesQuery(client, [own, TASK_REF]),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  try {
+    // No subscription or fetch runs: this is the selection the first render reads.
+    const root = buildIssueTree({
+      documents: [{ artifactId: plan.id, blocks: [task] }],
+      issue: branched,
+      targets: names.getCurrentResult().data?.targets,
+    });
+    const address = issueAddress({ key: KEY, kind: "children" }, "", "", undefined);
+    const reveal = pathToTarget(root, address.target);
+    expect(reveal?.map((node) => node.id)).toEqual([KEY, "CORE-2"]);
+    const view = presetView(root, address.preset, address.filter, namedBy(reveal));
+    const ids = new Set(reveal?.map((node) => node.id));
+    const rows = drawnOutlineRows(
+      view.root,
+      { branches: ids, closed: NOTHING_OPENED.closed, deeper: ids },
+      [],
+      DRAWN_LEVELS,
+      view.root.id
+    );
+    const selected = rows.flatMap((row) =>
+      row.kind === "node" && row.node.type === "plan_task"
+        ? [{ text: row.node.text, tree: row.node.tree }]
+        : []
+    );
+    expect(selected).toEqual([{ text: words, tree: reading }]);
+  } finally {
+    names.destroy();
     client.clear();
   }
 });

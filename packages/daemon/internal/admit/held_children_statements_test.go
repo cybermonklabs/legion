@@ -50,6 +50,9 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 		if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", "a document version", fact, handlers...); err != nil {
 			t.Fatalf("apply a fact with %d trees holding a child: %v", trees, err)
 		}
+		// The fact owes its pass (Apply's pass rule), which runs on the same counted pool, so the
+		// count is the fact's and its owed pass's.
+		settleOwedPasses(t, counted, admission)
 		sent := counter.sent.Load()
 		if sent == 0 {
 			t.Fatalf("apply a fact with %d trees holding a child: the counting pool saw no statement", trees)
@@ -80,9 +83,10 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 	t.Parallel()
 	pool := migratedPool(t)
 	closed, open := "LEGION-300", "LEGION-400"
-	for _, root := range []string{closed, open} {
+	closedChild, openChild := "LEGION-307", "LEGION-407"
+	for _, tree := range []struct{ root, child string }{{closed, closedChild}, {open, openChild}} {
+		root, child := tree.root, tree.child
 		seedSlotted(t, pool, root, root)
-		child := root + "-child"
 		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testProject, Title: child, Tree: root, Parent: &root, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", Rank: root + "-B", LastDispatchSeq: 1})
@@ -106,10 +110,10 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 		t.Fatalf("apply a fact with one open and one closed tree: %v", err)
 	}
 
-	if started := issue(t, pool, open+"-child"); started.Phase != phase.Planning {
+	if started := issue(t, pool, openChild); started.Phase != phase.Planning {
 		t.Errorf("the child of the tree whose gate is open = %s, want it planning", started.Phase)
 	}
-	if held := issue(t, pool, closed+"-child"); held.Phase != phase.Admitted {
+	if held := issue(t, pool, closedChild); held.Phase != phase.Admitted {
 		t.Errorf("the child of the tree whose gate is closed = %s, want it still admitted", held.Phase)
 	}
 }

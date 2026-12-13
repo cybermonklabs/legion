@@ -1,0 +1,47 @@
+#!/bin/sh
+# Called only by the chromium launcher beside this file, under flock on the shared cache.
+# The arguments are its cache, install path, version and SHA-256, read from the image's pin.
+# Nothing reads a URL or a pin from the caller's environment. Keep the download, verification and
+# unpack in staging on the install's filesystem: mv then makes the whole tree visible at once.
+set -eu
+cache=$1
+install=$2
+version=$3
+sha256=$4
+
+# Every installer, of any pin, runs under this lock, and the launcher's flock (no -o) passes the
+# locked file to the installer and each process it starts, so the lock stays held while any of them
+# lives and a staging directory found here belongs to a killed installer. Remove each one before
+# anything else: the cache is protected from the pod's trimmer, so nothing else would.
+rm -rf -- "$cache"/.install.*
+
+# Another launch may have installed it while this one waited for the lock.
+[ ! -x "$install/chrome" ] || exit 0
+
+# A caller may time out and close its stderr pipe while this separate session installs the
+# browser. A diagnostic must not stop that install with SIGPIPE.
+trap '' PIPE
+stage=$(mktemp -d "$cache/.install.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+fail() {
+	printf 'chromium: %s\n' "$1" >&2 || :
+	exit 1
+}
+url=https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/chrome-linux64.zip
+curl --retry 1 --retry-all-errors --connect-timeout 15 --max-time 300 -fsSLo "$stage/chrome.zip" "$url" \
+	|| fail "downloading Chrome for Testing $version from $url failed"
+printf '%s  %s\n' "$sha256" "$stage/chrome.zip" > "$stage/SHA256SUMS"
+sha256sum --check --strict "$stage/SHA256SUMS" >&2 \
+	|| fail "SHA-256 mismatch for Chrome for Testing $version; nothing was unpacked or executed"
+unzip -q "$stage/chrome.zip" -x 'chrome-linux64/WidevineCdm/*' -d "$stage" \
+	|| fail "unpacking Chrome for Testing $version failed"
+# Drop the archive before the rename, so an installer killed after the rename, whose install the
+# launcher then runs without calling this script again, leaves at most an empty staging directory.
+rm -f -- "$stage/chrome.zip" "$stage/SHA256SUMS"
+widevine=$(find "$stage/chrome-linux64" -iname '*widevine*' -print)
+[ -z "$widevine" ] || fail "Widevine files left in Chrome for Testing $version: $widevine"
+[ -x "$stage/chrome-linux64/chrome" ] || fail "Chrome for Testing $version has no executable chrome"
+# Only an incomplete install of this exact pin can be replaced, with the lock held.
+rm -rf -- "$install"
+mv -- "$stage/chrome-linux64" "$install" || fail "installing Chrome for Testing $version failed"

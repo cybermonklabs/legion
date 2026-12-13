@@ -43,7 +43,7 @@ test("an inbox landing under show=dismissed seeds dismissedThreadsQuery as its f
     total: 1,
   };
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(
-    landing({ inbox: { dismissed, opened: null, opened_reads: null, threads } })
+    landing({ inbox: { inbox: [], dismissed, opened: null, opened_reads: null, threads } })
   );
   const reads = readsBehindTheLanding();
   reads.listMyReplies.mockResolvedValue(secondPage);
@@ -100,7 +100,7 @@ test("an inbox landing carries the address's narrowing, and another page's searc
     });
     getLanding.mockClear();
     await readLanding(client, "/agents", "?sort=urgency");
-    expect(getLanding.mock.calls[0]?.[0]).toEqual({ page: "inbox" });
+    expect(getLanding.mock.calls[0]?.[0]).toEqual({ page: "shell" });
   } finally {
     getLanding.mockRestore();
     client.clear();
@@ -126,7 +126,7 @@ test("landingReadOf sends column=1 only on the Inbox when the reading column sho
     item: "ask-1",
     page: "inbox",
   });
-  // Non-Inbox routes that ask for page=inbox never send column=1, even at wide width or with ?item=.
+  // Non-Inbox routes request only the shell, even at wide width or with ?item=.
   for (const pathname of [
     "/agents",
     "/settings",
@@ -136,7 +136,7 @@ test("landingReadOf sends column=1 only on the Inbox when the reading column sho
     "/people/alice",
   ]) {
     expect(landingReadOf(pathname, "?item=ask-1", { readingColumn: true })).toEqual({
-      page: "inbox",
+      page: "shell",
     });
   }
   // Non-Inbox landing arms never carry column=1.
@@ -163,7 +163,7 @@ test("landingReadOf sends column=1 only on the Inbox when the reading column sho
   try {
     setMatchMedia((query: string) => ({ matches: query === READING_PANE_QUERY }));
     expect(landingReadOf("/")).toEqual({ column: "1", page: "inbox" });
-    expect(landingReadOf("/agents")).toEqual({ page: "inbox" });
+    expect(landingReadOf("/agents")).toEqual({ page: "shell" });
 
     setMatchMedia(() => ({ matches: false }));
     expect(landingReadOf("/")).toEqual({ page: "inbox" });

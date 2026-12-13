@@ -105,7 +105,7 @@ test("the decision behind a node is the first that names it, whatever version it
 });
 
 // A person's decision is the answered question itself, whose node carries a chip for each node
-// the decision shaped (`tree-drafts.ts`'s `addDecisions`): the decision behind what it shaped is
+// the decision shaped (`outline-core.ts`'s `addDecisions`): the decision behind what it shaped is
 // that question. A question still open, or one closed without an answer, decided nothing, so a
 // chip it carries puts no decision behind anything.
 test("the decision behind a node may be the answered question that shaped it", () => {

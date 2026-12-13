@@ -28,6 +28,7 @@ import {
   agentMessagesQuery,
   artifactBlocksQuery,
   artifactQueryOptions,
+  asksWaitingCountQuery,
   askThreadQuery,
   dashboardRepliesQuery,
   decisionChangesQuery,
@@ -50,7 +51,6 @@ import {
   prioritySummaryQuery,
   projectArchitectureSourcesQuery,
   projectArtifactQuery,
-  projectInboxQuery,
   projectIssuesQuery,
   projectsQuery,
   readLanding,
@@ -59,10 +59,15 @@ import {
   userStateQuery,
   whoAmIQuery,
 } from "../api/queries";
-import type { AuthenticatedUser, IssueDetails, LandingInboxOpenedReads } from "../api/types";
+import type {
+  AuthenticatedUser,
+  CredentialPendingResponse,
+  IssueDetails,
+  LandingInboxOpenedReads,
+} from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
-import { agentsQuery } from "../features/refs/agent-registry";
+import { agentStatesQuery, agentsQuery } from "../features/refs/agent-registry";
 import {
   architectureSources,
   askThread,
@@ -83,7 +88,7 @@ import {
   unreadThreads,
 } from "./landing-fixtures";
 
-test("an issue landing seeds every key the issue page reads, so the page reads nothing else", async () => {
+test("an issue landing seeds its page keys and leaves conditional shell reads unseeded", async () => {
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(issueLanding());
   const whoAmI = spyOn(api, "whoAmI");
   const reads = readsBehindTheLanding();
@@ -99,17 +104,23 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
       { signal: expect.any(AbortSignal) }
     );
     expect(viewer).toEqual({ event_head: "41", kind: "user", login: "alice" });
-    // The shell, which every page draws.
-    expect(await client.fetchQuery(inboxQuery())).toEqual([]);
+    // Only the stored shell is seeded; conditional reads establish their own HTTP caches.
+    for (const key of [
+      inboxQuery().queryKey,
+      agentsQuery().queryKey,
+      agentStatesQuery(["session:s1"]).queryKey,
+      asksWaitingCountQuery().queryKey,
+      credentialPendingQuery().queryKey,
+    ]) {
+      expect(client.getQueryData(key)).toBeUndefined();
+    }
     // The project list, out of which the header's repository control also takes its project's
     // default repository (`features/issue/RepoControl.tsx`).
     expect(await client.fetchQuery(projectsQuery())).toEqual(shell.projects ?? []);
     expect(await client.fetchQuery(pinnedIssuesQuery())).toEqual([]);
     expect(await client.fetchQuery(userAgentStateQuery())).toEqual({});
     expect(await client.fetchQuery(myRepliesCountQuery())).toBe(2);
-    expect(await client.fetchQuery(credentialPendingQuery())).toEqual({ pending: [] });
     expect(await client.fetchQuery(prioritySummaryQuery())).toEqual(prioritySummary);
-    expect(await client.fetchQuery(agentsQuery())).toEqual([]);
     // The issue's own page.
     expect(await client.fetchQuery(issueQuery("CORE-1"))).toEqual(issue);
     expect(await client.fetchQuery(userStateQuery())).toEqual({});
@@ -202,6 +213,15 @@ test("a document landing seeds the document its page gates on and everything tha
       { page: "document", project: "CORE", slug: "rollout-md" },
       { signal: undefined }
     );
+    for (const key of [
+      inboxQuery().queryKey,
+      agentsQuery().queryKey,
+      agentStatesQuery(["session:s1"]).queryKey,
+      asksWaitingCountQuery().queryKey,
+      credentialPendingQuery().queryKey,
+    ]) {
+      expect(client.getQueryData(key)).toBeUndefined();
+    }
     // The read the page holds everything else behind: `project/slug` names the document's id.
     expect(
       await client.fetchQuery(projectArtifactQuery({ project: "CORE", slug: "rollout-md" }))
@@ -231,12 +251,11 @@ test("a document landing seeds the document its page gates on and everything tha
   }
 });
 
-test("a board landing seeds the project's open issues, its asks, its sources and the reader's state", async () => {
+test("a board landing seeds the project's open issues, its sources and the reader's state without a project Inbox", async () => {
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(
     landing({
       board: {
         architecture_sources: architectureSources,
-        inbox: [],
         issues: [],
         user_state: {},
       },
@@ -255,7 +274,15 @@ test("a board landing seeds the project's open issues, its asks, its sources and
       { signal: undefined }
     );
     expect(await client.fetchQuery(projectIssuesQuery("CORE", [], true))).toEqual([]);
-    expect(await client.fetchQuery(projectInboxQuery("CORE"))).toEqual([]);
+    expect(client.getQueriesData({ queryKey: inboxQuery().queryKey })).toEqual([]);
+    for (const key of [
+      agentsQuery().queryKey,
+      agentStatesQuery(["session:s1"]).queryKey,
+      asksWaitingCountQuery().queryKey,
+      credentialPendingQuery().queryKey,
+    ]) {
+      expect(client.getQueryData(key)).toBeUndefined();
+    }
     expect(await client.fetchQuery(userStateQuery())).toEqual({});
     // The sources the project page reads to decide which tab it opens on
     // (`features/project/ProjectPage.tsx`).
@@ -272,7 +299,7 @@ test("a board landing seeds the project's open issues, its asks, its sources and
 
 test("an inbox landing seeds the threads the Inbox lists", async () => {
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(
-    landing({ inbox: { dismissed: null, opened: null, opened_reads: null, threads } })
+    landing({ inbox: { inbox: [], dismissed: null, opened: null, opened_reads: null, threads } })
   );
   const reads = readsBehindTheLanding();
   const client = dashboardClient();
@@ -283,12 +310,139 @@ test("an inbox landing seeds the threads the Inbox lists", async () => {
     });
 
     expect(getLanding).toHaveBeenCalledWith({ page: "inbox" }, { signal: undefined });
+    expect(await client.fetchQuery(inboxQuery())).toEqual([]);
     expect(await client.fetchQuery(inboxThreadsQuery())).toEqual(threads);
     expect(client.getQueryData(dismissedThreadsQuery().queryKey)).toBeUndefined();
+    for (const key of [
+      agentsQuery().queryKey,
+      agentStatesQuery(["session:s1"]).queryKey,
+      asksWaitingCountQuery().queryKey,
+    ]) {
+      expect(client.getQueryData(key)).toBeUndefined();
+    }
     expect(reads.whatWentOut()).toEqual([]);
   } finally {
     getLanding.mockRestore();
     reads.restore();
+    client.clear();
+  }
+});
+
+test.each(["/settings", "/agents", "/machines"])(
+  "a cold %s landing seeds no Inbox or conditional keys and starts no Inbox read",
+  async (path) => {
+    const getLanding = spyOn(api, "getLanding").mockResolvedValue(landing());
+    const reads = readsBehindTheLanding();
+    const client = dashboardClient();
+    window.history.pushState({}, "", path);
+    try {
+      expect(client.getQueryData(whoAmIQuery().queryKey)).toBeUndefined();
+      expect(await client.fetchQuery(whoAmIQuery())).toEqual({
+        event_head: "41",
+        kind: "user",
+        login: "alice",
+      });
+      expect(getLanding).toHaveBeenCalledTimes(1);
+      expect(getLanding).toHaveBeenCalledWith(
+        { page: "shell" },
+        { signal: expect.any(AbortSignal) }
+      );
+      for (const key of [
+        inboxQuery().queryKey,
+        agentsQuery().queryKey,
+        agentStatesQuery(["session:s1"]).queryKey,
+        asksWaitingCountQuery().queryKey,
+        credentialPendingQuery().queryKey,
+      ]) {
+        expect(client.getQueryData(key)).toBeUndefined();
+      }
+      expect(await client.fetchQuery(projectsQuery())).toEqual(shell.projects ?? []);
+      expect(reads.getInbox).not.toHaveBeenCalled();
+      expect(reads.whatWentOut()).toEqual([]);
+    } finally {
+      window.history.pushState({}, "", "/");
+      getLanding.mockRestore();
+      reads.restore();
+      client.clear();
+    }
+  }
+);
+
+const credentialPart = {
+  pending: [
+    {
+      approve_url: "https://secrets.example/approve/inbox",
+      dispatch_scopes: null,
+      identifiers: ["INBOX_KEY"],
+      kind: "agent_secret",
+      reason: "Inbox seed",
+      record_id: "inbox-credential",
+      requested_at: "2026-12-01T00:00:00Z",
+      session: { enrollment: "credential-enrollment", request: "credential-request" },
+    },
+  ],
+} satisfies CredentialPendingResponse;
+
+test("only an Inbox landing seeds the credential factory and suppresses its initial direct read", async () => {
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({
+      credential_requests: credentialPart,
+      inbox: { inbox: [], dismissed: null, opened: null, opened_reads: null, threads },
+    })
+  );
+  const direct = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const client = dashboardClient();
+  try {
+    await readLanding(client, "/");
+    expect(await client.fetchQuery(credentialPendingQuery())).toEqual(credentialPart);
+    expect(direct).not.toHaveBeenCalled();
+  } finally {
+    getLanding.mockRestore();
+    direct.mockRestore();
+    client.clear();
+  }
+});
+
+test.each([
+  ["issue", "/issues/CORE-1"],
+  ["board", "/projects/CORE/issues"],
+  ["document", "/projects/CORE/documents/notes"],
+  ["shell", "/settings"],
+])(
+  "a %s landing never seeds credentials, even if its answer incorrectly carries them",
+  async (_kind, path) => {
+    const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+      landing({ credential_requests: credentialPart })
+    );
+    const direct = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+    const client = dashboardClient();
+    try {
+      await readLanding(client, path);
+      expect(client.getQueryData(credentialPendingQuery().queryKey)).toBeUndefined();
+      expect(await client.fetchQuery(credentialPendingQuery())).toBeNull();
+      expect(direct).toHaveBeenCalledTimes(1);
+    } finally {
+      getLanding.mockRestore();
+      direct.mockRestore();
+      client.clear();
+    }
+  }
+);
+
+test("an Inbox landing with a null credential part uses the ordinary direct fallback", async () => {
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({ credential_requests: null })
+  );
+  const direct = spyOn(api, "getCredentialPending").mockResolvedValue(credentialPart);
+  const client = dashboardClient();
+  try {
+    await readLanding(client, "/");
+    expect(client.getQueryData(credentialPendingQuery().queryKey)).toBeUndefined();
+    expect(await client.fetchQuery(credentialPendingQuery())).toEqual(credentialPart);
+    expect(direct).toHaveBeenCalledTimes(1);
+  } finally {
+    getLanding.mockRestore();
+    direct.mockRestore();
     client.clear();
   }
 });
@@ -323,7 +477,7 @@ test("an inbox landing seeds what the reading column reads of the row it opens",
   const clients: QueryClient[] = [];
   const landed = async (opened: string, part: LandingInboxOpenedReads): Promise<QueryClient> => {
     const getLanding = spyOn(api, "getLanding").mockResolvedValue(
-      landing({ inbox: { dismissed: null, opened, opened_reads: part, threads } })
+      landing({ inbox: { inbox: [], dismissed: null, opened, opened_reads: part, threads } })
     );
     const client = dashboardClient();
     clients.push(client);
@@ -440,9 +594,7 @@ test("an inbox landing seeds what the reading column reads of the row it opens",
 });
 
 test("a part the landing leaves out is read from its own route", async () => {
-  // A Dispatch whose broker did not answer, whose priorities it could not read, whose issue the
-  // reader may not read and whose coverage it therefore could not read either: each part is
-  // null, and the page reads it where it read it before.
+  // Failed database and service parts remain null and read from their own routes.
   const answer = issueLanding();
   const getLanding = spyOn(api, "getLanding").mockResolvedValue({
     ...answer,
@@ -453,7 +605,7 @@ test("a part the landing leaves out is read from its own route", async () => {
           ? null
           : { ...answer.page.issue, coverage: null, issue: null, results: null },
     },
-    shell: { ...shell, credential_requests: null, priority_summary: null },
+    shell: { ...shell, priority_summary: null },
   });
   const reads = readsBehindTheLanding();
   const client = dashboardClient();
@@ -611,8 +763,11 @@ test("the landing is read for the page the address is on", async () => {
       ["/", { page: "inbox" }],
       // An address that names neither issue nor project asks for the one page that needs no name
       // of its own; the shell is what such a page is drawn from.
-      ["/agents", { page: "inbox" }],
-      ["/settings", { page: "inbox" }],
+      ["/agents", { page: "shell" }],
+      ["/settings", { page: "shell" }],
+      ["/machines", { page: "shell" }],
+      ["/credentials/machine", { page: "shell" }],
+      ["/credentials/old-request", { page: "inbox" }],
     ] as const) {
       getLanding.mockClear();
       await readLanding(client, pathname);

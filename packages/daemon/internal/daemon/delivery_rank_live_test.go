@@ -188,8 +188,14 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	return r
 }
 
+// setOrder stores the project's delivery-rank setting in Dispatch's project_rank_orders, as no
+// route writes it. The table has no foreign key to projects, so the insert reads the setting's
+// project from projects and stores no row for a key no project holds.
 func (r *rankProject) setOrder(setting string) {
-	tag, err := r.board.pool.Exec(r.t.Context(), `update projects set rank_order=$1 where key=$2`, setting, r.cfg.Project)
+	tag, err := r.board.pool.Exec(r.t.Context(), `
+		insert into project_rank_orders (project_key, rank_order)
+		select key, $1::text from projects where key = $2
+		on conflict (project_key) do update set rank_order = excluded.rank_order`, setting, r.cfg.Project)
 	if err != nil || tag.RowsAffected() != 1 {
 		r.t.Fatalf("set rank_order of %s: %s %v", r.cfg.Project, tag, err)
 	}

@@ -1,0 +1,50 @@
+{
+  "properties": {
+    "artifact": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ArtifactWithTrees"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/ArtifactBlock"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "read": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DocumentRead"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "text": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ArtifactText"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "artifact",
+    "text",
+    "blocks",
+    "read"
+  ],
+  "type": "object"
+}

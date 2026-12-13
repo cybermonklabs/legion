@@ -32,8 +32,10 @@ stand before the tag:
 ```
 
 The name still routes the file: a `*.stub.e2e.ts` file runs in the `stub` and `stub-phone`
-projects and declares `@stack stub`, and every other spec file, each `*.multiprocess.e2e.ts` file
-among them, declares `@stack real`. `e2e/stub/stack-declaration.ts` is the one reader of the tag.
+projects, or in `stub-layout` for `layout-rule.stub.e2e.ts`, whose layout rows run one at a time
+(`e2e/README.md`, "The Playwright configuration"), and declares `@stack stub`; every other spec
+file, each `*.multiprocess.e2e.ts` file among them, declares `@stack real`.
+`e2e/stub/stack-declaration.ts` is the one reader of the tag.
 The row map's generation reads every spec file's declaration before it lists a row, and refuses a
 file with no declaration, a declaration with no text, two declarations, or a choice its name does
 not agree with, naming each file and its fault.
@@ -48,11 +50,13 @@ J, L, M, N, S, T, U, W, X, Y and Z. Dashboard keeps its words the same way in
 (`web/src/features/decision-card/decision-card-words.ts`).
 Threads keeps its words the same way in `page-words-threads.ts`.
 
-TypeScript reads the keys of a table where the table is declared. The tables
-`PRESET_NAMES`, `CHECK_WHEN_WORDS`, `RESULT_STANDS_WORDS`, `DELIVERY_STATE_WORDS` and
-`AUTHOR_KIND_WORDS` take keys only in `page-words.ts`, because a closed type fixes their keys. The
-type of a part's `add` gives each of them the type `never`, so the type check refuses words for
-one of them in a part's file whose `add` has a literal type, with or without `satisfies PartWords`.
+TypeScript reads the keys of a table where the table is declared.
+The closed tables `PRESET_NAMES`, `CHECK_WHEN_WORDS` and `RESULT_STANDS_WORDS` take their base keys
+in `node-words.ts`.
+`DELIVERY_STATE_WORDS` and `AUTHOR_KIND_WORDS` take theirs in `page-words.ts`.
+A closed type fixes all five tables' keys.
+The type of a part's `add` gives each of them the type `never`, so the type check refuses words
+for one of them in a part's file whose `add` has a literal type, with or without `satisfies PartWords`.
 A case of `page-words.test.ts` refuses such a key, and a key for a table that `page-words.ts` does
 not declare, in any part's file whatever the type of its `add`, and names the file and the table
 (`page-words-parts.ts`, `PartWords.add`).

@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -17,18 +17,19 @@ import {
   whoAmIQuery,
 } from "../../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
+import { abortOnReaderAct } from "../../../components/reader-acts";
 import { pageFocusedRow } from "../../../theme/classes";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
+import { focusPageMain } from "../../shell/roving";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
 import { FirstLine } from "../node-line";
-import { NO_FAILED_READS } from "../outline-reads";
 import {
   BLOCK_ATTRIBUTE_LABELS,
   CONTROL_LABELS,
@@ -50,6 +51,7 @@ import { ViewStage } from "../slots/stage";
 import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
+import { NO_FAILED_READS } from "../tree-read-state";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 
 /**
@@ -61,7 +63,7 @@ import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody"
  * The nodes are built as `presets.ts`'s `filterView` leaves them for the Plan filter: each task
  * a row of its own, the statement it serves its parent line, and any further statement a chip
  * naming what it is also under; and each chip carries the reading the tree names its target by,
- * made by the page's own rule (`tree-drafts.ts`'s `treeContext`) from the reads the page names
+ * made by the page's own rule (`target-naming.ts`'s `treeContext`) from the reads the page names
  * the tasks and the statements from (`planReads`). The body is drawn under the names store, with
  * what the page publishes for those tasks, their statements and their chips, by that rule too
  * (`publishedPlan`): the view draws the names the store projects from it and names no edge
@@ -113,9 +115,9 @@ function taskRef(blockId: string): string {
   return `dispatch://${KEY}/artifact/${PLAN}#b-${blockId}`;
 }
 
-/** The chip the tree draws for one `needs` pointer of a task's block (`tree-drafts.ts`'s
- *  `placeBlocks`), under the attribute's own word; `issue` names it as the tree names the task it
- *  points at, once a test has built every task. */
+/** The chip the tree draws for one `needs` pointer of a task's block (`outline-core.ts`'s
+ *  `servePlacements`), under the attribute's own word; `issue` names it as the tree names the task
+ *  it points at, once a test has built every task. */
 function need(blockId: string): NodeChip {
   return {
     answered: true,
@@ -299,6 +301,7 @@ type DrawnBody = RenderResult & {
 function renderBody(
   root: TreeNode,
   {
+    addressActs,
     client: given,
     container,
     plan,
@@ -307,6 +310,7 @@ function renderBody(
     reveal,
     written,
   }: {
+    addressActs?: RefObject<AbortController | undefined>;
     client?: QueryClient;
     container?: HTMLElement;
     plan?: readonly TreeNode[];
@@ -345,8 +349,9 @@ function renderBody(
                 <IssueScope />
                 <Place />
                 <Publisher published={names} />
-                <ViewStage>
+                <ViewStage {...(addressActs === undefined ? {} : { acts: addressActs })}>
                   <PlanFilterBody
+                    {...(addressActs === undefined ? {} : { addressActs })}
                     artifacts={artifacts}
                     context={new Set()}
                     emptyLine={EMPTY_STATE_LINES.plan}
@@ -787,6 +792,39 @@ test("an address opened before the reads answer lands on its step once they answ
   }
 });
 
+test("a Plan address whose chart row arrives after the reader's act and a live loss leaves focus on the body", async () => {
+  setViewport(1440);
+  const named = task("t2", { needs: ["t1"] });
+  const root = issue([task("t1"), named]);
+  const acts = abortOnReaderAct();
+  const view = renderBody(root, {
+    addressActs: { current: acts },
+    reads: { state: "waiting" },
+    reveal: [root, named],
+  });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    expect(view.container.querySelectorAll("[data-node-row]")).toHaveLength(0);
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => view.redraw(root, ANSWERED));
+    await settled();
+    await aFrame();
+    expect(view.container.querySelector(`[data-node-id="${named.id}"]`)).not.toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    acts.abort();
+    control.remove();
+  }
+});
+
 test("the control switches to the ordered steps, which are the outline's own rows", async () => {
   setViewport(1440);
   // The address names the first task's step.
@@ -863,7 +901,7 @@ test("a step's serves chips name each statement by the line the store projects f
 });
 
 // A statement whose words hold no block of words is named by the page's word for its kind, as the
-// tree names it (`tree-drafts.ts`'s `treeContext`) and a tie's chip draws it (`NodeRow.tsx`'s
+// tree names it (`target-naming.ts`'s `treeContext`) and a tie's chip draws it (`NodeRow.tsx`'s
 // `Chip`): the names store holds that word as the statement's name and projects no line for it.
 // A step's serves chip names it by that word, as the row's needs are named (`chipLine`), the
 // statement its parent is (`parentLine`) as one it is also under, and draws no chip of it short.
@@ -1673,7 +1711,7 @@ test("a Retry drawn while the element around the view holds the focus takes it",
   const root = issue([task("t1")]);
   const view = renderBody(root, { container: main, reads: { state: "waiting" } });
   try {
-    act(() => main.focus());
+    act(() => focusPageMain(main));
     expect(document.activeElement).toBe(main);
     view.redraw(root, failed([], "plan"));
     await settled();

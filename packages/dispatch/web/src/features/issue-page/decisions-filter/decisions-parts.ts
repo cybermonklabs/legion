@@ -11,11 +11,11 @@ import { blockFragment } from "../../refs/block-reference";
 import { buildIssuePath } from "../../refs/page-routes";
 import { parseNodeReference } from "../../refs/routes";
 import type { TextSource } from "../../refs/text-references";
-import { type ChangeComment, inReviewList } from "../decision-review";
+import type { ChangeComment } from "../decision-review";
 import { presetPath } from "../issue-address";
-import { type ParentLine, parentLineOf, type TreeAsk, type TreeNode } from "../issue-tree";
+import type { ParentLine, TreeAsk, TreeNode } from "../issue-tree";
+import { deciderOf, inReviewList, parentLineOf } from "../outline-core";
 import { type DecisionState, isReader } from "../page-words";
-import { deciderOf } from "../tree-drafts";
 
 /**
  * The Decisions filter's parts, read from the tree, the decisions read, the issue's asks and its
@@ -28,7 +28,7 @@ import { deciderOf } from "../tree-drafts";
  *    next-question key walks.
  * 2. **The decisions that wait for the reader's review** (R35): each agent decision that waits
  *    and that a `shaped` tie names a statement of this issue for, newest first. The list is
- *    read from the ties alone (`decision-review.ts`'s `inReviewList`): a decision that waits and
+ *    read from the ties alone (`outline-core.ts`'s `inReviewList`): a decision that waits and
  *    is tied to nothing, or to a node that is no statement, is no entry of it, and neither is
  *    one the reader sent a Change on, which waits on its agent.
  * 3. **The reader's own decisions**, newest first: each ask the reader answered or declined,
@@ -56,7 +56,7 @@ import { deciderOf } from "../tree-drafts";
  * its answerer's. Its entry's `kind` is the node's shape, `agent` for every block, and never says
  * who decided. A person's answer is the answered ask itself (its entry's kind `person`), which the
  * decisions read names by the ask's own address and which draws no decision node of its own
- * (`tree-drafts.ts`'s `addDecisions`). So the ask's entry is the person's decision, and it
+ * (`outline-core.ts`'s `addDecisions`). So the ask's entry is the person's decision, and it
  * carries the statements that decision's `shaped` ties name: the person's decision reaches every
  * statement it shaped.
  *
@@ -78,7 +78,7 @@ import { deciderOf } from "../tree-drafts";
  * - **When a decision was made** is the time its words last changed (an entry's `changed_at`);
  *   the decisions read holds no other time for one.
  * - **A Change** is a comment a person anchored to the decision's words since it last changed
- *   (`decision-review.ts`'s `decisionChanges`); the decisions read holds no state for it.
+ *   (`outline-core.ts`'s `decisionChanges`); the decisions read holds no state for it.
  * - **An agent decision's author, its level of uncertainty, its reason and its readings** are
  *   the read's entries too; the tree draws them on the decision's node, and this model reads of
  *   an entry only its ties, its time and how it stands, as the tree reads them.
@@ -102,7 +102,7 @@ export interface ShapedStatement {
   /** The statement's node id. */
   readonly id: string;
   /** The statement, whose one line a row projects from its words, as R1 cuts a row's
-   *  (`issue-tree.ts`'s `lineReading`): the page draws one line for it here. */
+   *  (`outline-core.ts`'s `lineReading`): the page draws one line for it here. */
   readonly node: TreeNode;
   /** Its address in the conversation, where it has one. */
   readonly path?: string;
@@ -229,7 +229,7 @@ export function conversationPath(node: Pick<TreeNode, "reference">): string | un
  * `root` is the whole tree, which holds each ask and each decision with its words and each
  * statement a tie may name; `view` is the tree as the Decisions filter leaves it
  * (`presetView`), whose nodes are the ones the filter by words kept and the one the address
- * names. `nodeIdOf` is how this issue addresses a node (`tree-drafts.ts`'s `treeContext`), so
+ * names. `nodeIdOf` is how this issue addresses a node (`target-naming.ts`'s `treeContext`), so
  * a tie resolves to the node it names however its address is written. `changes` is the change
  * a person asked of each decision, by the decision's address (`decisionChanges`), with the
  * server's reading of its body where the comments read sent one, and `reader` who is reading,
@@ -299,7 +299,7 @@ export function decisionsParts({
       const shaped = (personal.get(askId) ?? []).flatMap((row) => row.shaped ?? []);
       const shapes = shapesOf({ shaped }, nodeIdOf, placed);
       const closing = closings.get(askId);
-      // `question` is the ask's own `state === "open"` (`tree-drafts.ts`'s `addAsks`).
+      // `question` is the ask's own `state === "open"` (`outline-core.ts`'s `addAsks`).
       if (node.question) {
         open.push({ ...base, ...timeOf(node.at), kind: "ask", shapes });
         continue;

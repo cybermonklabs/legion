@@ -27,6 +27,10 @@ const Schema = "legion-quality-report/v1"
 // summary, and this leaves a margin below it.
 const SummaryLimit = 1_000_000
 
+// CheckSummaryLimit is the most bytes the check run's summary takes. GitHub refuses a check run's
+// summary longer than 65,535 characters, and no character is shorter than one byte.
+const CheckSummaryLimit = 65_000
+
 // censusNames is the most paths with no class, and the most paths of one unknown class value, the
 // summary names.
 const censusNames = 20
@@ -165,6 +169,7 @@ func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
 // line is one line of the summary.
 type line struct {
 	text    string
+	row     bool // a row of the tool table
 	finding bool
 	opens   bool
 	closes  bool
@@ -174,31 +179,73 @@ const closeDetails = "</details>"
 
 // Markdown is the summary: what the report read, a row for each tool in the order of
 // census.ToolNames, the changed classes no tool reads, and each tool's new and fixed findings.
-// No line sums two tools. Past limit bytes, it stops at a whole line, closes an open <details>
-// and says how many findings it left out.
+// No line sums two tools. Past limit bytes, it stops at a whole line, closes an open <details>,
+// and after a blank line, so no table or list takes it in, says that it stops there and how many
+// rows of the tool table and findings it left out.
 func Markdown(r Report, limit int) string {
-	lines := summaryLines(r)
-	var full strings.Builder
-	findings := 0
+	return measure(summaryLines(r)).render(limit)
+}
+
+// Summaries is Markdown at SummaryLimit, for the job summary, and at CheckSummaryLimit, for the
+// check run, from one build of the summary's lines; a summary that fits CheckSummaryLimit is the
+// one string twice.
+func Summaries(r Report) (step, check string) {
+	m := measure(summaryLines(r))
+	step = m.render(SummaryLimit)
+	if m.size <= CheckSummaryLimit {
+		return step, step
+	}
+	return step, m.render(CheckSummaryLimit)
+}
+
+// measured is the summary's lines with the bytes of the whole text, each line with its newline,
+// and the counts of tool rows and of findings among them.
+type measured struct {
+	lines                []line
+	size, rows, findings int
+}
+
+func measure(lines []line) measured {
+	m := measured{lines: lines}
 	for _, l := range lines {
-		full.WriteString(l.text + "\n")
+		m.size += len(l.text) + 1
+		if l.row {
+			m.rows++
+		}
 		if l.finding {
-			findings++
+			m.findings++
 		}
 	}
-	if full.Len() <= limit {
-		return full.String()
-	}
-	reserve := len(closeDetails) + 2 + len(notice(findings)) + 1
+	return m
+}
+
+// render is the summary within limit bytes, as Markdown says.
+func (m measured) render(limit int) string {
 	var b strings.Builder
-	open, shown := false, 0
-	for _, l := range lines {
+	if m.size <= limit {
+		b.Grow(m.size)
+		for _, l := range m.lines {
+			b.WriteString(l.text)
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	// The reserve holds the closing </details>, the blank line before the notice, and the notice
+	// at the totals: a smaller count left out has no more digits.
+	reserve := len(closeDetails) + 2 + len(notice(m.rows, m.findings)) + 1
+	open, blank, rows, findings := false, true, 0, 0
+	for _, l := range m.lines {
 		if b.Len()+len(l.text)+1+reserve > limit {
 			break
 		}
-		b.WriteString(l.text + "\n")
+		b.WriteString(l.text)
+		b.WriteByte('\n')
+		blank = l.text == ""
+		if l.row {
+			rows++
+		}
 		if l.finding {
-			shown++
+			findings++
 		}
 		if l.opens {
 			open = true
@@ -208,14 +255,21 @@ func Markdown(r Report, limit int) string {
 		}
 	}
 	if open {
-		b.WriteString(closeDetails + "\n\n")
+		b.WriteString(closeDetails + "\n")
+		blank = false
 	}
-	b.WriteString(notice(findings-shown) + "\n")
+	if !blank {
+		b.WriteByte('\n')
+	}
+	b.WriteString(notice(m.rows-rows, m.findings-findings) + "\n")
 	return b.String()
 }
 
-func notice(n int) string {
-	return fmt.Sprintf("%d more findings are in the artifact quality-report.", n)
+// notice says that the summary stops, and counts the rows of the tool table and the findings it
+// left out, which report.json in the artifact holds; its last line is the count of findings.
+func notice(rows, findings int) string {
+	return fmt.Sprintf("The summary stops here, at its limit: %d more rows of the tool table are in the artifact quality-report.\n"+
+		"%d more findings are in the artifact quality-report.", rows, findings)
 }
 
 func summaryLines(r Report) []line {
@@ -269,7 +323,7 @@ func summaryLines(r Report) []line {
 	add("| Tool | Version | Status | Inputs (base → head) | New | Fixed | Unchanged | Dropped | Time |",
 		"| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
 	for _, row := range rows {
-		add(tableRow(row))
+		out = append(out, line{text: tableRow(row), row: true})
 	}
 	add("")
 	if len(r.Unread) > 0 {

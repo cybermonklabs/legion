@@ -180,7 +180,7 @@ export const results: IssueCheckResults = {
 };
 
 /** The blocks of the issue's plan, which the new page's outline reads before it asks for the
- *  names its nodes cite (`features/issue-page/useIssueTree.ts`, `treeDocumentIds`). */
+ *  names its nodes cite (`features/issue-page/outline-core.ts`, `treeDocumentIds`). */
 export const planBlocks: ArtifactBlock[] = [
   {
     attributes: [],
@@ -201,14 +201,10 @@ export const prioritySummary: Priorities = {
   work_under_no_priority: { by_project: {}, count: 2, issues: [] },
 };
 
-/** What every page draws, as this deployment answers it: a workspace with one project, nothing
- *  pinned, no ask waiting, two unread threads, a broker with an empty list, three priority
- *  faults and no agent. */
+/** The common stored shell: the caller's state, pinned issues, projects, unread reply total and
+ *  priority faults. Conditional count, credential and registry queries are direct reads. */
 export const shell: LandingShell = {
   agent_states: {},
-  agents: [],
-  credential_requests: { pending: [] },
-  inbox: [],
   pinned_issues: [],
   priority_summary: prioritySummary,
   projects: [
@@ -228,7 +224,14 @@ export const shell: LandingShell = {
 /** A landing answer: the viewer, the shell, and the one page part `page` names. */
 export function landing(page: Partial<LandingResponse["page"]> = {}): LandingResponse {
   return {
-    page: { board: null, document: null, inbox: null, issue: null, ...page },
+    page: {
+      board: null,
+      credential_requests: null,
+      document: null,
+      inbox: null,
+      issue: null,
+      ...page,
+    },
     shell,
     viewer: { event_head: "41", kind: "user", login: "alice" },
   };

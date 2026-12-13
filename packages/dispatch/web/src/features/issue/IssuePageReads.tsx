@@ -5,6 +5,7 @@ import { issueQuery, userStateQuery } from "../../api/queries";
 import { ConversationTabReads } from "../conversation/ConversationTabReads";
 import { ProofDocumentReads } from "../doc/ProofDocumentReads";
 import { PlanTabReads } from "../plan/PlanTabReads";
+import { AgentNameReads } from "../refs/agent-name-reads";
 import type { IssueRoute } from "../refs/page-routes";
 import { issueDocuments, panelDocument } from "./issue-documents";
 import { isItemRoute } from "./useItemLanding";
@@ -34,6 +35,7 @@ export function IssuePageReads({ route }: { route: IssueRoute }): ReactNode {
   const document = panelDocument(activeTab, route, documents);
   return (
     <>
+      <AgentNameReads actors={[issue.claim?.actor]} />
       {document === undefined ? null : <ProofDocumentReads artifactId={document.id} />}
       {activeTab === "plan" && document !== undefined ? <PlanTabReads artifact={document} /> : null}
       {activeTab === "conversation" ? (

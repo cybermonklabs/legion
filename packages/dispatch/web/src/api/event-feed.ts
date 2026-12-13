@@ -89,9 +89,9 @@ export const WHOLE_CACHE_REFRESH_MS = 5_000;
  *
  * The test is that the cache holds an Inbox body at all, whether a read of it is in flight or
  * its last read has landed. Both bodies are older than this event, and a card that mounts from
- * either of them shows the claimant and the route of the moment it was composed. The landing
- * makes the two cases one: it carries the Inbox rows of the first page in its own answer
- * (`api/queries.ts`, `seedShell`), so that page asks `/inbox` not at all, and its cards can
+ * either of them shows the claimant and the route of the moment it was composed. An actual Inbox
+ * landing carries those rows in its own answer (`api/queries.ts`, `seedInboxPage`), so that page
+ * asks `/inbox` not at all, and its cards can
  * mount after the body they mount from has landed. An event that arrives in between - after
  * the landing has answered and the socket is open, before the cards are on screen - finds no
  * Inbox read in flight and still needs its marker. The marker carries the generation of the
@@ -296,8 +296,9 @@ export function useEventFeed({
           // for, and every read after it, is asked past the hold (`hearLiveEvent`).
           hearLiveEvent(queryClient, event, viewer);
           // Written now, ahead of the batch's refresh, whose stale mark a write would clear: a
-          // read of the post whose refetch fails keeps the answer this marks.
-          markCorrectedPost(queryClient, event);
+          // read of the post whose refetch fails keeps the answer this marks. The viewer tells
+          // their own edit, whose own read after its save this lets land (`readAfterOwnEdit`).
+          markCorrectedPost(queryClient, event, viewer);
           markAskThreadsSeededByAnOlderInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
           // A fault of this page's own cache writes, not of the event, which it read: the

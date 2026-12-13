@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/components/schemas/IssueReferenceSummary"
+    }
+  },
+  "required": [
+    "key",
+    "summary"
+  ],
+  "type": "object"
+}

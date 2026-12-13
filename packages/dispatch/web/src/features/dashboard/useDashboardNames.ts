@@ -3,6 +3,7 @@ import { useMemo, useRef } from "react";
 
 import { referenceTargetsQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
+import { storedReading } from "../decision-card/stored-reading";
 import { addAskedReference, citedReferences } from "../issue-page/row-references";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
@@ -57,8 +58,11 @@ export function useDashboardNames(
 ): DashboardNames {
   const cited = useMemo(() => {
     const refs = new Set<string>();
+    // Each text is a whole stored text, read past the byte order mark it may start with.
     for (const text of texts) {
-      for (const reference of citedReferences(text)) addAskedReference(refs, reference);
+      for (const reference of citedReferences(text, { wholeText: true })) {
+        addAskedReference(refs, reference);
+      }
     }
     for (const reference of references) addAskedReference(refs, reference);
     return [...refs].sort();
@@ -76,9 +80,10 @@ export function useDashboardNames(
   }).data?.targets;
   // Each answered target named by its chip, as the page names it (`targetNaming`), with the
   // status the read answered for each issue, from the one context the excerpts are read from too.
+  // Dashboard's chunk carries the stored-text reader an ask's question is read by.
   const naming = useMemo(() => {
     if (issue === undefined || targets === undefined) return undefined;
-    const context = treeContext({ issue, targets });
+    const context = treeContext({ issue, read: storedReading, targets });
     return { context, names: chipNaming(targets.map((target) => context.chipOf(target.ref))) };
   }, [issue, targets]);
   const published = useMemo(

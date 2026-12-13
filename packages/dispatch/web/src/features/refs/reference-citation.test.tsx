@@ -15,9 +15,10 @@ import type {
   MessageRead,
   ReferenceTarget,
 } from "../../api/types";
+import { storedReading } from "../decision-card/stored-reading";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { namesOf, Publisher } from "../issue-page/projection-fixture";
+import { namesOf, Publisher, projectedKnown } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";
 import { targetNaming } from "../issue-page/target-naming";
 import { MarkdownBody } from "./MarkdownBody";
@@ -658,6 +659,26 @@ test("the names store names each post the page's batched read answered by its ci
     // The page's own issue, by the title its own read holds.
     "dispatch://CORE-1": issueDetails().title,
   });
+});
+
+// The shell builds the page's names before the issue page's chunk arrives, with no reader of a
+// stored text (`OutlineFrontierReads`, `IssueTreeReads.read`): an ask's question, which the read
+// answers as stored, has no reading yet, so it stands pending. The store names the ask by its
+// citation all the same, and gives a `#id` naming it no question until the page, whose chunk
+// carries the reader, reads the question.
+test("an ask named before the page hands in its stored-text reader is named by its citation, and its question waits for the reader", () => {
+  const targets = TARGETS.filter((target) => target.ref === ASK);
+  const early = targetNaming({ issue: issueDetails(), targets }).readings;
+  expect(early.get(ASK)).toEqual({ cited: { author: PLANNER }, pending: true });
+  const before = projectedKnown(early);
+  expect(before.names.get(ASK)).toBe("CORE-1 · question by Release planner");
+  expect(before.pointers.get(ASK)).toBeUndefined();
+
+  const page = targetNaming({ issue: issueDetails(), read: storedReading, targets }).readings;
+  expect(page.get(ASK)).toEqual({ cited: { author: PLANNER }, tree: storedReading(QUESTION) });
+  const after = projectedKnown(page);
+  expect(after.names.get(ASK)).toBe("CORE-1 · question by Release planner");
+  expect(after.pointers.get(ASK)).toBe(QUESTION);
 });
 
 /** A person whose login runs past a chip's room, so a citation naming them is cut where a row

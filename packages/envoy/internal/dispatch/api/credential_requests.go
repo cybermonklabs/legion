@@ -20,6 +20,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -201,8 +202,14 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, nil)
 		return
 	}
-	body, err := s.deps.AgentSecrets.Pending(r.Context(), login)
+	body, err := s.loadCredentialPending(r.Context(), login)
 	relayBrokerResponse(w, r, body, err)
+}
+
+// loadCredentialPending is the shared read behind the direct route and the Inbox landing.
+// Both callers have checked that the broker is configured and resolved the person's login.
+func (s *server) loadCredentialPending(ctx context.Context, login string) (json.RawMessage, error) {
+	return s.deps.AgentSecrets.Pending(ctx, login)
 }
 
 // --- POST .../{id}/approve, .../{id}/deny, .../machine-lookup ---

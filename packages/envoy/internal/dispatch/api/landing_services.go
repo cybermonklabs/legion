@@ -8,48 +8,30 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The parts a service outside the database answers run beside the database parts too, but
-// outside landingPartsAtOnce and under a bound of their own: the agents and the subscribers,
-// which the Envoy listener answers, the credential requests, which the secrets broker answers,
-// and the issue's check results, whose read reads GitHub. Each starts before the first database
-// part, on a goroutine and a connection mark of its own, and is left null when its service has
-// not answered within landingServiceBound (landingServicePart). Read in line with the rest, a
-// listener, a broker or GitHub that accepted the connection and never answered held the whole
-// landing for each client's own window in turn, and with it the first paint of every cold page.
-//
-// The listener answers the route roster too, which the agents and every database part that shows
-// a route read: the landing reads it once, under the same bound, for all of them
-// (startLandingRoster).
+// Subscriber, Inbox credential and GitHub-result reads run beside the database parts.
+// The route roster is shared by all parts that show a route and has the same one-second bound.
 
-// landingServiceBound is how long the landing waits on a service outside the database - the Envoy
-// listener behind the agents, the subscribers and the route roster, the secrets broker behind the
-// credential requests, GitHub behind the issue's check results - before it leaves that service's
-// part null, or, for the roster, reads every route the landing shows as unknown.
+// landingServiceBound is how long a landing waits on its listener, broker or GitHub reads before
+// leaving the response part null, or, for the internal roster, showing routes as unknown.
 //
 // The dashboard draws nothing but its skeleton until the landing answers, so the bound is what one
 // silent service costs every cold page, and the roster's bound is paid once however many parts
 // show a route (startLandingRoster). A part left null costs far less: the page reads it from the
-// route it stands in for once it has drawn, and that read waits on the service under the client's
-// own window - envoy.CallWindow for the listener and cipher.CallTimeout for the broker, five
-// seconds each, and for the results read githubapp.RequestTimeout, twenty seconds, for each
-// comparison call it sends GitHub and ciReadDeadline, ten seconds, for all of its check-run
-// reads together - while it holds what that part draws and nothing else. A route read unknown is
-// what the route's own read answers for a listener silent past routeRosterTimeout, two seconds.
+// route it stands in for once it has drawn. The listener's client has envoy.CallWindow, and
+// GitHub's results reads have githubapp.RequestTimeout for comparisons and ciReadDeadline for
+// their check-run reads, all longer than this cold-page bound.
+// A route read as unknown is what its own read answers after routeRosterTimeout, two seconds.
 // A listener that answers between one and two seconds is the case the bound trades away: the
 // landing seeds the route chips as unknown where the route's own read would have shown the
 // route, and the page shows them unknown until those keys go stale (the client's 30,000 ms
 // staleTime) and a later read of them answers. So the bound trades a late page against a late
-// or an unknown chip, and it is short. Read in line with the database parts, a listener and a
-// broker that accept a connection and never answer held the landing for the broker's window,
-// then the roster fetch's (routeRosterTimeout, two seconds), then the listener's window again
-// for the subscribers, and a GitHub that never answers held it for the results read's windows:
-// RequestTimeout on each comparison call and ciReadDeadline on its check-run reads. One second is
-// below routeRosterTimeout, so the landing's roster read never waits a roster fetch out. It is no
+// or an unknown chip, and it is short.
+// One second is below routeRosterTimeout, so the landing's roster read never waits a roster fetch out. It is no
 // shorter because the bound must be one a healthy service does not meet: a part a healthy
 // service misses is null on every landing, which buys back the read the landing exists to save
 // and writes a warning about a service that was answering.
@@ -59,27 +41,13 @@ const landingServiceBound = time.Second
 // its own while the landing reads its database parts, and ended at landingServiceBound.
 //
 // The bound is a deadline on the context the read itself runs on, so it stops the outbound call
-// rather than only the landing's wait for it. The client of each of the three services builds
-// every request on that context: the listener's (envoy.Client.get) and the broker's
-// (cipher.Client.do) with http.NewRequestWithContext, sent with http.Client.Do, and GitHub's,
-// which the results part reads through, the same way in githubapp.Client.send, the one function
-// that sends anything to GitHub, on a context made from the caller's. net/http abandons a request
-// whose context has ended and answers that context's error, whether it was dialling, sending,
-// waiting for the answer or reading its body. GitHub's installation lookup and token mint, which
+// rather than only the landing's wait for it. The listener and GitHub clients build outbound
+// requests on that context, so net/http abandons a request when the part's deadline ends.
+// GitHub's installation lookup and token mint, which
 // the process shares between its reads, run on a context of their own, and a read stops waiting
-// on them once its own context ends (githubapp's ttlCache.get). The roster read behind the agents
-// (readRouteRoster) stops waiting on the landing's roster read (startLandingRoster) once its own
-// context ends. So the read has returned by the bound, and wait, which blocks on the read rather
-// than on a timer of its own, has answered by then too and leaves no goroutine writing into a
-// part while the response encodes it. TestLandingDoesNotWaitOnASilentListenerOrBroker holds the
-// three services silent for the whole test and reads each landing back within the bound and its
-// margin.
-//
-// The read's context carries a connection mark of its own (store.ForConcurrentRead), as each
-// database part's does (startLandingDatabasePart). The agents read takes the open-ask counts and
-// the last activity from the database beside the listener, as the landing's roster read takes the
-// roster row; on a mark it shared with another part, either's open cursor would have the pool
-// refuse the other's read (store.ErrNestedAcquire).
+// on them once its own context ends (githubapp's ttlCache.get). The shared roster read also
+// stops waiting when its context ends. Each service part has its own connection mark, as each
+// database part does, so concurrent reads never share a mark's held connection.
 type landingServicePart[T any] struct {
 	name string
 	// request is the request's own context: its end is the caller going away, which is no
@@ -150,11 +118,10 @@ type landingRosterKey struct{}
 
 // startLandingRoster starts the landing's one read of the route roster, a service part under
 // landingServiceBound, and answers ctx carrying it, which getLanding reads every part through.
-// Every part of the landing that asks for the roster takes that read: the agents, and the
-// database parts that show a route - the inbox's asks, the pinned issues, the board's issues and
-// the issue itself. readRouteRoster finds it in the part's context (landingRosterKey) and waits
-// on it instead of reading the roster itself; the read runs on ctx as it came, which carries
-// none, so it reads the roster.
+// Every database part that shows a route takes this read: the Inbox's asks, the pinned issues,
+// the board's issues and the issue itself. readRouteRoster finds it in the part's context and
+// waits on it instead of reading the roster itself. The read runs on ctx as it came, carrying
+// no landing roster, so it reads the roster.
 //
 // It is one read rather than one per part for two reasons. Every part of one landing shows the
 // same route statuses: read part by part, the stored answer could turn stale or be replaced
@@ -166,10 +133,7 @@ type landingRosterKey struct{}
 // (TestLandingDoesNotWaitOnASilentListenerForARoutedIssue). A roster the bound left unanswered
 // reads every route unknown, which is what a part's own read answers once it has waited the
 // listener out, and no database part logs it, since a silent listener is no failed read
-// (routeRosterOrUnknown). The agents part takes it as the listener's silence and is left null and
-// named once in the log, as for a silence the roster row stored; this read's bound starts a
-// moment before the agents part's own, so it usually ends first, and the line then names the
-// silence rather than the bound.
+// (routeRosterOrUnknown).
 //
 // ctx is the request's, and must hold no pooled connection: getLanding starts the read before the
 // first database part, and the read takes a connection mark of its own, since it reads the stored
@@ -221,35 +185,44 @@ func landingRosterRead(ctx context.Context) (roster routeRoster, taken bool, err
 // for before it has read anything, each on its way while the database parts are read. A nil
 // member is a part not started, which wait answers null.
 type landingServices struct {
-	agents             *landingServicePart[[]agentResponse]
-	credentialRequests *landingServicePart[*wire.PendingResponse]
 	issueSubscribers   *landingServicePart[[]subscriber]
 	issueResults       *landingServicePart[*issueCheckResults]
+	credentialRequests *landingServicePart[json.RawMessage]
 }
 
-// startLandingServices starts the shell's agents and credential requests, and the issue page's
-// subscribers and check results, which need only the key the request names. The document page's
-// subscribers need the document the page reads first, so landingDocumentPage starts them itself.
-// ctx carries the landing's roster read, which the agents part takes (startLandingRoster). trees
-// is what the request asked for (wantsDisplayTrees), which the results part is read with.
-func (s *server) startLandingServices(ctx context.Context, caller model.Actor, read landingRequest, trees bool) landingServices {
+// startLandingServices starts reads that need only the caller and address. Credentials belong
+// to the Inbox alone; the document page starts subscribers once its document is known.
+func (s *server) startLandingServices(ctx context.Context, login string, subscriberCaller model.Actor, read landingRequest, trees bool) landingServices {
 	var started landingServices
-	// The agents and the subscribers are the listener's to answer, and loadSubscribers refuses
-	// with ENVOY_UNAVAILABLE where there is no listener configured. On such a deployment that
-	// refusal is not a failed read but the shape of the deployment, so neither is read at all:
-	// without this guard every issue landing of a listener-less deployment would write a warn
-	// line for a part that can never be answered. The parts stay null either way, and the page
-	// reads their routes itself, which answer that same refusal.
-	if s.deps.Envoy != nil {
-		started.agents = startLandingServicePart(ctx, s, "shell.agents", func(ctx context.Context) ([]agentResponse, error) {
-			agents, _, err := s.loadAgents(ctx)
-			return agents, err
+	if read.page == landingPageInbox && s.deps.AgentSecrets != nil {
+		started.credentialRequests = startLandingServicePart(ctx, s, "page.credential_requests", func(ctx context.Context) (json.RawMessage, error) {
+			body, err := s.loadCredentialPending(ctx, login)
+			if err != nil {
+				return nil, err
+			}
+			if !json.Valid(body) {
+				return nil, errors.New("the credential route returned invalid JSON")
+			}
+			return body, nil
 		})
-		if read.page == landingPageIssue {
-			started.issueSubscribers = startLandingServicePart(ctx, s, "issue.subscribers", func(ctx context.Context) ([]subscriber, error) {
-				return s.loadSubscribers(ctx, issueSubscriberBase(read.key))
-			})
-		}
+	}
+	// A deployment with no listener cannot answer subscribers; leave the part null without
+	// logging a deployment's configuration as a failed read.
+	if s.deps.Envoy != nil && read.page == landingPageIssue {
+		started.issueSubscribers = startLandingServicePart(ctx, s, "issue.subscribers", func(ctx context.Context) ([]subscriber, error) {
+			project, _, err := issueProject(ctx, s.deps.Store.Pool, read.key)
+			if err != nil {
+				return nil, fmt.Errorf("read the issue's project: %w", err)
+			}
+			seen, err := s.seesProject(ctx, subscriberCaller, project)
+			if err != nil {
+				return nil, err
+			}
+			if !seen {
+				return nil, errorf(apicode.IssueNotFound, "no issue %s", read.key)
+			}
+			return s.loadSubscribers(ctx, issueSubscriberBase(read.key))
+		})
 	}
 	// The results read needs no guard: a deployment with no GitHub App answers it from the
 	// database alone, as the route does there.
@@ -257,14 +230,6 @@ func (s *server) startLandingServices(ctx context.Context, caller model.Actor, r
 		started.issueResults = startLandingServicePart(ctx, s, "issue.results", func(ctx context.Context) (*issueCheckResults, error) {
 			return s.landingIssueResults(ctx, read.key, trees)
 		})
-	}
-	// A deployment with no broker answers null, which is GET /api/v1/credential-requests' own
-	// answer there.
-	if s.deps.AgentSecrets != nil {
-		started.credentialRequests = startLandingServicePart(ctx, s, "shell.credential_requests",
-			func(ctx context.Context) (*wire.PendingResponse, error) {
-				return s.landingCredentialRequests(ctx, caller)
-			})
 	}
 	return started
 }
@@ -279,7 +244,7 @@ func (s *server) startLandingServices(ctx context.Context, caller model.Actor, r
 // not that route's, and the part is left null for the page to read from the route. Nor does such
 // a read leave the process anything the route's read would answer from: a default branch it did
 // not read is not held as unreadable (delivery.Branches.DefaultBranchOf), and a commit whose pull
-// requests it did not read is not held claimed (comparisonReader.storeCommitPulls), so the
+// requests it did not read is not held claimed (comparisonReader.readThroughHead), so the
 // route's read asks GitHub again.
 func (s *server) landingIssueResults(ctx context.Context, key string, trees bool) (*issueCheckResults, error) {
 	results, err := s.readIssueResults(ctx, key, noCommitNamed, trees)
@@ -290,22 +255,4 @@ func (s *server) landingIssueResults(ctx context.Context, key string, trees bool
 		return nil, err
 	}
 	return &results, nil
-}
-
-// landingCredentialRequests is GET /api/v1/credential-requests?approver=me, read through the
-// same broker client that route relays. That route hands the broker's bytes on unparsed; the
-// landing carries a modelled part instead, so the bytes are read here into the shape the broker
-// declares (wire.PendingResponse) and the answer carries no unparsed JSON. A deployment with no
-// broker answers null there and null here, since startLandingServices reads this only where there
-// is a broker.
-func (s *server) landingCredentialRequests(ctx context.Context, caller model.Actor) (*wire.PendingResponse, error) {
-	body, err := s.deps.AgentSecrets.Pending(ctx, model.CanonicalLogin(caller.ID))
-	if err != nil {
-		return nil, err
-	}
-	var pending wire.PendingResponse
-	if err := json.Unmarshal(body, &pending); err != nil {
-		return nil, fmt.Errorf("decode the broker's pending list: %w", err)
-	}
-	return &pending, nil
 }

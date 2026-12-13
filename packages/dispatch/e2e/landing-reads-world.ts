@@ -1,5 +1,8 @@
+import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
+import { expect } from "@playwright/test";
 import type { Message } from "../web/src/api/types";
-import { setLiveSessions } from "./agents";
+import { writer } from "./agent-name";
+import { boxSession, type FakeSession, setLiveSessions, setSessionLive } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -14,6 +17,7 @@ import {
   createProject,
   createProjectDocument,
   editArtifact,
+  putAgentState,
   recordCheckResult,
   replyToMessageDelivery,
 } from "./api";
@@ -27,6 +31,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { specDocument } from "./issue-layout-seed-text";
+import { historyAddressSeed } from "./landing-reads-seed-checks";
 
 /**
  * The world `e2e/landing-reads.e2e.ts` and `e2e/landing-reads-held-chunks.e2e.ts` land on: the
@@ -62,12 +67,53 @@ export interface World {
   readonly planTab: PlanTab;
   readonly conversationTab: ConversationTab;
   readonly outlineTab: OutlineTab;
+  readonly scope: ScopeIssue;
+  readonly historyAddress: HistoryAddress;
 }
 
 /** The title of `World.issue`. Every text of the seed that cites an issue cites this one, and
  *  each page draws the citation as a link reading this title once the read that names it has
  *  answered. */
 export const ISSUE_TITLE = "Measure the landing waterfall";
+
+/** Named only by the later credential response, never by a landing page's data. */
+export const CREDENTIAL_ONLY_SESSION = {
+  ...THREAD_SESSION,
+  session_id: "019d0000-0000-7000-8000-000000000627",
+  title: "Credential-only session",
+};
+
+export const SCOPE_SESSIONS = Array.from({ length: KNOWN_SESSIONS_MAX + 1 }, (_, index) =>
+  boxSession(`landing-scope-${index}`, `Landing scope ${index}`)
+);
+export const SCOPE_PINNED = boxSession("landing-pinned", "Landing pinned agent");
+export const SCOPE_UNRELATED = boxSession("landing-unrelated", "Landing unrelated agent");
+export const SCOPE_ENDED = boxSession("landing-ended", "Landing ended agent");
+/** Named only by message text, never by an author, delivery target, pin or credential. */
+export const SCOPE_TEXT_ONLY = boxSession("landing-text-only", "Landing text-only agent");
+export const SCOPE_ROLE = "landing-unheld-reviewer";
+
+/** Named only in the outline task's words, never by a row's author or a chip. */
+const OUTLINE_TEXT_SESSION = boxSession("landing-outline-text", "Landing outline text agent");
+/** Named only in the margin comment's preview, never by the comment's author. */
+const MARGIN_TEXT_SESSION = boxSession("landing-margin-text", "Landing margin text agent");
+/** Named only in the human root beside a history-only comment address. */
+const HISTORY_TEXT_SESSION = boxSession("landing-history-text", "Landing history text agent");
+
+/** More than one states chunk, with caller-only pins and a recorded, ended author. */
+interface ScopeIssue {
+  readonly key: string;
+  readonly messages: readonly { readonly id: string; readonly session: FakeSession }[];
+}
+
+/** An agents-only history turn addressed beside a human root with a separate session citation. */
+export interface HistoryAddress {
+  readonly key: string;
+  readonly humanComment: string;
+  readonly agentComment: string;
+  readonly agentBody: string;
+  readonly textSession: FakeSession;
+}
 
 /**
  * The Inbox's first row: an open question written as a decision block in an issue's spec, which
@@ -123,11 +169,13 @@ export interface DocumentAsk {
   readonly slug: string;
 }
 
-/** A project document holding one comment, which cites `World.issue` by its key. */
+/** A project document holding one comment, which cites `World.issue` and a live session that
+ *  only its collapsed preview names. */
 export interface DocumentComment {
   readonly artifact: string;
   readonly comment: string;
   readonly slug: string;
+  readonly textSession: FakeSession;
 }
 
 /** An issue whose plan's two tasks each cite a project document of their own as a `dispatch://`
@@ -147,7 +195,7 @@ export interface ConversationTab {
 
 /** An issue of the outline reader's opened on its children, an address other than its own and
  *  Dashboard's: it has one child, which that address names, and its plan's one task cites
- *  `World.issue` by its address on this dashboard. */
+ *  `World.issue` by its address on this dashboard and a session only its words name. */
 export interface OutlineTab {
   readonly child: string;
   /** The dashboard URL of `World.issue` the task writes. */
@@ -157,6 +205,7 @@ export interface OutlineTab {
   /** The task's node id, which its row of the outline carries (`blockNodeId`,
    *  `web/src/features/issue-page/statement-rules.ts`). */
   readonly task: string;
+  readonly textSession: FakeSession;
 }
 
 /**
@@ -201,7 +250,18 @@ export interface OutlineIssue {
  *  (`PlanTab`, `ConversationTab`), the outline reader's issue opened on its children
  *  (`OutlineTab`) and the issue whose spec asks the question the Inbox opens on (`InboxAsk`). */
 export async function seedWorld(): Promise<World> {
-  await setLiveSessions([THREAD_SESSION]);
+  await setLiveSessions([
+    THREAD_SESSION,
+    CREDENTIAL_ONLY_SESSION,
+    ...SCOPE_SESSIONS,
+    SCOPE_PINNED,
+    SCOPE_UNRELATED,
+    SCOPE_ENDED,
+    SCOPE_TEXT_ONLY,
+    OUTLINE_TEXT_SESSION,
+    MARGIN_TEXT_SESSION,
+    HISTORY_TEXT_SESSION,
+  ]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
@@ -332,10 +392,19 @@ export async function seedWorld(): Promise<World> {
     (row) => row.issue_key === decided.key && row.block_id === INBOX_ASK_BLOCK,
     `the question of ${decided.key}'s block #${INBOX_ASK_BLOCK} never reached the Inbox`
   );
+  const scope = await seedScopeIssue();
+  // Append this issue so none of the earlier landings' issue keys change.
+  const historyAddress = await seedHistoryAddress();
+  const checked = await historyAddressSeed(historyAddress);
+  const seedLines = checked.lines.join("\n");
+  console.log(`LANDING-READS-SEED\n${seedLines}`);
+  expect(checked.faults, seedLines).toEqual([]);
   return {
     ...threads,
     ...documents,
     ...tabs,
+    scope,
+    historyAddress,
     inboxAsk: {
       block: INBOX_ASK_BLOCK,
       id: inboxAsk.id,
@@ -447,7 +516,11 @@ async function seedDocuments(
   });
   const comment = await createArtifactComment(
     remarks.artifact.id,
-    { body: `Measured where ${cited} counts it.` },
+    {
+      body:
+        `Measured where ${cited} counts it, with ` +
+        `[@Margin](dispatch://agent/${MARGIN_TEXT_SESSION.session_id}).`,
+    },
     asSession()
   );
   return {
@@ -461,6 +534,7 @@ async function seedDocuments(
       artifact: remarks.artifact.id,
       comment: comment.id,
       slug: remarks.artifact.slug,
+      textSession: MARGIN_TEXT_SESSION,
     },
   };
 }
@@ -521,7 +595,9 @@ async function seedTabs(
   });
   const issueUrl = new URL(`/issues/${cited}`, baseUrl).href;
   const branchedPlan = await createIssueArtifact(branched.key, {
-    content: `:::plan_task{#t1}\nCount the waves as ${issueUrl} measures them.\n:::\n`,
+    content:
+      `:::plan_task{#t1}\nCount the waves as ${issueUrl} measures them, with ` +
+      `[@Outline](dispatch://agent/${OUTLINE_TEXT_SESSION.session_id}).\n:::\n`,
     name: "plan.md",
   });
   return {
@@ -532,6 +608,7 @@ async function seedTabs(
       key: branched.key,
       plan: branchedPlan.artifact.id,
       task: `${branchedPlan.artifact.slug}#b-t1`,
+      textSession: OUTLINE_TEXT_SESSION,
     },
     planTab: {
       cited: [
@@ -541,5 +618,59 @@ async function seedTabs(
       key: planned.key,
       plan: plan.artifact.id,
     },
+  };
+}
+
+async function seedScopeIssue(): Promise<ScopeIssue> {
+  await createProject({ key: "SCOPE", name: "Scope" });
+  const issue = await createIssue({
+    project: "SCOPE",
+    spec: "# Agent scope\n",
+    title: "Read exactly the displayed agent scope",
+  });
+  const messages: { id: string; session: FakeSession }[] = [];
+  for (const [index, session] of SCOPE_SESSIONS.entries()) {
+    const message = await createMessage(
+      issue.key,
+      {
+        body: `Scope message ${index}.${index === 0 ? ` Ask dispatch://role/${SCOPE_ROLE} to review. The later text names [@Old text name](dispatch://agent/${SCOPE_TEXT_ONLY.session_id}).` : ""}`,
+      },
+      writer(session.session_id, session.title)
+    );
+    messages.push({ id: message.id, session });
+  }
+  await createMessage(
+    issue.key,
+    { body: "A recorded author whose session ended." },
+    writer(SCOPE_ENDED.session_id, SCOPE_ENDED.title)
+  );
+  await setSessionLive(SCOPE_ENDED.session_id, false);
+  await putAgentState(SCOPE_PINNED.session_id, { pinned: true }, { login: "ivy" });
+  await putAgentState(
+    SCOPE_UNRELATED.session_id,
+    { read_through: new Date().toISOString() },
+    { login: "ivy" }
+  );
+  return { key: issue.key, messages };
+}
+
+async function seedHistoryAddress(): Promise<HistoryAddress> {
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Open a history-only comment address",
+  });
+  const human = await createComment(issue.key, {
+    body:
+      "A person's root names " +
+      `[@Old history name](dispatch://agent/${HISTORY_TEXT_SESSION.session_id}).`,
+  });
+  const agentBody = "An agent's unanchored history-only turn.";
+  const agent = await createComment(issue.key, { body: agentBody }, asSession());
+  return {
+    key: issue.key,
+    humanComment: human.id,
+    agentComment: agent.id,
+    agentBody,
+    textSession: HISTORY_TEXT_SESSION,
   };
 }

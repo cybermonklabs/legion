@@ -8,7 +8,9 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -197,6 +200,14 @@ func readOnlyToken(jkt string) ciphertoken.Introspection {
 func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	token := liveNamedToken(jkt)
 	token.Session, token.Scope = legionDaemonSessionPrefix+brokerTestProject, ciphertoken.ScopeLegionStatus
+	return token
+}
+
+// liveIssueCreateToken is the broker's answer for a marked project controller's own token:
+// ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
+func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Projects, token.Scope = session, []string{project}, ciphertoken.ScopeIssueCreate
 	return token
 }
 
@@ -831,8 +842,9 @@ func withPerson(request *http.Request, login string) *http.Request {
 }
 
 // TestABrokerTokenRefusesABodyActorNamingAnotherSession: the one thing a body actor may not do is
-// name a writer that is not the credential's, and the refusal names the session the token carries
-// so the caller can see what it should have sent.
+// name a writer that is not the credential's, and the refusal points the caller at whoami, which
+// names the session the token carries, so the caller can see what it should have sent. The
+// refusal does not name that session itself.
 func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -853,8 +865,12 @@ func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 				t.Fatalf("status=%d body=%s, want 403", response.Code, response.Body.String())
 			}
 			refusal := decodeBody[refusalAnswer](t, response)
-			if refusal.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(refusal.Error, brokerTestSession) {
-				t.Fatalf("refusal = %+v, want ACTOR_SESSION_MISMATCH naming %s", refusal, brokerTestSession)
+			if refusal.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, brokerTestSession) {
+				t.Fatalf("refusal = %+v, want ACTOR_SESSION_MISMATCH pointing at whoami and not naming %s", refusal, brokerTestSession)
+			}
+			who := decodeBody[whoamiAnswer](t, rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
+			if who.Session == nil || *who.Session != brokerTestSession {
+				t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", deref(who.Session), brokerTestSession)
 			}
 		})
 	}
@@ -1377,9 +1393,9 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 		if refusal.Code != apicode.SessionScope.V1Name() {
 			t.Fatalf("an upload into another session's conversation: refusal=%+v, want %s", refusal, apicode.SessionScope.V1Name())
 		}
-		if !strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) {
-			t.Fatalf("refusal %q names neither the session the token proved (%s) nor the session addressed (%s)",
-				refusal.Error, brokerTestSession, anotherSession)
+		if strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) || !strings.Contains(refusal.Error, "/api/v1/whoami") {
+			t.Fatalf("refusal %q, want the addressed session %s and whoami, not the credential's session %s",
+				refusal.Error, anotherSession, brokerTestSession)
 		}
 		read := rig.serve(withPerson(brokerRequest(t, http.MethodGet,
 			"/api/v1/agents/"+anotherSession+"/artifacts/shot-png", nil, "", ""), brokerTestPerson))
@@ -1809,9 +1825,6 @@ func TestAJobBrokerTokenIsNamedByWhoami(t *testing.T) {
 	}
 }
 
-// TestAJobTokenWritesOnlyAsItsOwnSession: a job's token proved one session, and a write whose body
-// names another is refused ACTOR_SESSION_MISMATCH naming the session the token proved, as for
-// every broker token, so a job writes under no session but its own.
 func TestAJobTokenWritesOnlyAsItsOwnSession(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1829,9 +1842,12 @@ func TestAJobTokenWritesOnlyAsItsOwnSession(t *testing.T) {
 			response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+own.issue+"/comments", row.token, map[string]any{
 				"body": "Written as another session.", "actor": map[string]string{"kind": "session", "id": "ses_someone_else"},
 			}))
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status=%d body=%s, want 403", response.Code, response.Body.String())
+			}
 			refusal := decodeBody[refusalAnswer](t, response)
-			if response.Code != http.StatusForbidden || refusal.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(refusal.Error, brokerTestSession) {
-				t.Fatalf("status=%d refusal=%+v, want 403 ACTOR_SESSION_MISMATCH naming %s", response.Code, refusal, brokerTestSession)
+			if refusal.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, brokerTestSession) {
+				t.Fatalf("refusal = %+v, want ACTOR_SESSION_MISMATCH pointing at whoami and not naming %s", refusal, brokerTestSession)
 			}
 		})
 	}
@@ -1917,6 +1933,120 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 			}
 			if !credential.Cut.Equal(expected.cut) || credential.Cut.Location() != time.UTC {
 				t.Fatalf("credential cut = %v, want %v in UTC", credential.Cut, expected.cut)
+			}
+		})
+	}
+}
+
+// TestNoMintHoldsLegionStatus: no credential mints a personal token that holds legion-status,
+// alone or beside person, and no edit gives it to one, and no such call changes a token. A
+// credential that may mint (a browser sign-in, a personal token holding approve) is refused 400
+// TOKEN_SCOPES_INPUT. A broker token a machine holds, scoped to a person, holds person alone and
+// never approve (brokerTokenActor), so the mint route's own scope refuses it first, 403
+// OAUTH_SCOPE_REQUIRED.
+// The table's own check refuses a row that holds it, so a write that passes the API cannot store
+// one either.
+func TestNoMintHoldsLegionStatus(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	personal := personalTokenHolding(t, rig.database, model.ScopePerson, model.ScopeApprove)
+	signIn, personScoped := rig.credential(t, legionBrowserSignIn), rig.credential(t, legionPersonScopedToken)
+	minters := []struct {
+		name string
+		send func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
+		// status and code are the refusal the minter gets for each mint and edit.
+		status int
+		code   string
+	}{
+		{signIn.name, signIn.send, http.StatusBadRequest, apicode.TokenScopesInput.V1Name()},
+		{"a personal token holding person and approve", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+			return rig.serve(brokerRequest(t, method, path, body, "Bearer "+personal, ""))
+		}, http.StatusBadRequest, apicode.TokenScopesInput.V1Name()},
+		{personScoped.name, personScoped.send, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name()},
+	}
+	tokens := func(t *testing.T) int64 {
+		t.Helper()
+		return countRows(t, rig.database, `select count(*) from agent_tokens where owner = $1`, brokerTestPerson)
+	}
+	minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "held"})
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint a token as a person: status=%d body=%s", minted.Code, minted.Body.String())
+	}
+	held := decodeBody[agentTokenResponse](t, minted).ID
+	heldScopes := func(t *testing.T) []string {
+		t.Helper()
+		var scopes []string
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select scopes from agent_tokens where id = $1`, held).Scan(&scopes); err != nil {
+			t.Fatalf("read the scopes of token %s: %v", held, err)
+		}
+		return scopes
+	}
+	for _, minter := range minters {
+		t.Run(minter.name, func(t *testing.T) {
+			for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
+				before := tokens(t)
+				response := minter.send(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "probe", "scopes": scopes})
+				requireRefused(t, response, minter.status, minter.code)
+				if after := tokens(t); after != before {
+					t.Errorf("a mint of %q: the person holds %d tokens after it, want %d", scopes, after, before)
+				}
+			}
+			before := heldScopes(t)
+			edited := minter.send(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+held, map[string]any{
+				"scopes": []string{model.ScopePerson, model.ScopeLegionStatus},
+			})
+			requireRefused(t, edited, minter.status, minter.code)
+			if after := heldScopes(t); !slices.Equal(after, before) {
+				t.Errorf("an edit to person and legion-status left the token holding %q, want %q", after, before)
+			}
+		})
+	}
+	t.Run("a row written straight into the table", func(t *testing.T) {
+		for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
+			plaintext, hash, err := newAgentToken()
+			if err != nil {
+				t.Fatalf("make a token: %v", err)
+			}
+			_, err = rig.database.Pool.Exec(context.Background(), `
+				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
+				values ($1, $2, $3, $4, $5)
+			`, brokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+agentTokenPrefixLength], scopes)
+			var refusal *pgconn.PgError
+			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "agent_tokens_scopes_check" {
+				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE 23514 naming agent_tokens_scopes_check", scopes, err)
+			}
+		}
+	})
+}
+
+// TestADaemonsWriteRecordsNoScopeAnActCannotCarry: a write from the Legion daemon's own broker
+// token records the session its token proved, with an act that names that session, and the act
+// records no scope: legion-status proves the daemon's own token for the records the daemon writes
+// of an issue (isIssueDaemon), not a grant an act carries, and an act's scopes are those of
+// model.Scopes alone, the Go side of DISPATCH_SCOPES, which @legion/contracts' ActorActSchema
+// holds an act's scopes to. A person-scoped broker token's act still records person.
+func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	for _, c := range []struct {
+		name   string
+		scopes []string
+	}{
+		{name: legionDaemonToken},
+		{name: legionPersonScopedToken, scopes: []string{model.ScopePerson}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			issue := rig.issue(t, []string{"legion"}, "", "todo")
+			if written := rig.credential(t, c.name).send(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress"}); written.Code != http.StatusOK {
+				t.Fatalf("%s writes the status of %s: status=%d body=%s", c.name, issue, written.Code, written.Body.String())
+			}
+			actor := latestEventActor(t, rig.database, issue, "issue.updated")
+			if actor.Act == nil || !actor.Act.SessionProven || actor.Act.Session == "" {
+				t.Fatalf("the write's actor = %+v, want an act naming the session its token proved", actor)
+			}
+			if !slices.Equal(actor.Act.Scopes, c.scopes) {
+				t.Errorf("the act records scopes %q, want %q", actor.Act.Scopes, c.scopes)
 			}
 		})
 	}

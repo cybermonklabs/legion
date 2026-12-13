@@ -509,7 +509,7 @@ test("a person's answer that cites a block carries its whole text for the focus,
   const stored = `Keep it as ${cited} says.`;
   const tree = issueTree([
     answeredAsk("ask-1", { text: stored }, [statement("r1")]),
-    // The tree names the block by a chip of the batched read (`tree-drafts.ts`), which is the
+    // The tree names the block by a chip of the batched read (`outline-core.ts`), which is the
     // name the page gives a reference a plain line cites.
     decisionNode("d1", {
       chips: [{ answered: true, gone: false, reading: { words: "the one-line rule" }, ref: cited }],

@@ -8,9 +8,11 @@ import type { CheckBlock } from "../../../api/types";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { issueAddress } from "../issue-address";
+import { buildIssueTree } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { blocksKey, useOutlineReads } from "../outline-reads";
+import { useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
+import { blocksKey } from "../tree-read-state";
 import {
   type FailedRead,
   queryTyped,
@@ -39,7 +41,7 @@ export function ViewVerificationSlot({
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its tree, since
   // every reference its rows draw waits on those names.
-  const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
+  const { failed, names, published, readsSettled, root } = useOutlineReads(issue, buildIssueTree);
   const { checks, documentId, reads } = useVerificationReads(issue.key);
   // The address's own node is resolved against the whole tree and then kept by the view, so an
   // address that names a node the view holds no row for still draws it, as the outline resolves
@@ -127,7 +129,7 @@ export function useVerificationReads(issueKey: string): {
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
   // The blocks read of the Verification document too: a check learns the statements it serves
-  // from its block's `serves` pointer, which only that read carries (`tree-drafts.ts`). Drawn
+  // from its block's `serves` pointer, which only that read carries (`outline-core.ts`). Drawn
   // before it answers, every check would stand at the table's foot as one that serves no
   // statement, every statement would read Unknown, and the line that counts a statement's checks
   // elsewhere would call the issue's own checks "elsewhere". The results read answers the checks

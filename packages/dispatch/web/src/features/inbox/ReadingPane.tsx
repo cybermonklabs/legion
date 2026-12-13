@@ -1,14 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
+import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
   useCallback,
   useContext,
   useEffect,
+  useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
-
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import {
@@ -19,18 +20,20 @@ import {
 } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { useIsHuman } from "../../hooks/useIsHuman";
+import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
-import { getAskThread } from "../ask-body/ask-writes";
+import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
+import { documentPlace } from "../doc/document-define";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { textSourceOf } from "../refs/text-references";
+import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
 import {
   RequestAwaits,
@@ -38,7 +41,6 @@ import {
   useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
-import { askSubscribersQuery } from "./AskRecipients";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
@@ -71,7 +73,7 @@ function subjectOf(ask: InboxRow): PaneSubject {
 
 export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
-  onAnswered: (askId: string) => void;
+  onAnswered: AskAnswered;
   openTiming?: InboxOpenTiming | undefined;
   /** The selected row: an open ask, or a thread of the reader's own. */
   row: InboxListRow;
@@ -81,7 +83,7 @@ export interface ReadingPaneProps {
 /** What every flow's head is given; each adds the controls that are its own. */
 interface PaneFlowProps {
   ask: InboxRow;
-  onAnswered: (askId: string) => void;
+  onAnswered: AskAnswered;
   viewer: string | undefined;
 }
 
@@ -175,6 +177,15 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
   const [order] = useThreadOrder();
   const threadAsk = thread.data?.ask;
   const current = threadAsk !== undefined && threadAsk.state !== "open" ? threadAsk : ask;
+  const exchangeId = useId();
+  const quoteKey = useMemo<MutationKey>(
+    () => ["ask-reply-quote", current.id, exchangeId],
+    [current.id, exchangeId]
+  );
+  const { sending } = useSending(["ask-reply", current.id]);
+  const quoteRef = useQuoteTargetRef(
+    sending ? null : { quote: (blocks) => quoteInto(quoteKey, blocks) }
+  );
   return (
     // `flow-root`, so a margin inside the box stays inside it rather than collapsing out through
     // its top.
@@ -184,6 +195,7 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
         embedded
         order={order}
         owner={ask.document}
+        quote={{ key: quoteKey, ref: quoteRef }}
         repliesWhileOpen
         thread={thread}
         uploadOwner={askUploadOwner(current, ask.document)}
@@ -292,7 +304,7 @@ function ApprovalBody({
    *  starts: it holds until the reader presses, scrolls, touches or types in the column, or
    *  until the write below lets it go. */
   const hold = useRef<SectionHold | undefined>(undefined);
-  const settled = useSettledOnDocument(artifactId);
+  const settled = useSettledOnDocument(artifactId, ask.id);
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
@@ -454,6 +466,7 @@ function ApprovalBody({
           source={textSourceOf("ask", ask.id, ask.issue_key)}
           surface="approval-ask-question"
           tree={ask.question_tree}
+          wholeText
         />
       </div>
     );
@@ -500,8 +513,10 @@ function ApprovalBody({
                   (artifact.versions ?? []).find((version) => version.number === latestVersion)
                     ?.created_at
                 }
+                definePlace={documentPlace(artifact)}
                 highlight={undefined}
                 issueKey={artifact.issue_key}
+                keyScope="inbox"
                 owner={
                   artifact.issue_key === null
                     ? { project: artifact.project, slug: artifact.slug }
@@ -550,19 +565,6 @@ function DecisionThreadSeed({ ask }: { ask: InboxRow }): null {
   return null;
 }
 
-/** The read of the subscribers of the ask's owner, which the block's card lists whom an answer
- *  reaches from (`AskRecipients`) as it mounts, once the editor has drawn the block. Made in the
- *  column's head, it starts with the column's reads of the document: once the selection has
- *  settled on it (`DocumentAtBlock.settled`), so a reader stepping over rows reads nothing for a
- *  row stepped over. The card names its owner by the ask it is drawn for, which is this row's
- *  ask: the same issue, or the same document where the ask is on none. It draws nothing. */
-function AskSubscribersRead({ ask, settled }: { ask: InboxRow; settled: boolean }): null {
-  const human = useIsHuman();
-  const subscribers = askSubscribersQuery(ask, human);
-  useQuery({ ...subscribers, enabled: subscribers.enabled && settled });
-  return null;
-}
-
 /** A question written as a decision block: the live document, drawn by the document page's own
  *  component in its pane surface, scrolled so that the heading of the question's section sits
  *  at the top of the column, with a bar marking the section down to the block. */
@@ -582,19 +584,16 @@ function DecisionBody({
         blockId={blockId}
         fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
         head={(document) => (
-          <>
-            <AskSubscribersRead ask={ask} settled={document.settled} />
-            <ReadingPaneHead
-              artifact={document.artifact}
-              ask={ask}
-              key={ask.id}
-              onAnswered={onAnswered}
-              onNextChange={undefined}
-              onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-              sectionBlockId={document.sectionBlockId}
-              viewer={viewer}
-            />
-          </>
+          <ReadingPaneHead
+            artifact={document.artifact}
+            ask={ask}
+            key={ask.id}
+            onAnswered={onAnswered}
+            onNextChange={undefined}
+            onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
+            sectionBlockId={document.sectionBlockId}
+            viewer={viewer}
+          />
         )}
         issueKey={ask.issue_key}
         item={ask.id}

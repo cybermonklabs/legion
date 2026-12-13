@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -70,14 +71,14 @@ func (s *server) landingIssuePage(parts *landingDatabaseParts, caller model.Acto
 	})
 	// As GET /api/v1/me/replies reads ?issue=<key>&state=unread with no ?kind=: the Reply rows of
 	// that one issue, unpaged, each with its subject's tree where the request asked for trees.
-	threads := startLandingDatabasePart(parts, "issue.threads", func(ctx context.Context) (*model.MyRepliesResponse, error) {
+	threads := startLandingDatabasePart(parts, "issue.threads", func(ctx context.Context) (*displaymodel.MyRepliesResponse, error) {
 		return landingAddressed(s.readMyReplies(ctx, caller, myRepliesRead{
 			reply: true, state: myRepliesStateUnread, issue: key, trees: trees,
 		}))
 	})
 
 	page := &landingIssuePage{Issue: detail.wait()}
-	var coverage *landingDatabasePart[*model.IssueCoverage]
+	var coverage *landingDatabasePart[*displaymodel.IssueCoverage]
 	var sources *landingDatabasePart[[]model.ArchitectureSource]
 	var document, tabDocument *landingIssueDocumentParts
 	var documentBlocks []landingDocumentBlocksPart
@@ -88,7 +89,7 @@ func (s *server) landingIssuePage(parts *landingDatabaseParts, caller model.Acto
 		// coverage is read (issueCoverage), so on the part's goroutine, and so with a reader of
 		// the part's own, which resolves them as the route's own reader does: the page's reader
 		// takes registrations on this goroutine alone.
-		coverage = startLandingDatabasePart(parts, "issue.coverage", func(ctx context.Context) (*model.IssueCoverage, error) {
+		coverage = startLandingDatabasePart(parts, "issue.coverage", func(ctx context.Context) (*displaymodel.IssueCoverage, error) {
 			reader := s.readDisplayTrees(ctx, trees)
 			coverage, err := s.issueCoverage(ctx, pool, caller, key, reader)
 			if err != nil {
@@ -203,15 +204,10 @@ func (s *server) startLandingIssueDocument(parts *landingDatabaseParts, caller m
 	if id == "" {
 		return nil
 	}
-	index := slices.IndexFunc(issue.Artifacts, func(artifact artifactRead) bool {
-		return artifact.ID == id
-	})
-	if index < 0 {
+	artifact := issue.artifact(id)
+	if artifact == nil {
 		return nil
 	}
-	// Into the issue's own slice, which the answer carries anyway, so the artifact is encoded
-	// twice and copied never.
-	artifact := &issue.Artifacts[index]
 	return &landingIssueDocumentParts{
 		artifact: artifact,
 		// No blocks beside the text: the document's blocks are a part of their own.
@@ -225,6 +221,19 @@ func (s *server) startLandingIssueDocument(parts *landingDatabaseParts, caller m
 			return landingAddressed(s.loadDocumentRead(ctx, caller.ID, artifact.ID))
 		}),
 	}
+}
+
+// artifact is the issue's document of id, as the issue's own slice holds it, which the answer
+// carries anyway, so a part that names it encodes it twice and copies it never; nil where id
+// names none of the issue's documents.
+func (issue *issueDetail) artifact(id string) *artifactRead {
+	index := slices.IndexFunc(issue.Artifacts, func(artifact artifactRead) bool {
+		return artifact.ID == id
+	})
+	if index < 0 {
+		return nil
+	}
+	return &issue.Artifacts[index]
 }
 
 // wait answers the document once its three reads have answered.
@@ -263,14 +272,12 @@ func (s *server) startLandingIssueDocumentBlocks(parts *landingDatabaseParts, is
 		if role.id == "" || slices.Contains(read, role.id) {
 			continue
 		}
-		index := slices.IndexFunc(issue.Artifacts, func(artifact artifactRead) bool {
-			return artifact.ID == role.id
-		})
-		if index < 0 {
+		artifact := issue.artifact(role.id)
+		if artifact == nil {
 			continue
 		}
 		read = append(read, role.id)
-		row := issue.Artifacts[index].Artifact
+		row := artifact.Artifact
 		started = append(started, landingDocumentBlocksPart{
 			artifactID: role.id,
 			blocks: startLandingDatabasePart(parts, "issue.document_blocks."+role.name, func(ctx context.Context) ([]model.ArtifactBlock, error) {

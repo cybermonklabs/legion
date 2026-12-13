@@ -1,0 +1,207 @@
+{
+  "properties": {
+    "architecture_sources": {
+      "items": {
+        "$ref": "#/components/schemas/ArchitectureSource"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "ask_threads": {
+      "items": {
+        "$ref": "#/components/schemas/IssueAskRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/IssueAskRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "cited": {
+      "$ref": "#/components/schemas/LandingCited"
+    },
+    "comments": {
+      "items": {
+        "$ref": "#/components/schemas/CommentWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "coverage": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueCoverage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decision_changes": {
+      "items": {
+        "$ref": "#/components/schemas/LandingDecisionChanges"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "decisions": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueDecisions"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LandingIssueDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "document_blocks": {
+      "items": {
+        "$ref": "#/components/schemas/LandingDocumentBlocks"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "handoffs": {
+      "items": {
+        "$ref": "#/components/schemas/HandoffSummary"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueDetails"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "messages": {
+      "items": {
+        "$ref": "#/components/schemas/MessageRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "open_asks": {
+      "items": {
+        "$ref": "#/components/schemas/IssueAskRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "reference_targets": {
+      "items": {
+        "$ref": "#/components/schemas/LandingReferenceTargets"
+      },
+      "type": "array"
+    },
+    "results": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueCheckResults"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "subscribers": {
+      "items": {
+        "$ref": "#/components/schemas/Subscriber"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "tab_document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LandingIssueDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "thread_reads": {
+      "$ref": "#/components/schemas/LandingThreadReads"
+    },
+    "threads": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MyRepliesResponse"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "user_state": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/UserState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "issue",
+    "user_state",
+    "comments",
+    "messages",
+    "asks",
+    "open_asks",
+    "threads",
+    "subscribers",
+    "decisions",
+    "decision_changes",
+    "results",
+    "coverage",
+    "architecture_sources",
+    "document",
+    "tab_document",
+    "document_blocks",
+    "ask_threads",
+    "handoffs"
+  ],
+  "type": "object"
+}

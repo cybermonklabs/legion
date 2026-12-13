@@ -1,0 +1,62 @@
+{
+  "properties": {
+    "board": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LandingBoardPage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "credential_requests": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CredentialPendingResponse"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LandingDocumentPage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "inbox": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LandingInboxPage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issue": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LandingIssuePage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "issue",
+    "board",
+    "inbox",
+    "document",
+    "credential_requests"
+  ],
+  "type": "object"
+}

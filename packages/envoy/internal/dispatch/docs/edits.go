@@ -711,7 +711,7 @@ func landInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Ran
 	if standsInside(holder, with) == "" {
 		return valid.Splice(at, with)
 	}
-	id := blockID(holder)
+	id := holder.ID()
 	if held, err := valid.BlockRange(id); err != nil || at.From <= held.From || at.From >= held.To {
 		return valid.Splice(at, with)
 	}
@@ -949,7 +949,7 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	}
 	tokens := treeTokens{documentErr: err, blocks: make(map[string]string)}
 	pmdoc.Walk(tree.Node(), func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if id == "" {
 			return true
 		}
@@ -1080,7 +1080,7 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 		covered[block.ID] = struct{}{}
 	}
 	required, uncovered, rewritten := make(map[string]struct{}), make(map[string]struct{}), make(map[string]struct{})
-	if _, err := applyBatch(tree, ops, func(current *batchTree, op model.EditOp) error {
+	if _, err := runBatch(tree, ops, func(current *batchTree, op model.EditOp) error {
 		names, removed, rewrites, err := operationPreconditionBlocks(current, op)
 		if err != nil {
 			return err
@@ -1102,7 +1102,7 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 			rewritten[id] = struct{}{}
 		}
 		return nil
-	}, before); err != nil {
+	}, before, nil); err != nil {
 		return nil, err
 	}
 	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
@@ -1181,8 +1181,8 @@ func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []s
 		if required, err = rangePreconditionBlock(tree, r); err != nil {
 			return nil, nil, nil, err
 		}
-		if typed := rewrittenTypedBlock(tree, at, r, op, byMarker); typed != nil && blockID(typed) != "" {
-			rewritten = []string{blockID(typed)}
+		if typed := rewrittenTypedBlock(tree, at, r, op, byMarker); typed != nil && typed.ID() != "" {
+			rewritten = []string{typed.ID()}
 		}
 		return required, nil, rewritten, nil
 	case "delete":
@@ -1388,6 +1388,12 @@ type editBatch struct {
 	// batch - every insertion is that operation's, with nothing to diff - from the rest.
 	operations int
 	written    []operationWrite
+	// backs is the read-back of each document-level block the batch's checks read
+	// (blockReadBacks), which the batch's settlement of derived attributes reads again rather than
+	// rendering and parsing a changed list or table once more (finishBatch, pmdoc.SettleDerived).
+	// It is set for every batch a route writes (applyBatch), and nil only for a run that judges
+	// nothing (requirePreconditionCoverage), whose batch is never written.
+	backs blockReadBacks
 }
 
 // operationWrite is one operation's W: the blocks whose own inline content it wrote. A block the
@@ -1472,6 +1478,68 @@ func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error
 	}, valid, nil
 }
 
+// storedRefusal answers the refusal of the text the batch would store (pmdoc.RefuseMisreadStored)
+// as an invalid operation, carrying the refusal an upload of that text gets, on the operation whose
+// write lies in the block the refusal names: in written, the tree the batch wrote, the first
+// operation in batch order whose own text went into that block or a block inside it
+// (operationWriting), and a one-operation batch's operation whatever block it names. Where no
+// operation's text went there - the refusal names no block, or the operations that reached it
+// only took text out or moved it - no operation is named, and the refusal is the batch's, on its
+// ops field.
+func (b editBatch) storedRefusal(ops []model.EditOp, written pmdoc.ValidDocument, verdict pmdoc.StoredVerdict) error {
+	index := b.operationWriting(written, verdict.Block)
+	if index < 0 {
+		return &ErrInvalidOp{Field: "ops", Reason: verdict.Refusal.Error()}
+	}
+	return stampOperation(index, &ErrInvalidOp{Field: writtenField(ops[index]), Reason: verdict.Refusal.Error()})
+}
+
+// operationWriting is the index of the first operation whose own text went into the block of
+// written carrying blockID or into a block inside it, 0 for a one-operation batch, and -1 where no
+// operation's did. A batch of more operations knows which blocks each one wrote text into
+// (editBatch.written); one operation's are not read, since every write of its batch is its own.
+func (b editBatch) operationWriting(written pmdoc.ValidDocument, blockID string) int {
+	if b.operations == 1 {
+		return 0
+	}
+	if blockID == "" {
+		return -1
+	}
+	ids, err := written.BlockDescendantIDs(blockID)
+	if err != nil {
+		return -1
+	}
+	inside := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		inside[id] = struct{}{}
+	}
+	for index, write := range b.written {
+		for _, id := range write.ids {
+			if _, held := inside[id]; held {
+				return index
+			}
+		}
+	}
+	return -1
+}
+
+// writtenField is the field holding what op writes into the document, which a refusal of the text
+// the batch stores names (storedRefusal): a replace's with, an insert's markdown, a retype's type,
+// a delete's find or block, and the block every other operation moves or cuts.
+func writtenField(op model.EditOp) string {
+	switch {
+	case op.Op == "replace":
+		return "with"
+	case op.Op == "insert":
+		return "markdown"
+	case op.Op == "retype":
+		return "type"
+	case op.Op == "delete" && op.Block == "":
+		return "find"
+	}
+	return "block"
+}
+
 // editReadBackBound is how many characters an edit's read-back may hold, each Unicode code point
 // one whatever its script and however many bytes of UTF-8 it takes: the unit the line closing a
 // read-back that reached it counts in (ReadBackCutLine). The bound is the server's, so every
@@ -1487,31 +1555,22 @@ const editReadBackBound = 2000
 // back inside the block it landed in, whose content changed (removedDocumentBlocks). A batch that
 // left the document as it was reads back as nothing.
 //
-// written is the validated tree the batch's verdict was taken from (editBatch.outcome), which the
-// caller hands to pmdoc.UpdateDocument: it is rendered once here, for the markdown and for each
-// block's byte range in that markdown together (pmdoc.ValidDocument.RenderWithBlockOffsets). The
-// tree before the batch is read as a tree and never rendered, so a batch pays for one render.
+// written and markdown are the tree and exact rendering the edit stores.
+// The response cuts changed blocks out of that rendering, with no second render.
 //
 // The blocks are the document's own, its root's children: a change inside a list or a table reads
 // back as the list or the table the edit left, which is the markdown a caller would read the
 // document for. Every block of both trees carries an id by then - the edit stamps the tree it
 // starts from (stampAskBlockIDs) and the caller stamps the tree it wrote (pmdoc.EnsureBlockIDs) -
 // so the two sides are matched by id.
-func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
-	// The render reads the document the batch wrote, so a tree only the renderer refuses is the
-	// document's own refusal (ErrDocOutsideSchema), which the route answers 409 DOC_SCHEMA, as
-	// every other render of a document names it (documentMarkdownValidWithOffsets).
-	markdown, offsets, err := written.RenderWithBlockOffsets()
-	if err != nil {
-		return "", documentSchemaError(err)
-	}
+func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) string {
 	spans := make(map[string]pmdoc.BlockOffset, len(offsets))
 	for _, offset := range offsets {
 		if _, held := spans[offset.ID]; !held {
 			spans[offset.ID] = offset
 		}
 	}
-	before, after := documentBlockNodes(b.beforeTree), documentBlockNodes(written.Node())
+	before, after := documentBlockNodes(b.beforeTree), documentBlockNodes(written)
 	held := make(map[string]*pmdoc.Node, len(before))
 	order := make(map[string]int, len(before))
 	for index, block := range before {
@@ -1521,7 +1580,7 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	for _, block := range after {
 		standing[block.id] = struct{}{}
 	}
-	first, removed := removedDocumentBlocks(before, standing, written.Node())
+	first, removed := removedDocumentBlocks(before, standing, written)
 	moved := movedDocumentBlocks(after, order)
 	entries := make([]readBackEntry, 0, len(after)+len(first))
 	for _, block := range first {
@@ -1557,7 +1616,7 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 		}
 		previous = block.id
 	}
-	return boundedReadBack(entries), nil
+	return boundedReadBack(entries)
 }
 
 // documentBlock is one of a document's own blocks: the node and the id it carries.
@@ -1587,7 +1646,7 @@ func documentBlockNodes(tree *pmdoc.Node) []documentBlock {
 	}
 	blocks := make([]documentBlock, 0, len(tree.Children))
 	for _, child := range tree.Children {
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := child.ID(); id != "" {
 			blocks = append(blocks, documentBlock{id: id, node: child})
 		}
 	}
@@ -1632,7 +1691,7 @@ func removedDocumentBlocks(before []documentBlock, standing map[string]struct{},
 func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id := blockID(node); id != "" {
+		if id := node.ID(); id != "" {
 			ids[id] = struct{}{}
 		}
 		return true
@@ -1895,6 +1954,16 @@ func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 // refused naming that delete (removedBlockError); one whose block, quote or heading is gone
 // otherwise is refused as a target the document does not hold.
 func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string) (editBatch, error) {
+	return runBatch(start, ops, validate, before, blockReadBacks{})
+}
+
+// runBatch is applyBatch with backs, the read-back of each document-level block the run's checks
+// have read (blockReadBacks), which every operation of the run shares and the batch keeps
+// (editBatch.backs): the block an operation lands in is the very node the operation before it left
+// there, so n replaces in one block read it back n+1 times rather than twice each. A nil backs
+// runs none of the checks that read what an operation wrote back, for a run over trees a run of the
+// same batch has judged already (requirePreconditionCoverage).
+func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks) (editBatch, error) {
 	tree := start
 	beforeTree := start.node
 	budget := pmdoc.NewWriteBudget()
@@ -1939,7 +2008,7 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 		if op.Op == "delete" {
 			deleted, next, err = deleteOperation(tree, op)
 		} else {
-			next, err = applyOperation(tree, op, budget)
+			next, err = applyOperation(tree, op, budget, backs)
 		}
 		if err != nil {
 			return editBatch{}, stampOperation(index, err)
@@ -1994,6 +2063,7 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 		unchanged:  unchanged,
 		operations: len(ops),
 		written:    written,
+		backs:      backs,
 	}, nil
 }
 
@@ -2290,21 +2360,22 @@ func withLineFeeds(op model.EditOp) model.EditOp {
 // applyOperation applies op, its text in line feeds alone (withLineFeeds), to tree, padding the
 // tables and table rows it writes on budget, its batch's. A delete is deleteOperation's. Every
 // pmdoc call of it that would validate the tree takes the batch's one validation of it instead
-// (batchTree).
-func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+// (batchTree). backs is its run's read-backs (runBatch): nil runs none of the checks that read
+// what the operation wrote back, which a run of the same batch over the same trees made already.
+func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
 	into, inside, err := intoBlock(op)
 	if err != nil {
 		return nil, err
 	}
 	switch op.Op {
 	case "replace":
-		return applyReplace(tree, op, budget)
+		return applyReplace(tree, op, budget, backs)
 	case "insert":
 		if op.Markdown == "" {
 			return nil, invalidOp("markdown")
 		}
 		if inside {
-			return insertInto(tree, op, into, budget)
+			return insertInto(tree, op, into, budget, backs)
 		}
 		anchor, after, err := anchorOf(op)
 		if err != nil {
@@ -2395,7 +2466,11 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 			return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
 		}
 		// What is stored is the document's rendering, so an insert that leaves it reading back
-		// otherwise than it did would store another document than the one it wrote.
+		// otherwise than it did would store another document than the one it wrote. A run that
+		// judges nothing (nil backs) leaves the read-back to the run that did.
+		if backs == nil {
+			return out, nil
+		}
 		if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
 			return nil, invalidSchemaOp("markdown", err)
 		}
@@ -2488,7 +2563,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		if op.Type == "" {
 			return nil, invalidOp("type")
 		}
-		out, err := pmdoc.RetypeBlock(tree.node, op.Block, op.Type, pmdoc.Attrs(op.Attributes))
+		out, err := pmdoc.RetypeBlock(tree.node, op.Block, op.Type, op.Attributes)
 		err = blockNotFound(tree, op, "block", op.Block, err)
 		if errors.Is(err, pmdoc.ErrSchema) {
 			field := "attributes"
@@ -2511,10 +2586,10 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 // an item by its first paragraph (pmdoc.QuoteFinder.FindListItem), so the item is that
 // paragraph's parent.
 func listItemSelected(at pmdoc.TextblockAt, r pmdoc.Range) (string, error) {
-	if len(at.Ancestors) == 0 || at.Ancestors[0].Type != "list_item" || blockID(at.Ancestors[0]) == "" {
+	if len(at.Ancestors) == 0 || at.Ancestors[0].Type != "list_item" || at.Ancestors[0].ID() == "" {
 		return "", fmt.Errorf("%w: no list item carrying a block id holds the text a list marker selected at %d", pmdoc.ErrSchema, r.From)
 	}
-	return blockID(at.Ancestors[0]), nil
+	return at.Ancestors[0].ID(), nil
 }
 
 // deleteTarget is what a delete removes, as resolveDelete reads it over the tree the delete
@@ -2668,7 +2743,7 @@ func deleteHeldBlock(tree *batchTree, op model.EditOp, target deleteTarget) (*pm
 func keepsBlockStandingInside(tree *pmdoc.Node, target deleteTarget) bool {
 	var block *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if blockID(node) == target.block {
+		if node.ID() == target.block {
 			block = node
 		}
 		return block == nil
@@ -2679,7 +2754,7 @@ func keepsBlockStandingInside(tree *pmdoc.Node, target deleteTarget) bool {
 // keptStandsInside is keepsBlockStandingInside below node, a block the delete removes.
 func keptStandsInside(node *pmdoc.Node, held map[string]struct{}) bool {
 	for _, child := range node.Children {
-		if id := blockID(child); id != "" {
+		if id := child.ID(); id != "" {
 			if _, removed := held[id]; !removed {
 				if pmdoc.AdmitsAfterContent(node.Type, child.Type) {
 					return true
@@ -2738,8 +2813,9 @@ func intoBlock(op model.EditOp) (blockID string, inside bool, err error) {
 // into a decision's or an answered ask's block writes a reading of it, which stands nowhere at a
 // document's level. The checks every insert gets run on what it leaves: a block id the markdown
 // repeats and a document that reads back otherwise here, and a reading in an ask that holds no
-// answer on the write path (refuseReadingsWithoutAnswers).
-func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+// answer on the write path (refuseReadingsWithoutAnswers). backs is its run's read-backs
+// (runBatch): nil leaves the read-back to the run of the same batch that made it.
+func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
 	valid, err := tree.validated("InsertInto")
 	if err != nil {
 		return nil, invalidSchemaOp("markdown", err)
@@ -2757,7 +2833,11 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 	if err := pmdoc.RepeatedBlockID(tree.node, out, with); err != nil {
 		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
 	}
-	// What is stored is the document's rendering, as for every insert.
+	// What is stored is the document's rendering, as for every insert, and a run that judges
+	// nothing (nil backs) leaves its read-back to the run that did.
+	if backs == nil {
+		return out, nil
+	}
 	if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
 		return nil, invalidSchemaOp("markdown", err)
 	}
@@ -3128,7 +3208,7 @@ func removedText(at pmdoc.TextblockAt, r pmdoc.Range, writes, byMarker bool) pmd
 // find is weighed over this range (refuseCrossing), and the write cuts exactly it
 // (settleBlockReplacement).
 func blockReplacementRemoves(at pmdoc.TextblockAt, r pmdoc.Range) (pmdoc.Range, error) {
-	if blockID(at.Node) == "" {
+	if at.Node.ID() == "" {
 		return r, nil
 	}
 	return at.SpaceBeside(r, markdownSpace)
@@ -3547,18 +3627,13 @@ func unreadableReason(with string, unreadable error) string {
 	return fmt.Sprintf("with %q leaves markdown the document cannot read back where it lands (%v); write it inside a line of text, or insert the block you mean as its own block", with, unreadable)
 }
 
-func blockID(block *pmdoc.Node) string {
-	id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
-	return id
-}
-
 // applyReplace writes a replace's `with` over the text its `find` matched, on budget, the batch's.
 // The `with` goes one of two ways, and the arm stands apart from the operation switch because the
 // two ways meet again in the steps that follow the splice: a `with` naming blocks of its own is
 // written as blocks over the match (blockReplacement), and one of a single paragraph continues the
 // textblock the match sits in (inlineReplacement). Which way it goes is readReplacementWith's,
 // whose reading the block guard takes too (rewrittenTypedBlock).
-func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks) (*pmdoc.Node, error) {
 	if op.Find == "" {
 		return nil, invalidOp("find")
 	}
@@ -3693,11 +3768,15 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	if blocks {
 		next = settleBlockReplacement(valid, next, found, at, r, removed, with, op.With)
 	}
-	// The two read-back checks below read the blocks this replace changed, and the block it
-	// lands in can hold the whole document's text: each block is rendered and parsed once for
-	// the two (blockReadBacks). What the block path wrote is judged after them, over the
-	// document as a whole (refuseWrittenBlocks).
-	backs := blockReadBacks{}
+	// The checks below judge what the replace wrote, which a run that judges nothing (nil backs)
+	// leaves to the run that did. The two read-back checks read the blocks this replace changed,
+	// and the block it lands in can hold the whole document's text: each block is rendered and
+	// parsed once for the two, and once for the batch, since the block the next operation starts
+	// from is the very node this one leaves (blockReadBacks). What the block path wrote is judged
+	// after them, over the document as a whole (refuseWrittenBlocks).
+	if backs == nil {
+		return next, nil
+	}
 	if code {
 		return next, refuseCodeThatReshapesItsBlock(valid, next, found, at, "with", op.With, backs)
 	}
@@ -3981,7 +4060,7 @@ func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) error {
 // The ids follow the settlement, which drops an unwritten half only while that half carries no id
 // of its own (carryReplacedBlockIDs).
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string) *pmdoc.Node {
-	held := blockID(at.Node)
+	held := at.Node.ID()
 	trimSplitEdges(splitHalves(next, found, held), r, removed)
 	next = settleAccepted(valid, next, found, with)
 	carryReplacedBlockIDs(next, found, held, fragment)
@@ -4003,7 +4082,7 @@ func splitHalves(next *pmdoc.Node, found matchBlocks, held string) []*pmdoc.Node
 	last := min(found.lastAfter(next), len(next.Children)-1)
 	for index := found.first; index <= last; index++ {
 		pmdoc.Walk(next.Children[index], func(node *pmdoc.Node) bool {
-			if blockID(node) == held {
+			if node.ID() == held {
 				halves = append(halves, node)
 			}
 			return true
@@ -4102,8 +4181,8 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 	if len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
 		return
 	}
-	if written := blockWithID(next, blockID(fragment.Children[0]), "paragraph"); written != nil {
-		written.Attrs[pmdoc.BlockIDAttr] = held
+	if written := blockWithID(next, fragment.Children[0].ID(), "paragraph"); written != nil {
+		written.SetID(held)
 	}
 }
 
@@ -4111,7 +4190,7 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 // stamps that block alone, so the rest of the document is left as it is: a repeat the document
 // already carried is settlement's to repair, not a write's.
 func mintFreshBlockID(block *pmdoc.Node) {
-	delete(block.Attrs, pmdoc.BlockIDAttr)
+	block.Attrs.BlockID = pmdoc.Attr[string]{}
 	pmdoc.EnsureBlockIDs(block)
 }
 
@@ -4156,17 +4235,17 @@ func typedBlockHolder(at pmdoc.TextblockAt) *pmdoc.Node {
 // `requirement` and into a `callout`, so the blocks are found by id. A holder the fit took away
 // holds nothing, which is the same lifting out.
 func holdsWrittenBlocks(next, holder, fragment *pmdoc.Node) bool {
-	held := blockWithID(next, blockID(holder), holder.Type)
+	held := blockWithID(next, holder.ID(), holder.Type)
 	if held == nil {
 		return false
 	}
 	inside := map[string]bool{}
 	pmdoc.Walk(held, func(node *pmdoc.Node) bool {
-		inside[blockID(node)] = true
+		inside[node.ID()] = true
 		return true
 	})
 	for _, block := range fragment.Children {
-		if id := blockID(block); id != "" && !inside[id] {
+		if id := block.ID(); id != "" && !inside[id] {
 			return false
 		}
 	}
@@ -4181,7 +4260,7 @@ func blockWithID(tree *pmdoc.Node, id, nodeType string) *pmdoc.Node {
 	}
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == nodeType && blockID(node) == id {
+		if node.Type == nodeType && node.ID() == id {
 			found = node
 		}
 		return found == nil

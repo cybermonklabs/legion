@@ -1,15 +1,23 @@
 /**
  * The names a body reads before the Markdown engine draws its links, found from the display tree
  * stored with the body or, where it has none, from its source, and the elements that make those
- * reads (`EarlyNameRead`, `EarlyNameReads`).
+ * reads (`EarlyNameRead`, `EarlyNameReads`); and, by the same rules, the parties those links
+ * draw (`textParties`), for a reader that names them without reading the links.
  */
 
 import { type WordsPiece, wordsFormatting } from "@legion/contracts/dispatch-mentions";
 import { type ReactNode, useContext, useMemo } from "react";
 
+import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
-import { type CodeRange, codeRanges, isInCode } from "./code-ranges";
+import {
+  type CodeRange,
+  codeRanges,
+  isInCode,
+  leadingMarkLength,
+  type TextExtent,
+} from "./code-ranges";
 import type { RawHtml } from "./markdown-engine";
 import { type InlineLink, inlineLinks } from "./party-references";
 import {
@@ -17,11 +25,12 @@ import {
   keepsLink,
   type LinkReading,
   linkReading,
+  linkReadsLabel,
   linksReference,
   type ReferenceLinking,
   useLinkReads,
 } from "./RefLink";
-import { needsSpecSlug } from "./reference-target";
+import { needsSpecSlug, useEarlyRoleRecords } from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -82,7 +91,7 @@ function addRead(found: EarlyReads, read: EarlyRead | undefined): void {
 function keptRead(read: LinkReading | undefined): EarlyRead | undefined {
   return read === undefined || !keepsLink(read.route, read.reads)
     ? undefined
-    : { labelled: read.reads !== "words", route: read.route };
+    : { labelled: linkReadsLabel(read.reads, read.route), route: read.route };
 }
 
 /** What the link the link pass wraps `reference` in reads, where the reference stands on its own
@@ -266,13 +275,14 @@ const FRONT_MATTER =
  */
 function unreadStretches(
   markdown: string,
+  start: number,
   rawHtml: RawHtml,
   inCode: (at: number) => boolean
 ): Stretch[] {
   const found: Stretch[] = [];
-  const frontMatter = FRONT_MATTER.exec(markdown);
+  const frontMatter = FRONT_MATTER.exec(markdown.slice(start));
   if (frontMatter !== null) {
-    found.push({ end: frontMatter[0].length, start: 0 });
+    found.push({ end: start + frontMatter[0].length, start });
   }
   if (rawHtml === "text") {
     for (let at = markdown.indexOf("<!--"); at >= 0; ) {
@@ -355,13 +365,13 @@ const DIRECTIVE_OPENER = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t]))*[ \t]*:{3,
  * one with anything after them opens no block, and its text is drawn and linked as any other.
  * The answer for a line is read once, for the first offset on it asked about.
  */
-function directiveOpeners(markdown: string): (at: number) => boolean {
-  let start = 0;
+function directiveOpeners(markdown: string, from: number): (at: number) => boolean {
+  let start = from;
   let end = -1;
   let opens = false;
   return (at) => {
     if (at < start || at > end) {
-      start = markdown.lastIndexOf("\n", at - 1) + 1;
+      start = Math.max(from, markdown.lastIndexOf("\n", at - 1) + 1);
       const next = markdown.indexOf("\n", at);
       end = next < 0 ? markdown.length : next;
       const opener = DIRECTIVE_OPENER.exec(markdown.slice(start, end));
@@ -450,15 +460,17 @@ function markdownReads(
   markdown: string,
   { cited, reading }: TextReferences,
   rawHtml: RawHtml,
-  found: EarlyReads
+  found: EarlyReads,
+  extent: TextExtent
 ): void {
+  const start = extent.wholeText ? leadingMarkLength(markdown) : 0;
   let code: readonly CodeRange[] | undefined;
   const inCode = (at: number): boolean => {
-    code ??= codeRanges(markdown);
+    code ??= codeRanges(markdown, extent);
     return isInCode(code, at);
   };
-  const unread = holding(unreadStretches(markdown, rawHtml, inCode));
-  const onOpener = directiveOpeners(markdown);
+  const unread = holding(unreadStretches(markdown, start, rawHtml, inCode));
+  const onOpener = directiveOpeners(markdown, start);
   const links = markdown.includes("](") ? inlineLinks(markdown) : [];
   const spanOf = ({ close, open }: InlineLink): Stretch => ({ end: close, start: open });
   const inPicture = holding(links.filter((link) => link.picture).map(spanOf));
@@ -513,15 +525,71 @@ function earlyNameReads(
   markdown: string,
   tree: DisplayTree | undefined,
   references: TextReferences,
-  rawHtml: RawHtml
+  rawHtml: RawHtml,
+  extent: TextExtent
 ): ReadonlyMap<string, EarlyRead> {
   const found: EarlyReads = new Map();
   if (tree === undefined) {
-    markdownReads(markdown, references, rawHtml, found);
+    markdownReads(markdown, references, rawHtml, found, extent);
   } else {
     treeReads(tree, references, found);
   }
   return found;
+}
+
+/** A party the links of a body draw by name: an agent's session or a role. */
+export type TextParty = Extract<DispatchReferenceRoute, { kind: "agent-session" | "role" }>;
+
+/** The parties of a body whose links draw none: one shared value. */
+const NO_PARTIES: readonly TextParty[] = [];
+
+/** What every address that names a party writes: a party's address is `dispatch://agent/<id>` or
+ *  `dispatch://role/<token>` (`parseNodeReference`), and no dashboard page names one
+ *  (`pageRoutes`). */
+const PARTY_ADDRESS = /agent\/|role\//;
+
+/**
+ * The sessions and roles the links of a body drawn from `markdown` and `tree` name, each once,
+ * found by the rules the body's own reads are found by (`earlyNameReads`), the same rules its
+ * paint draws them by, so a party this names is one the body draws. It reads the text alone,
+ * with the page's origins (`dispatchOrigins`) and the references the text cites as
+ * `useTextReferences` collects them, and waits on no read. A party's address resolves with no
+ * fact a read answers, so the reading that waits on the body's issue keys, question map and id
+ * prefixes finds the same parties. `markdown` is a whole post body, read from its start
+ * (`TextExtent.wholeText`); `rawHtml` is how the surface drawing it reads raw HTML, as the body's
+ * own reads are handed it. A text that writes no party's address (`PARTY_ADDRESS`)
+ * draws no party, and neither does the tree read from it, so it is not read at all: a reader
+ * names the parties of a thousand cards' texts in the one task their list arrives in.
+ *
+ * It starts no read, where the body's own reads read each link's target (`EarlyNameRead`). So a
+ * reader that names a body's parties before a card holding the body is drawn, and reads none of
+ * the targets the body cites, names them by this (`ConversationScopeReads`).
+ */
+export function textParties(
+  markdown: string,
+  tree: DisplayTree | undefined,
+  rawHtml: RawHtml
+): readonly TextParty[] {
+  if (!PARTY_ADDRESS.test(markdown)) {
+    return NO_PARTIES;
+  }
+  const origins = dispatchOrigins();
+  const extent = { wholeText: true };
+  const reading = readTextReferences(markdown, { origins }, extent);
+  const cited = new Set<string>();
+  for (const reference of reading.references) {
+    if (reference.reference !== undefined) {
+      cited.add(reference.reference);
+    }
+  }
+  const references = { cited, facts: { origins }, reading, written: reading };
+  const parties: TextParty[] = [];
+  for (const { route } of earlyNameReads(markdown, tree, references, rawHtml, extent).values()) {
+    if (route.kind === "agent-session" || route.kind === "role") {
+      parties.push(route);
+    }
+  }
+  return parties;
 }
 
 /** The reads the link to one target makes once the engine draws it, made through the link's own
@@ -539,33 +607,55 @@ function EarlyNameRead({
   return null;
 }
 
-/** The reads of a body's links (`earlyNameReads`), each as the element that makes it
- *  (`EarlyNameRead`): under a host that names every reference, a link reads its href alone
- *  (`useLinkReads`), and only a pinned block of a spec's href reads anything (`needsSpecSlug`).
- *  The one list a body mounts in the commit that mounts it (`useRenderedMarkdown`) and a reader
- *  of a body not drawn yet mounts in its place (`EarlyNameReads`). */
-export function earlyNameReadElements(
+/** The reads of a body's links (`earlyNameReads`) that an element makes (`EarlyNameRead`): under
+ *  a host that names every reference, a link reads its href alone (`useLinkReads`), and only a
+ *  pinned block of a spec's href reads anything (`needsSpecSlug`). */
+function mountedEarlyReads(
   markdown: string,
   tree: DisplayTree | undefined,
   references: TextReferences,
   rawHtml: RawHtml,
+  namesHeld: boolean,
+  extent: TextExtent
+): readonly (readonly [string, EarlyRead])[] {
+  return [...earlyNameReads(markdown, tree, references, rawHtml, extent)].filter(
+    ([, { route }]) => !namesHeld || needsSpecSlug(route)
+  );
+}
+
+/** Each of `reads` as the element that makes it (`EarlyNameRead`). */
+function readElements(
+  reads: readonly (readonly [string, EarlyRead])[],
   namesHeld: boolean
 ): readonly ReactNode[] {
-  const reads: ReactNode[] = [];
-  const found = earlyNameReads(markdown, tree, references, rawHtml);
-  for (const [reference, { labelled, route }] of found) {
-    if (!namesHeld || needsSpecSlug(route)) {
-      reads.push(
+  return reads.length === 0
+    ? NO_EARLY_READS
+    : reads.map(([reference, { labelled, route }]) => (
         <EarlyNameRead
           held={namesHeld}
           key={`name:${reference}`}
           labelled={labelled}
           route={route}
         />
-      );
-    }
-  }
-  return reads.length === 0 ? NO_EARLY_READS : reads;
+      ));
+}
+
+/** The reads of a body's links (`mountedEarlyReads`), each as the element that makes it
+ *  (`EarlyNameRead`). The one list a body mounts in the commit that mounts it
+ *  (`useRenderedMarkdown`) and a reader of a body not drawn yet mounts in its place
+ *  (`EarlyNameReads`). */
+export function earlyNameReadElements(
+  markdown: string,
+  tree: DisplayTree | undefined,
+  references: TextReferences,
+  rawHtml: RawHtml,
+  namesHeld: boolean,
+  extent: TextExtent = {}
+): readonly ReactNode[] {
+  return readElements(
+    mountedEarlyReads(markdown, tree, references, rawHtml, namesHeld, extent),
+    namesHeld
+  );
 }
 
 /**
@@ -574,28 +664,37 @@ export function earlyNameReadElements(
  * mounts, by its rules (`earlyNameReads`) and through each link's own hook (`EarlyNameRead`), so
  * the body mounted later finds each answered or still out and sends none of its own. Its caller
  * hands it what the body is drawn with: its text, its tree, its references
- * (`useTextReferences`), which links its paint draws and how it reads raw HTML
- * (`MarkdownBodyNames`, `MarkdownPreviewNames`).
+ * (`useTextReferences`), which links its paint draws, how it reads raw HTML and the issue its
+ * record is on (`MarkdownBodyNames`, `MarkdownPreviewNames`). A role among those links starts
+ * that issue's stored roles too, by the early registration rule (`useEarlyRoleRecords`).
  */
 export function EarlyNameReads({
   earlyNames,
+  issue,
   markdown,
   rawHtml,
   references,
   tree,
+  wholeText = false,
 }: {
   readonly earlyNames: EarlyNames;
+  readonly issue: string | undefined;
   readonly markdown: string;
   readonly rawHtml: RawHtml;
   readonly references: TextReferences;
   readonly tree: DisplayTree | undefined;
-}): ReactNode {
+} & TextExtent): ReactNode {
   const namesHeld = useContext(HeldReferenceNames) !== undefined;
-  return useMemo(
+  const reads = useMemo(
     () =>
       earlyNames === "none"
-        ? NO_EARLY_READS
-        : earlyNameReadElements(markdown, tree, references, rawHtml, namesHeld),
-    [earlyNames, markdown, namesHeld, rawHtml, references, tree]
+        ? []
+        : mountedEarlyReads(markdown, tree, references, rawHtml, namesHeld, { wholeText }),
+    [earlyNames, markdown, namesHeld, rawHtml, references, tree, wholeText]
   );
+  useEarlyRoleRecords(
+    reads.map(([, { route }]) => route),
+    issue
+  );
+  return useMemo(() => readElements(reads, namesHeld), [namesHeld, reads]);
 }

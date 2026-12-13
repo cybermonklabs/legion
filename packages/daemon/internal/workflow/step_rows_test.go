@@ -224,7 +224,7 @@ func raisedRow(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, ac
 
 // readsOfRole is role's row of key as the engine reads it on the walk of its run (phaseRowIn) and
 // as the completion route reads it, from the stored plan's task, the place it stands at and its
-// steps, and the phase the issue stands in (record.PhaseRowAt), both in one transaction.
+// steps, and the phase the issue stands in (record.RoleRowAt), both in one transaction.
 func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) (engineRow, routeRow record.PhaseRow) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -246,7 +246,7 @@ func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 			return err
 		}
 		merging, ok := stored.MergingTask()
-		routeRow = record.PhaseRowAt(rows, role, running.Task, running.Place, stored.Steps[running.Task], ok && running.Task == merging, record.StandsAt(issue))
+		routeRow, _, _ = record.RoleRowAt(rows, role, running.Task, running.Place, stored.Steps[running.Task], ok && running.Task == merging, record.StandsAt(issue))
 		return nil
 	})
 	return engineRow, routeRow

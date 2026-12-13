@@ -3,6 +3,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import { EarlyNameReads, type EarlyNames } from "./early-name-reads";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
@@ -169,6 +170,11 @@ interface MarkdownBodyProps {
    *  block of a longer text passes that block's text here, or the fallback writes the whole
    *  field once for every block of it. */
   markdown: string;
+  /** Whether the body names its own overflowing code blocks, tables and Mermaid previews
+   *  (`useNamedScrollers`), as it does by default. False where the box around it already watches
+   *  the same scrollers, as a row's words do (`RowText.tsx`'s `useOutOfTabOrder`): a second
+   *  watcher there would only churn. */
+  namesScrollers?: boolean;
   onRendered?: () => void;
   /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
   preservePaintedNodes?: boolean;
@@ -199,6 +205,12 @@ interface MarkdownBodyProps {
    *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
   variant?: "block" | "inline";
+  /** Whether the text this body's references are read from (`referenceText`) is a whole stored
+   *  text read from its start (`TextExtent.wholeText`) - a record's own body or field, a draft, a
+   *  live turn - read past the one byte order mark it may start with, as the server reads it and
+   *  as the parse that draws it drops it. Left out for a piece of a text - an excerpt, a quoted
+   *  block, a heading cut from a decision - in which a leading U+FEFF is its first character. */
+  wholeText?: boolean;
 }
 
 /**
@@ -239,7 +251,7 @@ interface MarkdownBodyProps {
  * record this text is in `source`, and the server says which document its `#id`s resolve
  * against; text that is no record's passes nothing and gets no `#id` links, which is right.
  * The text those references are read from is `markdown`, unless the caller names another in
- * `referenceText`.
+ * `referenceText`; a caller whose text is a whole stored text says so (`wholeText`).
  *
  * A body that is one reference and nothing else draws its card under itself (`Unfurl`); a body
  * of two or more references draws each inline and no card. One renderer draws the record and
@@ -296,15 +308,17 @@ export function MarkdownBodyNames(props: MarkdownBodyProps): ReactNode {
 }
 
 function BodyNames(props: MarkdownBodyProps): ReactNode {
-  const { markdown, referenceText = markdown, source, tree } = props;
-  const references = useTextReferences(referenceText, source);
+  const { markdown, referenceText = markdown, source, tree, wholeText = false } = props;
+  const references = useTextReferences(referenceText, source, { wholeText });
   return (
     <EarlyNameReads
       earlyNames={bodyEarlyNames(props)}
+      issue={source?.issue}
       markdown={markdown}
       rawHtml={BODY_RAW_HTML}
       references={references}
       tree={tree}
+      wholeText={wholeText}
     />
   );
 }
@@ -314,6 +328,7 @@ function BodyNames(props: MarkdownBodyProps): ReactNode {
 function PaintedBody({
   elementTiming,
   markdown,
+  namesScrollers = true,
   onRendered,
   preservePaintedNodes = false,
   referenceText = markdown,
@@ -321,6 +336,7 @@ function PaintedBody({
   source,
   tree,
   variant = "block",
+  wholeText = false,
 }: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
   // One ref per tag, since a `<div>` and a `<span>` type their refs differently.
@@ -338,7 +354,7 @@ function PaintedBody({
     : preservePaintedNodes
       ? { buildInSlices: buildBlockInSlices }
       : { paintInSlices: replaceBlockInSlices };
-  const references = useTextReferences(referenceText, source);
+  const references = useTextReferences(referenceText, source, { wholeText });
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
@@ -353,8 +369,12 @@ function PaintedBody({
       rawHtml: BODY_RAW_HTML,
       references,
       softBreaks,
+      wholeText,
     }
   );
+  // Name every overflowing code block, table and Mermaid preview drawn in a block body, without
+  // writing any tabindex; yields to an enclosing `useOutOfTabOrder` where one manages the subtree.
+  useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
   // Each reference drawn in the body reads its role by the issue the record is on, and by no
   // issue for a text that is no record's (`RecordIssue`).
   const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;

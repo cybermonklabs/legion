@@ -152,7 +152,7 @@ function documentItemOf(
  * item - an option, the answer, a block of a comment - which the outline draws inside the item's
  * own row, so the item's node is what the address names, and the fragment names no block.
  */
-export function fragmentBlock(route: IssueRoute, hash: string): string | undefined {
+function fragmentBlock(route: IssueRoute, hash: string): string | undefined {
   const itemRoute = route.kind === "ask" || route.kind === "comment" || route.kind === "message";
   return hash.startsWith("#b-") && !itemRoute ? decodeBlockId(hash.slice(3)) : undefined;
 }
@@ -162,7 +162,7 @@ export function fragmentBlock(route: IssueRoute, hash: string): string | undefin
  * node of the outline (`namesNode`) and the words filter it narrows to (`filter`, `?q=`). It reads
  * nothing of the issue, so it answers before the issue is read.
  */
-export function presetOf(route: IssueRoute, namesNode: boolean, filter: string): Preset {
+function presetOf(route: IssueRoute, namesNode: boolean, filter: string): Preset {
   // The issue's own address opens Dashboard where it names no node (`#b-`, `?ask=`, `?comment=`)
   // and no words filter (`?q=`); one that names either opens Conversation at it, as every other
   // route no view owns does (dispatch://INFRA-5702/spec#b-r-new-page). No other route reads

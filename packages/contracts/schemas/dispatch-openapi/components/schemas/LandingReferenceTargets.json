@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "ref": {
+      "type": "string"
+    },
+    "targets": {
+      "items": {
+        "$ref": "#/components/schemas/ReferenceTarget"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "ref",
+    "targets"
+  ],
+  "type": "object"
+}

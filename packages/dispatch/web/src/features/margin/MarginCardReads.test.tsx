@@ -6,7 +6,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import {
-  inboxQuery,
   issueQuery,
   ownerAsksQuery,
   ownerCommentsQuery,
@@ -17,6 +16,7 @@ import type { Ask, AskRead, Comment } from "../../api/types";
 import { getAskThread } from "../ask-body/ask-writes";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
+import { AgentRegistryPoller } from "../refs/agent-registry";
 import { MarkdownBodyNames } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { textSourceOf } from "../refs/text-references";
@@ -35,7 +35,12 @@ import {
 const ISSUE_PATH = buildIssuePath({ key: "CORE-1", kind: "issue" });
 
 /** The new issue page's Details, as its shell hands it to the margin on a load: closed. */
-const closedDetails: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+const closedDetails: MarginDrawer = {
+  closedByReader: () => false,
+  open: false,
+  setOpen: () => {},
+  setPage: () => {},
+};
 
 /** An open ask on the issue's spec whose question cites another issue, which its card names. */
 const openAsk: Ask = { ...anchoredAsk, question: "Should this ship, as dispatch://CORE-2 says?" };
@@ -75,14 +80,12 @@ function answerCardReads(replies: AskRead["replies"] = []) {
   };
 }
 
-/** A client holding what a cold landing at the issue's page seeds: the reader, the Inbox, the
- *  issue, its asks, its comments and its subscribers. */
+/** A client holding the actual issue landing's stored shell and page lists, with no Inbox body. */
 function landedClient(asks: readonly Ask[], comments: readonly Comment[]): QueryClient {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(inboxQuery().queryKey, []);
   client.setQueryData(issueQuery("CORE-1").queryKey, issue);
   client.setQueryData(ownerAsksQuery({ issue: "CORE-1" }).queryKey, [...asks]);
   client.setQueryData(ownerCommentsQuery({ issue: "CORE-1" }).queryKey, [...comments]);
@@ -119,6 +122,34 @@ function ThreadReadOf({ ask }: { ask: Ask }): null {
   useAskThreadRead({ ask, getAskThread });
   return null;
 }
+
+test("a displayed ask names its session before its thread answers", async () => {
+  const ask: Ask = { ...openAsk, author: { id: "document-asker", kind: "session" } };
+  const held = Promise.withResolvers<AskRead>();
+  const reads = answerCardReads();
+  reads.getAsk.mockImplementation(() => held.promise);
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const view = drawn(
+    landedClient([ask], []),
+    {},
+    <>
+      <AgentRegistryPoller />
+      <MarginCardReads />
+    </>
+  );
+  try {
+    await waitFor(() => expect(states.mock.calls.length).toBeGreaterThan(0));
+    expect(states.mock.calls.map(([sessions, roles]) => ({ sessions, roles }))).toEqual([
+      { sessions: ["document-asker"], roles: [] },
+    ]);
+    expect(reads.getAsk).toHaveBeenCalledWith(ask.id);
+  } finally {
+    held.resolve({ ...emptyAskThread, ask });
+    view.unmount();
+    reads.restore();
+    states.mockRestore();
+  }
+});
 
 // The margin's code arrives after the shell has drawn the page (`MarginColumn.tsx`), and its
 // cards read what they show as they mount: an open ask's thread, and the names of what each
@@ -165,6 +196,31 @@ test.each([
     }
   }
 );
+
+test("the margin's early cards read BOM-prefixed whole questions, options and root bodies", async () => {
+  const ask: Ask = {
+    ...openAsk,
+    options: [{ description: "\ufeffCORE-4", label: "\ufeffCORE-3" }],
+    question: "\ufeffCORE-2",
+  };
+  const reads = answerCardReads();
+  const client = landedClient([ask], [{ ...citingComment, body: "\ufeffCORE-5" }]);
+  const view = drawn(client, {}, <MarginCardReads />);
+  try {
+    await waitFor(() =>
+      expect(reads.getIssueSummary.mock.calls.map(([key]) => key).sort()).toEqual([
+        "CORE-2",
+        "CORE-3",
+        "CORE-4",
+        "CORE-5",
+      ])
+    );
+  } finally {
+    view.unmount();
+    client.clear();
+    reads.restore();
+  }
+});
 
 // The margin's card of an open ask marks its thread read once the reader has seen its newest
 // reply, and so reads its owner's unread set as it mounts where the thread has one

@@ -19,18 +19,9 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, in a rollback to a release that does not hold this migration, before the way
--- back of 20261204000400_tree_run and every migration below it, since the ways back of a rollback
--- run newest first. Which ways back run depends on the release the rollback goes to:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). A rollback runs the way back of
--- each migration that the store recorded and that release does not hold, newest first, whatever
--- its version (such as 20261201090000_run_retro_beside_merge, below 20261201223437_done_by_checks),
--- and at the place of 20261201223437_done_by_checks in that order block A of that migration for
--- each project, and its block B only where that release does not hold 20261201223437 either. This
--- way back deletes only
--- this migration's schema_version row, so the roll forward applies this file again: a cleared
+-- database stopped, in its place among the ways back of a rollback to a release that does not hold
+-- this migration ("The ways back a rollback runs" in docs/kubernetes.md). This way back deletes
+-- only this migration's schema_version row, so the roll forward applies this file again: a cleared
 -- snapshot is not restored, and that loses nothing, because the release before reads a stacked
 -- merge as the issue's merge, and that read is the fault this change removes. Each statement runs
 -- again with no error.

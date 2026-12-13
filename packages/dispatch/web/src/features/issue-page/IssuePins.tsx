@@ -26,7 +26,8 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, lineOrKindWord } from "./node-line";
+import { useNodeLine } from "./node-line-reads";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -43,8 +44,8 @@ import { ROW_LINK } from "./row-references";
  *
  * The words come from the reads the outline and the history are drawn from, so the list costs
  * no request of its own for a pin they hold: each read here is the outline's, by its definition
- * (`api/queries.ts`'s `ownerAsksQuery` and `ownerCommentsQuery`, and `useIssueTree.ts`'s
- * `issueMessagesQuery`) and with its options (`EVENT_FRESH`: kept fresh by events, never read
+ * (`api/queries.ts`'s `ownerAsksQuery`, `ownerCommentsQuery` and `issueMessagesQuery`) and with
+ * its options (`EVENT_FRESH`: kept fresh by events, never read
  * again by its age, and by a window focus only while its last read failed), so it shares the
  * outline's answer and is read again only when the outline's is. A pinned line of the history
  * that the history's own pages do not hold - an event that writes a post, which the history's

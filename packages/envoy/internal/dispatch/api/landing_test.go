@@ -21,10 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The landing composes its answer out of the loaders the per-resource routes call, so each part
@@ -33,9 +36,9 @@ import (
 // that goes missing, or that drifts from its route, fails here rather than drawing a page that
 // disagrees with the page the same dashboard draws from the routes themselves.
 //
-// The fake listener answers the interests and sessions reads, so the subscribers and the agents
-// parts are lists on both sides rather than the 503 a deployment with no listener gives. The
-// documents never settle during the test (settle), so the spec's versions, text and blocks are
+// The fake listener answers the interests and sessions reads, so the subscribers part is a list
+// on both sides rather than the 503 a deployment with no listener gives. The documents never
+// settle during the test (settle), so the spec's versions, text and blocks are
 // the ones this test's own requests wrote and cannot change between the landing read and the
 // per-resource reads. The server serves an address beside its canonical one and served another
 // before, and names all three as the router names them (whoamiOrigins), so the viewer's origins
@@ -155,21 +158,16 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	}
 
 	page := landing.partOf(t, "issue")
-	spec := documentOf(t, page)
+	spec := landingDocumentOf(t, page)
 	for _, part := range []struct {
 		part  string
 		body  json.RawMessage
 		route string
 	}{
-		{"shell.inbox", landing.Shell["inbox"], "/api/v1/inbox"},
 		{"shell.pinned_issues", landing.Shell["pinned_issues"], "/api/v1/issues?pinned=true"},
 		{"shell.projects", landing.Shell["projects"], "/api/v1/projects"},
 		{"shell.agent_states", landing.Shell["agent_states"], "/api/v1/me/agents/state"},
-		// Null on both sides: newTestServer configures no broker. The list itself, read from a
-		// broker, is TestLandingCredentialRequestsAreTheValuesTheRouteRelays' row.
-		{"shell.credential_requests", landing.Shell["credential_requests"], "/api/v1/credential-requests?approver=me"},
 		{"shell.priority_summary", landing.Shell["priority_summary"], "/api/v1/priorities?summary=true"},
-		{"shell.agents", landing.Shell["agents"], "/api/v1/agents"},
 		{"page.issue.issue", page["issue"], "/api/v1/issues/" + issue.Key},
 		{"page.issue.user_state", page["user_state"], "/api/v1/me/state"},
 		{"page.issue.comments", page["comments"], "/api/v1/issues/" + issue.Key + "/comments"},
@@ -188,6 +186,11 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		{"page.issue.document.read", spec["read"], "/api/v1/me/documents/" + issue.PrimaryArtifactID + "/read"},
 	} {
 		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
+	}
+	for _, member := range []string{"inbox", "agents", "credential_requests"} {
+		if _, held := landing.Shell[member]; held {
+			t.Errorf("an issue landing contains forbidden shell.%s", member)
+		}
 	}
 
 	// The parts that name what the issue page draws by reference (landing_names.go), each entry
@@ -266,7 +269,7 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	// snapshot each read took, which is a different moment on the two reads by design
 	// (listMyReplies). The route's answer must hold the thread, or the comparison proves nothing.
 	threads := getBody(t, handler, "/api/v1/me/replies?issue="+issue.Key+"&state=unread")
-	var unreadThreads model.MyRepliesResponse
+	var unreadThreads displaymodel.MyRepliesResponse
 	if err := json.Unmarshal(threads, &unreadThreads); err != nil {
 		t.Fatalf("decode GET /api/v1/me/replies?issue=%s&state=unread %s: %v", issue.Key, threads, err)
 	}
@@ -652,7 +655,7 @@ func TestLandingCarriesWhatItsPagesNameAsTheirRoutesAnswer(t *testing.T) {
 	if index < 0 {
 		t.Fatalf("page.issue.reference_targets names no entry for the plan task %s", task)
 	}
-	var members []model.ReferenceTarget
+	var members []displaymodel.ReferenceTarget
 	if err := json.Unmarshal(targets[index].Targets, &members); err != nil {
 		t.Fatalf("decode the plan task's entry %s: %v", targets[index].Targets, err)
 	}
@@ -681,8 +684,7 @@ func TestLandingCarriesWhatItsPagesNameAsTheirRoutesAnswer(t *testing.T) {
 // alone, which holds no typed block, and it has no other document - lands whole, and each entry
 // of its reference_targets part is what GET /api/v1/reference-targets?ref=<address>&cites=1
 // answers. The members' read answers no whole texts where no address names a live block
-// (readReferenceTargets), and the part once read each address's whole text off that answer by
-// index, which panicked the server on the landing of every such issue.
+// (readReferenceTargets).
 func TestLandingOfAnIssueThatNamesNoBlockCarriesItsTargetsAsTheirRouteAnswers(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -701,7 +703,7 @@ func TestLandingOfAnIssueThatNamesNoBlockCarriesItsTargetsAsTheirRouteAnswers(t 
 	named := make([]string, len(targets))
 	for index, entry := range targets {
 		named[index] = entry.Ref
-		var members []model.ReferenceTarget
+		var members []displaymodel.ReferenceTarget
 		if err := json.Unmarshal(entry.Targets, &members); err != nil || len(members) == 0 {
 			t.Fatalf("decode the entry of %s in page.issue.reference_targets %s: %v", entry.Ref, entry.Targets, err)
 		}
@@ -751,7 +753,7 @@ func TestLandingNamesABlockWhoseIDItEncodesByTheAddressThePageAsksFor(t *testing
 			t.Errorf("page.issue.reference_targets names %v, want an entry for the block ship_it at %s", named, encoded)
 			continue
 		}
-		var members []model.ReferenceTarget
+		var members []displaymodel.ReferenceTarget
 		if err := json.Unmarshal(targets[index].Targets, &members); err != nil {
 			t.Fatalf("decode the entry of %s %s: %v", encoded, targets[index].Targets, err)
 		}
@@ -850,14 +852,18 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 		route string
 	}{
 		{"page.board.issues", board["issues"], "/api/v1/issues?project=LAND&open=true"},
-		{"page.board.inbox", board["inbox"], "/api/v1/inbox?project=LAND"},
+		{"shell.projects", readLanding(t, handler, "/api/v1/landing?page=shell").Shell["projects"], "/api/v1/projects"},
 		{"page.board.user_state", board["user_state"], "/api/v1/me/state"},
 		{"page.board.architecture_sources", board["architecture_sources"], "/api/v1/projects/LAND/architecture-sources"},
 	} {
 		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 	}
+	if _, held := board["inbox"]; held {
+		t.Error("a board landing contains a project-filtered Inbox")
+	}
 
 	inbox := pageOf("/api/v1/landing?page=inbox", "inbox")
+	assertSameJSON(t, "page.inbox.inbox", inbox["inbox"], getBody(t, handler, "/api/v1/inbox"))
 	// Every field but as_of, which is the database time of the snapshot each read took and so is
 	// a different moment on the two reads by design (listMyReplies).
 	assertSameJSONExcept(t, "page.inbox.threads", inbox["threads"],
@@ -908,7 +914,7 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 // dismissed is null.
 func TestLandingInboxDismissedPageMatchesRepliesRoute(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "LAND")
 	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nDismissed thread landing.\n")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Check the dismissed landing."}, "alice")
@@ -973,28 +979,9 @@ func TestLandingInboxDismissedPageMatchesRepliesRoute(t *testing.T) {
 	}
 }
 
-// The landing reads the secrets broker's pending list through the same client as GET
-// /api/v1/credential-requests?approver=me, but the two do not hand it on in the same way. The route
-// relays the broker's bytes unparsed. The landing decodes them into wire.PendingResponse and
-// encodes them again (landingCredentialRequests). That round trip keeps only the fields the type
-// declares, and it writes each value in Go's own spelling. This row reads one list through both
-// and holds the two to the same values. TestLandingAnswersWhatThePerResourceRoutesAnswer compares
-// this part too, but on a server with no broker, where both sides are null.
-//
-// The list holds one row that is pending and one row that expired, and every field of both is
-// set. Both rows are secret requests, because a machine login carries no approve_url and no
-// session ids. Each row also names Dispatch scopes, which the broker sends for a Dispatch sign-in
-// alone, so that the comparison reads that field too. The fake broker spells each time with three
-// digits of milliseconds (`2026-11-24T09:30:15.120Z`), as the e2e fake broker
-// (packages/dispatch/e2e/fake-broker.ts) serves the times that Date.toISOString wrote. Each time is
-// at a millisecond that ends in zero, which Go spells shorter (`.12Z`). The route relays the
-// broker's spelling unchanged and the landing writes Go's, so the row passes only because it
-// compares each time as the moment it names.
-//
-// That the route's body is the broker's bytes as sent is the row of
-// TestCredentialRouteForwardsBrokerSuccessBodyAndAuth, so what the route answers here is what the
-// broker wrote.
-func TestLandingCredentialRequestsAreTheValuesTheRouteRelays(t *testing.T) {
+// Only the Inbox landing reads credentials. It and the direct route relay the same pending
+// and expired values, including every field and timestamp.
+func TestLandingCredentialRequestsEqualTheirDirectRouteOnlyOnInbox(t *testing.T) {
 	t.Parallel()
 	sent := wire.PendingResponse{Pending: []wire.PendingEntry{
 		{
@@ -1058,21 +1045,36 @@ func TestLandingCredentialRequestsAreTheValuesTheRouteRelays(t *testing.T) {
 	broker.bodyByRoute["GET /v1/pending"] = body
 	handler := newCredentialTestHandler(t, broker.server.URL)
 
-	// Any page does: the shell, which carries the list, is the same on each page.
-	carried := readLanding(t, handler, "/api/v1/landing?page=inbox").Shell["credential_requests"]
-	if string(carried) == "null" {
-		t.Fatalf("the landing's shell.credential_requests is null: its read of the broker failed, or answered after %v",
-			landingServiceBound)
+	for _, target := range []string{
+		"/api/v1/landing?page=shell",
+		"/api/v1/landing?page=issue&key=LAND-1",
+		"/api/v1/landing?page=board&project=LAND",
+		"/api/v1/landing?page=document&project=LAND&slug=absent",
+	} {
+		landing := readLanding(t, handler, target)
+		if _, held := landing.Shell["credential_requests"]; held {
+			t.Errorf("GET %s contains shell.credential_requests", target)
+		}
+		if string(landing.Page["credential_requests"]) != "null" {
+			t.Errorf("GET %s contains page.credential_requests: %s", target, landing.Page["credential_requests"])
+		}
+		if broker.calls != 0 {
+			t.Fatalf("GET %s asked the broker %d times, want none", target, broker.calls)
+		}
 	}
-	if broker.lastQuery != pendingQuery {
-		t.Fatalf("the landing asked the broker for ?%s, want ?%s", broker.lastQuery, pendingQuery)
-	}
-	relayed := getBody(t, handler, "/api/v1/credential-requests?approver=me")
-	if broker.lastQuery != pendingQuery || broker.calls != 2 {
-		t.Fatalf("the broker was asked %d times, the last for ?%s, want 2 reads of ?%s",
+	inbox := readLanding(t, handler, "/api/v1/landing?page=inbox")
+	if broker.lastQuery != pendingQuery || broker.calls != 1 {
+		t.Fatalf("Inbox asked the broker %d times, last for ?%s, want one read of ?%s",
 			broker.calls, broker.lastQuery, pendingQuery)
 	}
-	assertSameJSONMoments(t, "shell.credential_requests", carried, relayed)
+	assertSameJSONMoments(t, "page.credential_requests", encoded, inbox.Page["credential_requests"])
+	assertSameJSON(t, "page.credential_requests preserves optional fields and time spelling", []byte(body), inbox.Page["credential_requests"])
+	relayed := getBody(t, handler, "/api/v1/credential-requests?approver=me")
+	if broker.lastQuery != pendingQuery || broker.calls != 2 {
+		t.Fatalf("the broker was asked %d times, the last for ?%s, want the Inbox and direct read of ?%s",
+			broker.calls, broker.lastQuery, pendingQuery)
+	}
+	assertSameJSONMoments(t, "credential_requests", encoded, relayed)
 }
 
 // A page the route does not know is refused by name, and so is a page that needs a parameter the
@@ -1136,6 +1138,24 @@ func TestLandingRefusesAPageItDoesNotKnow(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the common shell is accepted without page parts", func(t *testing.T) {
+		landing := readLanding(t, handler, "/api/v1/landing?page=shell")
+		members := slices.Sorted(maps.Keys(landing.Page))
+		want := []string{"board", "credential_requests", "document", "inbox", "issue"}
+		if !slices.Equal(members, want) {
+			t.Errorf("a shell-only landing has page members %q, want %q, every one null", members, want)
+		}
+		for member, body := range landing.Page {
+			if string(body) != "null" {
+				t.Errorf("a shell-only landing has page.%s = %s, want null", member, body)
+			}
+		}
+		for _, member := range []string{"inbox", "agents", "credential_requests"} {
+			if _, held := landing.Shell[member]; held {
+				t.Errorf("a shell-only landing contains forbidden shell.%s", member)
+			}
+		}
+	})
 }
 
 // A caller that asks for the display trees (`Dispatch-Trees: 1`, which the dashboard sends on
@@ -1184,7 +1204,7 @@ func TestLandingCarriesTheTextInTheFormItsRequestReads(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "LAND", "Two forms of the landing's text", "Before\n")
@@ -1218,7 +1238,7 @@ func TestLandingCarriesTheTextInTheFormItsRequestReads(t *testing.T) {
 		if vary := response.Header().Values("Vary"); !slices.Contains(vary, contracts.DispatchAsksHeader) {
 			t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", target, readsAsks, vary, contracts.DispatchAsksHeader)
 		}
-		text := documentOf(t, landingFrom(t, target, response).partOf(t, "issue"))["text"]
+		text := landingDocumentOf(t, landingFrom(t, target, response).partOf(t, "issue"))["text"]
 		route := textRead(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", readsAsks)
 		if route.Code != http.StatusOK {
 			t.Fatalf("GET the text route (Dispatch-Asks %t): status=%d body=%s", readsAsks, route.Code, route.Body.String())
@@ -1273,12 +1293,8 @@ func TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell(t *testing.T) {
 		getBody(t, handler, "/api/v1/issues/LAND-404/handoffs"))
 }
 
-// A routed issue makes the database parts read the route roster from the listener: the inbox
-// (an open ask on a routed issue, on every landing), the pinned issues, the board's issues and
-// the issue's own detail. With the listener silent, a landing whose reads each waited the
-// roster's shared fetch out would answer well past the bound the service parts keep, and hold
-// every cold page behind it that long: with one open ask on a routed issue, every landing reads
-// a routed issue's route.
+// Routed issues in the board, pinned issues, the issue detail and the actual Inbox share the
+// one-second roster bound even when the listener never answers.
 func TestLandingDoesNotWaitOnASilentListenerForARoutedIssue(t *testing.T) {
 	// Not parallel: it holds each landing to a wall-clock bound, landingServiceSpecBound plus
 	// landingServiceTestMargin, and a landing read under the load of the package's parallel tests
@@ -1310,6 +1326,7 @@ func TestLandingDoesNotWaitOnASilentListenerForARoutedIssue(t *testing.T) {
 	}
 	for _, target := range []string{
 		"/api/v1/landing?page=board&project=LAND",
+		"/api/v1/landing?page=inbox",
 		"/api/v1/landing?page=issue&key=" + plain.Key,
 		"/api/v1/landing?page=issue&key=" + routed.Key,
 	} {
@@ -1329,6 +1346,134 @@ func TestLandingDoesNotWaitOnASilentListenerForARoutedIssue(t *testing.T) {
 	}
 }
 
+// A landing whose roster read alone the listener leaves unanswered answers a routed issue, and an
+// Inbox holding an ask on it, within the bound a silent service may cost, each showing the route
+// unknown, and warns of nothing: the roster is internal, no part of the response, so its silence
+// leaves no part out. The listener answers every other read, the issue's subscribers among them,
+// and the broker answers the Inbox's credential requests. The roster read and the subscribers
+// read both ask the listener GET /v1/sessions, so the landing process's listener transport tells
+// them apart by the context each runs on (silentRosterTransport), never by their order.
+func TestLandingShowsRoutesUnknownAndWarnsOfNothingWhenOnlyTheRosterIsSilent(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) and holds each landing to a
+	// wall-clock bound, landingServiceSpecBound plus landingServiceTestMargin.
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	// The line a read that shows a route writes when it could not read the roster, written out
+	// here rather than taken from the code under test (routeRosterOrUnknown).
+	const routesUnknownWarning = "dispatch: routes read unknown"
+	listenerURL, _ := newFakeListener(t,
+		map[string][]string{"ses-1": {"notifications.dispatch.>"}},
+		[]map[string]any{{"session_id": "ses-1", "title": "planner", "machine_id": "box-1", "last_seen": 100}})
+	broker := newFakeBrokerRig(t)
+	broker.bodyByRoute["GET /v1/pending"] = `{"pending":[]}`
+	handler, _, deps := newTestServer(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL, agentSecretsURL: broker.server.URL})
+	createTestProject(t, handler, "LAND")
+	created := createIssueRequest(t, handler, map[string]any{"project": "LAND", "title": "Routed reviewer handoff", "spec": "# Spec\n\nRouted reviewer handoff.\n"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the routed issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	routed := decodeBody[model.Issue](t, created)
+	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+routed.Key,
+		map[string]any{"route": "role:reviewer"}, "alice"); patched.Code != http.StatusOK {
+		t.Fatalf("route %s: status=%d body=%s", routed.Key, patched.Code, patched.Body.String())
+	}
+	asked := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+routed.Key+"/asks",
+		map[string]any{"question": "Is the routed issue ready?", "actor": sessionActor()})
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("ask on %s: status=%d body=%s", routed.Key, asked.Code, asked.Body.String())
+	}
+	ask := decodeBody[model.Ask](t, asked).ID
+
+	// The landings are read from a second process of the same database (registerAnotherProcess)
+	// whose listener client holds each landing's roster read and sends every other call to the
+	// listener. It reads the roster uncached (Deps.ListenerRosterUncached), so each landing's roster
+	// read asks the listener on that landing's own context, rather than on a fetch the server's
+	// lifetime runs or by reading an earlier landing's stored silence.
+	answering := &http.Transport{}
+	testcleanup.Add(t, answering.CloseIdleConnections)
+	deps.Envoy = envoy.New(listenerURL, envoy.WithHTTPClient(&http.Client{Transport: silentRosterTransport{answering: answering}}))
+	deps.ListenerRosterUncached = true
+	landings := http.NewServeMux()
+	registerAnotherProcess(t, landings, deps)
+
+	// read holds one landing to the bound, to one roster read and to no warning, and answers it.
+	read := func(target string) landingBody {
+		t.Helper()
+		mark := len(records.Records())
+		held := make(chan string, 1)
+		ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), landingRosterReads{}, held), landingServiceTestLimit)
+		defer cancel()
+		started := time.Now()
+		response := serveLanding(ctx, landings, target)
+		took := time.Since(started)
+		landing := landingFrom(t, target, response)
+		t.Logf("GET %s answered in %v with its roster read alone unanswered", target, took.Round(time.Millisecond))
+		if took > landingServiceSpecBound+landingServiceTestMargin {
+			t.Errorf("GET %s answered after %v, want within %v: a roster the listener leaves unanswered may cost a landing no more than a silent service",
+				target, took.Round(time.Millisecond), landingServiceSpecBound+landingServiceTestMargin)
+		}
+		// The part that shows the route waits on the roster read, which sends its receipt before
+		// the transport holds it, so the receipt is there once the landing has answered.
+		select {
+		case path := <-held:
+			t.Logf("GET %s read the roster, GET %s, which the listener left unanswered", target, path)
+		default:
+			t.Errorf("GET %s made no roster read: the listener's transport held no GET /v1/sessions on the landing's own context", target)
+		}
+		named, _ := landingWarnings(records.Records()[mark:])
+		if len(named) != 0 {
+			t.Errorf("GET %s: the warnings name %v, want none: the roster is no part of the response, and its silence leaves no part out", target, named)
+		}
+		for _, record := range records.Records()[mark:] {
+			if record.Message == routesUnknownWarning {
+				t.Errorf("GET %s warned %q: a roster the listener left unanswered is no failed read", target, record.Message)
+			}
+		}
+		return landing
+	}
+
+	inbox := read("/api/v1/landing?page=inbox")
+	if string(inbox.Page["credential_requests"]) == "null" {
+		t.Errorf("page.credential_requests is null, want the broker's answer: only the roster read is left unanswered")
+	}
+	var rows []struct {
+		ID     string       `json:"id"`
+		Thread askReachRead `json:"thread"`
+	}
+	if err := json.Unmarshal(inbox.partOf(t, "inbox")["inbox"], &rows); err != nil {
+		t.Fatalf("decode page.inbox.inbox: %v", err)
+	}
+	listed := false
+	for _, row := range rows {
+		if row.ID != ask {
+			continue
+		}
+		listed = true
+		if row.Thread.RouteStatus == nil || *row.Thread.RouteStatus != model.RouteUnknown {
+			t.Errorf("page.inbox.inbox's ask on %s reads %s, want route_status %q: the roster its route is judged by was left unanswered",
+				routed.Key, row.Thread, model.RouteUnknown)
+		}
+	}
+	if !listed {
+		t.Errorf("page.inbox.inbox lists no row of the ask %s on %s, so the Inbox landing shows no route", ask, routed.Key)
+	}
+
+	page := read("/api/v1/landing?page=issue&key="+routed.Key).partOf(t, "issue")
+	if string(page["subscribers"]) == "null" {
+		t.Errorf("page.issue.subscribers is null, want the listener's answer: only the roster read is left unanswered")
+	}
+	var issue routedIssue
+	if err := json.Unmarshal(page["issue"], &issue); err != nil {
+		t.Fatalf("decode page.issue.issue: %v", err)
+	}
+	if issue.RouteStatus == nil || *issue.RouteStatus != model.RouteUnknown ||
+		issue.RouteStatusReason == nil || *issue.RouteStatusReason != model.RouteReasonUnreachable {
+		t.Errorf("page.issue.issue reads %s for the reason %s, want route_status %q for the reason %q: the roster its route is judged by was left unanswered",
+			reachText(issue.RouteStatus, issue.RouteHolder), describeOptionalString(issue.RouteStatusReason),
+			model.RouteUnknown, model.RouteReasonUnreachable)
+	}
+}
+
 // landingServiceSpecBound is the most a silent service may cost a landing: one second. It is
 // written out here rather than read from landingServiceBound, the constant under test, so a bound
 // raised past that second fails these tests on a landing's time.
@@ -1343,8 +1488,8 @@ const landingServiceTestLimit = 4 * time.Second
 // landingServiceTestMargin is how far past landingServiceSpecBound a landing may answer and still
 // pass: the database parts it reads beside the silent ones, and the document page's own document,
 // which the page reads before it can ask the listener for that document's subscribers. It is
-// under the second by which routeRosterTimeout outlasts the bound, so a landing whose agents part
-// waited the roster's shared fetch out rather than the bound still fails here.
+// under the second by which routeRosterTimeout outlasts the bound, so a landing whose route-roster
+// read waited the roster's shared fetch out rather than the bound still fails here.
 const landingServiceTestMargin = 500 * time.Millisecond
 
 // The two lines the landing writes for a part it left out, written out here rather than taken
@@ -1355,23 +1500,9 @@ const (
 	landingLateWarning = "dispatch: the landing left a part out: its service did not answer within the bound"
 )
 
-// A cold page draws nothing but its skeleton until the landing answers, so a service outside the
-// database that accepts the connection and never answers must cost the landing no more than
-// landingServiceBound. The part that service answers is left null, which the page reads from its
-// own route once it has drawn, and every database part is answered beside it. The stand-ins here -
-// the listener, the broker and GitHub - hold every request for as long as the test runs, so a
-// landing that waited on any of them for the client's own window would answer far past the
-// bound; the request itself ends at landingServiceTestLimit, so such a landing fails here on its
-// time rather than hanging. GitHub is reached by the issue page's check results: the issue holds a
-// Verification document and its project a default repository, so the results read asks GitHub
-// for that repository's default branch, which an issue with neither never asks.
-//
-// Each part left null is named in the log exactly once, so an operator sees which service is slow,
-// and the broker's part, the subscribers and the check results are named as late. The agents part
-// is held only to being named once: the roster's shared fetch stores the listener's silence once
-// its own bound (routeRosterTimeout) passes, and a landing that starts after that reads the stored
-// silence as the failure it is rather than waiting out landingServiceBound.
-func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
+// Subscriber, Inbox credential and results parts remain null with one warning each for silence,
+// without extending the one-second bound or its database margin.
+func TestLandingDoesNotWaitOnASilentListener(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault) and holds each landing to a
 	// wall-clock bound, landingServiceSpecBound plus landingServiceTestMargin.
 	records := &logtest.Recorder{}
@@ -1386,9 +1517,7 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	document := createProjectDocument(t, handler, "LAND", "rollout.md", "# Rollout\n\nThe document page reads this.\n")
 
-	// readSilently reads one landing and holds it to the bound, to the shell's two silent parts,
-	// to one warning for each silent part (silent names the page's own, none for a page with
-	// none), and to the shell's database parts.
+	// Hold every page to the same bound, its expected silent parts and the stored shell.
 	readSilently := func(t *testing.T, target string, silent ...string) landingBody {
 		t.Helper()
 		mark := len(records.Records())
@@ -1400,23 +1529,17 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 		landing := landingFrom(t, target, response)
 		t.Logf("GET %s answered in %v", target, took.Round(time.Millisecond))
 		if took > landingServiceSpecBound+landingServiceTestMargin {
-			t.Errorf("GET %s answered after %v, want within %v: R5's bound of %v and a margin of %v",
+			t.Errorf("GET %s answered after %v, want within %v: the one-second bound a silent service may cost a landing, %v, and a margin of %v",
 				target, took.Round(time.Millisecond), landingServiceSpecBound+landingServiceTestMargin,
 				landingServiceSpecBound, landingServiceTestMargin)
 		}
-		for _, part := range []struct {
-			part string
-			body json.RawMessage
-		}{
-			{"shell.agents", landing.Shell["agents"]},
-			{"shell.credential_requests", landing.Shell["credential_requests"]},
-		} {
-			if string(part.body) != "null" {
-				t.Errorf("GET %s: %s = %s, want null from a service that never answered", target, part.part, part.body)
+		for _, member := range []string{"inbox", "agents", "credential_requests"} {
+			if _, held := landing.Shell[member]; held {
+				t.Errorf("GET %s contains forbidden shell.%s", target, member)
 			}
 		}
 		named, late := landingWarnings(records.Records()[mark:])
-		want := map[string]int{"shell.agents": 1, "shell.credential_requests": 1}
+		want := map[string]int{}
 		for _, part := range silent {
 			want[part] = 1
 		}
@@ -1424,7 +1547,7 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 			t.Errorf("GET %s: the warnings name %v, want each silent part once and no database part: %v", target, named, want)
 		}
 		for part := range want {
-			if part != "shell.agents" && late[part] != 1 {
+			if late[part] != 1 {
 				t.Errorf("GET %s: %s is named late %d times, want once", target, part, late[part])
 			}
 		}
@@ -1433,7 +1556,6 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 			body  json.RawMessage
 			route string
 		}{
-			{"shell.inbox", landing.Shell["inbox"], "/api/v1/inbox"},
 			{"shell.projects", landing.Shell["projects"], "/api/v1/projects"},
 			{"shell.priority_summary", landing.Shell["priority_summary"], "/api/v1/priorities?summary=true"},
 		} {
@@ -1461,7 +1583,7 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 		default:
 			t.Errorf("the issue landing asked GitHub nothing, so its results part was held to no silent service")
 		}
-		spec := documentOf(t, page)
+		spec := landingDocumentOf(t, page)
 		for _, part := range []struct {
 			part  string
 			body  json.RawMessage
@@ -1497,16 +1619,56 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 		}
 	})
 
-	t.Run("the shell alone", func(t *testing.T) {
-		inbox := readSilently(t, "/api/v1/landing?page=inbox").partOf(t, "inbox")
+	t.Run("the Inbox page", func(t *testing.T) {
+		landing := readSilently(t, "/api/v1/landing?page=inbox", "page.credential_requests")
+		if string(landing.Page["credential_requests"]) != "null" {
+			t.Errorf("page.credential_requests = %s, want null from the silent broker", landing.Page["credential_requests"])
+		}
+		inbox := landing.partOf(t, "inbox")
 		assertSameJSONExcept(t, "page.inbox.threads", inbox["threads"],
 			getBody(t, handler, "/api/v1/me/replies?kind=reply,agent&state=inbox"), "as_of")
+		assertSameJSON(t, "page.inbox.inbox", inbox["inbox"], getBody(t, handler, "/api/v1/inbox"))
 	})
 }
 
+func TestLandingInboxDoesNotWaitOnASilentBroker(t *testing.T) {
+	// Not parallel: the wall-clock bound and the default warning recorder are this test's.
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	listenerURL, _ := newFakeListener(t, nil, nil)
+	brokerURL, brokerReads := silentService(t)
+	handler, _, _ := newTestServer(t, testServerOptions{
+		settle: time.Hour, envoyURL: listenerURL, agentSecretsURL: brokerURL,
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), landingServiceTestLimit)
+	defer cancel()
+	started := time.Now()
+	response := serveLanding(ctx, handler, "/api/v1/landing?page=inbox")
+	took := time.Since(started)
+	landing := landingFrom(t, "the Inbox with a silent broker", response)
+	t.Logf("Inbox with a healthy listener and silent broker answered in %v", took.Round(time.Millisecond))
+	if took > time.Second+landingServiceTestMargin {
+		t.Errorf("Inbox answered after %v, want within %v", took, time.Second+landingServiceTestMargin)
+	}
+	if string(landing.Page["credential_requests"]) != "null" {
+		t.Errorf("page.credential_requests = %s, want null", landing.Page["credential_requests"])
+	}
+	named, late := landingWarnings(records.Records())
+	if !maps.Equal(named, map[string]int{"page.credential_requests": 1}) || late["page.credential_requests"] != 1 {
+		t.Errorf("warnings = %v, late = %v, want only page.credential_requests once", named, late)
+	}
+	select {
+	case path := <-brokerReads:
+		t.Logf("the Inbox asked the silent broker for %s", path)
+	default:
+		t.Error("the Inbox did not read the configured broker")
+	}
+}
+
 // A part whose route would answer a not-found - an issue key that is no issue, a slug that is no
-// document of the project, a filename two documents of the project share, a slug that names a
-// file, which has no text and no blocks, a document the row the Inbox opens names that is gone -
+// document of the project, a filename two documents of the project share, a document its delete
+// marked, which its route refuses 410 ARTIFACT_DELETED, a slug that names a file, which has no
+// text and no blocks, a document the row the Inbox opens names that is gone -
 // is left null and written to no log: the routes the landing stands in for answer each of these as
 // the caller's own miss and log none of them, and a warn line an operator reads must be a read
 // that failed. A part that did fail is still named, which the last case proves with a listener
@@ -1545,6 +1707,17 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 		t.Fatalf("GET /api/v1/projects/LAND/artifacts/%s: status=%d body=%s, want 400 ARTIFACT_REFERENCE_AMBIGUOUS",
 			shared.Name, ambiguous.Code, ambiguous.Body.String())
 	}
+	deleted := createProjectDocument(t, handler, "LAND", "deleted.md", "# Deleted\n")
+	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+deleted.ID, nil, "alice"); response.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/v1/artifacts/%s: status=%d body=%s, want 204", deleted.ID, response.Code, response.Body.String())
+	}
+	gone := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LAND/artifacts/"+deleted.Slug, nil, "alice")
+	if refusal := decodeBody[struct {
+		Code string `json:"code"`
+	}](t, gone); gone.Code != http.StatusGone || refusal.Code != "ARTIFACT_DELETED" {
+		t.Fatalf("GET /api/v1/projects/LAND/artifacts/%s: status=%d body=%s, want 410 ARTIFACT_DELETED",
+			deleted.Slug, gone.Code, gone.Body.String())
+	}
 
 	for _, landing := range []struct {
 		name   string
@@ -1559,6 +1732,7 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 		{"a slug that is no document", "/api/v1/landing?page=document&project=LAND&slug=no-such-document", "document", []string{"artifact", "references"}},
 		{"a filename two documents share", "/api/v1/landing?page=document&project=LAND&slug=" + shared.Name, "document",
 			[]string{"artifact", "text", "blocks", "asks", "subscribers", "comments", "references"}},
+		{"a document its delete marked", "/api/v1/landing?page=document&project=LAND&slug=" + deleted.Slug, "document", []string{"artifact", "references"}},
 		{"a slug that names a file", "/api/v1/landing?page=document&project=LAND&slug=" + image.Slug, "document", []string{"text", "blocks"}},
 	} {
 		t.Run(landing.name, func(t *testing.T) {
@@ -1614,6 +1788,9 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 	})
 
 	t.Run("a listener that refuses", func(t *testing.T) {
+		// An issue the caller may read, so the subscribers part reaches the listener and its
+		// refusal is the one failure this case reads.
+		issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nAn issue whose listener refuses.\n")
 		listener.mu.Lock()
 		listener.refuseList = func(w http.ResponseWriter, _ string) bool {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -1621,7 +1798,7 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 		}
 		listener.mu.Unlock()
 		mark := len(records.Records())
-		page := readLanding(t, handler, "/api/v1/landing?page=issue&key=LAND-404").partOf(t, "issue")
+		page := readLanding(t, handler, "/api/v1/landing?page=issue&key="+issue.Key).partOf(t, "issue")
 		if string(page["subscribers"]) != "null" {
 			t.Errorf("page.issue.subscribers = %s, want null from a listener that refused", page["subscribers"])
 		}
@@ -1745,10 +1922,40 @@ func silentService(t *testing.T) (string, <-chan string) {
 		case <-ended:
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	// Registered after Close, so it runs before it: Close waits out every request it holds.
-	t.Cleanup(func() { close(ended) })
+	testcleanup.Add(t, func() { close(ended) })
 	return server.URL, reached
+}
+
+// landingRosterReads is the key of the channel a roster-only landing's request carries
+// (TestLandingShowsRoutesUnknownAndWarnsOfNothingWhenOnlyTheRosterIsSilent), to which
+// silentRosterTransport sends the path of each roster read of that landing it holds.
+type landingRosterReads struct{}
+
+// silentRosterTransport is a listener client's transport that leaves a landing's roster read alone
+// unanswered: it holds that GET /v1/sessions until the call's context ends, sending its path to the
+// channel the context carries under landingRosterReads first, and sends every other call to the
+// listener through answering. The roster read is the one call of such a landing whose context
+// carries no landing roster read (landingRosterKey): startLandingRoster reads on the request's
+// context as it came, and every part of the landing, the subscribers among them, reads on the
+// context startLandingRoster answers, which carries that read.
+type silentRosterTransport struct {
+	answering http.RoundTripper
+}
+
+func (transport silentRosterTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	ctx := request.Context()
+	held, landing := ctx.Value(landingRosterReads{}).(chan string)
+	if !landing || ctx.Value(landingRosterKey{}) != nil || request.Method != http.MethodGet || request.URL.Path != "/v1/sessions" {
+		return transport.answering.RoundTrip(request)
+	}
+	select {
+	case held <- request.URL.Path:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 // newLandingServicesHandler mounts the real routes with the listener client pointed at listenerURL,
@@ -1820,9 +2027,9 @@ func (b landingBody) partOf(t *testing.T, page string) map[string]json.RawMessag
 	return membersOf(t, "page."+page, b.Page[page])
 }
 
-// documentOf is the members of the document an issue page's members carry, and fails when that
-// document is null.
-func documentOf(t *testing.T, issuePage map[string]json.RawMessage) map[string]json.RawMessage {
+// landingDocumentOf is the members of the document an issue page's members carry, and fails when
+// that document is null.
+func landingDocumentOf(t *testing.T, issuePage map[string]json.RawMessage) map[string]json.RawMessage {
 	t.Helper()
 	return membersOf(t, "page.issue.document", issuePage["document"])
 }
@@ -2005,5 +2212,395 @@ func assertEveryFieldSet(t *testing.T, path string, value reflect.Value) {
 		for i := range value.Len() {
 			assertEveryFieldSet(t, fmt.Sprintf("%s[%d]", path, i), value.Index(i))
 		}
+	}
+}
+
+func TestLandingAnswersOnlyTheDataItsPageUses(t *testing.T) {
+	t.Parallel()
+	broker := newFakeBrokerRig(t)
+	broker.bodyByRoute["GET /v1/pending"] = `{"pending":[{"record_id":"page-credential","kind":"agent_secret","identifiers":["PAGE_KEY"],"requested_at":"2026-12-01T00:00:00Z","session":{"request":"credential-request","enrollment":"credential-enrollment"},"approve_url":"https://secrets.example/approve/page-credential","state":"pending","expires_at":"2026-12-02T00:00:00Z","dispatch_scopes":null,"reason":"page fixture"}]}`
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		settle: time.Hour, agentSecretsURL: broker.server.URL,
+	})
+	type projectFixture struct {
+		project, issue, document string
+	}
+	var fixtures []projectFixture
+	for _, project := range []string{"FIRST", "SECOND"} {
+		createTestProject(t, handler, project)
+		issue := createSpecIssue(t, handler, project, "# "+project+"\n\nA distinct page.\n")
+		document := createProjectDocument(t, handler, project, "notes.md", "# "+project+" notes\n")
+		ask := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
+			map[string]any{"question": "Read the " + project + " question?"}, "alice")
+		if ask.Code != http.StatusCreated {
+			t.Fatalf("seed %s ask: %d %s", project, ask.Code, ask.Body.String())
+		}
+		fixtures = append(fixtures, projectFixture{project, issue.Key, document.Slug})
+	}
+	for index, caller := range []string{"alice", "bob"} {
+		pinned := dispatchRequest(t, handler, http.MethodPut,
+			"/api/v1/me/issues/"+fixtures[index].issue+"/state", map[string]any{"pinned": true}, caller)
+		if pinned.Code != http.StatusOK {
+			t.Fatalf("pin %s's distinct issue: %d %s", caller, pinned.Code, pinned.Body.String())
+		}
+	}
+	var parts, pageParts atomic.Int32
+	served.landingPartWatch = func(_ context.Context, name string) func() {
+		parts.Add(1)
+		if !strings.HasPrefix(name, "shell.") {
+			pageParts.Add(1)
+		}
+		return func() {}
+	}
+	// The landings each caller reads: an issue page, a board and a document page of each fixture's
+	// project, and the Inbox and the shell, which name no project and so are read once.
+	type landingCase struct {
+		kind, name string
+		query      url.Values
+	}
+	var cases []landingCase
+	for _, fixture := range fixtures {
+		cases = append(cases,
+			landingCase{"issue", fixture.project + "/issue", url.Values{"page": {"issue"}, "key": {fixture.issue}}},
+			landingCase{"board", fixture.project + "/board", url.Values{"page": {"board"}, "project": {fixture.project}}},
+			landingCase{"document", fixture.project + "/document", url.Values{"page": {"document"}, "project": {fixture.project}, "slug": {fixture.document}}},
+		)
+	}
+	cases = append(cases,
+		landingCase{"inbox", "inbox", url.Values{"page": {"inbox"}}},
+		landingCase{"shell", "shell", url.Values{"page": {"shell"}}},
+	)
+	for _, caller := range []string{"alice", "bob"} {
+		for _, landingCase := range cases {
+			kind := landingCase.kind
+			t.Run(caller+"/"+landingCase.name, func(t *testing.T) {
+				target := "/api/v1/landing?" + landingCase.query.Encode()
+				parts.Store(0)
+				pageParts.Store(0)
+				brokerBefore := broker.calls
+				response := dispatchRequest(t, handler, http.MethodGet, target, nil, caller)
+				landing := landingFrom(t, target, response)
+				if parts.Load() == 0 {
+					t.Fatal("the landing started no observed stored part")
+				}
+				var decoded any
+				if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
+					t.Fatal(err)
+				}
+				var inspect func(string, any)
+				inspect = func(path string, value any) {
+					switch value := value.(type) {
+					case map[string]any:
+						for key, member := range value {
+							at := key
+							if path != "" {
+								at = path + "." + key
+							}
+							if key == "agents" || key == "waiting_count" ||
+								key == "scoped_states" || (key == "agent_states" && at != "shell.agent_states") ||
+								(key == "credential_requests" && (at != "page.credential_requests" || (kind != "inbox" && member != nil))) {
+								t.Errorf("forbidden landing part %s", at)
+							}
+							if key == "inbox" && member != nil &&
+								!(kind == "inbox" && (at == "page.inbox" || at == "page.inbox.inbox")) {
+								t.Errorf("Inbox body on %s at %s", kind, at)
+							}
+							inspect(at, member)
+						}
+					case []any:
+						for _, member := range value {
+							inspect(path+"[]", member)
+						}
+					}
+				}
+				inspect("", decoded)
+				if kind != "inbox" {
+					if string(landing.Page["credential_requests"]) != "null" || broker.calls != brokerBefore {
+						t.Errorf("%s started a credential read or carried credentials: calls %d -> %d, part %s",
+							kind, brokerBefore, broker.calls, landing.Page["credential_requests"])
+					}
+				}
+				if kind == "inbox" {
+					if broker.calls != brokerBefore+1 || !strings.HasPrefix(broker.lastQuery, "approver="+caller+"&") {
+						t.Fatalf("Inbox broker calls %d -> %d, query %q, want one read for %s",
+							brokerBefore, broker.calls, broker.lastQuery, caller)
+					}
+					directCredentials := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=me", nil, caller)
+					if directCredentials.Code != http.StatusOK {
+						t.Fatalf("direct credentials: %d %s", directCredentials.Code, directCredentials.Body.String())
+					}
+					assertSameJSONMoments(t, "page.credential_requests", landing.Page["credential_requests"], directCredentials.Body.Bytes())
+					var credentials wire.PendingResponse
+					if err := json.Unmarshal(landing.Page["credential_requests"], &credentials); err != nil || len(credentials.Pending) == 0 {
+						t.Fatalf("the Inbox credential fixture is empty: %s (%v)", landing.Page["credential_requests"], err)
+					}
+					body := landing.partOf(t, "inbox")["inbox"]
+					direct := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, caller)
+					if direct.Code != http.StatusOK {
+						t.Fatalf("direct Inbox: %d %s", direct.Code, direct.Body.String())
+					}
+					assertSameJSON(t, "page.inbox.inbox", body, direct.Body.Bytes())
+					var rows []json.RawMessage
+					if err := json.Unmarshal(body, &rows); err != nil || len(rows) < len(fixtures) {
+						t.Fatalf("Inbox fixture has %d rows, want both projects' questions: %s (%v)", len(rows), body, err)
+					}
+				}
+				if kind == "shell" {
+					if pageParts.Load() != 0 || parts.Load() != 5 {
+						t.Errorf("shell started %d stored parts, %d page parts, want its five shared parts only",
+							parts.Load(), pageParts.Load())
+					}
+					for name, body := range landing.Page {
+						if string(body) != "null" {
+							t.Errorf("shell-only page.%s = %s, want null", name, body)
+						}
+					}
+				}
+				direct := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, caller)
+				if direct.Code != http.StatusOK {
+					t.Fatalf("direct pinned issues: %d %s", direct.Code, direct.Body.String())
+				}
+				assertSameJSON(t, "shell.pinned_issues", landing.Shell["pinned_issues"], direct.Body.Bytes())
+				t.Logf("%s: %d observed stored parts, no forbidden body", target, parts.Load())
+			})
+		}
+	}
+}
+
+func TestLandingCitationsDistinguishEqualWholeAndPieceTexts(t *testing.T) {
+	t.Parallel()
+	const words = "\ufeffCORE-1"
+	for _, row := range []struct {
+		name    string
+		comment shapedComment
+		cites   bool
+	}{
+		{"whole comment body", shapedComment{Comment: model.Comment{Body: words}}, true},
+		{"comment reply block", shapedComment{ReplyBlock: &replyBlockRead{ReplyBlock: model.ReplyBlock{Node: "comment/root#b2", Text: words}}}, false},
+		{"message reply block", shapedComment{ReplyBlock: &replyBlockRead{ReplyBlock: model.ReplyBlock{Node: "message/root#b2", Text: words}}}, false},
+		{"ask reply block", shapedComment{ReplyBlock: &replyBlockRead{ReplyBlock: model.ReplyBlock{Node: "ask/root#b1", Text: words}}}, true},
+		{"legacy comment reply block", shapedComment{ReplyBlock: &replyBlockRead{ReplyBlock: model.ReplyBlock{Node: "legacy", Text: words}}}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			citations := (&server{}).newLandingCitations()
+			citations.comment(&row.comment)
+			want := []string(nil)
+			if row.cites {
+				want = []string{"CORE-1"}
+			}
+			if citations.err != nil || !slices.Equal(citations.issues, want) {
+				t.Fatalf("citations=%v err=%v, want %v", citations.issues, citations.err, want)
+			}
+		})
+	}
+	whole := shapedComment{Comment: model.Comment{Body: words}}
+	piece := shapedComment{ReplyBlock: &replyBlockRead{ReplyBlock: model.ReplyBlock{Node: "comment/root#b2", Text: words}}}
+	for _, row := range []struct {
+		name     string
+		comments []shapedComment
+	}{
+		{"whole then piece", []shapedComment{whole, piece}},
+		{"piece then whole", []shapedComment{piece, whole}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			citations := (&server{}).newLandingCitations()
+			citations.comments(row.comments)
+			if citations.err != nil || !slices.Equal(citations.issues, []string{"CORE-1"}) {
+				t.Fatalf("citations=%v err=%v, want CORE-1 once", citations.issues, citations.err)
+			}
+		})
+	}
+}
+
+func TestLandingCitationsUseTheExtentOfReplySubjectsAndGraphExcerpts(t *testing.T) {
+	t.Parallel()
+	const words = "\ufeffCORE-1"
+	t.Run("unused reply first line", func(t *testing.T) {
+		row := displaymodel.MyReplyRow{Subject: "An unread thread."}
+		row.Reply.FirstLine = words
+		citations := (&server{}).newLandingCitations()
+		citations.replyRows(&displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{row}})
+		if citations.err != nil || len(citations.issues) != 0 {
+			t.Fatalf("citations=%v err=%v, want no citation from the unused reply line", citations.issues, citations.err)
+		}
+	})
+	for _, row := range []struct {
+		name, kind, parent, block string
+		cites                     bool
+	}{
+		{"document mention block", "artifact", "", "p1", false},
+		{"document block", "block", "artifact", "", false},
+		{"comment block", "block", "comment", "", false},
+		{"message block", "block", "message", "", false},
+		{"ask part", "block", "ask", "", true},
+		{"lens finding", "block", "lens", "", true},
+		{"document name", "artifact", "", "", true},
+		{"comment head", "comment", "", "", true},
+		{"message head", "message", "", "", true},
+		{"ask head", "ask", "", "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			node := model.GraphNode{Kind: row.kind}
+			if row.parent != "" {
+				node.Parent = &model.NodeParent{Kind: row.parent}
+			}
+			citations := (&server{}).newLandingCitations()
+			citations.documentPage(&landingDocumentPage{References: &graphReferencesRead{Edges: []graphEdgeRead{{
+				Node: node, Excerpt: &graphExcerptRead{GraphExcerpt: model.GraphExcerpt{BlockID: row.block, Text: words}},
+			}}}})
+			want := []string(nil)
+			if row.cites {
+				want = []string{"CORE-1"}
+			}
+			if citations.err != nil || !slices.Equal(citations.issues, want) {
+				t.Fatalf("citations=%v err=%v, want %v", citations.issues, citations.err, want)
+			}
+		})
+	}
+}
+
+func TestLandingCitationsRespectStoredTextExtents(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, handler, "LAND")
+	// Each target has a title of its own: the near-copy gate refuses a create whose title and spec
+	// words are mostly an open issue's (duplicateRefuseScore), and these specs share most of theirs.
+	targetTitled := func(title, spec string) model.Issue {
+		t.Helper()
+		return createdIssue(t, fmt.Sprintf("create the target %q", title),
+			createIssueRequest(t, handler, map[string]any{"project": "LAND", "title": title, "spec": spec}))
+	}
+	commentTarget := targetTitled("Rotate the staging certificates", "The issue not cited by the comment block.\n")
+	messageTarget := targetTitled("Migrate billing exports to Parquet", "The issue not cited by the message block.\n")
+	askTarget := targetTitled("Retire the legacy webhook relay", "The issue cited by the whole ask.\n")
+	unusedTarget := targetTitled("Shorten the nightly backup window", "The issue not cited by the unused reply line.\n")
+	checkTarget := targetTitled("Audit dashboard color contrast", "The issue not cited by the check's content mark.\n")
+	subjectTarget := targetTitled("Cache tenant feature flags", "The issue cited by a subject its readers read whole.\n")
+	issue := createSpecIssue(t, handler, "LAND", "A page with block replies.\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		":::check{#extent-check surface=\"cli\" run=\"true\"}\n\ufeff"+checkTarget.Key+"\n:::\n")
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Intro.\n\n\ufeff" + commentTarget.Key}, "alice")
+	createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "On the marked paragraph.", "reply_to": root.ID, "reply_to_block": "b2",
+	}, "bob")
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Intro.\n\n\ufeff" + messageTarget.Key}, "alice")
+	createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "On the marked message.", "in_reply_to": message.ID, "in_reply_to_block": "b2",
+	}, "bob")
+	createPartAsk(t, handler, issue.Key, "\ufeff"+askTarget.Key)
+	unusedRoot := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A thread whose reply starts after a blank line."}, "alice")
+	unusedReply := createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "\n\ufeff" + unusedTarget.Key, "reply_to": unusedRoot.ID,
+	}, "bob")
+	subjectRoot := createThreadComment(t, handler, issue.Key, map[string]any{"body": "\n\ufeff" + subjectTarget.Key}, "alice")
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "On the thread subject.", "reply_to": subjectRoot.ID}, "bob")
+
+	for _, trees := range []bool{false, true} {
+		target := "/api/v1/landing?page=issue&key=" + issue.Key
+		response := listRead(t, handler, target, listReadOptions{trees: trees})
+		page := landingFrom(t, target, response).partOf(t, "issue")
+		var cited struct{ Issues []landingCitedEntry }
+		if err := json.Unmarshal(page["cited"], &cited); err != nil {
+			t.Fatalf("decode cited summaries: %v: %s", err, page["cited"])
+		}
+		keys := make([]string, len(cited.Issues))
+		for index, entry := range cited.Issues {
+			keys[index] = entry.Key
+			assertSameJSON(t, entry.Key+" summary", entry.Summary, getBody(t, handler, "/api/v1/issues/"+entry.Key+"/summary"))
+		}
+		if !slices.Equal(keys, []string{issue.Key, askTarget.Key, subjectTarget.Key}) {
+			t.Errorf("trees=%t: cited issues=%v, want the page, whole ask and whole-read subject's targets", trees, keys)
+		}
+		var comments []shapedComment
+		var messages []messageRead
+		if err := json.Unmarshal(page["comments"], &comments); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(page["messages"], &messages); err != nil {
+			t.Fatal(err)
+		}
+		var results issueCheckResults
+		if err := json.Unmarshal(page["results"], &results); err != nil {
+			t.Fatal(err)
+		}
+		if len(results.Checks) != 1 || results.Checks[0].Text != "\ufeff"+checkTarget.Key {
+			t.Fatalf("landing has no check with the marked content: %s", page["results"])
+		}
+		var threads displaymodel.MyRepliesResponse
+		if err := json.Unmarshal(page["threads"], &threads); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(threads.Rows, func(row displaymodel.MyReplyRow) bool {
+			return row.Reply.ID == unusedReply.ID && row.Reply.FirstLine == "\ufeff"+unusedTarget.Key
+		}) {
+			t.Fatalf("landing has no thread with the unused marked reply line: %s", page["threads"])
+		}
+		if !slices.ContainsFunc(threads.Rows, func(row displaymodel.MyReplyRow) bool {
+			return row.ThreadID == subjectRoot.ID && row.Subject == "\ufeff"+subjectTarget.Key
+		}) {
+			t.Fatalf("landing has no thread with the marked piece subject: %s", page["threads"])
+		}
+		if !slices.ContainsFunc(comments, func(comment shapedComment) bool {
+			return comment.ReplyBlock != nil && comment.ReplyBlock.Text == "\ufeff"+commentTarget.Key
+		}) {
+			t.Fatalf("landing has no comment reply quoting the marked block: %s", page["comments"])
+		}
+		if !slices.ContainsFunc(messages, func(thread messageRead) bool {
+			return slices.ContainsFunc(thread.Replies, func(reply shapedMessage) bool {
+				return reply.ReplyBlock != nil && reply.ReplyBlock.Text == "\ufeff"+messageTarget.Key
+			})
+		}) {
+			t.Fatalf("landing has no message reply quoting the marked block: %s", page["messages"])
+		}
+	}
+}
+
+func TestLandingCheckWordsArePiecesAndResultObservationsAreWhole(t *testing.T) {
+	t.Parallel()
+	citations := (&server{}).newLandingCitations()
+	citations.issuePage("LAND-1", &landingIssuePage{Results: &issueCheckResults{Checks: []displaymodel.CheckBlock{{
+		Text: "\ufeffCORE-1", Results: []displaymodel.CheckResult{{Observed: "\ufeffCORE-2"}},
+	}}}})
+	if citations.err != nil || !slices.Equal(citations.issues, []string{"LAND-1", "CORE-2"}) {
+		t.Fatalf("citations=%v err=%v, want the page and the whole observation's target only", citations.issues, citations.err)
+	}
+}
+
+func TestLandingDocumentCitationsKeepGraphExcerptsAsPieces(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, handler, "LAND")
+	cited := createSpecIssue(t, handler, "LAND", "An issue not cited by a marked graph excerpt.\n")
+	document := createProjectDocument(t, handler, "LAND", "rollout.md", "The document the page opens.\n")
+	reference := "dispatch://LAND/artifact/" + document.Slug
+	words := "\ufeff" + cited.Key + " " + reference
+	source := createProjectDocument(t, handler, "LAND", "notes.md", "Intro.\n\n"+words+"\n")
+	block := blockIDsByText(t, handler, source.ID)[words]
+	if block == "" {
+		t.Fatalf("the source document lists no block of %q", words)
+	}
+	for _, trees := range []bool{false, true} {
+		target := "/api/v1/landing?page=document&project=LAND&slug=" + document.Slug
+		page := landingFrom(t, target, listRead(t, handler, target, listReadOptions{trees: trees})).partOf(t, "document")
+		var references graphReferencesRead
+		if err := json.Unmarshal(page["references"], &references); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(references.Edges, func(edge graphEdgeRead) bool {
+			return edge.Node.Kind == "block" && edge.Node.BlockID == block &&
+				edge.Node.Parent != nil && edge.Node.Parent.Kind == "artifact" && edge.Node.Parent.ID == source.ID &&
+				edge.Excerpt != nil && edge.Excerpt.BlockID == block && edge.Excerpt.Text == words
+		}) {
+			t.Fatalf("landing has no marked excerpt of the source document's block: %s", page["references"])
+		}
+		var citations struct{ Issues, Documents []landingCitedEntry }
+		if err := json.Unmarshal(page["cited"], &citations); err != nil {
+			t.Fatal(err)
+		}
+		if len(citations.Issues) != 0 || len(citations.Documents) != 1 || citations.Documents[0].Slug != document.Slug {
+			t.Fatalf("trees=%t: cited=%+v, want the excerpt's explicit document reference and no issue", trees, citations)
+		}
+		assertSameJSON(t, "the cited document's summary", citations.Documents[0].Summary,
+			getBody(t, handler, "/api/v1/projects/LAND/artifacts/"+document.Slug+"/summary"))
 	}
 }

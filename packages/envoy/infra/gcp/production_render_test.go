@@ -235,8 +235,9 @@ func prodRenderShapes() []prodRenderShape {
 }
 
 // prodRenderDispatch is a gcp:Dispatch call with the three providers production's program gives
-// it, and the resources its DependsOn names: the migration census Job and the GKE Secret Syncs
-// of the GitHub App's key and of the decision model's key.
+// it, and example resources in DependsOn: a Job and the GKE Secret Syncs of the GitHub App's key
+// and of the decision model's key. The render holds only that a DependsOn reaches the component;
+// it runs no Job.
 func prodRenderDispatch(shape string, inputs map[string]property.Value) prodRenderShape {
 	return prodRenderShape{
 		shape: shape, typ: "envoy-infra:gcp:Dispatch", name: "example-dispatch",

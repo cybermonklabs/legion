@@ -5,7 +5,8 @@ import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { decisionBlockOf } from "../issue/decision-text";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
-import { nodeWords, type TreeNode } from "./issue-tree";
+import type { TreeNode } from "./issue-tree";
+import { nodeWords } from "./outline-core";
 import { rowSelectorOf } from "./tree-focus";
 import { pathTo } from "./tree-fold";
 
@@ -149,7 +150,7 @@ const AFTER_DECISION_CONTENT: ReadonlySet<string> = new Set(
  * decisions read answers (`pmdoc.TypedContent`). `tree` is the `decision` block itself, as the
  * row's editor holds it, its readings included (`node-caret.ts`'s `holdEditsToBlock`); that block
  * wrapped in a document, as the reference read reads the block's whole stored text
- * (`tree-drafts.ts`'s `addDocumentBlocks`); or its content already, as the decisions read sends
+ * (`outline-core.ts`'s `addDocumentBlocks`); or its content already, as the decisions read sends
  * it (`decisionContent`). Each is taken to one shape, a `decision` block of that content alone,
  * whose words `editWords` reads.
  */
@@ -184,7 +185,7 @@ export function editNote(
 /**
  * The words a tree draws `node` with, by the rule an edit's are read by (`editWords`), for the
  * block an edit of the node's row holds (`useNodeEditing.ts`): the node's words as a reader reads
- * them (`issue-tree.ts`'s `nodeWords`), the server's reading of them (`TreeNode.tree`), which for
+ * them (`outline-core.ts`'s `nodeWords`), the server's reading of them (`TreeNode.tree`), which for
  * a block of a document is the reading of the block's whole stored text. A node whose read sent
  * no reading - this page asks every read for one (`api/client.ts`'s `Dispatch-Trees`) - is read
  * from its words as that read holds them (`TreeNode.text`). A decision whose row holds its whole

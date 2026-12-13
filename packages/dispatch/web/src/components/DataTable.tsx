@@ -8,16 +8,9 @@ import {
   flexRender,
   functionalUpdate,
   type GroupingState,
-  getCoreRowModel,
-  getExpandedRowModel,
-  getFilteredRowModel,
-  getGroupedRowModel,
-  getPaginationRowModel,
-  getSortedRowModel,
   type Header,
   type OnChangeFn,
   type PaginationState,
-  type RowModel,
   type RowSelectionState,
   type SortingState,
   type Table,
@@ -44,11 +37,15 @@ import { Pager, type PagerOptions } from "./Pager";
 import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
+import { tableRowModels } from "./table-row-models";
 
 /** TanStack's own renderer for a header or a cell, re-exported: the core is the one place the
  *  table library is imported as a value, and a page that draws its own rows needs this to turn
  *  a column's definition into what the row shows. */
 export { flexRender };
+
+/** The extra rows drawn past each edge of a virtual window, here and in the Dismissed Inbox. */
+export const WINDOW_OVERSCAN = 12;
 
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
@@ -168,38 +165,6 @@ export interface DataTableModel<Row> {
 }
 
 /**
- * The sorted rows, with the group headings put back in their column's order.
- *
- * TanStack groups first and sorts afterwards, and that sort carries the group rows with it: by
- * the sum of a numeric column, or by the first leaf's value. A group's place is its column's,
- * so the headings are re-ordered once the sort has run, leaving the rows inside each group in
- * the reader's sort. One function serves a table for its whole life — TanStack asks for this
- * model once and keeps it — so the grouping is read from the table's state at every call
- * rather than captured, and the answer is held until the sorted rows or the grouping change,
- * because the expanding and paging steps after it rebuild whenever this returns a new object.
- */
-function sortedByGroup<Row>({ compare, heading }: GroupOrder<Row>) {
-  return (instance: Table<Row>) => {
-    const sorted = getSortedRowModel<Row>()(instance);
-    let last: { from: RowModel<Row>; grouping: string; model: RowModel<Row> } | undefined;
-    return () => {
-      const model = sorted();
-      const grouped = instance.getState().grouping[0];
-      if (grouped === undefined) return model;
-      if (last?.from === model && last.grouping === grouped) return last.model;
-      const headingOf = (row: TableRow<Row>) =>
-        row.getIsGrouped() ? String(row.groupingValue ?? "") : heading(grouped, row.original);
-      const ordered = {
-        ...model,
-        rows: [...model.rows].sort((a, b) => compare(grouped, headingOf(a), headingOf(b))),
-      };
-      last = { from: model, grouping: grouped, model: ordered };
-      return ordered;
-    };
-  };
-}
-
-/**
  * The one TanStack table of the web app, for rows of any type: its sorting, filtering,
  * grouping, paging and selection, the lines a page draws, the virtual rows that draw them and
  * the keys that walk them. The caller keeps the view and the layout, draws each row and gives
@@ -224,9 +189,7 @@ export function useDataTable<Row>({
   viewKey,
 }: DataTableOptions<Row>): DataTableModel<Row> {
   const [expanded, setExpanded] = useState<ExpandedState>(true);
-  const [sortedRowModel] = useState(() =>
-    groupOrder === undefined ? getSortedRowModel<Row>() : sortedByGroup(groupOrder)
-  );
+  const [rowModels] = useState(() => tableRowModels(groupOrder));
   const table = useReactTable({
     data: rows,
     columns,
@@ -257,17 +220,7 @@ export function useDataTable<Row>({
     globalFilterFn: search?.filterFn,
     getColumnCanGlobalFilter: (column) => column.id === search?.column,
     enableRowSelection: selection === undefined ? false : (row) => !row.getIsGrouped(),
-    autoResetPageIndex: false,
-    // A page holds leaf rows, so a big group spans pages instead of making one page huge.
-    paginateExpandedRows: true,
-    autoResetExpanded: false,
-    groupedColumnMode: false,
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: sortedRowModel,
-    getGroupedRowModel: getGroupedRowModel(),
-    getExpandedRowModel: getExpandedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
+    ...rowModels,
   });
 
   const pageRows = table.getRowModel().rows;
@@ -315,7 +268,7 @@ export function useDataTable<Row>({
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
     initialRect: { width: 1000, height: 600 },
-    overscan: 12,
+    overscan: WINDOW_OVERSCAN,
   });
 
   const focusRow = useRowKeymap({
@@ -390,6 +343,8 @@ export type ColumnFilterRenderer<Row> = (props: {
   readonly column: Column<Row, unknown>;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /** The table's `waits`, which the filter adds to its name while it is set. */
+  readonly waits?: string;
 }) => ReactNode;
 
 /** One word a table counts in, singular and plural. Both are spelled out because no rule turns
@@ -486,6 +441,11 @@ export interface DataTableProps<Row> {
    *  hold the row in hand where it stood. A row no press names, taken away by a live update, is
    *  made up for, so the rows in view stay where they were. A table given none names no row. */
   readonly leaving?: (id: string) => boolean;
+  /** When the table's sorts and filters apply, while they wait for rows still loading: words
+   *  each header's sort and filter add to their names, `once every issue is in` on a table read in
+   *  pages (`IssuesTable`). While it is set the pager counts none of the rows, which are part of
+   *  the table's (`Pager`'s `loading`). Unset, they apply as they are set, and say nothing more. */
+  readonly waits?: string;
 }
 
 /** One header cell: its sort control, which doubles as the handle that drags the column
@@ -504,6 +464,7 @@ function TableHeaderCell<TData>({
   setOrder,
   sortOnly,
   stacked,
+  waits,
 }: {
   /** A phone's box (`useTableLayout`'s `compact`), where every header stands on one line at its
    *  column's left edge but the stacked one. */
@@ -528,6 +489,8 @@ function TableHeaderCell<TData>({
   /** Whether this header stacks its sort and its filter one above the other: the caller's
    *  `stackColumn`, in a phone's box. */
   stacked: boolean;
+  /** The table's `waits`. */
+  waits: string | undefined;
 }): ReactNode {
   const column = header.column;
   const pinned = column.getIsPinned() === "left";
@@ -574,8 +537,8 @@ function TableHeaderCell<TData>({
             onDragEnd={() => setDragColumn(undefined)}
             onDragStart={() => setDragColumn(column.id)}
             // The hint opens with "Sort", as main's does, and names the column, which the name's
-            // ellipsis may have cut.
-            title={`Sort${typeof column.columnDef.header === "string" ? ` by ${column.columnDef.header}` : ""} (shift-click to add a second sort)${pinned ? "" : "; drag to move the column"}`}
+            // ellipsis may have cut, and when the sort applies where it waits (`waits`).
+            title={`Sort${typeof column.columnDef.header === "string" ? ` by ${column.columnDef.header}` : ""}${waits === undefined ? "" : ` ${waits}`} (shift-click to add a second sort)${pinned ? "" : "; drag to move the column"}`}
             type="button"
           >
             {numeric ? mark : null}
@@ -596,6 +559,7 @@ function TableHeaderCell<TData>({
               column,
               onOpenChange: (open) => setOpenFilter(open ? column.id : undefined),
               open: openFilter === column.id,
+              waits,
             })
           : null}
       </span>
@@ -694,6 +658,7 @@ export function DataTable<Row>({
   sortOnlyOnPhone,
   stackColumn,
   trailingWidth = 0,
+  waits,
 }: DataTableProps<Row>): ReactNode {
   const { displayRows, layout, names, table, virtualizer } = model;
   const body = useRef<HTMLTableSectionElement>(null);
@@ -747,7 +712,7 @@ export function DataTable<Row>({
   // handed, in what the caller calls its rows.
   const drawFilter: ColumnFilterRenderer<Row> =
     renderFilter ??
-    (({ column, onOpenChange, open }) => (
+    (({ column, onOpenChange, open, waits: waiting }) => (
       <ColumnFilter
         column={column}
         counted={
@@ -761,6 +726,7 @@ export function DataTable<Row>({
         open={open}
         size={size}
         unloaded={filterUnloaded?.get(column.id) ?? NONE_UNLOADED}
+        waits={waiting}
       />
     ));
 
@@ -777,6 +743,11 @@ export function DataTable<Row>({
           maxHeight: fitRows ? layout.boxHeight : undefined,
           scrollPaddingTop: 64,
         }}
+        // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+        // Chromium and WebKit do not: -1 takes that stop away, while the header's controls and
+        // the rows' still take the focus by Tab and are scrolled into view, and the table is the
+        // list's own stop where a hand-off needs one (`IssuesTable`'s `tableStop`).
+        tabIndex={-1}
       >
         <ViewportAnchor
           item={names.rowAttribute}
@@ -816,6 +787,7 @@ export function DataTable<Row>({
                       setOrder={layout.setOrder}
                       sortOnly={layout.responsive.compact && header.column.id === sortOnlyOnPhone}
                       stacked={layout.responsive.compact && header.column.id === stackColumn}
+                      waits={waits}
                     />
                   ))}
                   {trailingWidth === 0 ? null : (
@@ -853,7 +825,14 @@ export function DataTable<Row>({
       </div>
 
       {pager === undefined ? null : (
-        <Pager {...pager} noun={noun} pagerRef={layout.pagerRef} size={size} table={table} />
+        <Pager
+          {...pager}
+          loading={waits !== undefined}
+          noun={noun}
+          pagerRef={layout.pagerRef}
+          size={size}
+          table={table}
+        />
       )}
     </>
   );

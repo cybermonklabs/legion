@@ -1,9 +1,5 @@
 package legion
 
-//ci:reads packages/contracts/fixtures/daemon-api/state.json os.ReadFile (daemonAPIFixture, ../../../../contracts/fixtures/daemon-api): the state document the daemon's own internal/daemon/state_fixtures_test.go writes, which a whole read's decode must read
-//ci:reads packages/contracts/fixtures/daemon-api/observed-state.json os.ReadFile (daemonAPIFixture, ../../../../contracts/fixtures/daemon-api): the observed view the daemon's own internal/api/state_golden_test.go writes from state.json, which a whole read's decode must read
-//ci:reads packages/contracts/fixtures/daemon-api/state-narrowed-repositories.json TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders os.ReadFile (narrowedStatePath, ../../../../contracts/fixtures/daemon-api): the state the daemon's own internal/api/state_golden_test.go writes for a caller below the P0 start's entry, which a whole read's decode must read to no number of P0 holders
-
 import (
 	"encoding/json"
 	"os"

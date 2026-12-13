@@ -8,7 +8,8 @@
  * placement problem, and the same pane.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -18,10 +19,12 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import type { AskAnswered } from "../ask-body/ask-writes";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
   ProofDocument,
@@ -29,6 +32,7 @@ import {
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import { finishPaneLanding, paneLanding } from "./pane-landing";
 import { holdSection, type SectionHold } from "./pane-placement";
 
 /**
@@ -55,7 +59,7 @@ function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
  * before any heading has no section, and the column then scrolls to the top and draws no bar.
  */
 function sectionHeadingId(content: HTMLElement, blockId: string): string | undefined {
-  const blocks = [...content.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`)];
+  const blocks = [...content.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)];
   const at = blocks.findIndex((block) => block.dataset.blockId === blockId);
   for (let index = at - 1; index >= 0; index -= 1) {
     const block = blocks[index];
@@ -79,8 +83,9 @@ function sectionBarOf(
     return undefined;
   }
   const contentTop = content.getBoundingClientRect().top;
-  const top = heading.getBoundingClientRect().top - contentTop;
-  const blockRect = block.getBoundingClientRect();
+  // A heading or block a fold hides is measured at its fold, where the reader sees it.
+  const top = foldAnchor(heading).getBoundingClientRect().top - contentTop;
+  const blockRect = foldAnchor(block).getBoundingClientRect();
   return { height: blockRect.top - contentTop - top + blockRect.height, top };
 }
 
@@ -106,7 +111,8 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   let top = Number.POSITIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
   for (const span of spans) {
-    const rect = span.getBoundingClientRect();
+    // A mark a fold hides is brought into view at its fold.
+    const rect = foldAnchor(span).getBoundingClientRect();
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
   }
@@ -120,11 +126,15 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   }
 }
 
-/** Whether the column has settled on this document: it follows the selection only once the
- *  selection has stood still for `DOCUMENT_SETTLE_MS`, and two questions in one document never
- *  change it. */
-export function useSettledOnDocument(artifactId: string): boolean {
-  const [settled, setSettled] = useState<string | undefined>(undefined);
+/** The initial row supplied by a cold Inbox landing starts at once. Every later document
+ *  selection keeps the stepping debounce, including a document already present in the cache. */
+export function useSettledOnDocument(artifactId: string, item: string): boolean {
+  const client = useQueryClient();
+  const initial = useRef(paneLanding(client, artifactId, item)).current;
+  const [settled, setSettled] = useState<string | undefined>(
+    initial === undefined ? undefined : artifactId
+  );
+  useEffect(() => finishPaneLanding(client, initial), [client, initial]);
   useEffect(() => {
     if (settled === artifactId) {
       return;
@@ -137,7 +147,10 @@ export function useSettledOnDocument(artifactId: string): boolean {
 
 /** The column's frame: the head above the one scroller every flow draws in, with the section
  *  bar beside the drawn content. The refs are the flow's, which measures and scrolls what it
- *  drew; the card flow measures nothing and passes none. */
+ *  drew; the card flow measures nothing and passes none. A press in the frame - in its head, in
+ *  its body, or in a list either of them opens - arms the page's hand-off at the frame
+ *  (`armOnPress`), so the Inbox's own hand-off for a question that goes reads it as the reader's
+ *  (`Inbox.tsx`, below `paneScroller`). */
 export function PaneFrame({
   children,
   content,
@@ -160,6 +173,7 @@ export function PaneFrame({
       className="flex h-full min-h-0 flex-col gap-3"
       data-testid="inbox-pane"
       id="inbox-pane"
+      {...ARM_ON_PRESS}
     >
       {head}
       {/* The one scroller every flow draws in is a focus stop of its own, so a reader who has
@@ -188,7 +202,9 @@ export function PaneFrame({
               style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
             />
           )}
-          <div className="pl-3" ref={content}>
+          {/* `data-inbox-pane-content` is how the question card's answer keeper finds this box
+              (`PANE_CONTENT_SELECTOR`, `answer-place.ts`). */}
+          <div className="pl-3" data-inbox-pane-content="" ref={content}>
             {children}
           </div>
         </div>
@@ -217,9 +233,6 @@ interface DocumentAtBlock {
   readonly sectionBar: SectionBar | undefined;
   /** The heading of the section the column is opened at, once the block has drawn. */
   readonly sectionBlockId: string | undefined;
-  /** Whether the column has settled on the document (`useSettledOnDocument`), which is when the
-   *  reads that follow the selection start. */
-  readonly settled: boolean;
   readonly showsDocument: boolean;
   /** Puts the column back at the block it was opened for. */
   readonly skipToBlock: () => void;
@@ -267,7 +280,7 @@ function useDocumentAtBlock({
   // lets it go, and "Skip to the answer" - a placement of the reader's own, pressed in the head
   // rather than in the column - lets it go early.
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
-  const settled = useSettledOnDocument(artifactId);
+  const settled = useSettledOnDocument(artifactId, item);
 
   const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({
@@ -423,7 +436,6 @@ function useDocumentAtBlock({
     scroller,
     sectionBar,
     sectionBlockId,
-    settled,
     showsDocument,
     skipToBlock,
     user,
@@ -441,7 +453,7 @@ function PaneDocument({
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
-  onAskAnswered: (askId: string) => void;
+  onAskAnswered?: AskAnswered;
   user: AuthenticatedUser;
 }): ReactNode {
   return (
@@ -521,7 +533,7 @@ export function DocumentPane({
   label?: string;
   /** The document the skeleton says it is opening. */
   loadingName: string;
-  onAskAnswered: (askId: string) => void;
+  onAskAnswered?: AskAnswered;
   /** The `data-inbox-pane-body` mark the thread column puts on what it drew
    *  (`ThreadPane.tsx`); a question's body carries none. */
   paneBody?: "ask" | "document";

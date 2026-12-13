@@ -11,9 +11,11 @@ import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries
 import type { TextSource } from "../../refs/text-references";
 import { askIdOf } from "../decisions-filter/decisions-parts";
 import { drawnLine, firstLineOf, firstSentenceLength } from "../first-line";
-import { firstBlockWordsRaw, isStatement, lineWordsRaw, type TreeNode } from "../issue-tree";
+import { firstBlockWordsRaw, type TreeNode } from "../issue-tree";
+import { lineWordsRaw } from "../line-words";
 import { chipWords } from "../node-row-chip";
 import { type LineNames, referenceStandIns } from "../one-line";
+import { isStatement } from "../outline-core";
 import { isReader, type NodeState, type NodeType, type StatementState } from "../page-words";
 import { nodesInOrder } from "../tree-keys";
 import { statementStandings } from "../verification-filter/statement-state";
@@ -214,7 +216,7 @@ export interface SpecReading {
  * statements in the order the page draws them; `root` is the whole tree, which holds the asks,
  * the decisions and each statement's checks, none of which the Spec filter draws as rows (R2).
  * `nodeIdOf` is how this issue addresses a node, which is the one rule the tree is built with
- * (`tree-drafts.ts`'s `treeContext`), so a tie resolves to the node it names however its
+ * (`target-naming.ts`'s `treeContext`), so a tie resolves to the node it names however its
  * address is written. `lineNames` is what a reference a plain line cites is named by
  * (`one-line.ts`'s `useIssueNames`). `checks` is the issue's results read, which each
  * statement's mark is read from as the Verification filter reads it (`statement-state.ts`).
@@ -335,7 +337,7 @@ export function firstSentenceOf(text: string): string {
 /** Every node of the tree by its id, at its first placement, which is where a node drawn under
  *  more than one parent is edited (`TreeNode.transcluded`). It is not
  *  `decisions-filter/decisions-parts.ts`'s `placements`, which reads each node's parent line as
- *  well (`issue-tree.ts`'s `parentLineOf`): the Spec view reads a parent's line by its own rule
+ *  well (`outline-core.ts`'s `parentLineOf`): the Spec view reads a parent's line by its own rule
  *  (`parentOf`), so this walks the nodes alone. */
 function nodesById(root: TreeNode): ReadonlyMap<string, TreeNode> {
   const nodes = new Map<string, TreeNode>();
@@ -349,7 +351,7 @@ function nodesById(root: TreeNode): ReadonlyMap<string, TreeNode> {
 
 /** Each ask of the tree by the id a decision names it with (`Decision.asks`), which is the ask's
  *  own id and not the id of the row it is drawn as: an ask the server indexed from a block of a
- *  document is drawn as that block (`tree-drafts.ts`'s `addAsks`). */
+ *  document is drawn as that block (`outline-core.ts`'s `addAsks`). */
 function asksById(nodes: ReadonlyMap<string, TreeNode>): ReadonlyMap<string, TreeNode> {
   const asks = new Map<string, TreeNode>();
   for (const node of nodes.values()) {
@@ -556,7 +558,7 @@ function parentOf(
   if (line === undefined) return undefined;
   const parent = nodes.get(line.id);
   // Read from the node and not from `line`, which the row projects as every one line of a node
-  // is drawn (`issue-tree.ts`'s `lineReading`): the heading names each reference as a row of the
+  // is drawn (`outline-core.ts`'s `lineReading`): the heading names each reference as a row of the
   // outline names it, and counts it against the line's limit as the name it draws.
   const words = parent === undefined ? "" : namedFirstLine(lineWordsRaw(parent), lineNames);
   return {

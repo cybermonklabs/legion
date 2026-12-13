@@ -1,4 +1,10 @@
-import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
+import {
+  type DOMSerializer,
+  drawCellLineWidths,
+  type ProseMirrorNode,
+} from "@legion/proof-editor/display";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -19,9 +25,11 @@ import {
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
 import { drawCodeHighlights } from "./code-highlighting";
+import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { type EarlyNames, earlyNameReadElements, NO_EARLY_READS } from "./early-name-reads";
+import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
@@ -51,6 +59,7 @@ import {
   type SliceYield,
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TextReferences } from "./useTextReferences";
 
@@ -61,6 +70,12 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
+
+/** A running watch of an element's table cells' one-line widths (`drawCellLineWidths`). */
+interface CellLineWatch {
+  readonly element: HTMLElement;
+  readonly stop: () => void;
+}
 
 /**
  * A host for each `ask` shell `paint` drew under `element` (`renderAskBlockShell`), paired in
@@ -150,7 +165,7 @@ type BuildMarkdownInSlices = (
 
 /** What a surface tells `useRenderedMarkdown` beyond its element, source and paint.
  *  A detached builder opts into preserving nodes. Without either callback, painting takes one task. */
-export type RenderedMarkdownOptions = {
+export type RenderedMarkdownOptions = TextExtent & {
   /** The shape each Dispatch picture's `DispatchPicture` takes: `block` (the default) at the
    *  column's width, `inline` as a thumbnail beside its caption. */
   pictures?: "block" | "inline";
@@ -174,9 +189,9 @@ export type RenderedMarkdownOptions = {
    *  (`EarlyNames`); `every`, by default. */
   earlyNames?: EarlyNames;
 } & (
-  | { readonly paintInSlices?: PaintMarkdownInSlices; readonly buildInSlices?: never }
-  | { readonly paintInSlices?: never; readonly buildInSlices: BuildMarkdownInSlices }
-);
+    | { readonly paintInSlices?: PaintMarkdownInSlices; readonly buildInSlices?: never }
+    | { readonly paintInSlices?: never; readonly buildInSlices: BuildMarkdownInSlices }
+  );
 
 /** Every anchor a paint leaves for a portal: the reference anchors the link pass found, and each
  *  Dispatch picture's placeholder after `decorate` has run. */
@@ -471,7 +486,10 @@ class PreservingPaintRunner {
  * and adds no wave of reads. Under a host that names every reference that is each link's href
  * alone, read only for a link whose href reads anything (`needsSpecSlug`), `earlyNames` says
  * which links the paint draws, and the reads are dropped once the paint whose links they stand
- * in for has landed.
+ * in for has landed. A body that holds its links' reads (`ReferenceReadsHeld`: a card far from
+ * the screen in a long list) reads none of them early, since a held read reads nothing, and once
+ * its hold ends after its paint has landed its links make their own reads: a text it painted
+ * while held is never read early, and a text it gets after that is read early as anywhere.
  * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
  * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
  * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
@@ -546,7 +564,7 @@ class PreservingPaintRunner {
  * children in place, and finishes before the newest ready answer is allowed to paint.
  * If reconciliation fails, the body shows the failed frame's source as text with its references
  * linked. It stays pending if a newer frame is owed; otherwise the source is the final fallback.
- * A frame whose answer is still owed leaves either paint running. Repainting the same source
+ * A frame whose answer is still owed leaves either paint running. Repainting the same source and tree
  * normally takes one task, but still waits its turn if a preserving paint is running.
  */
 export function useRenderedMarkdown(
@@ -564,6 +582,7 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    wholeText = false,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
@@ -573,21 +592,30 @@ export function useRenderedMarkdown(
   const host = useReferenceHost();
   const held = useContext(HeldReferenceNames);
   const namesHeld = held !== undefined;
+  const readsHeld = useContext(ReferenceReadsHeld);
   /** The source whose paint has landed, with the links it draws mounted (`notifyRendered`): the
    *  reads made for those links before they were drawn are done with once they are, since each
    *  link makes its own under the same keys. */
   const [landed, setLanded] = useState<string>();
+  /** The source whose paint landed while the body held its links' reads, with no early read
+   *  mounted for them: once the hold ends its links make their own reads, so an early read for
+   *  that text would only stand beside them, with no paint left to take it down. A ref, so that
+   *  paint draws a held body no second time. */
+  const landedHeld = useRef<string | undefined>(undefined);
   const earlyReads = useMemo(
     () =>
-      earlyNames === "none" || landed === markdown
+      earlyNames === "none" || readsHeld || landed === markdown || landedHeld.current === markdown
         ? NO_EARLY_READS
-        : earlyNameReadElements(markdown, tree, references, rawHtml, namesHeld),
-    [earlyNames, landed, markdown, namesHeld, rawHtml, references, tree]
+        : earlyNameReadElements(markdown, tree, references, rawHtml, namesHeld, { wholeText }),
+    [earlyNames, landed, markdown, namesHeld, rawHtml, readsHeld, references, tree, wholeText]
   );
   // Whether this render mounts any early read, read by `notifyRendered`: a body that mounts none
   // has none to take down, and a state update there would draw it once more for nothing.
   const earlyReadsMounted = useRef(false);
   earlyReadsMounted.current = earlyReads.length > 0;
+  // Whether this render holds its links' reads, read by `notifyRendered` too.
+  const readsHeldNow = useRef(readsHeld);
+  readsHeldNow.current = readsHeld;
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
@@ -595,6 +623,8 @@ export function useRenderedMarkdown(
   const [isPending, setIsPending] = useState(false);
   /** The last complete formatted source in the element. */
   const painted = useRef<string | undefined>(undefined);
+  /** The last complete display tree painted in the element. */
+  const paintedTree = useRef<DisplayTree | undefined>(undefined);
   const blockPaint = useRef<
     | {
         readonly element: HTMLElement;
@@ -616,6 +646,11 @@ export function useRenderedMarkdown(
   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
+  /** The watch of the element's table cells' one-line widths. It outlives a paint, since its own
+   *  observer reads the cells a repaint changes and the tables it adds: started by the first
+   *  paint that leaves a table in the element, and stopped once the element is gone or another
+   *  one takes its place. */
+  const cellLines = useRef<CellLineWatch | undefined>(undefined);
 
   useLayoutEffect(
     () => () => {
@@ -624,6 +659,8 @@ export function useRenderedMarkdown(
       preservingPaint.current = undefined;
       active?.cancel();
       drawing.current?.();
+      cellLines.current?.stop();
+      cellLines.current = undefined;
     },
     []
   );
@@ -634,6 +671,10 @@ export function useRenderedMarkdown(
     if (runner !== undefined && (runner.element !== root.current || buildInSlices === undefined)) {
       preservingPaint.current = undefined;
       runner.cancel();
+    }
+    if (cellLines.current !== undefined && cellLines.current.element !== root.current) {
+      cellLines.current.stop();
+      cellLines.current = undefined;
     }
   });
 
@@ -683,7 +724,9 @@ export function useRenderedMarkdown(
       drawing.current = undefined;
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
-      const first = painted.current !== markdown;
+      const first =
+        painted.current !== markdown ||
+        replaceEqualDeep(paintedTree.current, tree) !== paintedTree.current;
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;
@@ -702,8 +745,11 @@ export function useRenderedMarkdown(
       };
       const notifyRendered = (): void => {
         // The links this paint draws are mounted with the anchors just set, so the reads made for
-        // them before the engine drew them are done with (`landed`).
+        // them before the engine drew them are done with (`landed`); a body holding its links'
+        // reads made none, and keeps the text it painted so it makes none once the hold ends
+        // (`landedHeld`).
         if (earlyReadsMounted.current) setLanded(markdown);
+        else if (readsHeldNow.current) landedHeld.current = markdown;
         if (replacesPending || late) {
           for (const listener of [...latePaintListeners]) {
             if (runner !== undefined && preservingPaint.current !== runner) return;
@@ -714,6 +760,7 @@ export function useRenderedMarkdown(
       };
       if (engine === undefined || parsed === undefined) {
         painted.current = undefined;
+        paintedTree.current = undefined;
         blockPaint.current = undefined;
         setIsFallback(true);
         settlePending();
@@ -738,6 +785,10 @@ export function useRenderedMarkdown(
           (source) => engine.parse(source, softBreaks, rawHtml),
           openFence
         );
+        if (cellLines.current === undefined && element.querySelector("table") !== null) {
+          // Each table cell's one-line width, which the table rules make its column's narrowest.
+          cellLines.current = { element, stop: drawCellLineWidths(element) };
+        }
         drawing.current = () => {
           stopHighlighting();
           stopDiagrams();
@@ -745,8 +796,9 @@ export function useRenderedMarkdown(
         notifyRendered();
       };
       const layoutBatch = (): void => {
-        // Pay layout for this batch, not for all batches on the next geometry read.
-        element.getBoundingClientRect();
+        // Pay layout for a visible batch, not for all batches on the next geometry read.
+        // A folded body owes no layout until it is shown.
+        if (element.closest(`[${OUTLINE_HIDDEN_ATTR}]`) === null) element.getBoundingClientRect();
       };
       if (retained === undefined) {
         blockPaint.current = undefined;
@@ -760,6 +812,7 @@ export function useRenderedMarkdown(
         if (replaceInSlices === undefined) {
           paint(element, parsed, engine.serializer);
           painted.current = markdown;
+          paintedTree.current = tree;
           finish();
           return;
         }
@@ -769,6 +822,7 @@ export function useRenderedMarkdown(
           running = false;
           replacingPaint.current = undefined;
           painted.current = markdown;
+          paintedTree.current = tree;
           finish();
         });
         // The first slice runs immediately and can be the last one.
@@ -820,6 +874,7 @@ export function useRenderedMarkdown(
         const { outlets: liveOutlets, paint: bound } = bindPaint(prepared, outlets, kept);
         blockPaint.current = { element, fromMarkdown, large, outlets: liveOutlets };
         painted.current = markdown;
+        paintedTree.current = tree;
         reconciling = false;
         finish(bound, openFence);
       })();
@@ -834,6 +889,7 @@ export function useRenderedMarkdown(
               // React can unmount its portals, and do not borrow it for the next reconciliation.
               blockPaint.current = undefined;
               painted.current = undefined;
+              paintedTree.current = undefined;
               setIsFallback(!pending);
               showSource();
             }
@@ -911,12 +967,14 @@ export function useRenderedMarkdown(
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 
+  const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
+
   return {
     isFallback,
     isPending,
     portals: [
       ...earlyReads,
-      ...referenceAnchors.map(
+      ...portals.references.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
@@ -933,7 +991,7 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...pictureAnchors.map(({ anchor, caption, key, route }) =>
+      ...portals.pictures.map(({ anchor, caption, key, route }) =>
         createPortal(
           <DispatchPicture caption={caption} route={route} variant={pictures} />,
           anchor,

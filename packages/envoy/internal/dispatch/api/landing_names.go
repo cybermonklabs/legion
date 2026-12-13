@@ -9,11 +9,13 @@ package api
 
 import (
 	"context"
-	"slices"
+	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -82,8 +84,8 @@ type landingCitedDocument struct {
 // address: its member first, then a member for each address the words of that member's block cite
 // (citedTargets).
 type landingReferenceTargets struct {
-	Ref     string                  `json:"ref"`
-	Targets []model.ReferenceTarget `json:"targets"`
+	Ref     string                         `json:"ref"`
+	Targets []displaymodel.ReferenceTarget `json:"targets"`
 }
 
 // landingThreadReads is each of the issue's unread threads (landingIssuePage.Threads) whose own
@@ -111,8 +113,8 @@ type landingCitations struct {
 	documents []landingCitedDocument
 	others    []string
 	seen      map[string]struct{}
-	// texts holds each text cite has read: the addresses a text cites do not change, and are
-	// held in seen once it is read, so a text read again adds nothing.
+	// Piece inputs reach cite through PieceMarkdown so equal stored bytes with different
+	// leading-mark meanings cannot suppress one another.
 	texts map[string]struct{}
 	err   error
 }
@@ -175,6 +177,17 @@ func (c *landingCitations) cite(words string) {
 	}
 }
 
+func (c *landingCitations) replyBlock(block *replyBlockRead) {
+	if block == nil {
+		return
+	}
+	words := block.Text
+	if strings.HasPrefix(words, text.ByteOrderMark) && itemBodyBlock(replyBlockOwner(block.Node)) {
+		words = pmdoc.PieceMarkdown(words)
+	}
+	c.cite(words)
+}
+
 // comments adds what each comment's body and the excerpt of the block it answers cite.
 func (c *landingCitations) comments(comments []shapedComment) {
 	for index := range comments {
@@ -185,9 +198,7 @@ func (c *landingCitations) comments(comments []shapedComment) {
 // comment adds what a comment's body and the excerpt of the block it answers cite.
 func (c *landingCitations) comment(comment *shapedComment) {
 	c.cite(comment.Body)
-	if block := comment.ReplyBlock; block != nil {
-		c.cite(block.Text)
-	}
+	c.replyBlock(comment.ReplyBlock)
 }
 
 // messages adds what each thread's root and then its replies cite, and the excerpts of the blocks
@@ -217,9 +228,7 @@ func (c *landingCitations) agentConversations(threads []agentConversationRead) {
 // message adds what a message's body and the excerpt of the block it answers cite.
 func (c *landingCitations) message(message *shapedMessage) {
 	c.cite(message.Body)
-	if block := message.ReplyBlock; block != nil {
-		c.cite(block.Text)
-	}
+	c.replyBlock(message.ReplyBlock)
 }
 
 // ask adds what each stored text of ask cites (texttrees.VisitAskTexts, the walk every read of an
@@ -254,14 +263,14 @@ func (c *landingCitations) thread(thread askThread) {
 	}
 }
 
-// replyRows adds what each thread row's subject and its newest reply's first line cite.
-func (c *landingCitations) replyRows(replies *model.MyRepliesResponse) {
+// SubjectPiece is not sent to page readers, which read every subject as whole text. Cite that
+// reading too, so the Inbox's early and mounted readers find every name they need in the landing.
+func (c *landingCitations) replyRows(replies *displaymodel.MyRepliesResponse) {
 	if replies == nil {
 		return
 	}
 	for _, row := range replies.Rows {
 		c.cite(row.Subject)
-		c.cite(row.Reply.FirstLine)
 	}
 }
 
@@ -306,7 +315,7 @@ func (c *landingCitations) issuePage(key string, page *landingIssuePage) {
 	}
 	if results := page.Results; results != nil {
 		for _, check := range results.Checks {
-			c.cite(check.Text)
+			c.cite(pmdoc.PieceMarkdown(check.Text))
 			for _, result := range check.Results {
 				c.cite(result.Observed)
 			}
@@ -330,16 +339,20 @@ func (c *landingCitations) documentPage(page *landingDocumentPage) {
 	if references := page.References; references != nil {
 		for _, edge := range references.Edges {
 			if edge.Excerpt != nil {
-				c.cite(edge.Excerpt.Text)
+				words := edge.Excerpt.Text
+				if strings.HasPrefix(words, text.ByteOrderMark) && graphTextIsAPiece(edge.Node, edge.Excerpt.BlockID) {
+					words = pmdoc.PieceMarkdown(words)
+				}
+				c.cite(words)
 			}
 		}
 	}
 }
 
-// inboxPage adds what the texts of the Inbox cite: the asks of the shell's inbox and their
+// inboxPage adds what the texts of the actual Inbox page cite: its asks and their
 // threads, the rows of its threads, and what its reading column reads of the row it opens.
-func (c *landingCitations) inboxPage(inbox []inboxAsk, page *landingInboxPage) {
-	for _, ask := range inbox {
+func (c *landingCitations) inboxPage(page *landingInboxPage) {
+	for _, ask := range page.Inbox {
 		c.ask(ask.Ask)
 		c.thread(ask.Thread)
 	}
@@ -487,11 +500,11 @@ func landingTreeAddresses(key string, page *landingIssuePage, citations *landing
 			ids = append(ids, role.id)
 		}
 		for _, id := range ids {
-			index := slices.IndexFunc(issue.Artifacts, func(artifact artifactRead) bool { return artifact.ID == id })
-			if id == "" || index < 0 {
+			artifact := issue.artifact(id)
+			if id == "" || artifact == nil {
 				continue
 			}
-			document := "dispatch://" + key + "/artifact/" + issue.Artifacts[index].Slug
+			document := "dispatch://" + key + "/artifact/" + artifact.Slug
 			for _, block := range blocks[id] {
 				if _, other := named[[2]string{id, block.ID}]; other || !pmdoc.IsTypedBlock(block.Type) {
 					continue
@@ -601,7 +614,7 @@ func (s *server) startLandingReferenceTargets(parts *landingDatabaseParts, calle
 			}
 			citedOf[index] = cited
 		}
-		var citedMembers []model.ReferenceTarget
+		var citedMembers []displaymodel.ReferenceTarget
 		if len(union) > 0 {
 			citedMembers, err = s.referenceTargets(ctx, caller, union[:min(len(union), referenceTargetsMax)], reader, &budget)
 			if err != nil {
@@ -615,7 +628,7 @@ func (s *server) startLandingReferenceTargets(parts *landingDatabaseParts, calle
 		entries := make([]landingReferenceTargets, 0, len(addresses))
 	entry:
 		for index, address := range addresses {
-			targets := append(make([]model.ReferenceTarget, 0, 1+len(citedOf[index])), members[index])
+			targets := append(make([]displaymodel.ReferenceTarget, 0, 1+len(citedOf[index])), members[index])
 			for _, reference := range citedOf[index] {
 				position := at[reference]
 				if position >= len(citedMembers) {
@@ -639,7 +652,7 @@ type landingThreadReadsParts struct {
 // landingThreadReadsMax rows of threads, each a database part of its own through its route's
 // loader, read for the caller as those routes read for theirs. Nil threads, a part left out,
 // starts none, and wait answers null.
-func (s *server) startLandingThreadReads(parts *landingDatabaseParts, caller model.Actor, threads *model.MyRepliesResponse, trees bool) *landingThreadReadsParts {
+func (s *server) startLandingThreadReads(parts *landingDatabaseParts, caller model.Actor, threads *displaymodel.MyRepliesResponse, trees bool) *landingThreadReadsParts {
 	if threads == nil {
 		return nil
 	}

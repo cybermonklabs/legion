@@ -516,7 +516,7 @@ test("a text is read once however often a row draws it, and again for another te
 });
 
 // The page asks what each node's words cite each time it gathers the tree's references
-// (`treeReferences`, `useIssueTree.ts`), and a text's citations are read once. They are read
+// (`treeReferences`, `outline-core.ts`), and a text's citations are read once. They are read
 // against no list of keys, the id `0`. Every other id names one set of keys and is never given
 // again: a set whose id was forgotten takes a new one, and finds no reading kept under the old. So
 // a reset that forgot the ids but kept the readings fails this row: on a rerun it found its text

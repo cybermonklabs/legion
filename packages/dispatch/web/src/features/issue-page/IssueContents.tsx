@@ -27,9 +27,11 @@ import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
 import { useFocusedNode, useLastFocusedNodeId } from "./focused-node";
 import { MenuMark } from "./IssuePresets";
-import { isCheck, isStatement, lineWordsRaw, type TreeNode } from "./issue-tree";
+import type { TreeNode } from "./issue-tree";
+import { lineWordsRaw } from "./line-words";
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, oneLineCut, referenceStandIns, useOneLineBox } from "./one-line";
+import { isCheck, isStatement } from "./outline-core";
 import { useOutlineRequest } from "./outline-request";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import {

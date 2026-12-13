@@ -10,7 +10,7 @@ import {
 } from "../../../theme/shell-classes";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
-import { useNodeLine } from "../node-line";
+import { useNodeLine } from "../node-line-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";

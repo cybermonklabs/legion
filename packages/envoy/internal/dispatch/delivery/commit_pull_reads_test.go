@@ -51,7 +51,7 @@ func TestACommitPullReadIsClaimedOncePerSpan(t *testing.T) {
 
 // A released claim refuses nothing: the pair's next claim is granted at once, and a read of the
 // claim answers that it would be. Release is what a claimed read-through whose own context ended
-// calls (api/results_comparison.go, comparisonReader.storeCommitPulls), since such a read learned
+// calls (api/results_comparison.go, comparisonReader.readThroughHead), since such a read learned
 // nothing from GitHub; the claim of every other pair stands.
 func TestAReleasedClaimRefusesNoClaimOfItsPair(t *testing.T) {
 	t.Parallel()

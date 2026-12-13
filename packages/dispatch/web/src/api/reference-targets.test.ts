@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
 import { documentSummaryQuery, issueSummaryQuery, referenceTargetsQuery } from "./queries";
@@ -268,5 +268,30 @@ test("an address whose seed an event marked is asked for again", async () => {
     expect(answer.targets.map((target) => target.ref)).toEqual([TASK, ISSUE, DOCUMENT]);
   } finally {
     read.mockRestore();
+  }
+});
+
+test("initial names are withheld for a partial, invalidated or empty landing seed", async () => {
+  for (const shape of ["partial", "invalidated", "empty"] as const) {
+    const client = seededClient();
+    if (shape === "invalidated") {
+      await client.invalidateQueries({
+        queryKey: referenceTargetsQuery([TASK], { cites: true }).queryKey,
+        refetchType: "none",
+      });
+    }
+    const refs = shape === "empty" ? [] : shape === "partial" ? [TASK, COMMENT] : [TASK, ISSUE];
+    const names = new QueryObserver(
+      client,
+      referenceTargetsQuery(refs, { cites: true, initialFrom: client })
+    );
+    try {
+      expect(names.getCurrentResult().data, shape).toBeUndefined();
+      expect(names.getCurrentResult().status, shape).toBe("pending");
+      expect(names.getCurrentResult().fetchStatus, shape).toBe("idle");
+    } finally {
+      names.destroy();
+      client.clear();
+    }
   }
 });

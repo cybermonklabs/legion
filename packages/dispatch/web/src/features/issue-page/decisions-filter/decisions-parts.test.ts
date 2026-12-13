@@ -2,10 +2,12 @@ import { beforeAll, expect, test } from "bun:test";
 
 import type { ArtifactBlock, Decision, DecisionLink, DisplayTree } from "../../../api/types";
 import { decision, KEY } from "../../decision-card/decision-fixture";
+import { storedReading } from "../../decision-card/stored-reading";
 import { withEntries } from "../../issue/decision-entries";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { type ChangeComment, decisionChanges, inReviewList } from "../decision-review";
+import type { ChangeComment } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
+import { decisionChanges, inReviewList } from "../outline-core";
 import { NODE_TYPE_NAMES } from "../page-words";
 import { presetView } from "../presets";
 import { parentLinkWords } from "../projection-fixture";
@@ -81,7 +83,9 @@ function partsOf(
   const decisions = decisionsRead(made);
   return decisionsParts({
     asks,
-    changes: decisionChanges(decisions, comments, issueDetails(), specBlocks(made)),
+    // As the view reads them (`decisions-entries.ts`): these decisions' reads send no reading,
+    // so their words are their stored texts' readings.
+    changes: decisionChanges(decisions, comments, issueDetails(), specBlocks(made), storedReading),
     decisions,
     issueKey: KEY,
     nodeIdOf,

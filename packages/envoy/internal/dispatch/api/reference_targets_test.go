@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -25,7 +26,7 @@ func referenceTargetsRequest(t *testing.T, handler http.Handler, references []st
 }
 
 // referenceTargets is the answer of a read that must succeed.
-func referenceTargets(t *testing.T, handler http.Handler, references []string) ([]model.ReferenceTarget, string) {
+func referenceTargets(t *testing.T, handler http.Handler, references []string) ([]displaymodel.ReferenceTarget, string) {
 	t.Helper()
 	response := referenceTargetsRequest(t, handler, references, "")
 	if response.Code != http.StatusOK {
@@ -35,18 +36,18 @@ func referenceTargets(t *testing.T, handler http.Handler, references []string) (
 	if etag == "" {
 		t.Fatalf("the read carries no ETag: %s", response.Body.String())
 	}
-	return decodeBody[model.ReferenceTargets](t, response).Targets, etag
+	return decodeBody[displaymodel.ReferenceTargets](t, response).Targets, etag
 }
 
 // citingReferenceTargets is referenceTargets asking for the members a block's words cite too
 // (`cites=1`), as the new issue page's names reads ask.
-func citingReferenceTargets(t *testing.T, handler http.Handler, references []string) []model.ReferenceTarget {
+func citingReferenceTargets(t *testing.T, handler http.Handler, references []string) []displaymodel.ReferenceTarget {
 	t.Helper()
 	response := listRead(t, handler, referenceTargetsOf(references...)+"&cites=1", listReadOptions{})
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %d references with cites=1: status=%d body=%s", len(references), response.Code, response.Body.String())
 	}
-	return decodeBody[model.ReferenceTargets](t, response).Targets
+	return decodeBody[displaymodel.ReferenceTargets](t, response).Targets
 }
 
 // One request resolves a whole set: a block that exists, a block a later version deleted, an
@@ -88,16 +89,16 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	if len(targets) != 4 {
 		t.Fatalf("the read answered %#v, want one member per reference", targets)
 	}
-	if want := (model.ReferenceTarget{Ref: held, Kind: "block", Name: "First paragraph."}); !reflect.DeepEqual(targets[0], want) {
+	if want := (displaymodel.ReferenceTarget{Ref: held, Kind: "block", Name: "First paragraph."}); !reflect.DeepEqual(targets[0], want) {
 		t.Errorf("the block that exists answered %#v, want %#v", targets[0], want)
 	}
-	if want := (model.ReferenceTarget{Ref: gone, Kind: "block", Gone: true}); !reflect.DeepEqual(targets[1], want) {
+	if want := (displaymodel.ReferenceTarget{Ref: gone, Kind: "block", Gone: true}); !reflect.DeepEqual(targets[1], want) {
 		t.Errorf("the deleted block answered %#v, want it gone and unnamed", targets[1])
 	}
-	if want := (model.ReferenceTarget{Ref: "dispatch://" + other.Key, Kind: "issue", Name: other.Title, Status: other.Status}); !reflect.DeepEqual(targets[2], want) {
+	if want := (displaymodel.ReferenceTarget{Ref: "dispatch://" + other.Key, Kind: "issue", Name: other.Title, Status: other.Status}); !reflect.DeepEqual(targets[2], want) {
 		t.Errorf("the other issue answered %#v, want %#v", targets[2], want)
 	}
-	if want := (model.ReferenceTarget{Ref: padded, Kind: "issue", Name: other.Title, Status: other.Status}); !reflect.DeepEqual(targets[3], want) {
+	if want := (displaymodel.ReferenceTarget{Ref: padded, Kind: "issue", Name: other.Title, Status: other.Status}); !reflect.DeepEqual(targets[3], want) {
 		t.Errorf("the padded reference answered %#v, want it resolved and echoed as it was written: %#v", targets[3], want)
 	}
 
@@ -107,7 +108,7 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	message := createIssueMessage(t, handler, other.Key, map[string]any{"body": "A message named short."}, "alice")
 	notes := uploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
 	shortBlock := specRef + "#b-" + text.EncodeBlockID(ids["First paragraph."][:8])
-	wanted := []model.ReferenceTarget{
+	wanted := []displaymodel.ReferenceTarget{
 		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID[:8], Kind: "comment", Name: "A comment named short.", Author: &comment.Author},
 		{Ref: shortBlock, Kind: "block", Name: "First paragraph."},
 		{Ref: "dispatch://" + issue.Key + "/comment/" + comment.ID[:8], Kind: "comment", Gone: true},
@@ -157,7 +158,7 @@ func TestTheReferenceTargetsReadAnswersAnIssuesStatusAlone(t *testing.T) {
 	comment := createReferenceAPIComment(t, handler, other.Key, "A comment on the started issue.")
 	live := uploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
 
-	wanted := []model.ReferenceTarget{
+	wanted := []displaymodel.ReferenceTarget{
 		{Ref: "dispatch://" + other.Key, Kind: "issue", Name: other.Title, Status: "in_progress"},
 		{Ref: "dispatch://" + issue.Key, Kind: "issue", Name: issue.Title, Status: issue.Status},
 		{Ref: block, Kind: "block", Name: "First paragraph."},
@@ -173,7 +174,7 @@ func TestTheReferenceTargetsReadAnswersAnIssuesStatusAlone(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %d references: status=%d body=%s", len(references), response.Code, response.Body.String())
 	}
-	members := decodeBody[model.ReferenceTargets](t, response).Targets
+	members := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
 	if len(members) != len(wanted) {
 		t.Fatalf("the read answered %#v, want one member per reference", members)
 	}
@@ -229,7 +230,7 @@ func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 	if tag := changed.Header().Get("ETag"); tag == etag {
 		t.Errorf("the changed set kept the ETag %s", tag)
 	}
-	targets := decodeBody[model.ReferenceTargets](t, changed).Targets
+	targets := decodeBody[displaymodel.ReferenceTargets](t, changed).Targets
 	if len(targets) != 2 || targets[1].Name != "Reference issue, renamed" {
 		t.Errorf("the changed set answered %#v, want the issue's new title", targets)
 	}
@@ -251,7 +252,7 @@ func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 	if tag := moved.Header().Get("ETag"); tag == renamedTag {
 		t.Errorf("the set whose issue moved status kept the ETag %s", tag)
 	}
-	targets = decodeBody[model.ReferenceTargets](t, moved).Targets
+	targets = decodeBody[displaymodel.ReferenceTargets](t, moved).Targets
 	if len(targets) != 2 || targets[1].Name != "Reference issue, renamed" || targets[1].Status != "in_progress" {
 		t.Errorf("the set whose issue moved status answered %#v, want the same title under the status in_progress", targets)
 	}
@@ -261,10 +262,10 @@ func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 // answered under two tags.
 func TestTheReferenceTargetsETagHashesAMembersStatus(t *testing.T) {
 	t.Parallel()
-	triaged := model.ReferenceTarget{Ref: "dispatch://CORE-1", Kind: "issue", Name: "An issue", Status: "triage"}
+	triaged := displaymodel.ReferenceTarget{Ref: "dispatch://CORE-1", Kind: "issue", Name: "An issue", Status: "triage"}
 	started := triaged
 	started.Status = "in_progress"
-	if referenceTargetsETag([]model.ReferenceTarget{triaged}) == referenceTargetsETag([]model.ReferenceTarget{started}) {
+	if referenceTargetsETag([]displaymodel.ReferenceTarget{triaged}) == referenceTargetsETag([]displaymodel.ReferenceTarget{started}) {
 		t.Errorf("an answer whose issue is %q and one whose issue is %q share a tag", triaged.Status, started.Status)
 	}
 }
@@ -294,7 +295,7 @@ func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(
 	comment := createReferenceAPIComment(t, handler, other.Key, "A comment on the other issue.")
 	notes := uploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
 
-	wanted := []model.ReferenceTarget{
+	wanted := []displaymodel.ReferenceTarget{
 		{Ref: "dispatch://" + other.Key, Kind: "issue", Name: other.Title, Status: other.Status},
 		{Ref: "dispatch://" + issue.Key, Kind: "issue", Name: issue.Title, Status: issue.Status},
 		{Ref: block, Kind: "block", Name: "First paragraph."},
@@ -314,7 +315,7 @@ func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(
 	// requireMembers fails unless response answers one page of every member of wanted, in order.
 	requireMembers := func(response *httptest.ResponseRecorder, what string) {
 		t.Helper()
-		members := decodeBody[page[model.ReferenceTarget]](t, response)
+		members := decodeBody[page[displaymodel.ReferenceTarget]](t, response)
 		if members.Total != len(wanted) || len(members.Items) != len(wanted) {
 			t.Fatalf("%s answered %#v, want one member per reference", what, members)
 		}
@@ -418,8 +419,8 @@ func TestReferenceTargetsRefuseASetPastTheCapAndAReferenceItCannotRead(t *testin
 		t.Fatalf("a set that holds a block prefix two blocks carry answered status=%d body=%s, want 200",
 			answered.Code, answered.Body.String())
 	}
-	members := decodeBody[model.ReferenceTargets](t, answered).Targets
-	wanted := []model.ReferenceTarget{
+	members := decodeBody[displaymodel.ReferenceTargets](t, answered).Targets
+	wanted := []displaymodel.ReferenceTarget{
 		{Ref: short, Kind: "block", Name: "", Gone: true, Ambiguous: true},
 		{Ref: reference, Kind: "issue", Name: issue.Title, Status: issue.Status},
 	}
@@ -444,7 +445,7 @@ func TestReferenceTargetsRefuseASetPastTheCapAndAReferenceItCannotRead(t *testin
 			cleared.Code, cleared.Header().Get("ETag"), ambiguousTag)
 	}
 	wanted[0].Ambiguous = false
-	if members := decodeBody[model.ReferenceTargets](t, cleared).Targets; !reflect.DeepEqual(members, wanted) {
+	if members := decodeBody[displaymodel.ReferenceTargets](t, cleared).Targets; !reflect.DeepEqual(members, wanted) {
 		t.Fatalf("once no block carries the prefix, the set answered %#v, want %#v", members, wanted)
 	}
 }
@@ -477,13 +478,13 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 
 	// read is the answer to the whole set, as a caller given trees or given none is answered it,
 	// and that answer's body.
-	read := func(trees bool) ([]model.ReferenceTarget, string) {
+	read := func(trees bool) ([]displaymodel.ReferenceTarget, string) {
 		t.Helper()
 		response := listRead(t, handler, referenceTargetsOf(set...), listReadOptions{trees: trees})
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the set (trees %t): status=%d body=%s", trees, response.Code, response.Body.String())
 		}
-		members := decodeBody[model.ReferenceTargets](t, response).Targets
+		members := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
 		if len(members) != len(set) {
 			t.Fatalf("the set (trees %t) answered %#v, want one member per reference", trees, members)
 		}
@@ -491,14 +492,14 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 	}
 	// changedBlocks reads the two blocks holding etag, and fails t unless it is answered the new
 	// answer under a new tag, which it answers.
-	changedBlocks := func(what, etag string) ([]model.ReferenceTarget, string) {
+	changedBlocks := func(what, etag string) ([]displaymodel.ReferenceTarget, string) {
 		t.Helper()
 		response := referenceTargetsRequest(t, handler, blocks, etag)
 		if response.Code != http.StatusOK || response.Header().Get("ETag") == etag {
 			t.Fatalf("the blocks %s, read holding the tag before it, answered status=%d etag=%q (was %q), want the new answer under a new tag",
 				what, response.Code, response.Header().Get("ETag"), etag)
 		}
-		return decodeBody[model.ReferenceTargets](t, response).Targets, response.Header().Get("ETag")
+		return decodeBody[displaymodel.ReferenceTargets](t, response).Targets, response.Header().Get("ETag")
 	}
 
 	// standingTrees is each block member's tree before any correction, which the edit leaves as
@@ -558,7 +559,7 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 	deletedAt := []time.Time{*commentDeleted, *commentDeleted, *messageDeleted, *messageDeleted}
 	// deleteMarked fails t unless member, answered for ref after the delete in the read what names,
 	// carries the edit before the delete at edited and alice's delete at deleted.
-	deleteMarked := func(what, ref string, member model.ReferenceTarget, edited, deleted time.Time) {
+	deleteMarked := func(what, ref string, member displaymodel.ReferenceTarget, edited, deleted time.Time) {
 		t.Helper()
 		if member.EditedAt == nil || !member.EditedAt.Equal(edited) {
 			t.Errorf("after the delete (%s) %s carries edited_at %v, want the edit's time %s", what, ref, member.EditedAt, edited)
@@ -604,16 +605,8 @@ func TestReferenceTargetsAnswerWhatABlocksWordsCiteAfterTheRequestsMembers(t *te
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
-	issueTitled := func(title string) model.Issue {
-		t.Helper()
-		response := createIssueRequest(t, handler, map[string]any{"project": "CORE", "title": title, "force": true})
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
-		}
-		return decodeBody[model.Issue](t, response)
-	}
-	cited := issueTitled("The issue a block's words cite")
-	named := issueTitled("The issue the request names")
+	issues := citedIssues(t, handler, "The issue a block's words cite", "The issue the request names")
+	cited, named := issues[0], issues[1]
 	words := "Build on dispatch://" + cited.Key + " after " + named.Key + " and OTHER-9."
 	issue := createSpecIssue(t, handler, "CORE", words+"\n")
 	id := blockIDsByText(t, handler, issue.PrimaryArtifactID)[words]
@@ -639,10 +632,10 @@ func TestReferenceTargetsAnswerWhatABlocksWordsCiteAfterTheRequestsMembers(t *te
 	if targets[0].Name != words || targets[1].Name != named.Title {
 		t.Errorf("the members the request named answered %#v and %#v, want the block's words and the named issue's title", targets[0], targets[1])
 	}
-	if want := (model.ReferenceTarget{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title, Status: cited.Status}); !reflect.DeepEqual(targets[2], want) {
+	if want := (displaymodel.ReferenceTarget{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title, Status: cited.Status}); !reflect.DeepEqual(targets[2], want) {
 		t.Errorf("the issue the block cites answered %#v, want %#v", targets[2], want)
 	}
-	if want := (model.ReferenceTarget{Ref: "dispatch://OTHER-9", Kind: "issue", Gone: true}); !reflect.DeepEqual(targets[3], want) {
+	if want := (displaymodel.ReferenceTarget{Ref: "dispatch://OTHER-9", Kind: "issue", Gone: true}); !reflect.DeepEqual(targets[3], want) {
 		t.Errorf("the key no issue holds answered %#v, want %#v", targets[3], want)
 	}
 }
@@ -695,7 +688,7 @@ func TestReferenceTargetsAnswerWhatABlocksWordsCitePastItsExcerpt(t *testing.T) 
 	if len(targets) == 0 || strings.Contains(targets[0].Name, cited.Key) {
 		t.Fatalf("the block answered %#v, want a name cut before the citation", targets)
 	}
-	want := []model.ReferenceTarget{
+	want := []displaymodel.ReferenceTarget{
 		targets[0],
 		{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title, Status: cited.Status},
 	}
@@ -726,7 +719,7 @@ func TestReferenceTargetsAnswerADashboardURLABlockCitesInThePagesForm(t *testing
 	if want := []string{block, "dispatch://" + page.Key, "dispatch://" + document.Key + "/artifact/notes-md@v2"}; !reflect.DeepEqual(answered, want) {
 		t.Fatalf("the read answered %v, want the block and then each URL its words cite as the page asks for it: %v", answered, want)
 	}
-	if want := (model.ReferenceTarget{Ref: "dispatch://" + page.Key, Kind: "issue", Name: page.Title, Status: page.Status}); !reflect.DeepEqual(targets[1], want) {
+	if want := (displaymodel.ReferenceTarget{Ref: "dispatch://" + page.Key, Kind: "issue", Name: page.Title, Status: page.Status}); !reflect.DeepEqual(targets[1], want) {
 		t.Errorf("the issue's page answered %#v, want %#v", targets[1], want)
 	}
 	if targets[2].Kind != "artifact" || !targets[2].Gone {
@@ -747,9 +740,9 @@ func TestReferenceTargetsGiveACitedBlockTheTreeAReadNamingItGives(t *testing.T) 
 	block := citingBlock(t, handler, "Build on "+cited+" first.")
 	// readTrees is the members of a read of references with trees, and of what their blocks cite
 	// where cites is set.
-	readTrees := func(target string) []model.ReferenceTarget {
+	readTrees := func(target string) []displaymodel.ReferenceTarget {
 		t.Helper()
-		return decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, target, true)).Targets
+		return decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, target, true)).Targets
 	}
 
 	targets := readTrees(referenceTargetsOf(block) + "&cites=1")
@@ -765,5 +758,66 @@ func TestReferenceTargetsGiveACitedBlockTheTreeAReadNamingItGives(t *testing.T) 
 	}
 	if !reflect.DeepEqual(targets[1], named[0]) {
 		t.Errorf("the cited block answered %#v, want what a read naming it answers, text_tree included: %#v", targets[1], named[0])
+	}
+}
+
+func TestReferenceTargetCitationsRespectWholeAndPieceText(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	cited := citedIssues(t, handler, "The issue cited only by whole texts")[0]
+	words := "\ufeff" + cited.Key
+	issue := createSpecIssue(t, handler, "CORE", "Intro.\n\n"+words+"\n")
+	documentBlock := blockIDsByText(t, handler, issue.PrimaryArtifactID)[words]
+	if documentBlock == "" {
+		t.Fatalf("the spec has no block of %q", words)
+	}
+	comment := createReferenceAPIComment(t, handler, issue.Key, "Intro.\n\n"+words)
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Intro.\n\n" + words}, "alice")
+	ask := createPartAsk(t, handler, issue.Key, words, map[string]string{"label": words})
+	answerPartAsk(t, handler, ask, "alice", []string{words}, "")
+	parts := askPartIDs(t, database, ask.ID)
+	if len(parts[refs.AskOptionPart]) != 1 || len(parts[refs.AskAnswerPart]) != 1 {
+		t.Fatalf("the ask has parts %v, want one option and one answer", parts)
+	}
+	issueRef := "dispatch://" + issue.Key
+	rig := reasoningRig{t: t, handler: handler, database: database, issue: issue.Key}
+	lens := rig.invoke(issueRef+"/spec", "trade-off", "alice", map[string]any{"findings": []string{words}})
+	if len(lens.Findings) != 1 {
+		t.Fatalf("the lens has %d findings, want one", len(lens.Findings))
+	}
+	for _, row := range []struct {
+		name, ref string
+		cites     bool
+	}{
+		{"document block", refs.BlockRef(issueRef+"/spec", documentBlock), false},
+		{"comment block", issueRef + "/comment/" + comment.ID + "#b-b2", false},
+		{"message block", issueRef + "/message/" + message.ID + "#b-b2", false},
+		{"ask question", refs.BlockRef(issueRef+"/ask/"+ask.ID, parts[refs.AskQuestionPart][0]), true},
+		{"ask option", refs.BlockRef(issueRef+"/ask/"+ask.ID, parts[refs.AskOptionPart][0]), true},
+		{"ask answer", refs.BlockRef(issueRef+"/ask/"+ask.ID, parts[refs.AskAnswerPart][0]), true},
+		{"lens finding", lens.Findings[0].Address, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, trees := range []bool{false, true} {
+				response := listRead(t, handler, referenceTargetsOf(row.ref)+"&cites=1", listReadOptions{trees: trees})
+				if response.Code != http.StatusOK {
+					t.Fatalf("read %s with trees=%t: status=%d body=%s", row.ref, trees, response.Code, response.Body.String())
+				}
+				targets := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
+				if len(targets) == 0 || targets[0].Ref != row.ref || targets[0].Kind != "block" || targets[0].Gone {
+					t.Fatalf("read %s with trees=%t: targets=%+v, want the live block first", row.ref, trees, targets)
+				}
+				want := targets[:1:1]
+				if row.cites {
+					want = append(want, displaymodel.ReferenceTarget{
+						Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title, Status: cited.Status,
+					})
+				}
+				if !reflect.DeepEqual(targets, want) {
+					t.Errorf("read %s with trees=%t: targets=%+v, want %+v", row.ref, trees, targets, want)
+				}
+			}
+		})
 	}
 }

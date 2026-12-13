@@ -5,7 +5,6 @@ import {
   type RefObject,
   useCallback,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -36,28 +35,26 @@ import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
-import { usePlainHeadline } from "../refs/plain-text";
-import { citedPostName, citesPost } from "../refs/post-citation";
-import { deletedLineText, postDeletion } from "../refs/post-marks";
+import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
-import { parseNodeReference, referenceHref } from "../refs/routes";
+import { referenceHref } from "../refs/routes";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
-import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
 import { bringOnScreen } from "./identity-block";
-import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
+import type { NodeAnswer, NodeChip, TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
+import { NodeScopeReads } from "./NodeScopeReads";
+import { useNodeChipRead } from "./node-chip-reads";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
-import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
+import { isStatement } from "./outline-core";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
 import { authorText, freeze, pageChrome } from "./page-structure";
@@ -75,7 +72,6 @@ import {
   nodeStateWord,
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
-import { titleReading } from "./statement-rules";
 
 /**
  * One row of the issue's outline, and the body it opens on focus (R1, R6, R9, R34, and the
@@ -321,6 +317,7 @@ export function NodeRow({
       // gives the focus back to the row as it closes (decision 396).
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
+      <NodeScopeReads body={body} editing={editing !== undefined} node={node} oneLine={oneLine} />
       {/* One faint guide per level above the row, each at the middle of that level's bullet
           (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
           wide on a phone). The rows stand one under another, so a level's guides join into one
@@ -770,7 +767,7 @@ export function RowMargin({
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
   const time = node.at === undefined ? "" : shortDay(node.at);
   const authored = author.kind !== "unknown";
-  const agentText = useAgentText();
+  const agentText = useAgentText(node, context);
   if (node.child !== undefined) {
     // A child issue's tag is its key, a link to its own page; its row names no author, no time
     // and no state, which its facts after its title say (ruling 5, the prototype's `.kr`).
@@ -934,6 +931,7 @@ export function NodeOptions({
                   surface="ask-option-text"
                   tree={option.labelTree}
                   variant="inline"
+                  wholeText
                 />
               </span>
               {body && option.description !== undefined ? (
@@ -946,6 +944,7 @@ export function NodeOptions({
                       surface="ask-option-text"
                       tree={option.descriptionTree}
                       variant="inline"
+                      wholeText
                     />
                   </span>
                 </span>
@@ -1118,14 +1117,14 @@ export function RowActs({
  */
 export function AskAnswer({
   answerer,
-  focused = false,
+  focused,
   node,
   own,
   tabStops = false,
 }: {
   answerer: string;
   /** Whether the row holds the focus (`RowText`'s `focused`). */
-  focused?: boolean;
+  focused: boolean;
   node: TreeNode;
   own: boolean;
   /** Whether a link in the answer keeps its place in the tab order (`NodeRow`'s `tabStops`). */
@@ -1201,6 +1200,7 @@ function AnswerChoices({
             surface="answers-chosen-options"
             tree={answer.selectedTrees?.[index]}
             variant="inline"
+            wholeText
           />
         </li>
       ))}
@@ -1257,7 +1257,7 @@ export function NodeEdges({
  * (`chipName`): a block's first line, and at a word within 32 characters, as the link a reader
  * follows to it; a whole document by the page's word for it (`ReferenceNameReading.chipWord`),
  * since a chip never draws a document's file name (decision 39), though the page publishes the
- * document's name as a link to it reads it, for every plain line (`tree-drafts.ts`'s
+ * document's name as a link to it reads it, for every plain line (`target-naming.ts`'s
  * `treeContext`). No address, slug or document name is drawn in its place (R22), save one: a
  * short reference that two or more targets answer to (`ambiguous`) names no one target, so it
  * is drawn as its author wrote it, as words with no link, and never as a target deleted
@@ -1287,7 +1287,9 @@ export function NodeEdges({
  * deleted line's italic, as a link to the post does (`RefLink`), each part cut to the chip's
  * length on its own, so no cut of the citation takes the deleted line; and a post its author
  * edited by its citation cut to the chip's length, then ` · edited` (`EditedMark`), drawn after
- * the cut, so no cut takes the mark.
+ * the cut, so no cut takes the mark. A document's chip names a document its delete marked by the
+ * same deleted line alone, in place of the page's word for a document, so a link to it says who
+ * deleted it.
  */
 function NodeReference({
   chip,
@@ -1300,63 +1302,18 @@ function NodeReference({
   label?: string;
   tabStops: boolean;
 }): ReactNode {
-  // A chip names a node the page may not be drawing, and the old page's decision cards reached
-  // each one by its words (R18, c-nothing-lost). A target nothing answers to now, one of several
-  // a short reference names, a reference the grammar cannot read, or a person, whom no page
-  // shows (R5), is text: there is nowhere to go.
-  const ambiguous = chip.ambiguous === true;
-  const gone = chip.gone && !ambiguous;
-  const target = parseNodeReference(chip.ref);
-  // A whole document by the page's word for it, which the chip's reading carries (`chipWord`),
-  // and where it carries none, the word the page's rule gives it by its address and the issue
-  // the node's record is on: that issue's spec as the Spec, and another issue's as a document.
-  const anyDocument = ambiguous ? undefined : documentWord(target, issue);
-  const word = anyDocument === undefined ? undefined : (chip.reading?.chipWord ?? anyDocument);
-  // A block by its first block of words, the line the store projected from the reading the page
-  // published for it, which the chip carries: such a chip waits on that line and reads nothing.
-  const { cited, lines } = useKnownReferences();
-  const blockLine = !ambiguous && !gone && namesBlockByLine(target, chip.reading);
-  const line = blockLine ? lines.get(chip.ref) : undefined;
-  // A post by its citation, its actors named by the page's rule as its row names them, and a
-  // deleted one's deleted line beside it. Each is cut on its own by the chip's word rule, never by
-  // a block's first-line rule: a citation names a post and is no block's prose.
-  const { author } = useAgentText();
-  const actors = { author, label: author };
-  const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
-  const citation =
-    ambiguous ||
-    gone ||
-    blockLine ||
-    chip.reading === undefined ||
-    target === undefined ||
-    !citesPost(target)
-      ? undefined
-      : citedPostName(target, cited.get(chip.ref), actors);
-  const deletedLine =
-    citation === undefined || deleted === null
-      ? undefined
-      : chipWords(deletedLineText(deleted, actors));
-  // The address as one text run, which the projection reads as the reference it is.
-  const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
-  const { reads, text } = usePlainHeadline(
-    ambiguous || gone || word !== undefined || blockLine || citation !== undefined
-      ? undefined
-      : address,
-    undefined,
-    { issue, surface: "node-row-chip" }
-  );
-  // Named only where the projection wrote its target's name in place of the address, which a
-  // chip never draws (`MarkdownHeadline.named`).
-  const named = text !== undefined && text.named.length > 0;
-  const name =
-    citation !== undefined
-      ? chipWords(citation)
-      : line !== undefined
-        ? chipName(target, line)
-        : text !== undefined && named
-          ? chipName(target, text.text)
-          : "";
-  const words = ambiguous ? chip.ref : (word ?? name);
+  const {
+    ambiguous,
+    deleted,
+    deletedDocument,
+    deletedLine,
+    gone,
+    name,
+    reads,
+    target,
+    word,
+    words,
+  } = useNodeChipRead(chip, issue);
   if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
   // A target's name is its author's words, but for the page's own in it: the deleted line's
@@ -1374,6 +1331,14 @@ function NodeReference({
   const shown =
     ambiguous || word !== undefined ? (
       words
+    ) : deletedDocument && deletedLine !== undefined ? (
+      // A document its delete marked, which no citation names: its deleted line alone.
+      <span className="italic" data-post-deleted="" {...pageChrome}>
+        {opening}
+        {deletedLine === opening ? null : (
+          <span {...authorText}>{deletedLine.slice(opening.length)}</span>
+        )}
+      </span>
     ) : deletedLine !== undefined ? (
       // Each part is held whole on its own line and the space between them may break, so in a
       // narrow row the deleted line moves to the next line inside the chip (the layout rule's

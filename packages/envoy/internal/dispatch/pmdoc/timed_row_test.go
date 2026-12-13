@@ -1,6 +1,12 @@
-// This row uses CPU time to detect a strings.IndexByte search for ';' over the remaining text
-// from each '&'. No counter sees the bytes read inside that call. The counted a_b&/Render leaf
-// detects the same repeated scan when it runs in pmdoc code.
+// These rows use CPU time to detect work repeated over the rest of the text. Most hold a search
+// in the standard library from each opener: a strings.IndexByte search for ';' from each '&', and a
+// strings.Index search for `-->` from each `<!--`. No counter sees the bytes read inside those
+// calls. The counted a_b&/Render leaf detects the first repeated scan when it runs in pmdoc code.
+// The touching-mark rows (touchingMarkedEmojiRows) and the marked-whitespace rows
+// (markedWhitespaceRows) time a whole Render: its check for a space-only text over a run of
+// touching marks would repeat from each emoji, and its walk of a mark's span of spaces or tabs
+// (spaceOnlyMark) from each text. The counted build counts those checks' statements; CPU time
+// holds the Render of those paragraphs to linear growth.
 
 package pmdoc
 
@@ -25,22 +31,37 @@ const (
 	timedRenderShape  = "a_b&"
 )
 
+// timedCommentTarget is the full size of the unclosed-comment rows (unclosedCommentCutRows): a
+// mebibyte.
+const timedCommentTarget = 1 << 20
+
+// timedRow is one shape and operation held by its CPU time: name labels its runs, full is its
+// largest size, walk is the work a fault would repeat over the rest of the text (a call no counter
+// sees, or a whole Render's touching-mark check or marked-whitespace span walk), and input builds
+// the call at a size.
 type timedRow struct {
-	shape, name string
-	full        int
-	input       func(int) func() (string, error)
+	shape, operation, name string
+	full                   int
+	walk                   string
+	input                  func(int) func() (string, error)
 }
 
-var timedRows = map[string]timedRow{
-	"TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText": {
-		shape: timedRenderShape,
-		name:  `rendering "` + timedRenderShape + `"`,
-		full:  timedRenderTarget / len(timedRenderShape) * len(timedRenderShape),
+// timedRows holds each test's timed rows, which the child finds by shape and operation.
+var timedRows = map[string][]timedRow{
+	"TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText": {{
+		shape:     timedRenderShape,
+		operation: "Render",
+		name:      `rendering "` + timedRenderShape + `"`,
+		full:      timedRenderTarget / len(timedRenderShape) * len(timedRenderShape),
+		walk:      "the renderer's strings.IndexByte for the closer over the rest of the text",
 		input: func(size int) func() (string, error) {
 			tree := &Node{Type: "doc", Children: []*Node{paragraph(strings.Repeat(timedRenderShape, size/len(timedRenderShape)))}}
 			return func() (string, error) { return rendered(Render(tree)) }
 		},
-	},
+	}},
+	"TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments": unclosedCommentCutRows(),
+	"TestRenderIsLinearOnTouchingMarkedEmoji":                          touchingMarkedEmojiRows(),
+	"TestRenderIsLinearOnRunsOfMarkedWhitespace":                       markedWhitespaceRows(),
 }
 
 func rendered(markdown string, err error) (string, error) {
@@ -54,34 +75,38 @@ func (row timedRow) marker() string {
 	return fmt.Sprintf("linear row ran: %s %d %q: timed", timedMode, row.full, row.name)
 }
 
-// runTimedRow measures the row in its own process with one processor.
+// runTimedRow measures each of the test's timed rows in its own process with one processor.
 func runTimedRow(t *testing.T, testName string) {
 	t.Helper()
-	row, ok := timedRows[testName]
-	if !ok {
-		return
-	}
-	t.Run(row.shape+"/Render CPU time", func(t *testing.T) {
-		t.Parallel()
-		out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestHeavyBodiesCountedHelper$",
-			countedModeEnv+"="+timedMode, countedRowEnv+"="+testName, countedShapeEnv+"="+row.shape, "GOMAXPROCS=1")
-		if err != nil || !strings.Contains(out, row.marker()) {
-			t.Fatalf("%s, held by its CPU time since its walk would be the renderer's strings.IndexByte for the closer over the rest of the text (%v):\n%s%s", row.name, err, out, stderr)
-		}
-		for line := range strings.SplitSeq(out, "\n") {
-			if line = strings.TrimSpace(line); strings.Contains(line, " times, ") {
-				t.Log(line)
+	for _, row := range timedRows[testName] {
+		t.Run(row.shape+"/"+row.operation+" CPU time", func(t *testing.T) {
+			t.Parallel()
+			out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestHeavyBodiesCountedHelper$",
+				countedModeEnv+"="+timedMode, countedRowEnv+"="+testName, countedShapeEnv+"="+row.shape,
+				countedOpEnv+"="+row.operation, "GOMAXPROCS=1")
+			if err != nil || !strings.Contains(out, row.marker()) {
+				t.Fatalf("%s, held by its CPU time since its walk would be %s (%v):\n%s%s", row.name, row.walk, err, out, stderr)
 			}
-		}
-	})
+			for line := range strings.SplitSeq(out, "\n") {
+				if line = strings.TrimSpace(line); strings.Contains(line, " times, ") {
+					t.Log(line)
+				}
+			}
+		})
+	}
 }
 
 func runTimedRowChild(t *testing.T) {
 	t.Helper()
-	testName, shape := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv)
-	row, ok := timedRows[testName]
-	if !ok || row.shape != shape {
-		t.Fatalf("%s has no timed shape %q", testName, shape)
+	testName, shape, operation := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv), os.Getenv(countedOpEnv)
+	var row timedRow
+	for _, each := range timedRows[testName] {
+		if each.shape == shape && each.operation == operation {
+			row = each
+		}
+	}
+	if row.input == nil {
+		t.Fatalf("%s has no timed shape %q with operation %q", testName, shape, operation)
 	}
 	// Growth collects before each window. A collection inside the window would charge
 	// the row's goroutine for assists that depend on when the collector runs.
@@ -120,10 +145,14 @@ func timeGrowsLinearly(t *testing.T, row timedRow) {
 	}
 }
 
-// sizeText is size, a count of bytes, in KiB or MiB.
+// sizeText is size, a count of bytes: in MiB where it is a nonzero whole number of them, in KiB
+// where it is a whole number of those, and in bytes otherwise.
 func sizeText(size int) string {
-	if size >= 1<<20 && size%(1<<20) == 0 {
+	switch {
+	case size > 0 && size%(1<<20) == 0:
 		return fmt.Sprintf("%d MiB", size>>20)
+	case size%(1<<10) == 0:
+		return fmt.Sprintf("%d KiB", size>>10)
 	}
-	return fmt.Sprintf("%d KiB", size>>10)
+	return fmt.Sprintf("%d bytes", size)
 }

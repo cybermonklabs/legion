@@ -2,10 +2,18 @@ import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 
 import { DocumentPageReads } from "../document/DocumentPageReads";
+import { InboxPageReads } from "../inbox/InboxPageReads";
 import { IssuePageReads } from "../issue/IssuePageReads";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { OutlinePageReads } from "../issue-page/OutlinePageReads";
-import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import { ProjectPageReads } from "../project/ProjectPageReads";
+import {
+  parseIssuePath,
+  parseProjectPath,
+  routeIsInbox,
+  unknownToShell,
+} from "../refs/page-routes";
+import { EarlyReferenceScope } from "../refs/reference-target";
 
 /**
  * The reads the page at the browser's address makes as it mounts, started while that page's code
@@ -23,17 +31,31 @@ import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-r
  * it: an issue's address is the new issue page for a reader who chose it (`OutlinePageReads`),
  * and today's issue page for every other reader (`IssuePageReads`), whose page draws nothing but
  * its not-found page at an address of the new page alone (`unknownToShell`); a project's document
- * address is the document page (`DocumentPageReads`).
- * Every other address reads nothing here. It draws nothing.
+ * address is the document page (`DocumentPageReads`). Inbox uses its drawn bands and selected
+ * pane (`InboxPageReads`); project issue views use their table/board model (`ProjectPageReads`).
+ * Settings, Agents and machines start no page-specific read here. This draws nothing.
  */
 export function PageReads(): ReactNode {
+  return (
+    <EarlyReferenceScope.Provider value={true}>
+      <PageProjectionReads />
+    </EarlyReferenceScope.Provider>
+  );
+}
+
+function PageProjectionReads(): ReactNode {
   const { pathname, search } = useLocation();
   const [choice] = useIssuePageChoice();
+  if (routeIsInbox(pathname)) return <InboxPageReads />;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     if (choice === "outline") return <OutlinePageReads route={issue} />;
     return unknownToShell(pathname) ? null : <IssuePageReads route={issue} />;
   }
   const project = parseProjectPath(pathname, search);
-  return project?.kind === "document" ? <DocumentPageReads route={project} /> : null;
+  return project === undefined ? null : project.kind === "document" ? (
+    <DocumentPageReads route={project} />
+  ) : (
+    <ProjectPageReads route={project} />
+  );
 }

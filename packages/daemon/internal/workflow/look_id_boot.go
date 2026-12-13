@@ -109,11 +109,14 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 		if !reissue {
 			continue
 		}
-		checks, unread, err := e.lookChecks(ctx, tx, *issue)
+		checks, unread, target, err := e.lookChecks(ctx, tx, *issue, check)
 		if err != nil {
 			return 0, 0, err
 		}
-		start := lookStart(*issue, check, checks, unread)
+		start, err := e.lookStart(ctx, tx, *issue, check, checks, unread, target)
+		if err != nil {
+			return 0, 0, err
+		}
 		start.LookReissue = true
 		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 			return 0, 0, err

@@ -46,7 +46,7 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 			named[i] = record.PlanStep{Issue: key, Generation: generation, Task: task, Position: i + 1, Role: step.Role,
 				Type: record.BuiltinDeployment.Roles[step.Role].Type, AgentKey: step.Key}
 		}
-		for _, step := range record.NameAgents(nil, named, nil) {
+		for _, step := range record.NameAgents(nil, nil, nil, named) {
 			if _, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 				values ($1, $2, $3, $4, $5, $6, $7, $8)`, key, int64(generation), task, step.Position, step.Role, step.Type, step.AgentKey, step.Agent); err != nil {
 				return err

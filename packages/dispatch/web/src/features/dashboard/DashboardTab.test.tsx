@@ -28,6 +28,7 @@ const THREAD = "comment-root";
 const LANDING: LandingResponse = {
   page: {
     board: null,
+    credential_requests: null,
     document: null,
     inbox: null,
     issue: {
@@ -65,9 +66,6 @@ const LANDING: LandingResponse = {
   },
   shell: {
     agent_states: null,
-    agents: null,
-    credential_requests: null,
-    inbox: null,
     pinned_issues: null,
     priority_summary: null,
     projects: null,

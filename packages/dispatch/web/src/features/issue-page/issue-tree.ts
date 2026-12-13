@@ -14,15 +14,14 @@ import type {
   MessageRead,
   ReferenceTarget,
 } from "../../api/types";
-import { storedReading } from "../decision-card/stored-reading";
+import type { StoredReader } from "../decision-card/stored-reading";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
-import { isThreadsOnly } from "./agents-only";
+import { assembleOutline } from "./outline-core";
 import type { GapKind, NodeState, NodeType } from "./page-words";
-import { titleReading } from "./statement-rules";
 import { treeContext } from "./target-naming";
-import { type Draft, treeDrafts } from "./tree-drafts";
+import { treeDrafts } from "./tree-drafts";
 
 /**
  * The issue's node tree, built from the page's reads and nothing else.
@@ -56,7 +55,7 @@ import { type Draft, treeDrafts } from "./tree-drafts";
  * ## What today's reads hold, and what they do not
  *
  * Today's input forces two departures from the rules above, each read at the file and line
- * named, and each one `tree-drafts.ts` says again where it acts:
+ * named, and each one `outline-core.ts` says again where it acts:
  *
  * - **No `from` on a requirement.** The `requirement` block carries no attributes at all
  *   (`packages/envoy/internal/dispatch/pmdoc/schema/blocks.json:70-75`, read 2026-11-05), so
@@ -228,23 +227,6 @@ export interface ParentLine {
   readonly type: NodeType;
 }
 
-/** The line a filter's row names `node` by on its child's row (`ParentLine`): its id, its kind,
- *  its address where it has one, the words a row projects its one line from, and a comment's or
- *  a message's marks, which the child's row draws with the line (deleted-post R2 and R3). */
-export function parentLineOf(node: TreeNode): ParentLine {
-  return {
-    ...(node.deletedAt === undefined ? {} : { deletedAt: node.deletedAt }),
-    ...(node.deletedBy === undefined ? {} : { deletedBy: node.deletedBy }),
-    ...(node.editedAt === undefined ? {} : { editedAt: node.editedAt }),
-    id: node.id,
-    ...(node.reference === undefined ? {} : { reference: node.reference }),
-    ...(node.source === undefined ? {} : { source: node.source }),
-    text: node.text,
-    ...(node.tree === undefined ? {} : { tree: node.tree }),
-    type: node.type,
-  };
-}
-
 /** One node of the issue's tree. A node drawn under more than one parent is one node per
  *  placement, each naming the others in `alsoUnder`. */
 export interface TreeNode {
@@ -264,11 +246,11 @@ export interface TreeNode {
   /** What the coverage read counts for a requirement. */
   readonly counts?: NodeCounts;
   /** Whether this decision is a `decision` block whose row holds it whole, its heading, its body
-   *  and the readings it closes with. Both builders set it: `tree-drafts.ts`'s `addDecisions`
-   *  where the decisions read sent the reading as that one block (`DecisionEntry.text_tree`),
-   *  whose content `tree` holds at the top level (`decisionContent`), and `addDocumentBlocks` on
-   *  each `decision` block of a document, whose `tree` is the reference read's reading of the
-   *  block's whole stored text. A tree draws such a decision with the words of its own content,
+   *  and the readings it closes with. The mounted `tree-drafts.ts` adapter sets it for each
+   *  document's decision block and for each decision entry whose reading is that one block
+   *  (`decisionBlockOf`). Its content `tree` holds at the top level (`decisionContent`); a
+   *  document block's `tree` is the reference read's reading of its whole stored text.
+   *  A tree draws such a decision with the words of its own content,
    *  the readings it closes with left out as `pmdoc.TypedContent` leaves them, which is how the
    *  reader's edit of its row is read too (`own-act.ts`'s `drawnWords`, `editNote`). Absent on a
    *  decision a server of the release before read as a section (`withEntries`), on one the
@@ -276,7 +258,7 @@ export interface TreeNode {
   readonly decisionBlock?: true;
   /** When its author deleted this comment or message, as its read stores the time
    *  (`deleted_at`); absent on every other node. A deleted post keeps its place in the tree and
-   *  holds no part of its body: its `text` is the deleted line (`tree-drafts.ts`'s
+   *  holds no part of its body: its `text` is the deleted line (`outline-core.ts`'s
    *  `deletedPostLine`) and it carries no `tree` (INFRA-1523, R3). */
   readonly deletedAt?: string;
   /** Who deleted this comment or message (`deleted_by`); absent on every other node, and on a
@@ -335,7 +317,7 @@ export interface TreeNode {
    *  every other node, a `requirement` block of any other document among them. */
   readonly statement?: true;
   /** The node's words as the read that carried them holds them, which is not the same for every
-   *  kind: the issue's title, its key being its id (`assemble`); a child issue's title; an ask's
+   *  kind: the issue's title, its key being its id (`assembleOutline`); a child issue's title; an ask's
    *  question, a comment's and a message's body, and a decision's own words, its `decision`
    *  block's content (its entry's `text` with the lines that open and close the block left out),
    *  each as stored; a deleted comment's and message's deleted line in place of its body
@@ -380,32 +362,6 @@ export interface TreeNode {
   readonly waiting: boolean;
 }
 
-/**
- * Whether `node` is a statement: a `requirement` block of the issue's own spec, the document the
- * issue read names by `primary_artifact_id`, drawn before the coverage read answers as after it,
- * or a requirement that read holds. A `requirement` block of the plan, of the Verification
- * document or of any other document keeps its type and is a block and nothing more: no row of
- * the Spec filter and none of its count, no context row of the Verification filter and none of
- * its statements, and nothing placed under it (`tree-drafts.ts`'s `servePlacements`, which
- * reads the same field on its drafts). The review list is no reader of this rule: it reads a
- * requirement the coverage read holds (`inReviewList`'s callers).
- */
-export function isStatement(node: Pick<TreeNode, "statement">): boolean {
-  return node.statement === true;
-}
-
-/**
- * Whether `node` is a check: a `check` block of the issue's Verification document, the one the
- * issue read names by `verification_artifact_id`, or a check the results read answers for. Each
- * draws a state - `no-result` until the results read answers (`tree-drafts.ts`'s
- * `addDocumentBlocks`) - and a `check` block of any other document draws none and is a block and
- * nothing more: no row and no count of the Verification filter, no check of a statement, and no
- * open check of the fold's frontier (`tree-fold.ts`).
- */
-export function isCheck(node: Pick<TreeNode, "state" | "type">): boolean {
-  return node.type === "check" && node.state !== undefined;
-}
-
 /** One document's blocks, as `GET /api/v1/artifacts/{id}/blocks` answers them. */
 export interface DocumentBlocks {
   readonly artifactId: string;
@@ -426,7 +382,7 @@ export interface IssueTreeReads {
   readonly coverage?: IssueCoverage;
   /** The decisions read. The tree reads its `entries` and nothing else of it: each agent's
    *  decision, a `decision` block of any document of the issue, and each answered ask, which is a
-   *  person's decision (`tree-drafts.ts`'s `addDecisions`, `isDecisionEntry`), with who decided
+   *  person's decision (`outline-core.ts`'s `addDecisions`, `isDecisionEntry`), with who decided
    *  each agent's decision (`decided_by`), which is the decision's author, and the questions it
    *  settles (`from_ask`); and the readings every entry lists, which place a reading under the
    *  node its `part_of` reaches (`addReadingParents`). */
@@ -439,6 +395,13 @@ export interface IssueTreeReads {
   /** The issue's messages with their replies, each a node of the tree (`addTurns`) but those of a
    *  thread only Threads draws (`buildIssueTree`). */
   readonly messages?: readonly MessageRead[];
+  /** The reader of a stored text (`decision-card/stored-reading.ts`'s `storedReading`), which the
+   *  page hands in from the chunk that carries the parse (`issue-tree-reads.ts`'s
+   *  `StoredReaderContext`): what names an ask by its question (`target-naming.ts`'s
+   *  `treeContext`) and reads the words of a decision whose read sent no reading that holds blocks
+   *  (`outline-core.ts`). Undefined before that chunk arrives (`OutlineFrontierReads`): an
+   *  ask's name then stands pending, and such a decision takes no Change. */
+  readonly read?: StoredReader;
   /** Each check of the Verification document with the results recorded against it. */
   readonly results?: IssueCheckResults;
   /** What every `dispatch://` address the tree holds points at, in one read. */
@@ -446,23 +409,6 @@ export interface IssueTreeReads {
   /** The reader's login, which an open question waits on where its turn is theirs
    *  (`TreeNode.waiting`); undefined until the login resolves, and while it is, nothing waits. */
   readonly viewer?: string;
-}
-
-/** The node's own words as a reader reads them: the words of the server's reading of its text
- *  where its read sent one (`tree`), and its text as stored otherwise; the issue's, its key and
- *  then its title, as Dispatch names an issue everywhere (`assemble`). A bare address stays in
- *  them as written: nothing draws these words - the body draws the reading itself - and they
- *  are what the words filter matches (`presets.ts`) and what the citations the batched reference
- *  read is asked to name are read from (`useIssueTree.ts`), which a name in an address's place
- *  would drop. */
-export function nodeWords(node: TreeNode): string {
-  if (node.type === "issue") {
-    // The issue's title, joined to its key for the words alone (`surface-lists.test.ts`'s list
-    // of what holds no draw).
-    const title = node.text;
-    return `${node.id} ${title}`;
-  }
-  return node.tree === undefined ? node.text : wordsOf(node.tree);
 }
 
 /** What a node's one line is projected from (`lineReading`): a reading, with the issue's key
@@ -474,74 +420,6 @@ export type LineReading =
   | { readonly key?: string; readonly tree: DisplayTree }
   | { readonly markdown: string }
   | { readonly none: true };
-
-/**
- * What a node's one line is projected from by the shared plain-text projection, which R1's
- * first-line rule (`firstLineOf`) then cuts and `drawnLine` draws: every place that draws one line
- * for a node draws it from here - a folded branch's line, a parent's line under a filter and a
- * crumb above a zoom (`node-line.tsx`). The projection reads every reference in it as a rendered
- * body does: as its target's current name, and as the words its author wrote until it resolves
- * (R8, issue page decision 350); and it reads no list or block marker as a word, but for an
- * ordered list's number (decisions 66 and 88).
- *
- * - **A node with a reading** by the first block that holds any words (`firstWordedBlock`):
- *   a heading or a paragraph, and of a list, an item or a block quote the first block of its own
- *   that holds any, so a later item or paragraph is no part of the line. A heading so ends at its
- *   own line and its marker is no word of it, so `## # 1 rule` reads `# 1 rule`. A block that
- *   holds no words - a horizontal rule, a paragraph that is only an image - is passed over, or
- *   the line would be empty while the node has words, and a reading none of whose blocks holds a
- *   word reads as none (`none`). A decision's content opens with its own heading where it has
- *   one, and a line cut from the whole reading ran the heading into its body: "Keep it Keep the
- *   model pure.". A decision passes as its own content (`decisionContent`, in
- *   `decision-card/change-anchor.ts`).
- * - **The issue and a child issue** by its title, which is no markdown and carries no reading:
- *   read as one text run (`titleReading`), so nothing in it is parsed and `1. Migrate the table`
- *   keeps its label, ``Add `x` flag`` its backticks and `Fix <script> handling` its tag. The
- *   issue's own node holds its title as its text and its key as its id (`assemble`); its key is
- *   the page's word for it and none of the title's words, so the title alone is projected and the
- *   key is written before its line (`key`), where R1's rule reads a label after it
- *   (`firstLineOf`'s `lead`) and no name of the issue takes its place.
- * - **A node whose read sent no reading** - a result from a server of the build before - by its
- *   stored text, which the line parses once for as long as it draws it (`node-line.tsx`'s
- *   `useNodeLine`), the projection reading the parse's first line.
- */
-export function lineReading(node: {
-  readonly id: string;
-  readonly text: string;
-  readonly tree?: DisplayTree | undefined;
-  readonly type: NodeType;
-}): LineReading {
-  if (node.type === "issue") return { key: node.id, tree: titleReading(node.text) };
-  if (node.type === "child_issue") return { tree: titleReading(node.text) };
-  if (node.tree === undefined) return { markdown: node.text };
-  const block = firstWordedBlock(node.tree);
-  return block === undefined ? { none: true } : { tree: block };
-}
-
-/**
- * The words a node's one line is cut from (R1's first-line rule, `firstLineOf`) for a caller
- * that names each reference in them itself, a bare address as written: a Contents entry
- * (`IssueContents.tsx`) and a person's quote and a decision's line (`spec-decided-by.ts`). The
- * words its reading opens with (`firstBlockWordsRaw`), and where the node has no reading the same
- * of its stored text's reading (`storedReading`), in the shape of the server's reading, its white
- * space collapsed: a stored text is markdown, and its marks are no word of it, so a plan task
- * stored as `**1\. Stand the harness up.** Run it.` reads `1. Stand the harness up. Run it.`. A
- * title - the issue's and a child issue's - is no markdown and is read as one text run
- * (`titleReading`), as its one line is projected (`lineReading`). A `TreeNode` passes as it is,
- * and a decision as `{ text, tree: text_tree }`. The node holds its stored text's reading, so it
- * is remembered while the node lives.
- */
-export function lineWordsRaw(node: {
-  readonly text: string;
-  readonly tree?: DisplayTree;
-  readonly type?: NodeType;
-}): string {
-  if (node.type === "issue" || node.type === "child_issue") {
-    return firstBlockWordsRaw(titleReading(node.text)).replace(/\s+/gu, " ").trim();
-  }
-  if (node.tree !== undefined) return firstBlockWordsRaw(node.tree);
-  return firstBlockWordsRaw(storedReading(node.text, node)).replace(/\s+/gu, " ").trim();
-}
 
 /**
  * The words a reading opens with, by the page's one first-block rule (`firstWordedBlock`), each
@@ -560,7 +438,8 @@ export function lineWordsRaw(node: {
  * drop it.`, is two, and reads `Keep the old page.`. A list that follows a paragraph with no
  * blank line ends that paragraph, so the paragraph alone is the first block. A caller that names
  * each reference itself reads these, since a name in an address's place leaves it no address to
- * name: a node's line (`lineWordsRaw`) and a person's quote (`spec-decided-by.ts`).
+ * name: a node's line (`line-words.ts`'s `lineWordsRaw`) and a person's quote
+ * (`spec-decided-by.ts`).
  */
 export function firstBlockWordsRaw(reading: DisplayTree): string {
   const block = firstWordedBlock(reading);
@@ -568,207 +447,11 @@ export function firstBlockWordsRaw(reading: DisplayTree): string {
 }
 
 /**
- * The issue's whole tree, from the reads it was given.
- *
- * A message thread only Threads draws - a thread between agents, an agent's note no person
- * answered (`agents-only.ts`'s `isThreadsOnly`) - is no node of it, neither its root nor any
- * reply, so the drafts are made from the reads without those threads. The context reads the
- * reads whole: it reads no message, and it is the one the page publishes its names from
- * (`targetNaming`), so a chip and a link name one target from the same reads.
+ * The mounted model adds facts, gaps and rendering metadata to the canonical drafts before
+ * materializing them. Early registration uses `outline-core.ts`'s `buildOutlineTree`, which
+ * consumes the same placement and classification without this feature enrichment.
  */
 export function buildIssueTree(reads: IssueTreeReads): TreeNode {
   const context = treeContext(reads);
-  const messages = reads.messages?.filter((thread) => !isThreadsOnly(thread));
-  const outline = messages === undefined ? reads : { ...reads, messages };
-  return assemble(reads.issue, [...treeDrafts(outline, context).values()], context.chipOf);
-}
-
-/** How many nodes a branch holds below `children`, at any depth. */
-export function heldBy(children: readonly TreeNode[]): number {
-  return children.reduce((held, child) => held + child.held + 1, 0);
-}
-
-/** The order the tree draws siblings in: a draft's own order, then its id. */
-function drawOrder(one: Draft, other: Draft): number {
-  return one.order - other.order || one.id.localeCompare(other.id);
-}
-
-/**
- * The drafts as one tree under the issue: one node per placement, each naming the parents it is
- * also drawn under and counting the nodes it holds. A placement that would sit under itself, or
- * under a node it already holds, is dropped, so a `from` edge that ever points in a circle still
- * draws a tree.
- *
- * A parent no draft answers to is no placement at all: a reply to a turn the page never read,
- * or a `from` naming a node the tree holds no draft for. Rather than dropping the
- * node with its missing parent, it sits under the issue, which is where every node whose parent
- * is absent goes (R4). A draft the issue cannot reach is the same case one step further out,
- * and `bringHome` answers it the same way.
- */
-function assemble(
-  issue: IssueDetails,
-  drafts: readonly Draft[],
-  chipOf: (reference: string) => NodeChip
-): TreeNode {
-  const key = issue.key;
-  const byParent = new Map<string, Draft[]>();
-  const references = new Map<string, string>();
-  const known = new Set(drafts.map((draft) => draft.id));
-  /** Where each draft is actually drawn: the parents a draft of its own answers for, and the
-   *  issue itself for a draft whose every named parent is absent. */
-  const placements = new Map<string, readonly string[]>();
-  for (const draft of drafts) {
-    references.set(draft.id, draft.reference ?? draft.id);
-    // A parent named twice is one placement: a decision may name the same question twice - the
-    // read of the release before named it once for each paragraph of a section that cited it -
-    // and drawing it twice there would count it twice in `held` and give both rows one key
-    // (`tree-keys.ts`).
-    const named = [...new Set(draft.parents)].filter((parent) => known.has(parent));
-    placements.set(draft.id, named.length === 0 ? [key] : named);
-  }
-  bringHome(key, drafts, placements);
-  for (const draft of drafts) {
-    for (const parent of placements.get(draft.id) ?? []) {
-      const siblings = byParent.get(parent);
-      if (siblings === undefined) byParent.set(parent, [draft]);
-      else siblings.push(draft);
-    }
-  }
-  const childrenOf = (id: string, above: readonly string[]): readonly TreeNode[] =>
-    (byParent.get(id) ?? [])
-      .filter((child) => child.id !== id && !above.includes(child.id))
-      .sort(drawOrder)
-      .map((child) => build(child, id, [...above, id]));
-  const build = (draft: Draft, parent: string, above: readonly string[]): TreeNode => {
-    const children = childrenOf(draft.id, above);
-    const parents = placements.get(draft.id) ?? [];
-    const others = parents.filter((one) => one !== parent);
-    return {
-      alsoUnder: others.map((one) => chipOf(references.get(one) ?? one)),
-      ...(draft.answer === undefined ? {} : { answer: draft.answer }),
-      ...(draft.at === undefined ? {} : { at: draft.at }),
-      ...(draft.author === undefined ? {} : { author: draft.author }),
-      children,
-      chips: draft.chips,
-      ...(draft.counts === undefined ? {} : { counts: draft.counts }),
-      ...(draft.decisionBlock === undefined ? {} : { decisionBlock: draft.decisionBlock }),
-      ...(draft.deletedAt === undefined ? {} : { deletedAt: draft.deletedAt }),
-      ...(draft.deletedBy === undefined ? {} : { deletedBy: draft.deletedBy }),
-      ...(draft.editedAt === undefined ? {} : { editedAt: draft.editedAt }),
-      facts: draft.facts,
-      gaps: draft.gaps,
-      held: heldBy(children),
-      id: draft.id,
-      ...(draft.child === undefined ? {} : { child: draft.child }),
-      ...(draft.keptBy === undefined ? {} : { keptBy: draft.keptBy }),
-      ...(draft.multiple === undefined ? {} : { multiple: draft.multiple }),
-      ...(draft.options === undefined ? {} : { options: draft.options }),
-      question: draft.question,
-      ...(draft.reference === undefined ? {} : { reference: draft.reference }),
-      replaced: draft.replaced,
-      ...(draft.source === undefined ? {} : { source: draft.source }),
-      ...(draft.state === undefined ? {} : { state: draft.state }),
-      ...(draft.statement === undefined ? {} : { statement: draft.statement }),
-      text: draft.text,
-      transcluded: parents.indexOf(parent) > 0,
-      ...(draft.tree === undefined ? {} : { tree: draft.tree }),
-      type: draft.type,
-      ...(draft.unsure === undefined ? {} : { unsure: draft.unsure }),
-      waiting: draft.waiting,
-    };
-  };
-  const children = childrenOf(key, [key]);
-  return {
-    alsoUnder: [],
-    at: issue.created_at,
-    ...(issue.created_by === null ? {} : { author: issue.created_by }),
-    children,
-    chips: [],
-    facts: [],
-    gaps: [],
-    held: heldBy(children),
-    id: key,
-    question: false,
-    replaced: false,
-    // How Dispatch names an issue everywhere: its key and then its title, which the node holds
-    // apart - its key as its id and its title as its text - so its words write the key before the
-    // title (`nodeWords`) and its one line reads a label after the key (`lineReading`). The
-    // outline draws no row of it - the header is the issue - and a line that names the issue,
-    // the breadcrumb's first crumb, names it by its key alone.
-    text: issue.title,
-    transcluded: false,
-    type: "issue",
-    waiting: false,
-  };
-}
-
-/**
- * Puts back under the issue every draft the walk from the issue cannot reach, so that nothing
- * the reads hold is lost (R1): the tree is built downwards from the issue, so a ring of
- * placements nothing above it holds would be drawn nowhere, and every node inside it with it.
- * A `from` edge that points in a circle makes one.
- *
- * The ring is opened at one draft and no more, and that draft is a member of the ring itself:
- * the first of the ring members the issue cannot reach, in the order the tree draws siblings
- * in - its own order, then its id - comes home to the issue, and whatever that lets the issue
- * reach keeps the place its edge gave it, so the same reads always draw the same tree.
- *
- * It is the ring's own member and never the lowest order among the drafts the issue cannot
- * reach, because a node hanging off a ring is unreachable too and may sort before every member
- * of it: a block's order is its place among the issue's documents, and a requirement's is
- * `ROOT_ORDER.requirement` and up, so a plan task serving a requirement of a ring is the
- * first of them. Re-rooting that task would tear it off the requirement it serves and leave
- * the ring to be opened anyway.
- */
-function bringHome(
-  key: string,
-  drafts: readonly Draft[],
-  placements: Map<string, readonly string[]>
-): void {
-  const below = new Map<string, string[]>();
-  for (const draft of drafts) {
-    for (const parent of placements.get(draft.id) ?? []) {
-      const siblings = below.get(parent);
-      if (siblings === undefined) below.set(parent, [draft.id]);
-      else siblings.push(draft.id);
-    }
-  }
-  const reached = new Set<string>([key]);
-  const walk = (from: string): void => {
-    const queue = [from];
-    for (;;) {
-      const id = queue.pop();
-      if (id === undefined) return;
-      for (const child of below.get(id) ?? []) {
-        if (reached.has(child)) continue;
-        reached.add(child);
-        queue.push(child);
-      }
-    }
-  };
-  walk(key);
-  const ordered = [...drafts].sort(drawOrder);
-  /** Whether `id` is a member of a ring: a draft its own placements lead back to. */
-  const inRing = (id: string): boolean => {
-    const seen = new Set<string>();
-    const queue = [...(placements.get(id) ?? [])];
-    for (;;) {
-      const above = queue.pop();
-      if (above === undefined) return false;
-      if (above === id) return true;
-      if (seen.has(above)) continue;
-      seen.add(above);
-      queue.push(...(placements.get(above) ?? []));
-    }
-  };
-  // Nothing the reads hold is lost (R1): every draft the issue cannot reach sits under a ring,
-  // since a draft whose placements run out sits under the issue and is reached, so the rings
-  // this opens answer for them all.
-  for (;;) {
-    const member = ordered.find((draft) => !reached.has(draft.id) && inRing(draft.id));
-    if (member === undefined) break;
-    placements.set(member.id, [key]);
-    reached.add(member.id);
-    walk(member.id);
-  }
+  return assembleOutline(reads.issue, [...treeDrafts(reads, context).values()], context.chipOf);
 }

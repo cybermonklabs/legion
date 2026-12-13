@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,9 +35,9 @@ func seedLiveCheck(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	return issue
 }
 
-// holdOwner begins a transaction that holds issue's owner lock, as every writer of the issue takes
-// it, until the test ends or it is rolled back.
-func holdOwner(t *testing.T, ctx context.Context, pool *store.Pool, issue string) pgx.Tx {
+// holdIssueOwnerLock begins a transaction that holds issue's owner lock, as every writer of the
+// issue takes it, until the test ends or it is rolled back.
+func holdIssueOwnerLock(t *testing.T, ctx context.Context, pool *store.Pool, issue string) pgx.Tx {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -85,8 +86,8 @@ func finishesWithoutWaiting(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
-func routeDeploy(program string, commit int) model.Deploy {
-	return model.Deploy{
+func routeDeploy(program string, commit int) displaymodel.Deploy {
+	return displaymodel.Deploy{
 		Repo: "acme/widgets", Program: program, Commit: fmt.Sprintf("%040d", commit),
 		DeployedAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC).Add(time.Duration(commit) * time.Minute),
 		Source:     "route", RecordedBy: model.Actor{Kind: "system", ID: "deploy-test"},
@@ -107,7 +108,7 @@ func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
-	holder := holdOwner(t, ctx, pool, issue)
+	holder := holdIssueOwnerLock(t, ctx, pool, issue)
 
 	finishesWithoutWaiting(t, ctx, pool, "the route's deploy write", func() error {
 		_, created, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1))
@@ -148,7 +149,7 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	if _, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
-	holder := holdOwner(t, ctx, pool, issues[0])
+	holder := holdIssueOwnerLock(t, ctx, pool, issues[0])
 	fanned := make(chan error, 1)
 	go func() {
 		_, err := FanOutDeploys(ctx, pool, events.NewBroker())

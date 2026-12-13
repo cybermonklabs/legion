@@ -296,7 +296,7 @@ test("answers older than the app's staleTime are not read again as the seam moun
 
 // R8: a decisions read that holds no decision, or none of its `entries` member, gives no
 // decision and no error, and the view draws the questions alone. The tree is the one the page
-// builds from that same read, which holds no decision node (`tree-drafts.ts`'s `addDecisions`).
+// builds from that same read, which holds no decision node (`outline-core.ts`'s `addDecisions`).
 // Such a read holds its answer all the same (`readsHeld`). While any one of the four reads has
 // not answered, the questions are drawn all the same. The reads hold once the decisions read and
 // the asks have answered, which say which questions and decisions there are; the comments and

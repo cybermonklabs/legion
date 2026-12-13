@@ -14,6 +14,7 @@ import {
   type QueryStatus,
   queryOptions,
   replaceEqualDeep,
+  skipToken,
 } from "@tanstack/react-query";
 
 import type { ComposerOwner } from "../features/conversation/composer-model";
@@ -22,10 +23,10 @@ import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-
 import { type FoldStore, storedFoldsByLogin } from "../features/inbox/folded-groups";
 import { parseInboxSearch } from "../features/inbox/inbox-route";
 import { inboxWords } from "../features/inbox/inbox-search";
+import { seedPaneLanding } from "../features/inbox/pane-landing";
 import { EVERYONE_FILTER_VALUE } from "../features/inbox/sections";
 import { withEntries } from "../features/issue/decision-entries";
-import type { AdvancesListing } from "../features/project/issues-table-data";
-import { agentsQuery } from "../features/refs/agent-registry";
+import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import {
   INBOX_FILTER_FIELDS,
   issueTabForRoute,
@@ -47,6 +48,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { setDispatchOrigins } from "./origins";
 import type { Query } from "./paths";
@@ -54,7 +56,9 @@ import type {
   Artifact,
   ArtifactBlock,
   ArtifactText,
+  AskWithTrees,
   AuthenticatedUser,
+  DecisionEntry,
   DeliveryLiveView,
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
@@ -124,7 +128,8 @@ export const whoAmIQuery = () =>
     },
   });
 
-/** Every ask the viewer can see, as the Inbox lists them. */
+/** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
+ *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
 export const inboxQuery = () =>
   queryOptions({
     queryKey: ["inbox"],
@@ -138,14 +143,6 @@ export const inboxQuery = () =>
         finishInboxFetch(client, fetch, asks);
       }
     },
-  });
-
-/** One project's rows of the Inbox (`GET /api/v1/inbox?project=`), out of which the project
- *  page's pill counts the questions waiting on the reader (`features/project/ProjectPage.tsx`). */
-export const projectInboxQuery = (project: string) =>
-  queryOptions({
-    queryKey: ["inbox", project],
-    queryFn: () => api.getInbox(project),
   });
 
 /** The viewer's per-issue read/pin/dismiss state. */
@@ -247,6 +244,41 @@ export const issueCollaboratorsQuery = (key: string | undefined) =>
     },
   });
 
+/**
+ * The structural sharing of the decisions read, by each entry's address (`ref`) rather than by
+ * its place. An answer can hold an entry at another place than the answer before it did, as when
+ * an edit of one decision moves that decision after the others, and TanStack's own sharing, which
+ * matches the old answer to the new one place by place, would then hand each entry that moved a
+ * new object: a card drawn from it makes the readings of its heading and its text again and
+ * paints them again, which replaces the nodes a reader has scrolled, selected or focused in.
+ * Here each entry whose new value is deep-equal to the one the read held under its address keeps
+ * that object, and one that changed keeps the parts the two hold alike (`replaceEqualDeep`). The
+ * new answer alone says which entries there are and in what order, so an entry it no longer holds
+ * is gone. Every other member of the read is shared as TanStack shares it, and so is an answer
+ * where either side holds no list of entries.
+ */
+function shareEntriesByRef(previous: unknown, next: unknown): unknown {
+  const before = previous as IssueDecisions | undefined;
+  const after = next as IssueDecisions | undefined;
+  const held = before?.entries;
+  const fresh = after?.entries;
+  if (after === undefined || !Array.isArray(held) || !Array.isArray(fresh)) {
+    return replaceEqualDeep(previous, next);
+  }
+  const byRef = new Map<string, DecisionEntry>();
+  for (const entry of held) byRef.set(entry.ref, entry);
+  const entries = fresh.map((entry) => {
+    const old = byRef.get(entry.ref);
+    return old === undefined ? entry : replaceEqualDeep(old, entry);
+  });
+  // The held entries stand in for the new ones, so the rest of the read is shared without
+  // matching the entries place by place.
+  const rest = replaceEqualDeep(previous, { ...after, entries: held });
+  return entries.length === held.length && entries.every((entry, index) => entry === held[index])
+    ? rest
+    : { ...rest, entries };
+}
+
 /** The issue's decisions view (`GET /api/v1/issues/{key}/decisions`) with its `entries`,
  *  whichever release's server answered it (`withEntries`). Every reader of an issue's decisions
  *  reads this one entry: the Decisions tab (`features/issue/DecisionsPanel.tsx`) and the spec's
@@ -255,13 +287,15 @@ export const issueCollaboratorsQuery = (key: string | undefined) =>
  *  issue page's outline (`useIssueTree.ts`, `outline-reads.ts`), decision actions
  *  (`DecisionActions.tsx`), Spec view (`spec-filter/SpecFilterBody.tsx`) and Decisions view
  *  (`decisions-filter/decisions-entries.ts`), under `features/issue-page/`. The stale-block marks
- *  and the margin's cards hold it with their own `enabled` until they show what it answers. */
+ *  and the margin's cards hold it with their own `enabled` until they show what it answers. Each
+ *  entry is shared with the answer before by its address (`shareEntriesByRef`). */
 export const issueDecisionsQuery = (key: string) =>
   queryOptions({
     queryKey: ["decisions", key],
     queryFn: async (): Promise<IssueDecisions> =>
       // kept for one release: compat-objects
       withEntries(await api.getIssueDecisions(key), key),
+    structuralSharing: shareEntriesByRef,
   });
 
 /** Whose list a read names, where an issue and a project document each keep one of their own -
@@ -311,7 +345,7 @@ export const ownerCommentsQuery = (owner: ListOwner | undefined) =>
  *  Inbox's reading column (`features/inbox/ReadingPane.tsx`) read who asked from these, and the
  *  server's read of a block's ask (`servedAskOfBlock`). The margin
  *  (`features/margin/useAnsweredAsks.ts`), the issue page's outline
- *  (`features/issue-page/useIssueTree.ts`, with its failed-read lines in `outline-reads.ts` and
+ *  (`features/issue-page/useIssueTree.ts`, with its failed-read lines in `issue-tree-reads.ts` and
  *  its writer in `outline-writer.tsx`) and its pins (`features/issue-page/IssuePins.tsx`) draw
  *  them. The issue's list is unpaged, so only a reader that draws the threads asks for them: the
  *  Conversation does, under a key of its own beneath the issue's (`issueAskThreadsQuery`), so a
@@ -324,7 +358,10 @@ export const ownerAsksQuery = (owner: ListOwner | undefined) =>
       owner === undefined || "issue" in owner
         ? ["asks", owner?.issue]
         : ["artifact", owner.artifact, "asks"],
-    queryFn: () => {
+    // The issue's rows carry more fields than the document's, and AskWithTrees declares the
+    // optional write_recipients of a write's answer, so neither list type is the other's subtype
+    // and the read's answer is named here as the type both lists are assignable to.
+    queryFn: (): Promise<AskWithTrees[]> => {
       if (owner === undefined) throw new Error("An asks read needs its issue or document.");
       return "issue" in owner
         ? api.listIssueAsks(owner.issue, "all")
@@ -532,6 +569,13 @@ export function startAdmissionRead(client: QueryClient, artifactId: string): voi
   const read = freshLiveText(client, artifactId);
   // The admission reads a refusal as its own answer; until one takes the read, nothing does.
   read.catch(() => undefined);
+  // A read whose cache entry is gone - emptied at a change of sign-in, or dropped once nobody has
+  // read the text for the cache's `gcTime` - can never be taken (`takesEarlyAdmission`), so it is
+  // let go here rather than holding its text and that entry for the rest of the session. One at
+  // another address, or invalidated since, keeps its entry, and may be taken again.
+  for (const [id, early] of earlyAdmissions) {
+    if (liveTextEntry(client, id) !== early.query) earlyAdmissions.delete(id);
+  }
   earlyAdmissions.set(artifactId, {
     pathname: window.location.pathname,
     query: liveTextEntry(client, artifactId),
@@ -753,6 +797,23 @@ function heldReferenceTargets(
   return undefined;
 }
 
+/** Each requested member in key order, followed by each cited member not already requested,
+ *  once: the order both the route and an answer assembled from landing seeds use. */
+function referenceTargetsAnswer(
+  named: readonly string[],
+  members: ReadonlyMap<string, ReferenceTarget>,
+  cited: readonly ReferenceTarget[]
+): ReferenceTargetsAnswer {
+  const answered = named.flatMap((ref) => members.get(ref) ?? []);
+  const seen = new Set(named);
+  for (const member of cited) {
+    if (seen.has(member.ref)) continue;
+    seen.add(member.ref);
+    answered.push(member);
+  }
+  return { targets: answered };
+}
+
 /** What the `dispatch://` references a page names point at (`GET /api/v1/reference-targets`): a
  *  page that names many references reads their names with this query, in as few requests as
  *  both bounds of one request allow. The key holds the references themselves, sorted, so two
@@ -768,6 +829,12 @@ function heldReferenceTargets(
  *  one synchronous loop, and the `await Promise.resolve()` at the query's start puts its read of
  *  the cache past that loop, so an answer the same event reaches after this read has started is
  *  marked already and never taken as held.
+ *
+ *  `initialFrom` lets a reader use that same held answer on its first render where every address
+ *  is already held. The outline's early and mounted readers share this rule: a task's words
+ *  carried by the landing must name their sessions in that render, not after a cache-only fetch
+ *  and its observer notification. A partial set supplies no initial answer. Actual fetches keep
+ *  the wait past an event's refresh loop above; a render runs only after that loop has ended.
  *
  *  A set past either bound of one request is read in batches (`referenceTargetBatches`), every
  *  address named in exactly one of them, so a page naming more references than one request
@@ -789,12 +856,32 @@ function heldReferenceTargets(
  */
 export const referenceTargetsQuery = (
   refs: readonly string[],
-  { cites = false }: { readonly cites?: boolean } = {}
+  {
+    cites = false,
+    initialFrom,
+  }: { readonly cites?: boolean; readonly initialFrom?: QueryClient } = {}
 ) => {
   const named = [...new Set(refs)].sort();
+  const queryKey = cites ? ["reference-targets", named, "cites"] : ["reference-targets", named];
   return queryOptions({
     enabled: named.length > 0,
-    queryKey: cites ? ["reference-targets", named, "cites"] : ["reference-targets", named],
+    initialData:
+      initialFrom === undefined || named.length === 0
+        ? undefined
+        : () => {
+            const own = hashKey(queryKey);
+            const members = new Map<string, ReferenceTarget>();
+            const cited: ReferenceTarget[] = [];
+            for (const ref of named) {
+              const targets = heldReferenceTargets(initialFrom, ref, own);
+              if (targets === undefined) return undefined;
+              const [member, ...citedByIt] = targets;
+              if (member !== undefined) members.set(ref, member);
+              if (cites) cited.push(...citedByIt);
+            }
+            return referenceTargetsAnswer(named, members, cited);
+          },
+    queryKey,
     queryFn: async ({ client, queryKey }): Promise<ReferenceTargetsAnswer> => {
       await Promise.resolve();
       const own = hashKey(queryKey);
@@ -824,14 +911,7 @@ export const referenceTargetsQuery = (
         if (member !== undefined) members.set(ref, member);
         if (cites) cited.push(...citedByIt);
       }
-      const answered = named.flatMap((ref) => members.get(ref) ?? []);
-      const seen = new Set(named);
-      for (const member of cited) {
-        if (seen.has(member.ref)) continue;
-        seen.add(member.ref);
-        answered.push(member);
-      }
-      return { targets: answered };
+      return referenceTargetsAnswer(named, members, cited);
     },
   });
 };
@@ -871,16 +951,50 @@ export const myRepliesCountQuery = () =>
     queryFn: async () => (await api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 })).total,
   });
 
+/** The prefix the reader's ask counts share: the asks waiting on them, over the whole Inbox and
+ *  over one project, and each session's counts. They hold no row for a refresh rule to test, so
+ *  `api/event-refresh.ts` refreshes this one prefix (`ASK_COUNTS`) on each event that can
+ *  move one of them. */
+export const myAsksKey = ["me", "asks"] as const;
+
+/** How many open asks wait on the reader (`GET /api/v1/me/asks/waiting-count`), by the rule
+ *  `waitingOnYou` applies to the Inbox's rows: the asks part of the sidebar's and the compact
+ *  header's Inbox number (`useInboxCount`). The route needs the `person` scope, so a reader asks
+ *  it only for a person (`useIsHuman`), as `myRepliesCountQuery`'s does. */
+export const asksWaitingCountQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count"],
+    queryFn: async () => (await api.getAsksWaitingCount()).count,
+  });
+
+/** The same count over one project's asks (`GET /api/v1/projects/{key}/asks/waiting-count`),
+ *  which the project page's Blocked on you draws. Asked only for a person, as the one above. */
+export const projectAsksWaitingCountQuery = (project: string) =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count", project],
+    queryFn: async () => (await api.getProjectAsksWaitingCount(project)).count,
+  });
+
+/** Each session's counts of the asks it wrote that the Inbox lists (`GET
+ *  /api/v1/me/asks/by-session`): those waiting on the reader, those whose turn is the agent's,
+ *  and the keys of their issues, which the Agents page and a machine page draw per session.
+ *  Asked only for a person, as the two above. */
+export const sessionAskCountsQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "by-session"],
+    queryFn: async () => (await api.getSessionAskCounts()).sessions ?? [],
+  });
+
 /** The prefix both of the Inbox's thread reads share - its own list and what the reader has
  *  dismissed out of it: what a refresh rule tests the listed rows under, whichever view the page
  *  is on (`api/event-refresh.ts`). */
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
 /** Every thread row in the reader's Inbox, in one unpaged read: the Reply and Agent rows of the
- *  list, read or not, less what they have dismissed. A thread stays here until it is dismissed,
- *  so reading one leaves its row where it is. The Inbox page and its drawer read this and
- *  nothing else does - a surface that wants one owner's unread set reads `myRepliesOwnerQuery`
- *  below. */
+ *  list, read or not, less what they have dismissed with Dismiss or by their own answer, review or
+ *  decline of an ask. Reading a thread, or replying in it, does not take it away. The Inbox page
+ *  and its drawer read this and nothing else does - a surface that wants one owner's unread set
+ *  reads `myRepliesOwnerQuery` below. */
 export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],
@@ -1099,6 +1213,44 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
     queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
   });
 
+/** The first page of an advances listing, its first `ISSUE_PAGE_ROWS` issues
+ *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), which a table read in pages draws while
+ *  its whole read is out (`listingFirstPageQuery`). The production probe's fixture of this request
+ *  is held equal to what it sends (`issue-pages.test.ts`), so the probe sends the request this page
+ *  sends, and the lab's check c-paged-page sends it beside `listAll`, as the page sends its first
+ *  page beside its whole read (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
+export const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
+  api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
+
+/** Every issue of an advances listing, closed ones included, in one whole read
+ *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
+ *  (`listAll`, `issues-table-actions.ts`). The lab's check c-paged-page imports it to time it
+ *  where the app calls it, and holds that it sends exactly that one request (`listall_spans` and
+ *  `listall_check` in `e2e/acceptance/lib.sh`). */
+export const everyAdvancesIssue = (listing: AdvancesListing) =>
+  api.listIssues(advancesIssuesParams(listing));
+
+/** The whole read of a table's listing (`IssueListing`), its open issues alone (`open`) or every
+ *  issue: a project's (`projectIssuesQuery`) or an advances listing's (`advancesIssuesQuery`). */
+export const issueListingQuery = (listing: IssueListing, open = false) =>
+  "project" in listing
+    ? projectIssuesQuery(listing.project, [], open)
+    : advancesIssuesQuery(listing, open);
+
+/** The first page of a table's listing (`advancesIssuePage`), which a table read in pages
+ *  (`readsInPages`) draws while its whole read (`issueListingQuery`) has not answered. It is an
+ *  infinite read of that one page, so the list caches' pick and refresh handling of paged lists
+ *  (`isPages`) applies to it. Its key sits under the whole read's, so one refresh of the listing
+ *  reaches both while both are read. A project's listing is read whole: its first page has no
+ *  read (`skipToken`). */
+export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
+  infiniteQueryOptions({
+    queryKey: [...issueListingQuery(listing, open).queryKey, "pages"],
+    queryFn: "project" in listing ? skipToken : () => advancesIssuePage(listing, open),
+    initialPageParam: 0,
+    getNextPageParam: (): number | undefined => undefined,
+  });
+
 /** Every live priority with the work under each and the two faults beside them
  *  (`GET /api/v1/priorities`), in rank order. `projects` narrows the counts to the work of those
  *  projects and nothing else: the rows are the deployment's whichever projects are named. Its
@@ -1256,11 +1408,11 @@ export const nextOffsetPage = (last: {
 // in its factory moves the seed and every reader of it together, and no reader types a key a
 // second time for the seed to fall out of step with. `setQueryData` also holds the part to the
 // type the factory's own read answers, so a part whose shape no longer matches its route's does
-// not compile. Every factory but two is in this file rather than beside its readers, because the
-// entry imports this file: a factory the seed imported from a reader's module would bring that
-// module into the entry with it. The two are `credentialPendingQuery`
-// (`features/credentials/pending.ts`) and `agentsQuery` (`features/refs/agent-registry.ts`),
-// which the seed imports from their readers' modules, so both modules load with the entry.
+// not compile. Conditional waiting-count and registry queries retain the factories of their
+// mounted readers and are never seeded by the landing. So does the credential query
+// (`credentialPendingQuery`), with one exception: an Inbox landing carries the credential route's
+// answer (`page.credential_requests`) and seeds it (`readLanding`); every other landing leaves it
+// to its mounted reader's first direct read.
 //
 // It is a cache seed and never a second data path - each part is written under the key the
 // route it stands in for already uses, and the client's default `staleTime` is 30,000 ms
@@ -1271,7 +1423,7 @@ export const nextOffsetPage = (last: {
 
 /** What the landing route is asked for: the page, the names that page is about, the issue
  *  page's tab whose own reads it carries, and the Inbox's narrowing and folds. */
-export type LandingRead = Query<"/api/v1/landing", "get">;
+type LandingRead = Query<"/api/v1/landing", "get">;
 
 /** What `landingReadOf` takes beside the address: the store the Inbox's folds are read from, and
  *  whether the Inbox shows its reading column, read from the window where not given. */
@@ -1302,14 +1454,8 @@ const LANDING_TABS = ["plan", "verification", "conversation"] as const;
  * names, which this address alone cannot say, and neither is a tab the landing carries, so no
  * document is passed.
  *
- * Any other address - the Inbox at `/`, and the Agents, Settings, Delivery, Machines, Priorities
- * and person pages too - asks for the Inbox. The route needs a page, and the Inbox is the only
- * arm that needs no name from the address, so it is the only one such an address can ask for at
- * all. Only the Inbox's own address (`routeIsInbox`) carries the address's narrowing, its folds
- * (`inboxLandingRead`), and `column=1` when the reading column is shown or `?item=` opens a
- * row's reading view; every other page sends `page=inbox` alone, so the server reads only the
- * threads the shell's Inbox drawer draws (`app.tsx`, `features/inbox/InboxDrawer.tsx`) and skips
- * picking a row or reading `opened_reads`.
+ * Only an actual Inbox address (`routeIsInbox`, also used by mounted routing) requests Inbox
+ * rows and carries its narrowing and folds. Other addresses request the common shell alone.
  *
  * `options` holds the store the Inbox's folds are read from (`store`) and whether the Inbox
  * shows its reading column (`readingColumn`), which the window's width answers where it is not
@@ -1335,7 +1481,7 @@ export function landingReadOf(
       ? { page: "document", project: project.project, slug: project.slug }
       : { page: "board", project: project.project };
   }
-  return routeIsInbox(pathname) ? inboxLandingRead(search, options) : { page: "inbox" };
+  return routeIsInbox(pathname) ? inboxLandingRead(search, options) : { page: "shell" };
 }
 
 /** Whether the window is at least the Inbox reading column's width (`READING_PANE_QUERY`),
@@ -1486,6 +1632,11 @@ export async function readLanding(
   if (issue !== null && read.key !== undefined) seedIssuePage(client, read.key, issue);
   if (board !== null && read.project !== undefined) seedBoardPage(client, read.project, board);
   if (inbox !== null) seedInboxPage(client, inbox);
+  // Broker changes have no Dispatch event: this is the existing shared query, whose poll stays
+  // responsible for freshness. Only an Inbox response may supply its initial value.
+  if (read.page === "inbox" && answer.page.credential_requests != null) {
+    client.setQueryData(credentialPendingQuery().queryKey, answer.page.credential_requests);
+  }
   if (document !== null && read.project !== undefined && read.slug !== undefined) {
     seedDocumentPage(client, { project: read.project, slug: read.slug }, document);
   }
@@ -1500,8 +1651,6 @@ export async function readLanding(
 
 /** What every page draws, whatever its address. */
 function seedShell(client: QueryClient, shell: LandingShell): void {
-  // The asks the navigation counts and the Inbox lists (`inboxQuery`).
-  if (shell.inbox !== null) client.setQueryData(inboxQuery().queryKey, shell.inbox);
   // The reader's pinned issues, which the sidebar lists (`pinnedIssuesQuery`).
   if (shell.pinned_issues !== null) {
     client.setQueryData(pinnedIssuesQuery().queryKey, shell.pinned_issues);
@@ -1516,33 +1665,24 @@ function seedShell(client: QueryClient, shell: LandingShell): void {
   if (shell.unread_replies !== null) {
     client.setQueryData(myRepliesCountQuery().queryKey, shell.unread_replies);
   }
-  // A deployment with no secrets broker answers null here, as that route itself answers null
-  // (`features/credentials/pending.ts`). It is left unseeded all the same: a part is null when
-  // Dispatch could not read it as well as when there is nothing to read, and nothing here tells
-  // the two apart, so the list is read from its own route - which does tell them apart - rather
-  // than held at null on this answer's word.
-  if (shell.credential_requests !== null) {
-    client.setQueryData(credentialPendingQuery().queryKey, shell.credential_requests);
-  }
   // The navigation rail's Priorities badge: the two fault counts over every project, which is the
   // summary the rail reads with no project named (`features/sidebar/Sidebar.tsx`), so it is
   // written under that call's own key.
   if (shell.priority_summary !== null) {
     client.setQueryData(prioritySummaryQuery().queryKey, shell.priority_summary);
   }
-  // The agent registry every surface shares (`features/refs/agent-registry.ts`); null where this
-  // Dispatch has no Envoy listener to read it from.
-  if (shell.agents !== null) client.setQueryData(agentsQuery().queryKey, shell.agents);
 }
 
 /** One issue's page, under the keys the issue page and its margin read it by. */
 function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage): void {
   if (page.issue !== null) client.setQueryData(issueQuery(key).queryKey, page.issue);
   if (page.user_state !== null) client.setQueryData(userStateQuery().queryKey, page.user_state);
-  // The issue's whole comment list, which is what the margin and the Conversation read
-  // (`ownerCommentsQuery`). The document's `["comments", key, artifact]` is a narrower list - the
-  // comments anchored in that one document - which this answer does not carry, so that key
-  // keeps its own read.
+  // The issue's whole comment list (`ownerCommentsQuery`), which the margin reads. The
+  // Conversation reads the paged comments route instead (`conversationCommentsQuery`), whose
+  // pages share their comments with this list, and what reads its cards ahead of its code on a
+  // landing at the tab selects them from this list (`ConversationTabReads`). The document's
+  // `["comments", key, artifact]` is a narrower list - the comments anchored in that one
+  // document - which this answer does not carry, so that key keeps its own read.
   if (page.comments !== null) {
     client.setQueryData(ownerCommentsQuery({ issue: key }).queryKey, page.comments);
   }
@@ -1679,8 +1819,6 @@ function seedBoardPage(client: QueryClient, project: string, page: LandingBoardP
   if (page.issues !== null) {
     client.setQueryData(projectIssuesQuery(project, [], true).queryKey, page.issues);
   }
-  // The asks of this project alone, which the project page's pill counts (`projectInboxQuery`).
-  if (page.inbox !== null) client.setQueryData(projectInboxQuery(project).queryKey, page.inbox);
   if (page.user_state !== null) client.setQueryData(userStateQuery().queryKey, page.user_state);
   // The project's architecture sources, which decide which tab the project page opens on
   // (`features/project/ProjectPage.tsx`).
@@ -1695,6 +1833,8 @@ function seedBoardPage(client: QueryClient, project: string, page: LandingBoardP
 /** The Inbox page: the threads it lists, the first page of dismissed threads under
  *  `show=dismissed`, and what its reading column reads of the row it opens. */
 function seedInboxPage(client: QueryClient, page: LandingInboxPage): void {
+  seedPaneLanding(client, page);
+  if (page.inbox !== null) client.setQueryData(inboxQuery().queryKey, page.inbox);
   if (page.threads !== null) client.setQueryData(inboxThreadsQuery().queryKey, page.threads);
   // A Dispatch from before these parts leaves them out, which reads here as null.
   const dismissed = page.dismissed ?? null;

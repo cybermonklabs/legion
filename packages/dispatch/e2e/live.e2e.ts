@@ -1,5 +1,6 @@
 /** @stack real live delivery of writes made after the page loaded */
 import { setTimeout as sleep } from "node:timers/promises";
+import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
@@ -97,8 +98,9 @@ test("live: bob's ask updates alice's Inbox and project badges without reload @p
   await inboxPage.goto("/");
   await expect(inboxPage.getByText("Nothing needs you")).toBeVisible();
 
-  // The badge below is a second read of the Inbox and the project list, which the scheduler
-  // holds back for `MIN_REFETCH_INTERVAL_MS`: this page's clock fires it rather than waiting.
+  // The badges below are a second read of the count of asks waiting on alice and of the project
+  // list, which the scheduler holds back for `MIN_REFETCH_INTERVAL_MS`: this page's clock fires
+  // them rather than waiting.
   const issuePage = await alice.newPage();
   await issuePage.clock.install();
   await issuePage.goto(`/issues/${readingIssue.key}`);
@@ -182,7 +184,7 @@ test("live: answering an ask updates the Inbox and project badges immediately", 
   await alice.close();
 });
 
-test("live: a message on another issue reads neither the Inbox nor the pinned list", async ({
+test("live: a message on another issue reads neither the Inbox count nor the pinned list", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -191,13 +193,13 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  let inboxReads = 0;
+  let countReads = 0;
   let pinnedReads = 0;
   let viewedReads = 0;
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/inbox") inboxReads += 1;
+    if (url.pathname === "/api/v1/me/asks/waiting-count") countReads += 1;
     if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
@@ -220,13 +222,14 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
     // and this window in Node is for it to reach Playwright's counter before the counters are
     // cleared, since the page's own clock cannot carry a request across the wire.
     await sleep(100);
-    inboxReads = 0;
+    expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
+    countReads = 0;
     pinnedReads = 0;
 
     await createMessage(otherIssue.key, { body: "Unviewed issue update" }, bob);
     // Events reach the page in order, so once a rename written after the message shows, the
     // message's event has been handled too. A rename moves neither read: the issue has no pinned
-    // row and no Inbox row.
+    // row, and a title moves no count of asks.
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
     // The page's own timers: the 100 ms event batch and a refresh the scheduler holds back for
     // `MIN_REFETCH_INTERVAL_MS` both fall due inside this jump, so a read either owed is sent and
@@ -237,7 +240,7 @@ test("live: a message on another issue reads neither the Inbox nor the pinned li
     // own clock cannot move it to. A read that never happens marks nothing else to wait on.
     await sleep(100);
 
-    expect([inboxReads, pinnedReads]).toEqual([0, 0]);
+    expect([countReads, pinnedReads]).toEqual([0, 0]);
   } finally {
     await alice.close();
   }
@@ -605,11 +608,11 @@ test("live: a change committed while the first live socket fails to open is show
   }
 });
 
-test("live: a fresh page load opens the socket at the current head and stays within a bounded request budget", async ({
+test("live: a fresh page load opens the socket without reading the event backlog", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Budget target" });
+  const issue = await createIssue({ project: "CORE", title: "Cold-load socket target" });
   for (let index = 0; index < 5; index += 1) {
     await createMessage(issue.key, { body: `Backlog message ${index}` }, bob);
   }
@@ -690,66 +693,27 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     .toBe(true);
   await socketOpened;
 
-  // The socket is outside the HTTP request budget, and the sign-in check carries its event head.
+  // The sign-in check carries the event head, so the socket needs no event-backlog read; the
+  // socket is outside the HTTP request budget.
   expect(apiRequestPaths.filter((path) => path.split("?")[0] === "/api/v1/events")).toEqual([]);
 
-  // Exactly these on a fresh load, and nothing else. A set rather than a count, so a panel that
-  // starts eagerly fetching before its tab is ever opened trips this immediately instead of only
-  // breaking some looser upper bound, and a failure names the request that is missing or extra
-  // instead of leaving a reader to work out which of 21 a count of 20 dropped. It is judged at
-  // the end of the load rather than at the instant the backlog paints, because the load's last
-  // requests - the read mark and what that write refreshes - wait on the reader's dwell, a page
-  // timer the row spends below; a reading taken as the message appears is one request short,
-  // which is how this row failed in CI, 20 against 21. The Conversation pages no event log at
-  // all now that the history is the Activity tab's, and the Activity panel is unmounted until
-  // its tab is opened.
+  // Wait for the exact opening set, including the dwell's read mark and its refresh.
+  // A hidden panel's eager request is still an extra request and fails this comparison.
   const firstLoad = [
-    // The one read the page makes for its viewer, which carries the shell every page draws and
-    // the issue this address names, at the tab it names (`web/src/api/queries.ts`, `readLanding`,
-    // `landingReadOf`). The sidebar's Inbox, Pinned and Projects, the viewer's state, the issue's
-    // detail, its comments, its message threads, the margin's own ask list, its subscribers, the
-    // agent registry, the project's architecture sources, the Agents badge's state and the Inbox
-    // badge's reply count each ride this one answer and are seeded under the key that read's own
-    // reader holds (`seedShell`, `seedIssuePage`), so the page asks none of their routes at all
-    // and none is below. The header's repository control shares the Projects list for the
-    // project's default repository, so it asks no route of its own either.
     `${LANDING_PATH}?page=issue&key=${issue.key}&tab=conversation`,
-    // The one-row event reads the unread mark needs. The issue's head is read once. The first
-    // event past the reader's watermark is read at each watermark this load has: `after=0`,
-    // since alice has never read this issue, and then `after=6` - the issue's six events, which
-    // are what the read mark this load writes covers - because that mark moves the watermark,
-    // and the watermark is in the read's own key.
+    // Registry states remain a direct read of the sessions the Conversation draws.
+    `/api/v1/agents/states?id=${bob.actor.id}`,
+    // The Conversation's first page of comment threads, the newest activity first, which no
+    // landing carries.
+    `/api/v1/issues/${issue.key}/comments?limit=${MAX_THREAD_PAGE_LIMIT}&order=activity`,
     `/api/v1/issues/${issue.key}/events?after=0&limit=1`,
     `/api/v1/issues/${issue.key}/events?after=6&limit=1`,
     `/api/v1/issues/${issue.key}/events?limit=1&order=desc`,
-    // The read mark the page writes for the issue the reader opened - the one request of this
-    // load that is not a read, and here because the set is every request the load makes - and
-    // the viewer's state read again once that write lands.
     `/api/v1/me/issues/${issue.key}/state`,
     "/api/v1/me/state",
-    // The Conversation's own ask list, which carries each ask's thread
-    // (`/api/v1/issues/<KEY>/asks?state=all&thread=1`), and its list of the issue's phase
-    // handoffs (`/api/v1/issues/<KEY>/handoffs`) are NOT in this set. The landing names the
-    // Conversation, so its answer carries both and seeds each under the key the tab reads it by
-    // (`seedIssuePage`, `issueAskThreadsQuery`, `handoffsQuery`), where the client's 30,000 ms
-    // `staleTime` leaves them fresh, so the tab asks neither route on this load.
-    // The block schema is NOT in this set, and not because the landing carries it: the page's
-    // own build carries it (`web/src/features/doc/schema.ts`, `compiledBlockSchema`), so no
-    // document surface asks `/api/v1/schema/blocks` for it at all.
-    // The navigation rail's Priorities entry is NOT in this set. Its badge is the two fault
-    // counts added (`?summary=true` answers those two numbers and neither fault list), and the
-    // landing carries those two counts and seeds them under the key the rail reads them by
-    // (`seedShell`, `prioritySummaryQuery`), where the client's 30,000 ms `staleTime` leaves them
-    // fresh, so the rail sends no read of its own on this load.
-    // The credential requests the Inbox counts are NOT in this set either. The landing carries
-    // that list - this harness runs a broker, which answers it - and seeds it under this route's
-    // own key (`seedShell`), where the client's 30,000 ms `staleTime` (`web/src/main.tsx`) leaves
-    // it fresh, so no reader of it fetches on mount. The list's own poll reads it again every 15
-    // seconds, the cadence the agent registry polls on as well, and the page's paused clock
-    // (above) never reaches that tick: it is the poller's, not the load's. A Dispatch whose
-    // landing answers null for the list leaves that key unseeded, and its own fresh load does
-    // read this route, since nothing but the route tells "could not read it" from "nothing to
-    // read"; that is a deployment with no secrets broker, which this harness is not.
+    // These conditional routes establish their HTTP cache through their own first responses.
+    "/api/v1/me/asks/waiting-count",
+    "/api/v1/credential-requests?approver=me",
   ].sort();
   // The tail of the load waits on a timer of the page as well: the read mark rides the reader's
   // dwell on the newest card (`DWELL_MS`), and the event read and the viewer-state read that

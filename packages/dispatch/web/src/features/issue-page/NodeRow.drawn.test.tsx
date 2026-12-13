@@ -15,6 +15,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type {
   Actor,
@@ -24,13 +25,14 @@ import type {
   IssueChild,
   ReferenceTarget,
 } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { decision, KEY } from "../decision-card/decision-fixture";
 import { actorLabelText, useAgentText } from "../refs/AgentName";
-import { agentsQuery } from "../refs/agent-registry";
+import { namesValues } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -62,6 +64,7 @@ import { NodeGlyph } from "./NodeGlyph";
 import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
 import * as nodeRowChip from "./node-row-chip";
+import { treeDocumentIds } from "./outline-core";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import {
@@ -85,7 +88,7 @@ import { ProvidersSlot } from "./slots/providers";
 import { blockNodeId } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { nodesInOrder } from "./tree-keys";
-import { treeDocumentIds, useIssueTree } from "./useIssueTree";
+import { useIssueTree } from "./useIssueTree";
 import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
 
 /**
@@ -134,7 +137,6 @@ interface Parties {
   readonly session?: Agent;
 }
 
-/** Answers the registry's and the people's reads with `parties`, as the shell has read them. */
 function knowParties(queryClient: QueryClient, { login, role, session }: Parties): void {
   const agents = [
     ...(session === undefined ? [] : [session]),
@@ -142,7 +144,8 @@ function knowParties(queryClient: QueryClient, { login, role, session }: Parties
       ? []
       : [{ roles: [role], session_id: "role-holder", title: "Holder" } as unknown as Agent]),
   ];
-  queryClient.setQueryData(["agents"], agents);
+  seedChunk(queryClient, namesValues({ roles: [role], sessions: [session?.session_id] }), agents);
+  answerStatesRequests(agents);
   if (login !== undefined) queryClient.setQueryData(["users"], [{ login }]);
 }
 
@@ -333,7 +336,7 @@ test("an author is drawn by a name and a shape of its own kind", () => {
 /** One row of the tree as `ConversationRows` draws it, its body open: the node as the tree model
  *  built it, its author named by the page's one rule for naming one (`AgentText.author`). */
 function TreeRow({ node: drawn }: { node: TreeNode }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(drawn.author);
   return (
     <NodeRow
       author={{
@@ -400,7 +403,7 @@ test("an agent's decision draws the session its entry names as its decider, by t
     title,
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(agentsQuery().queryKey, [registered]);
+  seedChunk(queryClient, namesValues({ sessions: [AGENT.id] }), [registered]);
   const drawn = (made: Decision) => {
     const id = blockNodeId(SPEC_SLUG, made.block_id);
     const shown = root.children.find((child) => child.id === id);
@@ -474,7 +477,7 @@ const DELETERS: readonly (readonly [Actor, string])[] = [
 /** When the posts below were deleted. */
 const DELETED_AT = "2026-11-05T12:00:00Z";
 
-/** A comment its author deleted, as the model holds it (`tree-drafts.ts`'s `addTurns`): its
+/** A comment its author deleted, as the model holds it (`outline-core.ts`'s `addTurns`): its
  *  delete, and the deleted line as its text, the actor named as no registry knows it and the
  *  time as stored, with no reading. */
 function deletedTurn(by: Actor, more: Partial<TreeNode> = {}): TreeNode {
@@ -1138,7 +1141,7 @@ test("a plain line beside a chip reads the chip's target by the name a link read
 
 // The architect's ruling on block names, by R8: a block reads in a plain line as a link to it
 // reads it - the headline of its whole text, cut to a link's 60 characters - so the page
-// publishes the block's whole reading (`tree-drafts.ts`'s `treeContext`). A chip of the block
+// publishes the block's whole reading (`target-naming.ts`'s `treeContext`). A chip of the block
 // keeps G's own rule (decisions 66 and 88): it is named by the first block of its words that
 // holds any, here the decision's heading, from the reading it carries. Both are read from the
 // one batched read's answer for the block, through the page's own code.
@@ -1313,7 +1316,7 @@ test("a whole document reads alike in a plain line and a link, and by the page's
 
 // R8 over the row above, for another issue's spec cited alone: a link titles it by that issue's
 // title, which the batched read answers only under the issue's own address, so the page asks its
-// read for the issue beside the spec (`useIssueTree.ts`'s `treeReferences`). A plain line the
+// read for the issue beside the spec (`outline-core.ts`'s `treeReferences`). A plain line the
 // page's read feeds then reads the spec as a line's own read and a link do, and every chip still
 // draws the page's word for another issue's document. The names come from the page's own reads,
 // whose names read answers each address it is asked for, as the server does, and no other.
@@ -1953,8 +1956,8 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   };
   try {
     expect(drawn(true)).toEqual([
-      { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
-      { label: CONTROL_LABELS.scrolls_table, role: null, tabIndex: "0" },
+      { label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.table, role: null, tabIndex: "0" },
     ]);
     expect(drawn(false)).toEqual([
       { label: null, role: null, tabIndex: "-1" },
@@ -2131,6 +2134,52 @@ test("a chip names a deleted post by its citation then its deleted line, and an 
       expect(drawn()).toEqual([
         `CORE-1 · comment by alice · Deleted by ${CONTROL_LABELS.unnamed_author}`,
         "CORE-1 · message by alice · edited",
+      ])
+    );
+    const drawnChips = [...view.container.querySelectorAll("[data-node-chip]")];
+    expect(drawnChips[0]?.querySelector("a [data-post-deleted]")?.className).toContain("italic");
+    expect(drawnChips[1]?.querySelector("[data-post-deleted]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A document its delete marked keeps its address, and the batched read answers it standing with
+// the delete's mark (`deleted_at`, `deleted_by`). A chip naming it, built by the page's own rule
+// (`treeContext`), draws the deleted line in the deleted line's italic, where a standing
+// document's chip draws the page's word for a document: its reader learns why it opens no text.
+test("a chip naming a deleted document draws the deleted line, not the word for a document", async () => {
+  await warmMarkdownRenderer();
+  const notes = `dispatch://${KEY}/artifact/notes-md`;
+  const standing = `dispatch://${KEY}/artifact/release-md`;
+  const reads = {
+    issue: issueDetails(),
+    targets: [
+      {
+        deleted_at: DELETED_AT,
+        deleted_by: UNTITLED,
+        gone: false,
+        kind: "artifact",
+        name: "notes.md",
+        ref: notes,
+      },
+      { gone: false, kind: "artifact", name: "release.md", ref: standing },
+    ],
+  } satisfies IssueTreeReads;
+  const context = treeContext(reads);
+  const chips = [context.chipOf(notes), context.chipOf(standing)];
+  expect(chips[0]?.deletedAt).toBe(DELETED_AT);
+  const view = renderRow(node({ chips, id: "comment-9", text: "Read these.", type: "comment" }), {
+    body: false,
+    published: { ...targetNaming(reads), asked: new Set([notes, standing]) },
+  });
+  try {
+    const drawn = () =>
+      [...view.container.querySelectorAll("[data-node-chip]")].map((chip) => chip.textContent);
+    await waitFor(() =>
+      expect(drawn()).toEqual([
+        `Deleted by ${CONTROL_LABELS.unnamed_author}`,
+        NODE_TYPE_NAMES.document,
       ])
     );
     const drawnChips = [...view.container.querySelectorAll("[data-node-chip]")];
@@ -2420,46 +2469,49 @@ test("the read's names are named as chips once per answer, not once per row", as
   const engine = loadedEngine();
   if (engine === undefined) throw new Error("the markdown engine has not loaded");
   const draw = spyOn(engine, "draw");
-  const published: PublishedReferences = {
-    ambiguous: new Set(),
-    asked: new Set(readings.keys()),
-    deleted: new Map(),
-    edited: new Set(),
-    gone: new Set(),
-    readings,
-    statuses: new Map(),
-    unnamed: new Set(),
-  };
-  const target = "dispatch://CORE-1/spec#b-r0";
-  const text = `It follows ${target}.`;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <ReferenceNamesProvider>
-          <Named published={published}>
-            {Array.from({ length: 20 }, (_unused, at) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
-              <RowText key={at} markdown={text} tree={readingOf(text)} />
-            ))}
-          </Named>
-        </ReferenceNamesProvider>
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
   try {
-    await waitFor(() => {
-      const chips = view.container.querySelectorAll(`a[data-row-reference="${target}"]`);
-      expect(chips).toHaveLength(20);
-      expect(chips[19]?.textContent).toBe("The words of statement 0, which…");
-    });
-    const projections = draw.mock.calls.filter(([tree]) => names.has(tree)).length;
-    expect(projections, "every row named the read's names again").toBeLessThanOrEqual(
-      readings.size
+    const published: PublishedReferences = {
+      ambiguous: new Set(),
+      asked: new Set(readings.keys()),
+      deleted: new Map(),
+      edited: new Set(),
+      gone: new Set(),
+      readings,
+      statuses: new Map(),
+      unnamed: new Set(),
+    };
+    const target = "dispatch://CORE-1/spec#b-r0";
+    const text = `It follows ${target}.`;
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ReferenceNamesProvider>
+            <Named published={published}>
+              {Array.from({ length: 20 }, (_unused, at) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
+                <RowText key={at} markdown={text} tree={readingOf(text)} />
+              ))}
+            </Named>
+          </ReferenceNamesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
     );
+    try {
+      await waitFor(() => {
+        const chips = view.container.querySelectorAll(`a[data-row-reference="${target}"]`);
+        expect(chips).toHaveLength(20);
+        expect(chips[19]?.textContent).toBe("The words of statement 0, which…");
+      });
+      const projections = draw.mock.calls.filter(([tree]) => names.has(tree)).length;
+      expect(projections, "every row named the read's names again").toBeLessThanOrEqual(
+        readings.size
+      );
+    } finally {
+      view.unmount();
+    }
   } finally {
     draw.mockRestore();
-    view.unmount();
   }
 });
 
@@ -2898,7 +2950,7 @@ test("a row in view whose words arrive after it is drawn cut before the page is 
 
 // Decision 261: a row in view keeps its length unless it draws other words. A new comment on the
 // issue adds an address to the names read, which then reads under a key of its own, so every
-// block row drawn from that read takes a new reading of the same words (`tree-drafts.ts`'s
+// block row drawn from that read takes a new reading of the same words (`target-naming.ts`'s
 // `treeOf`). A row measured whole, whose words then run past the cut, as a narrower width runs
 // them, is held whole in view by the batch that measures it again; a new reading of the same
 // words draws nothing new, so the row stays whole, with no animation frame run.
@@ -3202,7 +3254,6 @@ test("a press on an option of a closed row picks it and opens the row in one", a
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
-    ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
   }
@@ -3292,7 +3343,6 @@ function focusedControls(
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
-    ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
   }
@@ -3438,7 +3488,6 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
-    ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
   }

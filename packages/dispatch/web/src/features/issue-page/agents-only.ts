@@ -1,4 +1,4 @@
-import type { Ask, Comment, MessageRead } from "../../api/types";
+import type { Ask, Comment, MessageRead, MyReplyRow } from "../../api/types";
 
 /** What the rule reads of a comment. */
 type CommentTurn = Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">;
@@ -12,6 +12,15 @@ const DAEMON_SESSION = "legion-daemon:";
  *  `legion-daemon:<PROJECT>`. */
 function daemonBegan({ message }: MessageRead): boolean {
   return message.author.kind === "session" && message.author.id.startsWith(DAEMON_SESSION);
+}
+
+/** Whether `author` is the Legion daemon's session of `project`, `legion-daemon:<PROJECT>`, whose
+ *  threads Dashboard's list of what waits on the reader leaves out (`dashboard/useWaitingItems.ts`)
+ *  and Threads reads by the same rule (`threads/thread-address.ts`, `thread-row.ts`,
+ *  `ThreadList.tsx`). It is here, in a module that holds no read and no React, so the outline's
+ *  address rule reads it without loading Dashboard's code. */
+export function isDaemon(author: MyReplyRow["root_author"], project: string): boolean {
+  return author?.kind === "session" && author.id === `${DAEMON_SESSION}${project}`;
 }
 
 /**
@@ -37,7 +46,7 @@ function daemonBegan({ message }: MessageRead): boolean {
  *
  * A comment under an ask names the ask (`ask_id`), where that climb stops, so an ask's thread is
  * every comment naming it. The outline draws each question as a node and no approval request
- * (`tree-drafts.ts`'s `addAsks`): a comment under a question is in that node's thread, so it is
+ * (`outline-core.ts`'s `addAsks`): a comment under a question is in that node's thread, so it is
  * never in the set, and neither is a reply whose thread opens under one. The comments under an
  * approval request are a thread of their own, whose head is the ask and no comment, and it is in
  * the set when no person wrote in it: no anchor decides it, since the server stores no anchor on
@@ -159,13 +168,14 @@ export function historyHoldsReply(
  * The asks of an issue that tell a question from an approval request: `openAsks`, the asks the
  * issue read holds open (`IssueDetails.open_asks`), then `asks`, the asks read, `undefined` while
  * it has not answered. The rule above reads this one list wherever it is read (`historyIds`'
- * `asks`): the history (`IssueHistory.tsx`) and the landing of a write from the line at the foot
- * (`outline-writer.tsx`) take it from here, and the outline (`tree-drafts.ts`), which draws its
- * questions from it too, and the address of one of these items (`address-target.ts`) write the
- * same list by hand, the open asks and then the asks read - so no turn is in both the outline and
- * the history or in neither, and no landing is left by both. While the asks read is out or has
- * failed, the list is the open asks alone, and every reader of it takes the same asks for
- * questions: the questions the issue holds open, and no other ask.
+ * `asks`): the history (`IssueHistory.tsx`), the landing of a write from the line at the foot
+ * (`outline-writer.tsx`) and the address of one of these items (`history-threads.ts`'s
+ * `historyLanding`, and the history's threads the reads ahead of the page's code name,
+ * `OutlineFrontierReads`) take it from here, and the outline (`outline-core.ts`), which draws its
+ * questions from it too, writes the same list by hand, the open asks and then the asks read - so
+ * no turn is in both the outline and the history or in neither, and no landing is left by both.
+ * While the asks read is out or has failed, the list is the open asks alone, and every reader of
+ * it takes the same asks for questions: the questions the issue holds open, and no other ask.
  */
 export function issueAsks<Open, Read>(
   openAsks: readonly Open[] | null,

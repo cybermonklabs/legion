@@ -1,12 +1,32 @@
+import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import type { LandingResponse } from "../web/src/api/types";
+import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
+import { agentIn } from "./agent-name";
 import { documentEditor } from "./editor";
+import { setPendingCredentialRequests } from "./fake-broker-helpers";
+import { usesFakeBroker } from "./harness-broker";
 import { inboxList, inboxPane } from "./inbox-pane";
+import { THREAD_SESSION } from "./inbox-threads";
 import { nodeRow, rowWords } from "./issue-page-g";
+import { historyItem } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { LANDING_PATH } from "./landing";
-import { type InboxThread, ISSUE_TITLE, type World } from "./landing-reads-world";
+import {
+  CREDENTIAL_ONLY_SESSION,
+  type InboxThread,
+  ISSUE_TITLE,
+  SCOPE_ENDED,
+  SCOPE_PINNED,
+  SCOPE_ROLE,
+  SCOPE_SESSIONS,
+  SCOPE_TEXT_ONLY,
+  SCOPE_UNRELATED,
+  type World,
+} from "./landing-reads-world";
+import { observeRegistryScope } from "./landing-scope";
+import type { Read } from "./landing-waves";
 import { issueReferenceName } from "./reference-surfaces";
 import { asUser } from "./users";
 
@@ -43,38 +63,17 @@ export const PAGES = [
   "issue page opened on its Conversation tab",
   "issue page of an outline reader opened on its children",
   "inbox below the reading column's width",
+  "shell-only settings",
+  "inbox with a session named only by its credential response",
+  "issue conversation with a multi-chunk scope",
+  "issue page opened on a history-only comment address",
 ] as const;
 
-/**
- * One read of one landing: a GET under `/api/` or `/auth/`, with the time it started, the time
- * its response arrived, both in milliseconds from the navigation that began the landing, and the
- * status it was answered with.
- *
- * The two times are `performance.now()` readings taken as Playwright hands over the request and
- * the response, and they are fractions rather than whole milliseconds on purpose. Two events of
- * one landing can fall in the same millisecond - a cached answer, or a read the browser sends the
- * instant one lands - and read at whole-millisecond resolution a response and a request that did
- * not wait for it compare equal, which the grouping below would read as the start of a new wave.
- * The clock is monotonic and the events arrive in the order the browser raised them, so the
- * fractions keep that order and a wave is cut only where the browser really did wait.
- *
- * `respondedAt` and `status` are the fields written after the fact, by the response listener.
- * `respondedAt` stands at `Number.POSITIVE_INFINITY` while no response has come back, which is
- * the honest reading for the grouping - a read that was never answered inside the window started
- * nothing inside it - and `status` stays undefined.
- */
-export interface Read {
-  readonly pathname: string;
-  readonly search: string;
-  readonly startedAt: number;
-  respondedAt: number;
-  status?: number;
-}
-
-/** One page this row lands on cold. */
-export interface Landing {
-  /** What the report calls it; one of `PAGES`. */
-  readonly name: (typeof PAGES)[number];
+/** One page a landing row lands on cold: by default one of `PAGES`, the landings this row drives;
+ *  a row that seeds a landing of its own names it. */
+export interface Landing<Name extends string = (typeof PAGES)[number]> {
+  /** What the report calls it. */
+  readonly name: Name;
   /** The address the cold navigation opens. */
   readonly address: string;
   /** This page's own content, which is what the measurement window ends at. */
@@ -99,9 +98,12 @@ export interface Landing {
    *  one. */
   readonly reader?: string;
   /** The bound on the landing's reads, at most `ISSUE_READ_BOUND`, where there is one: each
-   *  issue page has one, the default page's on any tab and the outline reader's. Every landing,
-   *  whatever it reads, is held to at most `WAVE_BOUND` waves. */
+   *  issue page has one, the default page's on any tab and the outline reader's. Every landing
+   *  but one `wavesUnbounded` marks is held to at most `WAVE_BOUND` waves. */
   readonly readBound?: number;
+  /** Set where the page-wave bound covers none of this landing's waves; its payload, request and shell-wave
+   *  assertions still hold. */
+  readonly wavesUnbounded?: true;
   /** What the page opens to draw its own content, where that is one item of several the page
    *  could open - an Inbox's question or thread, a document's ask or comment, a tab's plan or
    *  ask, an outline's task - which its failure names where it never draws it. */
@@ -110,6 +112,19 @@ export interface Landing {
    *  other than the project's default - an Inbox below `READING_PANE_QUERY` (1280 px), which
    *  draws no reading column and sends no `column=1`. */
   readonly viewport?: { readonly height: number; readonly width: number };
+  /** The live sessions supplied only by this Inbox's credential page part. */
+  readonly credentialSessions?: readonly string[];
+  /** A positive scope fixture: observed request membership and the names the page must draw. */
+  readonly expectedScope?: {
+    readonly sessions: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly running: boolean;
+      readonly reference?: true;
+    }[];
+    readonly roles: readonly string[];
+    readonly excluded: readonly string[];
+  };
 }
 
 /** The issue page's route chunk, which `/issues/<key>` renders for every reader, whatever issue
@@ -146,6 +161,10 @@ function landingFor(read: Read, page: keyof LandingResponse["page"]): boolean {
 }
 
 export function landingsOf(world: World): Landing[] {
+  const lastScoped = world.scope.messages.at(-1);
+  if (lastScoped === undefined || world.scope.messages.length <= KNOWN_SESSIONS_MAX) {
+    throw new Error("the scope fixture must hold more than one chunk of session-authored messages");
+  }
   // A reader who turned the new issue page on: the landing is a context of its own, so it stores
   // that choice, and its route chunk is the issue page's, which the entry starts for every issue
   // address.
@@ -360,18 +379,25 @@ export function landingsOf(world: World): Landing[] {
     },
     {
       address: `/projects/CORE/documents/${world.documentComment.slug}`,
-      // A document page whose document holds a comment that cites the first issue
-      // (`DocumentComment`). Its own content is the document's first block, as on the document
-      // page above, and the comment's card in the margin with the issue it cites named: the card
-      // is `e2e/deep-links.e2e.ts`'s, which reads a project document's unanchored comment at
-      // `page.getByTestId("margin-sheet").locator('[data-margin-item="…"]')`, and the name in it
-      // is `namedIssue`'s, which `e2e/reference-titles.e2e.ts` reads in a margin thread's card.
+      // The collapsed comment's preview names both the issue and a session found only in its
+      // text. The landing seeds the issue's name, but never scoped states; the preview must
+      // register the session before the margin chunk arrives. Keep both names inside the
+      // document-and-comment content boundary.
       content: (page) =>
         documentWith(
           page,
-          namedIssue(page.locator(`[data-margin-item="${world.documentComment.comment}"]`))
+          namedIssue(
+            page.locator(`[data-margin-item="${world.documentComment.comment}"]`).filter({
+              has: page.getByRole("link", {
+                exact: true,
+                name: `@${world.documentComment.textSession.title}`,
+              }),
+            })
+          )
         ),
-      opens: `the comment ${world.documentComment.comment} in its margin, naming ${world.issue}`,
+      opens:
+        `the comment ${world.documentComment.comment} in its margin, naming ${world.issue} ` +
+        `and ${world.documentComment.textSession.session_id} only in its preview`,
       name: "document page holding a comment that cites an issue",
       routeChunk: DOCUMENT_PAGE_CHUNK,
       ownData: documentDataOf(world.documentComment.slug),
@@ -431,13 +457,24 @@ export function landingsOf(world: World): Landing[] {
       // `e2e/reading-conversation.e2e.ts`'s node-row-words row's, which reads
       // `rowWords(nodeRow(page, …))` and, in it, the link a dashboard URL draws by its exact
       // name. The name comes from the outline's one names read, so the window closes only once
-      // that read has answered. It is held to the default issue page's bound of reads.
+      // that read has answered. Its task also names a session nowhere else on this page, so
+      // the early frontier and the row's text reader must register it before any chunk arrives.
+      // It is held to the default issue page's bound of reads.
       content: (page) =>
-        rowWords(nodeRow(page, world.outlineTab.task)).getByRole("link", {
-          exact: true,
-          name: issueName,
-        }),
-      opens: `the plan task ${world.outlineTab.task}, naming ${world.issue} by its dashboard URL`,
+        rowWords(nodeRow(page, world.outlineTab.task))
+          .filter({
+            has: page.getByRole("link", {
+              exact: true,
+              name: `@${world.outlineTab.textSession.title}`,
+            }),
+          })
+          .getByRole("link", {
+            exact: true,
+            name: issueName,
+          }),
+      opens:
+        `the plan task ${world.outlineTab.task}, naming ${world.issue} by its dashboard URL ` +
+        `and ${world.outlineTab.textSession.session_id} only in its words`,
       readBound: ISSUE_READ_BOUND,
       name: "issue page of an outline reader opened on its children",
       ...outlineReader,
@@ -462,6 +499,147 @@ export function landingsOf(world: World): Landing[] {
       ownData: inboxData,
       viewport: { height: 800, width: 1024 },
     },
+    {
+      address: "/settings",
+      content: (page) => page.getByRole("heading", { level: 1, name: "Settings" }),
+      name: "shell-only settings",
+      ownData: (read) =>
+        read.pathname === LANDING_PATH && new URLSearchParams(read.search).get("page") === "shell",
+      // The page-wave bound covers the issue, board, Inbox and document pages; Settings is none of them.
+      wavesUnbounded: true,
+    },
+    {
+      address: "/",
+      content: (page) =>
+        inboxPane(page).locator(`[data-dispatch-ask-block="${world.inboxAsk.block}"]`, {
+          hasText: world.inboxAsk.question,
+        }),
+      name: "inbox with a session named only by its credential response",
+      opens: `the question ${world.inboxAsk.id} of ${world.inboxAsk.issue} in its pane, beside credential sessions`,
+      ownData: inboxData,
+      credentialSessions: [THREAD_SESSION.session_id, CREDENTIAL_ONLY_SESSION.session_id],
+      prepare: async () => {
+        if (!usesFakeBroker)
+          throw new Error("the credential-only landing requires the real-stack fake broker");
+        await setPendingCredentialRequests([
+          {
+            approve_url: "https://secrets.internal.example/approve/record-landing",
+            approver: "alice",
+            dispatch_scopes: null,
+            identifiers: ["LANDING_ONLY_API_KEY"],
+            kind: "agent_secret",
+            reason: "",
+            record_id: "record-landing",
+            requested_at: new Date().toISOString(),
+            session: {
+              enrollment: THREAD_SESSION.session_id,
+              request: CREDENTIAL_ONLY_SESSION.session_id,
+            },
+          },
+        ]);
+      },
+    },
+    {
+      address: `/issues/${world.scope.key}/conversation`,
+      content: (page) =>
+        page
+          .locator('body:not(:has([data-agent-name][data-agent-state="unknown"]))')
+          .filter({
+            has: page.getByRole("link", { exact: true, name: `@${SCOPE_TEXT_ONLY.title}` }),
+          })
+          .locator(
+            `[data-turn="message:${lastScoped.id}"] [data-agent-name="${lastScoped.session.session_id}"][data-agent-state="running"]`
+          ),
+      name: "issue conversation with a multi-chunk scope",
+      opens:
+        "the live, pinned and ended session names, with an unheld role and no unrelated session",
+      ownData: issueDataOf(world.scope.key),
+      readBound: ISSUE_READ_BOUND,
+      reader: "ivy",
+      routeChunk: ISSUE_PAGE_CHUNK,
+      expectedScope: {
+        sessions: [
+          ...SCOPE_SESSIONS.map((session) => ({
+            id: session.session_id,
+            name: session.title,
+            running: true,
+          })),
+          { id: SCOPE_PINNED.session_id, name: SCOPE_PINNED.title, running: true },
+          { id: SCOPE_ENDED.session_id, name: SCOPE_ENDED.title, running: false },
+          {
+            id: SCOPE_TEXT_ONLY.session_id,
+            name: SCOPE_TEXT_ONLY.title,
+            running: true,
+            reference: true,
+          },
+        ],
+        roles: [SCOPE_ROLE],
+        excluded: [
+          SCOPE_UNRELATED.session_id,
+          CREDENTIAL_ONLY_SESSION.session_id,
+          THREAD_SESSION.session_id,
+        ],
+      },
+    },
+    {
+      address: `/issues/${world.historyAddress.key}/comments/${world.historyAddress.agentComment}`,
+      content: (page) => {
+        const human = nodeRow(page, world.historyAddress.humanComment);
+        const turn = historyItem(page, world.historyAddress.agentComment);
+        // Keep each identity on its own surface: the history's author is not the human row's
+        // text reference. The final named link in that row closes the content window. A `has`
+        // is matched from each candidate, so the turn's words and author are read from
+        // `:scope`, the turn itself, as `nodeRow` reads its id.
+        const here = page.locator(":scope");
+        return page
+          .locator("body")
+          .filter({ hasNot: nodeRow(page, world.historyAddress.agentComment) })
+          .filter({
+            has: human
+              .locator("[data-row-report]:visible")
+              .and(page.getByText(KEY_REPORTS.agents_thread, { exact: true })),
+          })
+          .filter({
+            has: turn
+              .and(page.locator('[aria-current="true"]:visible'))
+              .filter({
+                has: rowWords(here).getByText(world.historyAddress.agentBody, { exact: true }),
+              })
+              .filter({
+                has: agentIn(here, THREAD_SESSION.session_id)
+                  .and(page.locator('[data-agent-state="running"]:visible'))
+                  .filter({ hasText: THREAD_SESSION.title }),
+              }),
+          })
+          .locator(rowWords(human))
+          .getByRole("link", {
+            exact: true,
+            name: `@${world.historyAddress.textSession.title}`,
+          });
+      },
+      name: "issue page opened on a history-only comment address",
+      opens:
+        `the human root ${world.historyAddress.humanComment} naming ` +
+        `${world.historyAddress.textSession.session_id}, with the history report and no outline ` +
+        `row for ${world.historyAddress.agentComment}, whose history turn is open, current and ` +
+        `names its separate author ${THREAD_SESSION.session_id}`,
+      ownData: issueDataOf(world.historyAddress.key),
+      readBound: ISSUE_READ_BOUND,
+      ...outlineReader,
+      expectedScope: {
+        sessions: [
+          {
+            id: world.historyAddress.textSession.session_id,
+            name: world.historyAddress.textSession.title,
+            running: true,
+            reference: true,
+          },
+          { id: THREAD_SESSION.session_id, name: THREAD_SESSION.title, running: true },
+        ],
+        roles: [],
+        excluded: [SCOPE_UNRELATED.session_id, CREDENTIAL_ONLY_SESSION.session_id],
+      },
+    },
   ];
 }
 
@@ -475,11 +653,12 @@ export function landingsOf(world: World): Landing[] {
  */
 export async function openLanding(
   browser: Browser,
-  landing: Landing,
+  landing: Landing<string>,
   { withHold }: { readonly withHold: boolean }
 ): Promise<{ readonly context: BrowserContext; readonly tab: Page }> {
   const context = await asUser(browser, landing.reader ?? "alice");
   try {
+    await observeRegistryScope(context);
     if (withHold) await landing.hold?.(context);
     await landing.prepare?.(context);
     const tab = await context.newPage();
@@ -491,4 +670,34 @@ export async function openLanding(
     await context.close();
     throw error;
   }
+}
+
+export function credentialStatesRead(
+  landing: Landing<string>,
+  reads: readonly Read[]
+): Read | undefined {
+  const sessions = landing.credentialSessions;
+  if (sessions === undefined) return undefined;
+  return reads.find(
+    (read) =>
+      read.pathname === "/api/v1/agents/states" &&
+      sessions.every((session) => new URLSearchParams(read.search).getAll("id").includes(session))
+  );
+}
+
+/** An omitted Inbox credential part must fail this causal order, even in a two-wave race. */
+export function credentialOrderFaults(landing: Landing<string>, reads: readonly Read[]): string[] {
+  if (landing.credentialSessions === undefined) return [];
+  const states = credentialStatesRead(landing, reads);
+  const before = reads.filter(
+    (read) =>
+      read.pathname === "/api/v1/credential-requests" &&
+      read.startedAt < (states?.startedAt ?? Number.POSITIVE_INFINITY)
+  );
+  const faults = before.map(
+    (read) =>
+      `ORDER: direct credentials at ${read.startedAt} preceded states for both credential sessions`
+  );
+  if (states === undefined) faults.push("no states read names both live credential sessions");
+  return faults;
 }

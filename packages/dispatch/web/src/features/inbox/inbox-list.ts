@@ -22,7 +22,7 @@ import { type InboxListRow, rowId } from "./list-row";
 import { inAssigneeFilter, sectionTitles } from "./sections";
 
 /** What the list is drawn from: the two reads the page holds. */
-export interface InboxListReads {
+interface InboxListReads {
   /** The open asks of the shell's inbox read (`GET /api/v1/inbox`). */
   readonly asks: readonly InboxRow[];
   /** The reader's threads of the list the address shows (`useInboxThreadRows`): their Inbox, or
@@ -139,17 +139,16 @@ export function drawnRows(
   rows: readonly InboxListRow[],
   view: InboxBandView
 ): readonly InboxListRow[] {
+  // Selection includes every loaded Dismissed row, including those outside its drawn window.
+  if (view.dismissed) return rows;
   if (view.folded.has(key)) {
     return rows.filter((row) => row.kind === "ask" && view.snoozing.has(row.ask.id));
   }
-  // The Dismissed view pages at the server: every row a page answered is drawn, and **Show
-  // more** reads the next 200 rather than revealing rows already here.
-  if (view.dismissed) return rows;
   return rows.slice(0, (view.pages.get(key) ?? 1) * INBOX_GROUP_PAGE);
 }
 
 /** A row of the list under the band it is drawn in. */
-export interface BandedRow {
+interface BandedRow {
   /** The key of the band the row is drawn under. */
   readonly group: string;
   readonly row: InboxListRow;

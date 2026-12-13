@@ -9,13 +9,15 @@ import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
+import { buildIssueTree } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { blocksKey, useOutlineReads } from "../outline-reads";
+import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { type PlanFailedRead, PlanFilterBody, type PlanReads } from "../plan-filter/PlanFilterBody";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
+import { blocksKey } from "../tree-read-state";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -29,10 +31,11 @@ import type { ViewSlotProps } from "./stage";
  * handed the whole plan beside what the words filter left of it, for the order.
  */
 export function ViewPlanSlot({
+  acts,
   issue,
   onAddressDrawn,
   route,
-}: SlotProps & Partial<Pick<ViewSlotProps, "onAddressDrawn">>): ReactNode {
+}: SlotProps & Partial<Pick<ViewSlotProps, "acts" | "onAddressDrawn">>): ReactNode {
   const { hash, search } = useLocation();
   const spec = primarySpec(issue);
   const address = issueAddress(route, search, hash, spec?.slug);
@@ -43,7 +46,13 @@ export function ViewPlanSlot({
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its tree, since
   // every reference its bars and steps draw waits on those names.
-  const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
+  const {
+    failed: refusedLines,
+    names,
+    published,
+    readsSettled,
+    root,
+  } = useOutlineReads(issue, buildIssueTree);
   // The view waits on the reads of the two documents it draws from, and on no other: the plan's
   // blocks, which are its tasks, and the spec's, which are the statements a task serves. It is
   // these two reads and not `useIssueTree`'s `blocksHeld`, which counts the Verification and
@@ -155,6 +164,7 @@ export function ViewPlanSlot({
           since Tailwind writes `max-[N]:` as `(width < N)` and 760 px itself is a phone. */}
       <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
         <PlanFilterBody
+          {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}
           context={view.context}
           emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}

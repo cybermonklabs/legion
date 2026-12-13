@@ -237,9 +237,8 @@ func (p *Pool) logger() *slog.Logger {
 // held every connection, so any other read of the pool queued behind the whole burst. With it, at
 // most one fact applied through ApplyFact on each pool waits on the lock: a second daemon process
 // on the same database holds a pool and a turn of its own, and so at most one more. The turn is
-// for facts: the seven other transactions of the daemon that take the fact lock (the boot's
-// listing reconcile and the like, each calling SerializeFacts in its own transaction) take no
-// turn, and each still holds a connection while it waits on the lock.
+// also taken by listing reconciliation, so its admission pass reports before another fact begins.
+// Other transactions that take the fact lock still hold a connection while waiting on it.
 func (p *Pool) FactTurn(ctx context.Context) (release func(), err error) {
 	select {
 	case p.factTurn <- struct{}{}:

@@ -4,8 +4,8 @@ package api
 
 import (
 	"context"
-	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -13,7 +13,7 @@ import (
 // thread of its two kinds, and under show=dismissed the first page of the dismissed ones, nil where
 // the page reads none.
 type landingInboxThreads struct {
-	threads, dismissed *landingDatabasePart[*model.MyRepliesResponse]
+	threads, dismissed *landingDatabasePart[*displaymodel.MyRepliesResponse]
 }
 
 // startLandingInboxThreads starts the Inbox page's reads of the caller's threads, which getLanding
@@ -24,14 +24,14 @@ type landingInboxThreads struct {
 // kinds, page size and trees as the page's own first dismissed read.
 func (s *server) startLandingInboxThreads(parts *landingDatabaseParts, caller model.Actor, narrowing inboxNarrowing, trees bool) landingInboxThreads {
 	started := landingInboxThreads{
-		threads: startLandingDatabasePart(parts, "inbox.threads", func(ctx context.Context) (*model.MyRepliesResponse, error) {
+		threads: startLandingDatabasePart(parts, "inbox.threads", func(ctx context.Context) (*displaymodel.MyRepliesResponse, error) {
 			return landingAddressed(s.readMyReplies(ctx, caller, myRepliesRead{
 				reply: true, agent: true, state: myRepliesStateInbox, trees: trees,
 			}))
 		}),
 	}
 	if narrowing.dismissed && !narrowing.asksOnly() {
-		started.dismissed = startLandingDatabasePart(parts, "inbox.dismissed", func(ctx context.Context) (*model.MyRepliesResponse, error) {
+		started.dismissed = startLandingDatabasePart(parts, "inbox.dismissed", func(ctx context.Context) (*displaymodel.MyRepliesResponse, error) {
 			limit := myRepliesDismissedPage
 			return landingAddressed(s.readMyReplies(ctx, caller, myRepliesRead{
 				reply: true, agent: true, state: myRepliesStateDismissed, limit: &limit, trees: trees,
@@ -43,34 +43,34 @@ func (s *server) startLandingInboxThreads(parts *landingDatabaseParts, caller mo
 
 // landingInboxPage reads what the Inbox page draws: the caller's threads, which getLanding started
 // (startLandingInboxThreads), and when narrowing.column is set, the row the Inbox at narrowing
-// opens, picked from inbox (the shell's inbox part, whose answer is nil where it was left out) and
-// those threads once they have answered, together with what the reading column reads of that
+// opens, picked from the Inbox page's asks and those threads once they have answered, together
+// with what the reading column reads of that
 // row, in the form and with the trees the request asked for (kept and trees, getLanding).
 func (s *server) landingInboxPage(parts *landingDatabaseParts, caller model.Actor, inbox *landingDatabasePart[[]inboxAsk], started landingInboxThreads, narrowing inboxNarrowing, kept, trees bool) *landingInboxPage {
-	page := &landingInboxPage{Threads: started.threads.wait(), Dismissed: started.dismissed.wait()}
+	page := &landingInboxPage{Inbox: inbox.wait(), Threads: started.threads.wait(), Dismissed: started.dismissed.wait()}
 	if narrowing.column {
-		if opened := s.landingInboxOpened(caller.ID, inbox.wait(), page.Threads, page.Dismissed, narrowing); opened.id != "" {
+		if opened := s.landingInboxOpened(caller.ID, page.Inbox, page.Threads, page.Dismissed, narrowing); opened.id != "" {
 			page.Opened = &opened.id
 			page.OpenedReads = s.landingInboxOpenedReads(parts, caller, opened, kept, trees)
 		}
 	}
 	// What the Inbox's texts cite, once every part holding them has answered (landingCited).
 	citations := s.newLandingCitations()
-	citations.inboxPage(inbox.wait(), page)
+	citations.inboxPage(page)
 	page.Cited = s.startLandingCited(parts, "inbox", citations).wait()
 	return page
 }
 
 // landingInboxOpened is the row the Inbox at narrowing opens (inboxOpenRow), picked from the rows
-// the page draws it from: the asks of the shell's inbox, and the threads of the list narrowing
+// the page draws it from: the Inbox page's asks, and the threads of the list narrowing
 // shows (none for a list of asks alone, dismissed under show=dismissed, and else threads). It is
 // no row, its id "", where one of those reads was left out: the page reads that part for itself,
 // and what it lists then is no read the landing made.
-func (s *server) landingInboxOpened(viewer string, inbox []inboxAsk, threads, dismissed *model.MyRepliesResponse, narrowing inboxNarrowing) inboxPickRow {
+func (s *server) landingInboxOpened(viewer string, inbox []inboxAsk, threads, dismissed *displaymodel.MyRepliesResponse, narrowing inboxNarrowing) inboxPickRow {
 	if inbox == nil {
 		return inboxPickRow{}
 	}
-	var rows []model.MyReplyRow
+	var rows []displaymodel.MyReplyRow
 	switch {
 	case narrowing.asksOnly():
 	case narrowing.dismissed:
@@ -167,7 +167,7 @@ func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller mod
 	if reads.IssueKey != nil {
 		key := *reads.IssueKey
 		issue = startLandingDatabasePart(parts, "inbox.opened_reads.issue", func(ctx context.Context) (*issueDetail, error) {
-			return landingAddressed(s.loadIssueDetail(ctx, caller, key, trees))
+			return landingAddressed(s.loadIssueDetail(ctx, caller, key, trees, true))
 		})
 	}
 	var asks *landingDatabasePart[[]issueAskRow]
@@ -195,7 +195,7 @@ func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller mod
 		// for an ask's thread its unread set, under the id that read answers.
 		target, slug := artifactTarget{Project: thread.Document.Project}, thread.Document.Slug
 		found = startLandingDatabasePart(parts, "inbox.opened_reads.artifact", func(ctx context.Context) (*model.Artifact, error) {
-			return landingAddressed(s.loadArtifactByDocumentReference(ctx, pool, target, slug))
+			return landingAddressed(liveArtifact(s.loadArtifactByDocumentReference(ctx, pool, target, slug)))
 		})
 	}
 	// The owner's whole list, read as everyReader, as the comments routes read it (getLanding
@@ -254,15 +254,13 @@ func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller mod
 // blocks. reader is the part's, which an artifact read here is shaped over.
 func (s *server) landingInboxOpenedDocument(parts *landingDatabaseParts, reads *landingInboxOpenedReads, id string, reader *displayTreeReader, kept, trees bool) {
 	if reads.Issue != nil {
-		if index := slices.IndexFunc(reads.Issue.Artifacts, func(artifact artifactRead) bool {
-			return artifact.ID == id
-		}); index >= 0 {
-			reads.Artifact = &reads.Issue.Artifacts[index]
+		if artifact := reads.Issue.artifact(id); artifact != nil {
+			reads.Artifact = artifact
 		}
 	}
 	if reads.Artifact == nil {
 		artifact := startLandingDatabasePart(parts, "inbox.opened_reads.artifact", func(ctx context.Context) (*model.Artifact, error) {
-			return landingAddressed(s.loadArtifact(ctx, s.deps.Store.Pool, id))
+			return landingAddressed(liveArtifact(s.loadArtifact(ctx, s.deps.Store.Pool, id)))
 		}).wait()
 		if artifact == nil {
 			return

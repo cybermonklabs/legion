@@ -18,7 +18,7 @@
 // what names it is (landingInboxOpenedReads); and the rest of a project document's page once its
 // document is. The parts that need nothing of each other start at once, so they all share the
 // bound, and take their places in the order they started (landingDatabaseParts): first the part a
-// page's longest chain waits on - the issue, the Inbox's threads beside the shell's inbox, a
+// page's longest chain waits on - the issue, the Inbox's rows and threads, a
 // project document - then the shell's, then the rest of the page's (getLanding says why). A part's
 // texts register with the page's display tree reader on the request's goroutine, once the part
 // has answered, because a reader takes its registrations on one goroutine (displayTreeReader); the
@@ -65,9 +65,10 @@ const landingPartsAtOnce = 4
 //
 //   - A not-found (landingNotFound): an issue key that is no issue, a slug that is no document of
 //     the project, a filename two documents of the project share, a slug that names a file,
-//     which has no text and no blocks. Each is the caller's own miss, which the route answers
-//     404, 400 NOT_DOCUMENT or 400 ARTIFACT_REFERENCE_AMBIGUOUS and writes no line for; logged,
-//     every visit to an issue that was never filed or a document since renamed would write one.
+//     which has no text and no blocks, or a document its delete marked. Each is the caller's own
+//     miss, which the route answers 404, 400 NOT_DOCUMENT, 400 ARTIFACT_REFERENCE_AMBIGUOUS or
+//     410 ARTIFACT_DELETED and writes no line for; logged, every visit to an issue that was never
+//     filed or a document since renamed or deleted would write one.
 //   - A part read once the request's own context had ended (ctx is the request's): the page went
 //     away, and every part not yet read fails on that alone. The head read above the parts skips
 //     such a request for the same reason (getLanding). Logged, one closed tab would write a line
@@ -111,18 +112,24 @@ func landingAddressed[T any](value T, err error) (*T, error) {
 }
 
 // landingNotFound is whether err is a part's not-found: what the route the part stands in for
-// answers 404, 400 NOT_DOCUMENT or 400 ARTIFACT_REFERENCE_AMBIGUOUS for, which no route logs
-// (writeHandlerError logs an apiError only when it is a 500). The loaders report one in four
-// ways, and each is taken here: readIssue answers pgx.ErrNoRows for an issue key that is no
-// issue, which writeHandlerError answers 404 NOT_FOUND; loadArtifactByDocumentReference answers a
-// 404 ARTIFACT_NOT_FOUND apiError for a slug that is no document, and a 400
-// ARTIFACT_REFERENCE_AMBIGUOUS apiError for a filename two documents of the project share, which
-// the caller must name by one of the slugs that refusal lists; and loadArtifactText and
-// loadArtifactBlocks answer a 400 NOT_DOCUMENT apiError for an artifact that is a file. An
-// apiError whose code /api/v1 answers 404 is taken whatever the code, since the code only names
-// what was missing: the landing is a /api/v1 route.
+// answers 404, 400 NOT_DOCUMENT, 400 ARTIFACT_REFERENCE_AMBIGUOUS or 410 ARTIFACT_DELETED for,
+// which no route logs (writeHandlerError logs an apiError only when it is a 500). The loaders
+// report one in five ways, and each is taken here: readIssue answers pgx.ErrNoRows for an issue
+// key that is no issue, which writeHandlerError answers 404 NOT_FOUND;
+// loadArtifactByDocumentReference answers a 404 ARTIFACT_NOT_FOUND apiError for a slug that is no
+// document, and a 400 ARTIFACT_REFERENCE_AMBIGUOUS apiError for a filename two documents of the
+// project share, which the caller must name by one of the slugs that refusal lists;
+// loadArtifactText and loadArtifactBlocks answer a 400 NOT_DOCUMENT apiError for an artifact that
+// is a file; and a document's reads answer the artifactDeletedRefusal of artifactDeletedError for
+// a document its delete marked, which writeHandlerError answers 410 ARTIFACT_DELETED. An apiError
+// whose code /api/v1 answers 404 is taken whatever the code, since the code only names what was
+// missing: the landing is a /api/v1 route.
 func landingNotFound(err error) bool {
 	if errors.Is(err, pgx.ErrNoRows) {
+		return true
+	}
+	var deleted *artifactDeletedRefusal
+	if errors.As(err, &deleted) {
 		return true
 	}
 	var refused *apiError

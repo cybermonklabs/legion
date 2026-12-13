@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "project": {
+      "type": "string"
+    },
+    "slug": {
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/components/schemas/DocumentReferenceSummary"
+    }
+  },
+  "required": [
+    "project",
+    "slug",
+    "summary"
+  ],
+  "type": "object"
+}

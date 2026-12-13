@@ -384,6 +384,9 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		if patched.Code != http.StatusOK {
 			t.Fatalf("PATCH ask question: status=%d body=%s", patched.Code, patched.Body.String())
 		}
+		// The PATCH can answer before settlement versions the live tree and moves the document's
+		// revision. Wait for settlement to finish before asserting a stable 304 with the new tag.
+		awaitSettledDocuments(t, db)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "PATCH ask question")
 
 		// 2c. Block ask state: answered, then resolved (reopen or second block ask resolved).
@@ -395,10 +398,14 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		if ans.Code != http.StatusOK {
 			t.Fatalf("answer block ask: status=%d body=%s", ans.Code, ans.Body.String())
 		}
+		// A settlement deletes its pending row before its callback ends, so awaitSettled can return early.
+		// A later live write, even askQRes's resolve with no room change, can take over the
+		// running settlement and rearm its callback. The late callback can overwrite raw fixture
+		// versions with the live tree. Wait for all document work before the stable-tag assertion
+		// and askQRes insertion. The room must leave askQRes alone because its live tree lacks
+		// askQRes's block.
+		awaitSettledDocuments(t, db)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "block ask answered")
-		// Let the answer's live block-state settlement finish before inserting askQRes by raw SQL
-		// so that background settlement does not retract askQRes (whose block is not in the live room).
-		awaitSettled(t, db, specID)
 
 		askQRes := uuid.NewString()
 		qmInsertVersion(t, db, specID, "# Spec\n\n"+questionBlockText("q1", "Reworded via PATCH?")+"\n"+questionBlockText("qres", "Resolve me?"))
@@ -488,6 +495,11 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		dstDoc := qmNewDocument(t, handler, db, issue.Key, "dst")
 		qmInsertVersion(t, db, dstDoc, "# Dst\n\n"+questionBlockText("dq1", "Source ask?"))
 		qmSeedBlockAndCopyTuple(t, db, dstDoc, "dq1", "ask", qmArtifactRefKey(t, db, dstDoc)+"#dq1", srcAsk, true)
+		// dstDoc's tag includes srcDoc's revision because dstDoc copies an ask from srcDoc.
+		// Wait for srcDoc to settle before answering its ask. The answer's live write can take
+		// over a running settlement and rearm its callback. The late callback can version srcDoc
+		// and change dstDoc's tag.
+		awaitSettledDocuments(t, db)
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", dstDoc, "before source ask answered")
 		srcAskRead := readBlockAsk(t, handler, srcAsk)
 		if r := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+srcAsk+"/answer", map[string]any{
@@ -637,6 +649,10 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 				        jsonb_build_object('artifact_id', $4::jsonb, 'mark_id', 'm1'))
 			`, waAsk, issue.Key, anchorDoc, tc.rawJSON)
 			seedAskOpenedEvent(t, db, issue.Key, waAsk)
+			// No settlement of anchorDoc may still run when the answer opens its live write, which
+			// changes nothing here: the write would take it over and arm another (2c), whose
+			// version moves the revision measured below.
+			awaitSettledDocuments(t, db)
 			beforeRev := qmDocRevision(t, db, anchorDoc)
 			tagBefore, _ := requireFreshTag(t, srv, "alice", "artifact", anchorDoc, "before answer "+tc.name)
 			readWA := readBlockAsk(t, handler, waAsk)
@@ -1804,6 +1820,61 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 	}
 }
 
+// TestADocumentsDeleteAndRestoreInvalidateItsTag holds the map route to the delete's rule that
+// every read of a deleted document answers 410 ARTIFACT_DELETED, for a document whose delete
+// rewrites no ask: its one question's ask is answered, so neither the delete nor the restore moves
+// the ask, and no ask's trigger moves the document's question-map revision for them. The delete's
+// write of the mark moves that revision through the triggers of artifact_deletions (migration
+// 20261210055750), so a poll that holds a tag sealed before the delete is refused 410, as a poll
+// with no tag is, and not answered 304 from the revision tables. Once the restore has cleared the
+// mark, which those triggers answer with a move of the revision too, and the settlement it arms
+// has run, the map answers with its question again: the tag from before the delete answers no 304,
+// and the restored map's own tag does.
+func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {
+	t.Parallel()
+	srv := newConditionalQuestionMapServer(t, testServerOptions{})
+	db := srv.database
+	handler := srv.handler
+
+	issue := qmCreateIssue(t, handler, db, "DELQ", "A deleted document's question map", "# Spec")
+	doc := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "doc.md", documentOf("Doc", askBlockText("q1", "Q?"))).Artifact.ID
+	awaitSettled(t, db, doc)
+	q1 := requireBlockAsk(t, handler, issue.Key, doc, "q1")
+	answerPostgres(t, handler, q1)
+	awaitSettled(t, db, doc)
+	before, answer := requireFreshTag(t, srv, "alice", "artifact", doc, "before the delete")
+	if len(answer.Questions) != 1 || answer.Questions[0].BlockID != "q1" || answer.Questions[0].Ask != q1 {
+		t.Fatalf("the map before the delete = %+v, want q1 and its ask %s", answer.Questions, q1)
+	}
+
+	asked := askRowTexts(t, db, q1)
+	if deleted := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+doc, nil, "alice"); deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete the document: status=%d body=%s, want 204", deleted.Code, deleted.Body.String())
+	}
+	if after := askRowTexts(t, db, q1); !slices.Equal(after, asked) {
+		t.Fatalf("control: the delete rewrote the answered ask:\nbefore %v\nafter  %v", asked, after)
+	}
+	withTag, _ := srv.poll(t, "alice", "artifact", doc, before)
+	requireDeletedAnswer(t, "a poll holding the tag from before the delete", withTag)
+	if etag := withTag.Header().Get("ETag"); etag != "" {
+		t.Errorf("the refusal of the deleted document carries ETag %q, want none", etag)
+	}
+	noTag, _ := srv.poll(t, "alice", "artifact", doc)
+	requireDeletedAnswer(t, "a poll holding no tag", noTag)
+
+	if restored := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+doc+"/restores", nil, "alice"); restored.Code != http.StatusOK {
+		t.Fatalf("restore the document: status=%d body=%s, want 200", restored.Code, restored.Body.String())
+	}
+	awaitSettled(t, db, doc)
+	if _, restored := requireFreshTag(t, srv, "alice", "artifact", doc, "after the restore"); len(restored.Questions) != 1 ||
+		restored.Questions[0].BlockID != "q1" || restored.Questions[0].Ask != q1 {
+		t.Fatalf("the map after the restore = %+v, want q1 and its ask %s", restored.Questions, q1)
+	}
+	if after := requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", doc, before, "after the restore"); after == "" {
+		t.Fatal("the restored document's map answered no ETag, want a tag that answers 304")
+	}
+}
+
 // TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes holds the map route to its rule for a
 // document the reader may not see, here one reserved for its author. Read as a document
 // (kind=artifact) by its whole id, it answers as a document no row holds does, 200 with its id, no
@@ -1814,7 +1885,9 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 // the reader took while it could see the document answers no 304 once the document is hidden, nor
 // after those writes; the author reads the map with a tag all along; and once the reader may see
 // the document again, the map answers with its questions and a tag that answers 304, where the tag
-// from before it was hidden still answers none.
+// from before it was hidden still answers none. A document reserved for its author that its author
+// deleted answers the reader as one no row holds does too, and not 410 ARTIFACT_DELETED, whose body
+// names the document and says who deleted it and when; its author is refused 410.
 func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1894,6 +1967,19 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	if res, _ := srv.poll(t, "bob", "artifact", doc, visibleTag); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
 		t.Errorf("bob's tag from before the document was hidden: status=%d ETag=%q, want 200 with a fresh ETag", res.Code, res.Header().Get("ETag"))
 	}
+
+	// The delete's refusal would name the document and say who deleted it and when, so bob, who may
+	// not see the document, is answered as for a document no row holds; alice, who may, is refused.
+	deletedDoc := qmNewDocument(t, handler, db, issue.Key, "hidden-deleted")
+	qmSetNodeVisibility(t, db, graphstore.KindArtifact, qmArtifactRefKey(t, db, deletedDoc), graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
+	if removed := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+deletedDoc, nil, "alice"); removed.Code != http.StatusNoContent {
+		t.Fatalf("alice deletes her document hidden from bob: status=%d body=%s, want 204", removed.Code, removed.Body.String())
+	}
+	if got := answer(deletedDoc); got != missingAnswer {
+		t.Errorf("bob's read of the deleted document hidden from him answers %s, want %s, as a document no row holds answers", got, missingAnswer)
+	}
+	own, _ := srv.poll(t, "alice", "artifact", deletedDoc)
+	requireDeletedAnswer(t, "alice's read of her deleted document hidden from bob", own)
 
 	// requireNotFound holds bob's read of the map of the source kind and id names, with the tags
 	// given, to the answer of a source whose text belongs to no document he may see: 404 NOT_FOUND

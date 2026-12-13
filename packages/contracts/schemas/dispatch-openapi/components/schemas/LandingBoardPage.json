@@ -1,0 +1,38 @@
+{
+  "properties": {
+    "architecture_sources": {
+      "items": {
+        "$ref": "#/components/schemas/ArchitectureSource"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/IssueSummary"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "user_state": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/UserState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "issues",
+    "user_state",
+    "architecture_sources"
+  ],
+  "type": "object"
+}

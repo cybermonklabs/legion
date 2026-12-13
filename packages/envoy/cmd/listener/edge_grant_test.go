@@ -118,7 +118,7 @@ func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 	edge.edge = testEdgeGrant(t, harness.metrics)
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "edge-kept-handover-"+id.New())
-	if _, err := keepRoleMessage(shared, role, item); err != nil {
+	if _, err := keepRoleMessage(shared, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy a shared listener keeps: %v; the listener log says why:\n%s", err, harness.logs.String())
 	}
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
@@ -135,7 +135,7 @@ func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 	if cursor, err := harness.client.ReadKeptRoleCursor(ctx, role); err != nil || cursor.Sequence != 0 {
 		t.Fatalf("role %s's drain cursor after the edge's handover is %+v (%v), want none written", role, cursor, err)
 	}
-	runTakenRoleDrain(edge, role)
+	runTakenRoleDrain(ctx, edge, role)
 	select {
 	case key := <-forwards:
 		t.Fatalf("the handover of the edge's claim of role %s handed over %s, which its grant may not write a cursor of", role, key)
@@ -150,7 +150,7 @@ func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 		t.Fatal("the edge started a sweep of the kept role lanes")
 	}
 	otherItem := listenerTestEnvelope(contracts.RoleTopicPrefix+other, "edge-kept-keep-"+id.New())
-	if _, err := keepForNextHolder(edge, other, otherItem); !errors.Is(err, errEdgeKeepsNothing) {
+	if _, err := keepForNextHolder(edge, other, otherItem, bus.Keep{}); !errors.Is(err, errEdgeKeepsNothing) {
 		t.Fatalf("the edge's keep for role %s's next holder answered %v, want errEdgeKeepsNothing", other, err)
 	}
 	assertNothingKept(t, harness.client, other)
@@ -164,7 +164,7 @@ func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 	if cursor, err := harness.client.ReadKeptRoleCursor(ctx, role); err != nil || cursor.Sequence == 0 {
 		t.Fatalf("role %s's drain cursor after the shared listener's handover is %+v (%v), want one written", role, cursor, err)
 	}
-	if _, err := keepForNextHolder(shared, other, otherItem); err != nil {
+	if _, err := keepForNextHolder(shared, other, otherItem, bus.Keep{}); err != nil {
 		t.Fatalf("the shared listener kept nothing for role %s (%v), so the rig cannot see a keep:\n%s", other, err, harness.logs.String())
 	}
 }

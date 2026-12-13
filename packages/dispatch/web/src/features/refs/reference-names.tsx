@@ -109,10 +109,15 @@ const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
  *  comment or a message (`citesPost`) - is named by its citation whatever its words
  *  (`postCitation`), and its reading carries what the read answered of it for that (`cited`):
  *  its words stay the reading a chip names a block of one by (`chipLineReading`), and an ask's
- *  the reading a `#id` naming it reads it by (`KnownReferences.pointers`). */
+ *  the reading a `#id` naming it reads it by (`KnownReferences.pointers`). A reading the page
+ *  cannot make yet is `pending`: an ask's question before the page's chunk hands in the reader
+ *  of a stored text (`issue-page/target-naming.ts`'s `treeContext`). It projects to no name, as
+ *  a reading whose engine has not answered projects to none, and a post's citation names the ask
+ *  meanwhile. */
 export type ReferenceNameReading = (
   | { readonly tree: DisplayTree; readonly fallback?: string }
   | { readonly words: string }
+  | { readonly pending: true }
 ) & { readonly chipWord?: string; readonly cited?: CitedPost };
 
 /** What a page publishes from its one batched read, as one value per publisher, so its parts
@@ -452,8 +457,8 @@ const NAME_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
  * (`useMarkdownHeadline`), as a title over one record, so a name inside it resolves nothing
  * (`NAME_NAMING`), and cut to `max` characters: a published name, and a chip's line beside it
  * (`chipLineReading`). Words that are no writer's text are the name as they stand. `undefined`
- * for no reading and until the engine has answered, and `""` for a reading that projects to no
- * words and names no `fallback`.
+ * for no reading, for a pending one and until the engine has answered, and `""` for a reading
+ * that projects to no words and names no `fallback`.
  */
 function useReadingName(
   reading: ReferenceNameReading | undefined,
@@ -465,7 +470,7 @@ function useReadingName(
     undefined,
     NAME_NAMING
   );
-  if (reading === undefined) return undefined;
+  if (reading === undefined || "pending" in reading) return undefined;
   if ("words" in reading) return reading.words;
   return headline === undefined ? undefined : headline.text || (reading.fallback ?? "");
 }
@@ -495,7 +500,7 @@ export function namesBlockByLine(
  * (`ReferenceNameReading.chipWord`); and a block (`namesBlockByLine`), whose reading is its whole
  * text, by its first block that holds any words (`firstWordedBlock`), so a decision is named by
  * its own heading, with the page's word for the block's kind (`fallback`). The page publishes a
- * block's whole text only where a block of it holds words (`issue-page/tree-drafts.ts`'s
+ * block's whole text only where a block of it holds words (`issue-page/target-naming.ts`'s
  * `treeContext`). A link to the target, and so a plain line, names it by the name instead.
  * Undefined for every target a chip names by that name.
  */
@@ -663,10 +668,10 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
  * Publishes `published` for as long as the calling page is mounted, and withdraws it again when
  * the page leaves, leaving every other publisher's value as it was. It must be stable across
  * renders (`useMemo`): the store holds it in state, so a fresh value every render would register
- * on every commit. `undefined` publishes nothing. It publishes in the layout phase of the commit
- * that draws what the page read, so a surface beside the page drawn in that commit is named in
- * the commit after, before the page is painted; the page's own subtree reads the value in the
- * commit that draws it (`PublishedReferenceNames`).
+ * on every commit. `undefined` publishes nothing. A page publishes in the layout phase of the
+ * commit that draws what the page read, so a surface beside the page drawn in that commit is
+ * named in the commit after, before the page is painted; the page's own subtree reads the value
+ * in the commit that draws it (`PublishedReferenceNames`).
  */
 export function usePublishReferenceNames(published: PublishedReferences | undefined): void {
   const register = useContext(ReferenceNamesRegistry);

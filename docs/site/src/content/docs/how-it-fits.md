@@ -66,7 +66,7 @@ label `legion`. That lets Legion share a project with people and other agents. A
 label from the issue header, or asks Legion's own **controller** agent to set it for them; the
 controller never hands over work on its own. An agent that finds a problem outside its own issue
 files no issue: it fixes a defect with a clear fix itself, in a separate pull request of its tree,
-from `main`. The controller files for Legion a defect in a repository the agent's
+from the repository's default branch. The controller files for Legion a defect in a repository the agent's
 token does not reach, and passes no message on. A problem that needs a decision goes to a person
 in a Dispatch ask.
 
@@ -160,7 +160,9 @@ business.
    deployment publishes wakes it. A project that sets `off` opens no check.
 8. The coordinator closes the issue when each check of its Verification document passes, with its
    production check: it is Done. A check that fails after the merge starts the next change of the
-   same issue, a new pull request on the same branch.
+   same issue. Repository work needs a new pull request on the same branch.
+   A change with no own pull request and only an external record corrected can use
+   [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 
 Read on in [Legion](/legion/legion/), [Dispatch](/legion/dispatch/) and the
 [Secrets Broker](/legion/broker/).

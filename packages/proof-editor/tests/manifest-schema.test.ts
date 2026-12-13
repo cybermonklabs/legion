@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
-import type { BlockSchema } from "../src/lib";
+import minutesAttributeValues from "../../contracts/fixtures/minutes-attribute-values.json";
+import type { BlockSchema, TypedBlockAttributes } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withMarksEditor } from "./marks-editor";
 import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
@@ -248,5 +249,85 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
       expect(uncreatable(view.state.doc)).toEqual(everyUncreatable);
     },
     { blockSchema: laterManifest }
+  );
+});
+
+test("task size, skills and docs are created at 16 and unknown to a version-15 editor", async () => {
+  const task = manifest.types.find((type) => type.name === "plan_task");
+  if (task === undefined) throw new Error("the manifest declares no plan_task");
+  for (const name of ["size", "skills", "docs"]) {
+    expect(task.attributes[name]).toMatchObject({ since: 16, creatable_since: 16 });
+  }
+  const reader = await createHeadlessProof({ blockSchema: manifest });
+  for (const { written, minutes } of minutesAttributeValues.valid) {
+    const doc = reader.parseMarkdown(
+      `:::plan_task{#task size="${written}" skills="[&#x22;developing-ci&#x22;]" docs="[&#x22;README.md&#x22;]"}\nBody.\n:::`
+    );
+    const attrs = blockOfType(doc, "plan_task").attrs;
+    expect(attrs.size).toBe(minutes);
+    expect(attrs.skills).toEqual(["developing-ci"]);
+    expect(attrs.docs).toEqual(["README.md"]);
+  }
+  // A block that names none of them holds null for each, which y-prosemirror writes no key for,
+  // so a build before 16, which reads plan_task but none of them, still reads the block.
+  const plain = reader.parseMarkdown(":::plan_task{#task}\nBody.\n:::");
+  const ydoc = new Y.Doc();
+  prosemirrorToYXmlFragment(plain, ydoc.getXmlFragment("prosemirror"));
+  const element = ydoc.getXmlFragment("prosemirror").get(0);
+  if (!(element instanceof Y.XmlElement)) throw new Error("the task wrote no Yjs element");
+  for (const name of ["size", "skills", "docs"]) {
+    expect(blockOfType(plain, "plan_task").attrs[name]).toBeNull();
+    expect(Object.keys(element.getAttributes())).not.toContain(name);
+  }
+  for (const size of minutesAttributeValues.invalid) {
+    expect(() =>
+      reader.parseMarkdown(
+        `:::plan_task{#task size="${size.replaceAll("\n", "&#xA;")}"}\nBody.\n:::`
+      )
+    ).toThrow();
+  }
+  const older: BlockSchema = {
+    ...manifest,
+    version: 15,
+    types: manifest.types.map((type) =>
+      type.name === "plan_task"
+        ? {
+            ...type,
+            attributes: Object.fromEntries(
+              Object.entries(type.attributes).filter(
+                ([name]) => !["size", "skills", "docs"].includes(name)
+              )
+            ),
+          }
+        : type
+    ),
+  };
+  await withMarksEditor(
+    ":::plan_task{#task}\nBody.\n:::",
+    ({ handle }) => {
+      const unsupported: readonly TypedBlockAttributes[] = [
+        { size: 45 },
+        { skills: ["developing-ci"] },
+        { docs: ["README.md"] },
+      ];
+      for (const attributes of unsupported) {
+        expect(() => handle.setBlockAttributes("task", attributes)).toThrow();
+      }
+    },
+    { blockSchema: older }
+  );
+  await withMarksEditor(
+    ":::plan_task{#task}\nBody.\n:::",
+    ({ handle, view }) => {
+      expect(
+        handle.setBlockAttributes("task", {
+          size: 90,
+          skills: ["developing-ci"],
+          docs: ["README.md"],
+        })
+      ).toBe(true);
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
+    },
+    { blockSchema: manifest }
   );
 });

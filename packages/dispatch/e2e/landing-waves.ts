@@ -12,18 +12,26 @@ import type { Locator, Page, Request } from "@playwright/test";
 import { documentEditor } from "./editor";
 import { LANDING_PATH } from "./landing";
 
-/** The bound every landing is held to: at most this many waves. */
+/** The page-wave bound: the most waves an issue, board, Inbox or document landing draws from. */
 export const WAVE_BOUND = 2;
 
-/** One read of the page, timed in milliseconds from the moment its row's window opened. */
+/** One read of the page, timed in milliseconds from the moment its row's window opened, the one
+ *  shape every landing row and the landing seed's helpers (`e2e/landing-reads-seed.ts`) read.
+ *  The two times are `performance.now()` fractions, so two events of one millisecond keep the
+ *  order the browser raised them in. `respondedAt` and `status` are written once the response
+ *  arrives; until then `respondedAt` is infinite and `status` undefined. */
 export interface Read {
   /** The read's path and query, as the waterfall prints it. */
   readonly path: string;
   /** The read's path alone, which a row names a read by. */
   readonly pathname: string;
+  /** The read's query, with its `?`, or "" where it has none. */
+  readonly search: string;
   /** When its response arrived; infinite while none has. */
   respondedAt: number;
   readonly startedAt: number;
+  /** The status it was answered with; undefined while it has no answer. */
+  status?: number;
 }
 
 /** Whether `pathname` is the server's: under `/api/` or `/auth/`, the prefixes a read is a GET
@@ -34,30 +42,53 @@ export function isServerPath(pathname: string): boolean {
 }
 
 /** Every read `page` sends from now on, timed from `from` (a `performance.now()` reading taken
- *  just before the navigation), each answered once its response arrives. */
+ *  just before the navigation), each answered once its response arrives (`watchReads`). */
 export function recordReads(page: Page, from: number): Read[] {
+  return watchReads(page, from).reads;
+}
+
+/** Every read `page` sends from now on, as `recordReads` records them, and for each read a
+ *  promise that settles once it has ended: its response has arrived, or its request has failed. A
+ *  read whose request fails before any response is never answered: it keeps no response time,
+ *  and nothing is left to wait for. */
+export function watchReads(
+  page: Page,
+  from: number
+): { readonly ended: ReadonlyMap<Read, Promise<void>>; readonly reads: Read[] } {
   const reads: Read[] = [];
-  const pending = new Map<Request, Read>();
+  const ended = new Map<Read, Promise<void>>();
+  const pending = new Map<Request, { readonly end: () => void; readonly read: Read }>();
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (request.method() !== "GET") return;
     if (!isServerPath(url.pathname)) return;
-    const read = {
+    const read: Read = {
       path: url.pathname + url.search,
       pathname: url.pathname,
       respondedAt: Number.POSITIVE_INFINITY,
+      search: url.search,
       startedAt: performance.now() - from,
     };
+    const end = Promise.withResolvers<void>();
     reads.push(read);
-    pending.set(request, read);
+    ended.set(read, end.promise);
+    pending.set(request, { end: end.resolve, read });
   });
   page.on("response", (response) => {
-    const read = pending.get(response.request());
-    if (read === undefined) return;
-    read.respondedAt = performance.now() - from;
+    const out = pending.get(response.request());
+    if (out === undefined) return;
+    out.read.respondedAt = performance.now() - from;
+    out.read.status = response.status();
     pending.delete(response.request());
+    out.end();
   });
-  return reads;
+  page.on("requestfailed", (request) => {
+    const out = pending.get(request);
+    if (out === undefined) return;
+    pending.delete(request);
+    out.end();
+  });
+  return { ended, reads };
 }
 
 /** When the landing's answer arrived, on `page`'s own clock: the `responseEnd` of the landing

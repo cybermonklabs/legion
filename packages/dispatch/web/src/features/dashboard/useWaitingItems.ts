@@ -23,14 +23,12 @@ import type {
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionBlockId } from "../decision-card/change-anchor";
+import { storedReading } from "../decision-card/stored-reading";
 import { approvalDocuments } from "../doc/form-refusals";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
-import {
-  type ChangeComment,
-  changeDocumentIds,
-  decisionChanges,
-  inReviewList,
-} from "../issue-page/decision-review";
+import { isDaemon } from "../issue-page/agents-only";
+import { type ChangeComment, changeDocumentIds } from "../issue-page/decision-review";
+import { decisionChanges, inReviewList } from "../issue-page/outline-core";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
 
@@ -156,11 +154,6 @@ export function requestedDocument(
   );
 }
 
-/** Whether `author` is the Legion daemon's session of `project` (R11). */
-function isDaemon(author: MyReplyRow["root_author"], project: string): boolean {
-  return author?.kind === "session" && author.id === `legion-daemon:${project}`;
-}
-
 /** The asks of `asks` whose turn is the reader's: each waits on a person (`waitingOnHuman`), and
  *  that person (`waiting_on_person`) is the reader. While the reader's login has not resolved, no
  *  ask is the reader's turn. Dashboard's list and its tiles read the turn by this one rule, so no
@@ -236,7 +229,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const changed =
     issue === undefined
       ? new Map<string, ChangeComment>()
-      : decisionChanges(reads.decisions, reads.changes, issue, undefined);
+      : decisionChanges(reads.decisions, reads.changes, issue, undefined, storedReading);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
@@ -279,8 +272,6 @@ function everyDocumentsChanges(
     ? undefined
     : answers.flatMap((answer) => answer.data ?? []);
 }
-
-export { isDaemon };
 
 /** What waits on the reader, as `useWaitingItems` answers it. */
 export interface WaitingView {

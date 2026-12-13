@@ -71,7 +71,8 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	err := tx.QueryRow(ctx, `
 		select `+SettingColumn+`, p.visibility = 'private', p.last_seq,
 		       (select count(*) from issues i where i.project_key = p.key and i.key = any($2))
-		from projects p where p.key = $1
+		from projects p`+SettingJoin+`
+		where p.key = $1
 	`, project, keys).Scan(&setting, &private, &seq, &found)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
@@ -167,7 +168,7 @@ var rankInputs = `
 	       p.last_seq, ` + refs.IssuePriorityResolved + `, i.rank, i.status, i.last_seq,
 	       source.key, source.project_key, source.last_seq, coalesce(source_project.visibility = 'private', false),
 	       unfinished_priority.start is not null, coalesce(prerequisites.keys, '{}')
-	from subjects s join issues i on i.key = s.key join projects p on p.key = i.project_key
+	from subjects s join issues i on i.key = s.key join projects p on p.key = i.project_key` + SettingJoin + `
 	` + refs.IssuePriorityJoin + `
 	left join unfinished_priority on unfinished_priority.start = i.key
 	left join prerequisites on prerequisites.issue_key = i.key and i.status <> 'done'

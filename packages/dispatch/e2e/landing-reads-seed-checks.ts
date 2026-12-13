@@ -13,14 +13,17 @@ import {
   getIssueDecisions,
   getIssueResults,
   listArtifactComments,
+  listComments,
   listIssueAsks,
   listMyReplies,
 } from "./api";
+import { sessionActor } from "./inbox-threads";
 import { referencesTo } from "./issue-page-m";
 import type {
   ConversationTab,
   DocumentAsk,
   DocumentComment,
+  HistoryAddress,
   InboxAsk,
   InboxThread,
   OutlineIssue,
@@ -206,11 +209,80 @@ export async function documentCommentSeed(
     comment === undefined || !citesKey(comment.body, cited)
       ? [`the document page's document ${shape.slug} holds no comment citing ${cited}`]
       : [];
+  if (!comment?.body.includes(`dispatch://agent/${shape.textSession.session_id}`)) {
+    faults.push(`the comment ${shape.comment} names no text-only session in its preview`);
+  }
   return {
     faults,
     lines: [
       `the document page's document ${shape.slug} holds the comment ${shape.comment}: ` +
         `"${comment?.body ?? ""}"`,
+    ],
+  };
+}
+
+/** Read back the two independent roots that make a comment address history-only. Both drivers
+ *  run this check from `seedWorld`, before opening any measured context. */
+export async function historyAddressSeed(shape: HistoryAddress): Promise<SeedCheck> {
+  const [issue, comments] = await Promise.all([getIssue(shape.key), listComments(shape.key)]);
+  const human = comments.find((comment) => comment.id === shape.humanComment);
+  const agent = comments.find((comment) => comment.id === shape.agentComment);
+  const author = sessionActor();
+  const citation = `[@Old history name](dispatch://agent/${shape.textSession.session_id})`;
+  const faults: string[] = [];
+  if (issue.plan_artifact_id !== "" || (issue.children ?? []).length !== 0) {
+    faults.push(`the history-address issue ${shape.key} holds a plan or child`);
+  }
+  if (comments.length !== 2) {
+    faults.push(
+      `the history-address issue ${shape.key} holds ${comments.length} comments, not two`
+    );
+  }
+  if (
+    human?.author.kind !== "user" ||
+    human.author.id !== "alice" ||
+    !human.body.includes(citation)
+  ) {
+    faults.push(`the human root ${shape.humanComment} is not alice's comment citing ${citation}`);
+  }
+  if (agent?.author.kind !== author.kind || agent.author.id !== author.id) {
+    faults.push(
+      `the addressed turn ${shape.agentComment} is not authored by ${author.kind}:${author.id}`
+    );
+  }
+  for (const [name, comment] of [
+    ["human root", human],
+    ["addressed history turn", agent],
+  ] as const) {
+    if (
+      comment === undefined ||
+      comment.anchor !== null ||
+      comment.artifact_id !== null ||
+      comment.ask_id !== null ||
+      comment.reply_to !== null ||
+      comment.answers !== null
+    ) {
+      faults.push(`${name} is not an independent, unanchored issue comment with no ask or parent`);
+    }
+  }
+  if (agent?.body !== shape.agentBody) {
+    faults.push(`the addressed history turn ${shape.agentComment} lost its body`);
+  }
+  if (shape.textSession.session_id === author.id) {
+    faults.push("the history author and the human root's text-only reference use the same session");
+  }
+  return {
+    faults,
+    lines: [
+      `the history-address issue ${shape.key} holds no plan or child and ${comments.length} comments`,
+      `  human root ${shape.humanComment} by ${human?.author.kind}:${human?.author.id}: "${human?.body ?? ""}"`,
+      `  addressed turn ${shape.agentComment} by ${agent?.author.kind}:${agent?.author.id}: "${agent?.body ?? ""}"`,
+      ...comments.map(
+        (comment) =>
+          `  ${comment.id}: anchor=${JSON.stringify(comment.anchor)}, artifact=${comment.artifact_id}, ` +
+          `ask=${comment.ask_id}, parent=${comment.reply_to}, answers=${comment.answers}`
+      ),
+      `  distinct text-reference session ${shape.textSession.session_id} and history-author session ${author.id}`,
     ],
   };
 }
@@ -298,11 +370,15 @@ export async function outlineTabSeed(shape: OutlineTab, cited: string): Promise<
         "dashboard URL"
     );
   }
+  if (!task?.includes(`dispatch://agent/${shape.textSession.session_id}`)) {
+    faults.push(`the plan task ${shape.task} names no text-only session in its words`);
+  }
   return {
     faults,
     lines: [
       `the outline reader's issue ${shape.key} holds the child(ren) ${children.join(", ") || "none"}`,
       `  and plan ${issue.plan_artifact_id}, whose task ${shape.task} cites ${shape.issueUrl}`,
+      `  and names session ${shape.textSession.session_id} only in that task's words`,
     ],
   };
 }

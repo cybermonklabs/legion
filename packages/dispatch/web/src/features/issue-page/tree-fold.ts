@@ -1,4 +1,5 @@
-import { isCheck, type TreeNode } from "./issue-tree";
+import type { TreeNode } from "./issue-tree";
+import { isCheck } from "./outline-core";
 
 /**
  * How much of the issue's tree is drawn. Pure, over the model `issue-tree.ts` builds, so the
@@ -104,7 +105,7 @@ export const NOTHING_OPENED: OpenedBranches = {
 function unanswered(node: TreeNode): boolean {
   switch (node.type) {
     // A question nobody has answered. `question` is the ask's own `state === "open"`
-    // (`tree-drafts.ts`'s `addAsks`), and an ask that was answered, declined or withdrawn
+    // (`outline-core.ts`'s `addAsks`), and an ask that was answered, declined or withdrawn
     // asks the reader nothing.
     case "ask":
       return node.question;

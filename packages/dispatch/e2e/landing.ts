@@ -11,6 +11,7 @@
 import type { Page } from "@playwright/test";
 
 import type {
+  LandingInboxPage,
   LandingIssueDocument,
   LandingIssuePage,
   LandingResponse,
@@ -80,14 +81,10 @@ export async function rewriteLanding(
  * `answer` with each of its shell's `parts` null, so the page reads each of those lists on its own
  * route. A landing carries each list and seeds it under the key the page reads it by
  * (`web/src/api/queries.ts`, `seedShell`), and a page given it asks that route not at all on its
- * first load. Null is what a Dispatch that could not read the part answers, as one with no Envoy
- * listener answers for the agents, and the seed leaves a null part for its own route on purpose,
- * so this is the page's own fallback and no behaviour invented here.
+ * first load. Null is what a Dispatch that could not read the part answers, and the seed leaves
+ * a null part for its own route on purpose, so this is the page's own fallback.
  */
-export function shellWithout(
-  answer: LandingResponse,
-  ...parts: (keyof LandingShell)[]
-): LandingResponse {
+function shellWithout(answer: LandingResponse, ...parts: (keyof LandingShell)[]): LandingResponse {
   const shell: LandingShell = { ...answer.shell };
   for (const part of parts) shell[part] = null;
   return { ...answer, shell };
@@ -119,17 +116,14 @@ const DOCUMENT_PART = "document.";
 
 /** A part of an issue's page as the landing names it: a member of the page, or a member of its
  *  document (`document.blocks`). */
-export type IssuePagePart = IssuePageMember | `document.${keyof LandingIssueDocument}`;
+type IssuePagePart = IssuePageMember | `document.${keyof LandingIssueDocument}`;
 
 /** `answer` with each of its issue page's `parts` null, or left out where the landing leaves that
  *  part out rather than answering it null (`LEFT_OUT`), so the page reads each on its own route,
  *  for the reason `shellWithout` gives (`web/src/api/queries.ts`, `seedIssuePage`). An answer
  *  that carries no issue page - another page's landing - is left as it is, and so is the
  *  document of an issue page that carries none. */
-export function issuePageWithout(
-  answer: LandingResponse,
-  ...parts: IssuePagePart[]
-): LandingResponse {
+function issuePageWithout(answer: LandingResponse, ...parts: IssuePagePart[]): LandingResponse {
   const landed = answer.page.issue;
   if (landed === null) return answer;
   const issue: LandingIssuePage = { ...landed };
@@ -157,4 +151,23 @@ export async function landingWithout(page: Page, ...parts: (keyof LandingShell)[
  *  (`issuePageWithout`). */
 export async function issueLandingWithout(page: Page, ...parts: IssuePagePart[]): Promise<void> {
   await rewriteLanding(page, (answer) => issuePageWithout(answer, ...parts));
+}
+
+/** A member of an Inbox page the landing answers null where it could not read it. */
+type InboxPageMember = {
+  [Member in keyof LandingInboxPage]-?: null extends LandingInboxPage[Member] ? Member : never;
+}[keyof LandingInboxPage];
+
+/** Answers this page's landing of an actual Inbox page with each of that page's `parts` null, as a
+ *  Dispatch that could not read them answers, so the page reads each on its own route, for the
+ *  reason `shellWithout` gives (`web/src/api/queries.ts`, `seedInboxPage`). A landing of another
+ *  page, which carries no Inbox page, is left as it is. */
+export async function inboxLandingWithout(page: Page, ...parts: InboxPageMember[]): Promise<void> {
+  await rewriteLanding(page, (answer) => {
+    const landed = answer.page.inbox;
+    if (landed === null) return answer;
+    const inbox: LandingInboxPage = { ...landed };
+    for (const part of parts) inbox[part] = null;
+    return { ...answer, page: { ...answer.page, inbox } };
+  });
 }

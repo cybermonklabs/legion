@@ -29,6 +29,8 @@ import { landingReadOf, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
+import { armHandOff } from "./components/focus-place";
+import { armBarFor } from "./components/narrow-bar";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -44,17 +46,19 @@ import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { useInboxCount } from "./features/inbox/useInboxCount";
+import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
+import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
   type MarginDrawer,
-  type MarginDrawerPage,
   MarginSlotProvider,
+  useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
+import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { loadMargin, MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
@@ -90,6 +94,7 @@ import {
 } from "./features/shell/keymap";
 import { PageReads } from "./features/shell/PageReads";
 import { RailButton } from "./features/shell/RailButton";
+import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
@@ -107,6 +112,7 @@ import {
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
+import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
@@ -588,6 +594,29 @@ function ShellProviders({
   );
 }
 
+/** The compact top bar's one count on one control: the work waiting on the reader and the
+ *  threads they have not read. On the Inbox page (`onInboxPage`) it stays plain text - the page
+ *  is the Inbox already, so there is nowhere for it to go - and elsewhere it links there. The
+ *  badge reads the number itself, so a fetch of it draws the badge again and not the shell. */
+function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode {
+  const { count, pending } = useDrawnInboxCount();
+  const counted = count !== undefined && count !== 0;
+  const label = counted ? `Inbox ${count}` : "Inbox";
+  const badge = {
+    className: `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
+      counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
+    }`,
+    "data-inbox-count-pending": pending || undefined,
+  };
+  return onInboxPage ? (
+    <span {...badge}>{label}</span>
+  ) : (
+    <Link {...badge} to="/">
+      {label}
+    </Link>
+  );
+}
+
 /**
  * The signed-in frame, in three named groups in this order:
  *
@@ -673,23 +702,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // so does every move to another issue. Leaving the issue forgets it in the same render, so
   // coming back to it - by a link or by Back - finds it closed, as a load does.
   const detailsIssue = parseIssuePath(location.pathname)?.key;
-  const [detailsFor, setDetailsFor] = useState<string | undefined>(undefined);
-  if (detailsFor !== undefined && detailsFor !== detailsIssue) setDetailsFor(undefined);
-  // What the new page's root hands Details: its words and its address rule
-  // (`features/issue-page/drawer-page.ts`), so that this file imports neither.
-  const [drawerPage, setDrawerPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const detailsDrawer = useMemo<MarginDrawer | undefined>(
-    () =>
-      issueFrame
-        ? {
-            open: detailsFor !== undefined && detailsFor === detailsIssue,
-            page: drawerPage,
-            setOpen: (open: boolean) => setDetailsFor(open ? detailsIssue : undefined),
-            setPage: setDrawerPage,
-          }
-        : undefined,
-    [detailsFor, detailsIssue, drawerPage, issueFrame]
-  );
+  const drawerState = useMarginDrawerState(detailsIssue);
+  const detailsDrawer = issueFrame ? drawerState : undefined;
   // The shell reserves a gutter for a rail only where that rail exists. The collapsed-margin
   // rail exists only where the route has a margin, so it is reserved from exactly the answer
   // `features/margin/Margin.tsx` renders from; two answers that disagree leave 80 px of
@@ -788,8 +802,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     })();
   }, [user.login, writePin]);
   const connection = useLiveSocketPill();
-  // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
-  // waiting on the reader plus the threads they have not read.
+  // This call holds the reads that the three elements drawing the Inbox number only read
+  // (`useDrawnInboxCount`, `READER_ONLY`), so it fetches them and polls the credential list on
+  // every page: it stays in the shell, whatever else reads the number.
   const inboxCount = useInboxCount();
   const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 
@@ -802,7 +817,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
-  const isFirstRender = useRef(true);
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({
@@ -932,7 +946,18 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "toggle-sidebar",
       keys: "Shift+S",
       label: "Toggle sidebar",
-      run: () => setSidebarHidden(!sidebarHidden),
+      run: () => {
+        const focused = document.activeElement;
+        const region = workspace.area.current?.parentElement;
+        // This shortcut can disable the focused workspace control without changing the viewport.
+        if (workspace.shown && focused !== null && region?.contains(focused)) {
+          armHandOff(focused, region);
+        }
+        // A bar action this narrows into More keeps the focus there, as the reader's own act
+        // (`armBarFor`); the module doc of `components/focus-place.ts` states the rule.
+        armBarFor(focused);
+        setSidebarHidden(!sidebarHidden);
+      },
       // Below `xl` the sidebar is a sheet with its own Menu control, and the preference is inert;
       // so it is in the new issue page's frame, whose navigation is its icon rail.
       when: () => !isCompactViewport && !issueFrame,
@@ -947,7 +972,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           id: "toggle-margin",
           keys: "Shift+M",
           label: "Toggle margin",
-          run: () => setMarginHidden(!marginHidden),
+          run: () => {
+            // As the sidebar's toggle above arms the bar (`armBarFor`).
+            armBarFor(document.activeElement);
+            setMarginHidden(!marginHidden);
+          },
           // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
           // preference only from `xl`, so a toggle there would change nothing on screen and flip
           // it for later.
@@ -959,7 +988,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           id: "toggle-details",
           keys: "Shift+M",
           label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open),
+          run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
         },
   ]);
   const login = user.login;
@@ -1015,22 +1044,30 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   //
   // Whether the page is asking the other tabs what a sign-out would discard there.
   const [askingTabs, setAskingTabs] = useState(false);
-  // Tabs within the same issue manage their own focus (roving tabindex); only a
-  // genuine page change — a different issue, or a different top-level route —
-  // should move focus to the main region.
+  // Track each page identity with its router entry, so another tab's stored preference cannot
+  // trigger a landing at an unchanged location. The module doc of `components/focus-place.ts`
+  // gives the focus rule.
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
+  // A page's own replacement of its address that goes on with a following whose landing had
+  // ended lands nowhere (`continuesExpiredFollowing`); Back and Forward to that entry, and every
+  // other move, land as any page change does. The same module doc says why.
+  const continuesExpired = replaced && continuesExpiredFollowing(location);
 
+  const previousPage = useRef(pageIdentity);
+  const previousLocation = useRef(location.key);
   useEffect(() => {
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
-      return;
-    }
+    const pageChanged = previousPage.current !== pageIdentity;
+    const navigated = previousLocation.current !== location.key;
+    previousPage.current = pageIdentity;
+    previousLocation.current = location.key;
+    if (!pageChanged || !navigated) return;
     if (workspace.shown && hasPaneFocus()) return;
-    mainRef.current?.focus();
-  }, [pageIdentity]);
+    if (continuesExpired) return;
+    focusPageMain(mainRef.current);
+  }, [continuesExpired, location.key, pageIdentity, workspace.shown]);
 
   const navigation = (
     <NavigationContents
@@ -1074,17 +1111,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       user={user}
     />
   );
-
-  // One count on one control: the work waiting on the reader and the threads they have not
-  // read, which the Inbox lists together now. On the Inbox page it stays plain text - the page
-  // is the Inbox already, so there is nowhere for it to go. The peek that opened the drawer
-  // from this bar stays beside it, without the count it used to carry. Until every read the
-  // count adds up has answered (`useInboxCount`) the control is drawn without a number.
-  const counted = inboxCount !== undefined && inboxCount !== 0;
-  const inboxLabel = counted ? `Inbox ${inboxCount}` : "Inbox";
-  const inboxBadgeClass = `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
-    counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
-  }`;
 
   return (
     <ShellProviders
@@ -1155,7 +1181,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               </Link>
               <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
                 {routeIsInbox(location.pathname) ? (
-                  <span className={inboxBadgeClass}>{inboxLabel}</span>
+                  <CompactInboxBadge onInboxPage />
                 ) : (
                   <>
                     <button
@@ -1166,9 +1192,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     >
                       Peek
                     </button>
-                    <Link className={inboxBadgeClass} to="/">
-                      {inboxLabel}
-                    </Link>
+                    <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
                 {unreadReplies === 0 ? null : (
@@ -1272,8 +1296,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             {/* The aside stretches to the page's height, so the navigation is a viewport-tall
                 column that sticks inside it: on a long issue the links stay reachable, and the
                 identity footer sits at the bottom of the screen rather than the bottom of the
-                document. */}
-            <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5">{navigation}</div>
+                document. Firefox makes a box that scrolls and holds controls a Tab stop of its
+                own, which Chromium and WebKit do not: -1 takes that stop away, while each link
+                and control in it still takes the focus by Tab and is scrolled into view. */}
+            <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5" tabIndex={-1}>
+              {navigation}
+            </div>
           </aside>
         )}
         {/* In the frame `<main>` has no padding of its own: the page's header, its view row, its
@@ -1297,6 +1325,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           ref={mainRef}
           tabIndex={-1}
         >
+          <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             {/* While a page's code is on its way, its skeleton stands in its place, and what the
                 page reads as it mounts goes out already (`PageReads`), so a late chunk delays the
@@ -1347,6 +1376,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           />
         ) : null}
         <RefPreviewHost surface="reference-hover-card" />
+        <SelectedWordsBar />
       </div>
     </ShellProviders>
   );

@@ -16,7 +16,8 @@ import {
 import { parseNodeReference } from "../refs/routes";
 import { chipName } from "./first-line";
 import type { IssueTreeReads, NodeChip, TreeNode } from "./issue-tree";
-import { lineOrKindWord, useNodeLine } from "./node-line";
+import { lineOrKindWord } from "./node-line";
+import { useNodeLine } from "./node-line-reads";
 import type { LineNames } from "./one-line";
 import { knownIssueKeys } from "./row-references";
 import { ACTOR, chipNaming, targetNaming } from "./target-naming";
@@ -166,8 +167,9 @@ export function publishingNames(
 
 /** What the store hands every surface under the shell once it has projected `readings`: each
  *  name as a link to its target reads it (`linkTitleMax`, a post's citation ending on its
- *  deleted line where `deleted` holds its delete), and a block's line beside it. */
-function projectedKnown(
+ *  deleted line where `deleted` holds its delete), a block's line beside it, and an ask's
+ *  question as a `#id` naming it reads it (`KnownReferences.pointers`). */
+export function projectedKnown(
   readings: ReadonlyMap<string, ReferenceNameReading>,
   deleted: ReadonlyMap<string, PostDeletion> = new Map()
 ): KnownReferences {

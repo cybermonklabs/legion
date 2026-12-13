@@ -108,15 +108,17 @@ interface Production {
   readonly lateReads?: number;
   /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
   readonly announcement?: Announcement;
+  /** What the host's clock answers `date -u +%s`, where a row names it; else the clock's own. */
+  readonly clock?: string;
 }
 
-/** The four stand-ins of a look, as its environment carries them (`standInFunctions`), and the
- *  log in `dir`/log. Each runs in the shell that calls it and starts no process: a look of 600
- *  reads that started a process for each one took from 1.9 s to 60.1 s in one leg of the repeated
- *  harness lane (run 45866491242, round 3), so its 60 s bound decided the row there. What the
- *  stand-ins record goes in `dir`, and lasts from one look of a row to the next; each also records
- *  the process and the subshell depth it ran in, which the row "each stand-in a look calls runs in
- *  the shell that calls it" reads. */
+/** The four stand-ins of a look, and `date` where the row names its clock, as its environment
+ *  carries them (`standInFunctions`), and the log in `dir`/log. Each runs in the shell that calls
+ *  it and starts no process: a look of 600 reads that started a process for each one took from
+ *  1.9 s to 60.1 s in one leg of the repeated harness lane (run 45866491242, round 3), so its 60 s
+ *  bound decided the row there. What the stand-ins record goes in `dir`, and lasts from one look
+ *  of a row to the next; each also records the process and the subshell depth it ran in, which the
+ *  row "each stand-in a look calls runs in the shell that calls it" reads. */
 function standIns(dir: string, production: Production): Record<string, string> {
   const time = (form: Form) => (production.slowForm === form ? "1.500000" : "0.040000");
   const status = production.issueStatus ?? 200;
@@ -150,6 +152,8 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `printf '%s\\n' "$*" >>'${join(dir, "sleeps")}'`,
     `printf 'sleep %s %s\\n' "$BASHPID" "$BASH_SUBSHELL" >>'${shells}'`,
   ];
+  const date: Record<string, string[]> =
+    production.clock === undefined ? {} : { date: [`echo '${production.clock}'`] };
   return standInFunctions(
     dir,
     {
@@ -159,6 +163,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
       ]),
       gcloud,
       sleep,
+      ...date,
     },
     production.log
   );
@@ -1124,6 +1129,28 @@ test(
       ],
       last: "the whole list: not read",
     });
+  },
+  rowLimit("short")
+);
+
+// A replay of a probe whose form stopped where the server was not slow owes a new probe, an hour
+// from now by the host's clock: a clock that answers no count of seconds there ends the look,
+// which cannot measure, rather than naming a time an hour after the epoch.
+test(
+  "a clock that answers no count of seconds for the line a waiting look ends on cannot measure",
+  async () => {
+    const run = await look(
+      directories(),
+      "no-clock",
+      { sendsNothing: true, clock: "not-a-clock", log: formLines("page", times(21, 100)) },
+      replaying(900, "page:21")
+    );
+    expect(run.code, said(run)).toBe(2);
+    expect(verdict(run)).toContain(
+      "the page of 50: stopped after 21 reads, 0 of them over 200 ms on the server"
+    );
+    expect(run.stderr).toContain("date -u +%s answered not-a-clock, not a count of seconds");
+    expect(run.lines.filter((text) => text.startsWith("read again"))).toEqual([]);
   },
   rowLimit("short")
 );

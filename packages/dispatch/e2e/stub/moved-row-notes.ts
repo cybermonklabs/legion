@@ -38,6 +38,7 @@ const NEW_IN_THE_STUBBED_LAYER =
 /** The stubbed spec files whose rows were written there from the start, by file. */
 export const newInTheStubbedLayer: Readonly<Record<string, string>> = {
   "inbox-approval-layout.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
+  "issue-details.diagnostic.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "issue-header-layout.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-measure.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-rule.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
@@ -59,8 +60,6 @@ export const movedRowNotes: Record<string, string> = {
     "the bands are the table's status groups, collapsed through their heading buttons; what the row asserts - no rows, the keys doing nothing, the two shortcuts greyed, and both restored when one group opens - is main's",
   "keyboard-palette.stub.e2e.ts › a List row's own row runs on the row that opened the palette, and its movement keys are no rows @pr":
     "the row is read inside the issues table; everything the palette does in it is main's",
-  "machines.stub.e2e.ts › @machines-readonly › every control on a drawn machine page is a link to a page of the app, and every request it makes is a read @pr":
-    "changed by the landing read of pull request #6299 rather than by the move: the registry read the row names is now `GET /api/v1/landing`, whose answer carries the agent registry and seeds it under the key every surface reads it by (`web/src/api/queries.ts`, `seedShell`), so the row asserts the page made that read under the landing's route or under the registry's own. Everything else - that every control is a link to a page of this app, that the page made no request that is not a GET, and that it asked for no route of its own - is main's",
   "polish.stub.e2e.ts › project filters stay collapsed until needed and margin asks use the compact composer @pr":
     "the project list half is the table: there is no collapsed filter strip to open, so the row asserts the table is drawn with no popover open, picks a label in the column filter and reads the trigger's own name. The board, inbox, margin and agents halves, and every screenshot, are main's",
   "project.stub.e2e.ts › a 1,000-character table search stays inside the page @phone @pr":
@@ -85,7 +84,7 @@ export const movedRowNotes: Record<string, string> = {
     newInInfra3135,
   "table-controls.stub.e2e.ts › the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width @pr":
     newInInfra3135,
-  "table-controls.stub.e2e.ts › k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr": `${newInInfra6781}; the Inbox drawer header and desktop Inbox header run as named steps with every assertion, with no narrowing and with six at each of their original widths`,
+  "table-controls.stub.e2e.ts › k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr": `${newInInfra6781}; the Inbox drawer's and the desktop Inbox's header lines are read on each page's single visit, with every assertion, with no narrowing and with six at each of their original widths`,
   "table-controls.stub.e2e.ts › k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone @pr":
     newInInfra6781,
   "table-controls.stub.e2e.ts › k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone @pr":

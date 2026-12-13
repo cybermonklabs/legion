@@ -4,10 +4,9 @@ import type { CheckResult } from "../../api/types";
  * The words a result's role reads in, the one part of a result's facts that today's Verification
  * tab draws too (`features/verification/VerificationTab.tsx` imports this file).
  *
- * This file imports nothing of the new page's word list (`page-words.ts`): what today's page
- * imports from here is bundled into the chunks it loads, so a word of the new page imported here
- * would ship in today's page. The facts a check's and a result's bodies draw, which read that
- * list, are in `check-node-facts.ts`.
+ * This file imports no issue-page catalog: today's Verification tab loads its shared role
+ * words. The facts a check's and a result's bodies draw live in `check-node-facts.ts`, whose
+ * words come from the small `node-words.ts` leaf rather than `page-words.ts`.
  */
 
 /** The role a result's body and the Verification tab draw for it: the role its recording session

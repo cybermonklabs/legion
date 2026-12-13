@@ -7,6 +7,7 @@ import { producingMessages } from "../contents-entries";
 import { ContentsList } from "../IssueContents";
 import { briefCounts, IssueThreeThings } from "../IssueThreeThings";
 import { issueAddress } from "../issue-address";
+import { buildIssueTree } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useIssueNames } from "../one-line";
 import { useOutlineReads } from "../outline-reads";
@@ -33,7 +34,7 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const specSlug = primarySpec(issue)?.slug ?? "";
   const address = issueAddress(route, search, hash, specSlug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const { namesHeld, readsHeld, root } = useOutlineReads(issue, buildIssueTree);
   // The sentences are drawn from the summary node's reading (`TreeNode.tree`), which comes with
   // the batched names read, and that read waits until no read of the tree is still out - the
   // plan's blocks, the comments, the messages and the reader's login among them

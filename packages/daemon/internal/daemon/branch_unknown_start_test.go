@@ -23,7 +23,7 @@ func TestABranchRowThatKnowsNeitherItsBaseNorItsMergedHeadStartsAtTheDefaultBran
 			t.Fatalf("creates %v and moves %v, the branch at %s; want one create at the head %s of the default branch", creates, moves, tip, nextBaseHead)
 		}
 	})
-	t.Run("a branch at the head the last pull request merged", func(t *testing.T) {
+	t.Run("a branch at the merged head of the merge the change starts from", func(t *testing.T) {
 		t.Parallel()
 		r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead},
 			map[string]string{nextBaseHead + "..." + nextMergedHead: "diverged"})

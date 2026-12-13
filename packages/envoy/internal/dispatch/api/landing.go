@@ -15,27 +15,26 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The four pages a landing answers, by the ?page= value that names each. A value that is none of
-// them is refused rather than answered with an empty page: a dashboard that asked for a landing
-// this server does not know must read its page for itself, and a silently empty answer would
-// have it draw nothing instead.
+// The page kinds a landing answers. A shell-only landing starts no page-specific reads.
 const (
 	landingPageIssue    = "issue"
 	landingPageBoard    = "board"
 	landingPageInbox    = "inbox"
 	landingPageDocument = "document"
+	landingPageShell    = "shell"
 )
 
 // The tabs of the issue page whose own reads a landing carries, by the ?tab= value that names
@@ -54,10 +53,10 @@ const (
 // draws, and the page the caller opened.
 //
 // Every part but the viewer is answered null when it could not be read - an issue key that is
-// no issue, a slug that is no document, a listener, a broker or GitHub that did not answer
-// within landingServiceBound, a read that failed - rather than refusing the whole landing. No
-// GET route of this server is project-scoped (project_scope.go), so no null here says anything
-// about what the caller may see. The dashboard reads anything the landing left
+// no issue, a slug that is no document, a listener or GitHub that did not answer
+// within landingServiceBound, a read that failed - rather than refusing the whole landing.
+// A part whose route hides a project the caller cannot see is null too, so the landing cannot
+// reveal what that route refuses. The dashboard reads anything the landing left
 // null from the per-resource route it stands in for, so a null costs the page one wave and never
 // draws a wrong page. The viewer is the one part that is not optional: a caller with no identity
 // is answered the 401 the `me` routes answer, which the dashboard already reads as signed out,
@@ -87,8 +86,6 @@ type landingViewer struct {
 // landingShell is what every page of the dashboard reads whatever its route. Each field names
 // the route it stands in for, so a reader can compare the two.
 type landingShell struct {
-	// Inbox is GET /api/v1/inbox with no filter: the open asks waiting on somebody.
-	Inbox []inboxAsk `json:"inbox"`
 	// PinnedIssues is GET /api/v1/issues?pinned=true: the caller's own pinned issues.
 	PinnedIssues []model.IssueSummary `json:"pinned_issues"`
 	// Projects is GET /api/v1/projects.
@@ -98,27 +95,20 @@ type landingShell struct {
 	// UnreadReplies is the `total` of GET /api/v1/me/replies?kind=reply,agent&limit=1, which is
 	// the number the Inbox badge shows; null when that read failed.
 	UnreadReplies *int `json:"unread_replies"`
-	// CredentialRequests is GET /api/v1/credential-requests?approver=me. It is null both when a
-	// deployment has no secrets broker, which is that route's own answer, and when the read
-	// failed or the broker did not answer within landingServiceBound: the page draws no
-	// Needs-you badge either way.
-	CredentialRequests *wire.PendingResponse `json:"credential_requests"`
 	// PrioritySummary is GET /api/v1/priorities?summary=true with no project: the two fault
 	// counts the navigation rail's Priorities entry adds, and no row of either list.
-	PrioritySummary *model.Priorities `json:"priority_summary"`
-	// Agents is GET /api/v1/agents: the live sessions, null when the listener did not answer
-	// within landingServiceBound or the read failed.
-	Agents []agentResponse `json:"agents"`
+	PrioritySummary *displaymodel.Priorities `json:"priority_summary"`
 }
 
-// landingPage holds the one page the caller asked for; the other three are null. It is one
-// object with four members rather than one member whose shape depends on ?page= so that a reader
-// of the generated types reads each page's parts under its own name.
+// landingPage holds the requested page; every member is null for page=shell.
 type landingPage struct {
 	Issue    *landingIssuePage    `json:"issue"`
 	Board    *landingBoardPage    `json:"board"`
 	Inbox    *landingInboxPage    `json:"inbox"`
 	Document *landingDocumentPage `json:"document"`
+	// CredentialRequests is the credential route's own answer, on an Inbox landing only.
+	// A broker failure leaves it null under landingServiceBound, with one warning.
+	CredentialRequests json.RawMessage `json:"credential_requests" required:"true"`
 }
 
 // landingIssuePage is what the issue page draws before it paints, each field naming its route.
@@ -150,7 +140,7 @@ type landingIssuePage struct {
 	// somebody else has written in since the caller read it. The new issue page's Dashboard reads
 	// each of them by its thread's own route as it mounts, so with these rows in the landing those
 	// reads wait on no other answer.
-	Threads *model.MyRepliesResponse `json:"threads"`
+	Threads *displaymodel.MyRepliesResponse `json:"threads"`
 	// Subscribers is GET /api/v1/issues/{key}/subscribers; null when the listener did not answer
 	// within landingServiceBound.
 	Subscribers []subscriber `json:"subscribers"`
@@ -174,7 +164,7 @@ type landingIssuePage struct {
 	// Coverage is GET /api/v1/issues/{key}/coverage: what each requirement of the issue's spec
 	// lacks, which the Spec tab draws beside the requirement. It is null for a key that is no
 	// issue, which is the 404 that route answers for one.
-	Coverage *model.IssueCoverage `json:"coverage"`
+	Coverage *displaymodel.IssueCoverage `json:"coverage"`
 	// ArchitectureSources is GET /api/v1/projects/{key}/architecture-sources for the issue's own
 	// project, which the components line reads to learn whether the project has a model at all.
 	// The project is the one the issue above names, so a caller asking for this landing names
@@ -269,8 +259,6 @@ type landingIssueDocument struct {
 type landingBoardPage struct {
 	// Issues is GET /api/v1/issues?project=<project>&open=true.
 	Issues []model.IssueSummary `json:"issues"`
-	// Inbox is GET /api/v1/inbox?project=<project>.
-	Inbox []inboxAsk `json:"inbox"`
 	// UserState is GET /api/v1/me/state.
 	UserState userState `json:"user_state"`
 	// ArchitectureSources is GET /api/v1/projects/{project}/architecture-sources, which the
@@ -280,18 +268,20 @@ type landingBoardPage struct {
 
 // landingInboxPage is what the Inbox page draws before it paints.
 type landingInboxPage struct {
+	// Inbox is GET /api/v1/inbox with no filter, present only on an Inbox landing.
+	Inbox []inboxAsk `json:"inbox"`
 	// Threads is GET /api/v1/me/replies?kind=reply,agent&state=inbox.
-	Threads *model.MyRepliesResponse `json:"threads"`
+	Threads *displaymodel.MyRepliesResponse `json:"threads"`
 	// Dismissed is the first page of GET /api/v1/me/replies?kind=reply,agent&state=dismissed
 	// when the Inbox's address asks for show=dismissed (unless narrowed to asks alone by agent or
 	// section=needs-you), and null otherwise or when that read failed.
-	Dismissed *model.MyRepliesResponse `json:"dismissed"`
+	Dismissed *displaymodel.MyRepliesResponse `json:"dismissed"`
 	// Opened is the id of the row the Inbox opens in its reading column at the address the query
 	// names, for this reader (inboxOpenRow), when the query asks for column=1: an ask's id, or
 	// reply:<thread id> or agent:<thread id>. It is null where column=1 is absent, where the
 	// Inbox opens none there, and where the landing could not read the rows the Inbox draws that
 	// row from.
-	Opened *string `json:"opened" description:"The id of the row the Inbox opens in its reading column at the address this query names, for this reader, when column=1 is sent: an ask's id, or reply:<thread id> or agent:<thread id>, the value of that address's ?item=. Null where column=1 is absent, where the Inbox opens none there, and where the landing could not read the rows it draws: the shell's inbox, or the reader's threads of the list the address shows."`
+	Opened *string `json:"opened" description:"The id of the row the Inbox opens in its reading column at the address this query names, for this reader, when column=1 is sent: an ask's id, or reply:<thread id> or agent:<thread id>, the value of that address's ?item=. Null where column=1 is absent, where the Inbox opens none there, and where the landing could not read the rows it draws: the page's inbox, or the reader's threads of the list the address shows."`
 	// OpenedReads is what the reading column reads of the row Opened names as it draws it
 	// (landingInboxOpenedReads). It is null where column=1 is absent, where the Inbox opens no
 	// row, and for a row the column draws from the row alone: a question in no document. An
@@ -300,8 +290,8 @@ type landingInboxPage struct {
 	// web/src/features/inbox/ReadingPane.tsx), reads this part does not carry, so the page reads
 	// them for itself.
 	OpenedReads *landingInboxOpenedReads `json:"opened_reads"`
-	// Cited is the summaries of what the Inbox's texts cite (landingCited): the asks of the
-	// shell's inbox and their threads, the rows of its threads, and what OpenedReads carries.
+	// Cited is the summaries of what the Inbox's texts cite (landingCited): its asks and their
+	// threads, the rows of its threads, and what OpenedReads carries.
 	// Left out where those citations could not be read.
 	Cited *landingCited `json:"cited,omitzero"`
 }
@@ -415,6 +405,13 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// actingPerson names the person without their credential; subscriber visibility must keep
+	// the request's own credential and its project list.
+	subscriberCaller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
 	read, ok := parseLandingRequest(w, r)
 	if !ok {
 		return
@@ -440,10 +437,10 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	kept := !readsAsks(r)
 	// The landing's roster read and the parts a service answers are on their way before the first
 	// database part starts. The service parts are taken after the last database part, so a slow
-	// listener, broker or GitHub costs them landingServiceBound beside the database parts; the
+	// listener, Inbox broker or GitHub costs them landingServiceBound beside the database parts; the
 	// roster's bound is paid once, however many parts show a route (startLandingRoster).
 	ctx := s.startLandingRoster(r.Context())
-	services := s.startLandingServices(ctx, caller, read, trees)
+	services := s.startLandingServices(ctx, caller.ID, subscriberCaller, read, trees)
 	parts := s.newLandingDatabaseParts(ctx)
 	// Joined on the way out as well as before the answer, so a panic on this goroutine, which
 	// net/http recovers, still waits for every part it started.
@@ -451,31 +448,33 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	// The parts take their places in the order they start (landingDatabaseParts), and a page's
 	// longest chain runs through the parts that start only once another part has answered. So the
 	// part that chain waits on starts first, and is among the first landingPartsAtOnce to read,
-	// rather than behind the shell's six parts, whose answers nothing but the response waits on: the
-	// issue page's issue, which its coverage, its project's architecture sources, its documents and
-	// their blocks and its decision changes wait on; the Inbox's threads, which with the shell's
-	// inbox, the shell's first part, the row the Inbox opens and that row's reads wait on; and a
-	// project document's page's document, which every other part of that page waits on. The
-	// shell's parts start next, and then the rest of the page's: each page starts every part of its
+	// rather than behind the shell's five independent parts: the issue, the Inbox's rows and
+	// threads, or the project document. Those page parts name the rest of the page's reads.
+	// The shell's parts start next, and then the rest of the page's: each page starts every part of its
 	// own that needs nothing of another before it waits on any, so all of them share
 	// landingPartsAtOnce.
 	var issue *landingDatabasePart[*issueDetail]
 	var threads landingInboxThreads
+	var inbox *landingDatabasePart[[]inboxAsk]
 	var document *landingDatabasePart[*model.Artifact]
 	switch read.page {
 	case landingPageIssue:
 		issue = startLandingDatabasePart(parts, "issue.detail", func(ctx context.Context) (*issueDetail, error) {
-			return landingAddressed(s.loadIssueDetail(ctx, caller, read.key, trees))
+			return landingAddressed(s.loadIssueDetail(ctx, caller, read.key, trees, true))
 		})
 	case landingPageInbox:
+		inbox = startLandingDatabasePart(parts, "inbox.inbox", func(ctx context.Context) ([]inboxAsk, error) {
+			asks, _, err := s.loadInbox(ctx, caller, "", "", "", trees)
+			return asks, err
+		})
 		threads = s.startLandingInboxThreads(parts, caller, read.inbox, trees)
 	case landingPageDocument:
 		document = startLandingDatabasePart(parts, "document.artifact", func(ctx context.Context) (*model.Artifact, error) {
 			target := artifactTarget{Project: read.project}
-			return landingAddressed(s.loadArtifactByDocumentReference(ctx, s.deps.Store.Pool, target, read.slug))
+			return landingAddressed(liveArtifact(s.loadArtifactByDocumentReference(ctx, s.deps.Store.Pool, target, read.slug)))
 		})
 	}
-	shell := s.startLandingShell(parts, caller, trees)
+	shell := s.startLandingShell(parts, caller)
 	answer := landingResponse{
 		Viewer: landingViewer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: caller.ID, Origins: s.deps.WhoamiOrigins},
 	}
@@ -497,15 +496,14 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 		page.Cited = cited.wait()
 		page.ReferenceTargets = targets.wait()
 	case landingPageBoard:
-		answer.Page.Board = s.landingBoardPage(parts, caller, read.project, trees)
+		answer.Page.Board = s.landingBoardPage(parts, caller, read.project)
 	case landingPageInbox:
-		answer.Page.Inbox = s.landingInboxPage(parts, caller, shell.inbox, threads, read.inbox, kept, trees)
+		answer.Page.Inbox = s.landingInboxPage(parts, caller, inbox, threads, read.inbox, kept, trees)
+		answer.Page.CredentialRequests = services.credentialRequests.wait()
 	case landingPageDocument:
-		answer.Page.Document = s.landingDocumentPage(parts, caller, document, kept, trees)
+		answer.Page.Document = s.landingDocumentPage(parts, caller, subscriberCaller, document, kept, trees)
 	}
 	answer.Shell = shell.wait()
-	answer.Shell.Agents = services.agents.wait()
-	answer.Shell.CredentialRequests = services.credentialRequests.wait()
 	// Every part a page waited on has answered by now; join waits for any part none waited on, so
 	// no part's goroutine is still reading once the answer is written.
 	parts.join()
@@ -515,23 +513,17 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 // landingShellParts is what every page draws from the database, each part on its way
 // (startLandingShell).
 type landingShellParts struct {
-	inbox           *landingDatabasePart[[]inboxAsk]
 	pinnedIssues    *landingDatabasePart[[]model.IssueSummary]
 	projects        *landingDatabasePart[[]model.Project]
 	agentStates     *landingDatabasePart[userAgentStates]
 	unreadReplies   *landingDatabasePart[*int]
-	prioritySummary *landingDatabasePart[*model.Priorities]
+	prioritySummary *landingDatabasePart[*displaymodel.Priorities]
 }
 
-// startLandingShell starts the reads of what every page draws from the database, each a part that
-// needs nothing of the others. The agents and the credential requests, which a service answers,
-// are startLandingServices' to read.
-func (s *server) startLandingShell(parts *landingDatabaseParts, caller model.Actor, trees bool) landingShellParts {
+// startLandingShell starts the independent stored reads shared by every page. Waiting-count
+// and registry-state reads stay on their routes; only the Inbox has a credential service part.
+func (s *server) startLandingShell(parts *landingDatabaseParts, caller model.Actor) landingShellParts {
 	return landingShellParts{
-		// The inbox as the dashboard reads it on every page: no project and no assignee narrowing.
-		inbox: startLandingDatabasePart(parts, "shell.inbox", func(ctx context.Context) ([]inboxAsk, error) {
-			return s.loadInbox(ctx, caller, "", "", "", trees)
-		}),
 		// The pinned issues as GET /api/v1/issues?pinned=true binds them, unpaged.
 		pinnedIssues: startLandingDatabasePart(parts, "shell.pinned_issues", func(ctx context.Context) ([]model.IssueSummary, error) {
 			read := issueListRead{pinnedBy: caller.ID}
@@ -554,7 +546,7 @@ func (s *server) startLandingShell(parts *landingDatabaseParts, caller model.Act
 		// The rail's own read: the two fault counts over every project, as the rail asks for them.
 		// The narrowing is the empty list rather than nil, as the route passes it: a nil slice is
 		// sent as NULL, which the project filter reads as no project at all rather than every one.
-		prioritySummary: startLandingDatabasePart(parts, "shell.priority_summary", func(ctx context.Context) (*model.Priorities, error) {
+		prioritySummary: startLandingDatabasePart(parts, "shell.priority_summary", func(ctx context.Context) (*displaymodel.Priorities, error) {
 			priorities, _, err := s.readPriorities(ctx, []string{}, true)
 			return &priorities, err
 		}),
@@ -564,7 +556,6 @@ func (s *server) startLandingShell(parts *landingDatabaseParts, caller model.Act
 // wait answers the shell once each of its parts has answered.
 func (shell landingShellParts) wait() landingShell {
 	return landingShell{
-		Inbox:           shell.inbox.wait(),
 		PinnedIssues:    shell.pinnedIssues.wait(),
 		Projects:        shell.projects.wait(),
 		AgentStates:     shell.agentStates.wait(),
@@ -575,15 +566,12 @@ func (shell landingShellParts) wait() landingShell {
 
 // landingBoardPage reads what a project's board draws, each part a database part of its own that
 // needs nothing of the others.
-func (s *server) landingBoardPage(parts *landingDatabaseParts, caller model.Actor, project string, trees bool) *landingBoardPage {
+func (s *server) landingBoardPage(parts *landingDatabaseParts, caller model.Actor, project string) *landingBoardPage {
 	// The project's open issues as GET /api/v1/issues?project=&open=true binds them, unpaged.
 	issues := startLandingDatabasePart(parts, "board.issues", func(ctx context.Context) ([]model.IssueSummary, error) {
 		read := issueListRead{project: project, open: true}
 		issues, _, err := s.loadIssueListing(ctx, s.issueListStatement(ctx, read), read.arguments(), false)
 		return issues, err
-	})
-	inbox := startLandingDatabasePart(parts, "board.inbox", func(ctx context.Context) ([]inboxAsk, error) {
-		return s.loadInbox(ctx, caller, project, "", "", trees)
 	})
 	userState := startLandingDatabasePart(parts, "board.user_state", func(ctx context.Context) (userState, error) {
 		return s.loadUserState(ctx, caller.ID)
@@ -593,7 +581,6 @@ func (s *server) landingBoardPage(parts *landingDatabaseParts, caller model.Acto
 	})
 	return &landingBoardPage{
 		Issues:              issues.wait(),
-		Inbox:               inbox.wait(),
 		UserState:           userState.wait(),
 		ArchitectureSources: sources.wait(),
 	}
@@ -619,7 +606,7 @@ func (s *server) landingBoardPage(parts *landingDatabaseParts, caller model.Acto
 // names (loadArtifactByDocumentReference reads ref_key `<project>/<slug>`, or a project document
 // by its filename). The read is the references route's own (loadReferences) over a reader of its
 // own, as that route shapes its answer.
-func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller model.Actor, document *landingDatabasePart[*model.Artifact], kept, trees bool) *landingDocumentPage {
+func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller, subscriberCaller model.Actor, document *landingDatabasePart[*model.Artifact], kept, trees bool) *landingDocumentPage {
 	pool := s.deps.Store.Pool
 	page := &landingDocumentPage{}
 	found := document.wait()
@@ -633,6 +620,13 @@ func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller model.A
 	var subscribers *landingServicePart[[]subscriber]
 	if s.deps.Envoy != nil {
 		subscribers = startLandingServicePart(parts.request, s, "document.subscribers", func(ctx context.Context) ([]subscriber, error) {
+			seen, err := s.seesProject(ctx, subscriberCaller, artifact.Project)
+			if err != nil {
+				return nil, err
+			}
+			if !seen {
+				return nil, errorf(apicode.ArtifactNotFound, "artifact not found")
+			}
 			return s.loadSubscribers(ctx, documentSubscriberBase(artifact.Project, artifact.Slug))
 		})
 	}

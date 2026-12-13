@@ -13,9 +13,11 @@ import type {
 } from "../../api/types";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
+import { storedReading } from "../decision-card/stored-reading";
 import { wordsOf } from "../refs/tree-fragment";
-import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./decision-review";
-import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
+import { changeDocumentIds } from "./decision-review";
+import { buildIssueTree, type DocumentBlocks, type TreeNode } from "./issue-tree";
+import { decisionChangeComments, decisionChanges, isStatement } from "./outline-core";
 import { nodesInOrder } from "./tree-keys";
 
 /**
@@ -91,6 +93,7 @@ const issue: IssueDetails = {
   artifacts: [spec],
   assignee: "alice",
   blocked_by: [],
+  needs: [],
   children: [],
   claim: null,
   closed_at: null,
@@ -458,7 +461,7 @@ function changePlaces(
   const text = wordsOf(document);
   const nodes: readonly DisplayTree[] = Array.isArray(document.content) ? document.content : [];
   const chosen = rows.map((row) => {
-    const anchor = changeAnchor(entryOf(row), document);
+    const anchor = changeAnchor(entryOf(row), document, storedReading);
     if (anchor?.occurrence === undefined) return undefined;
     const matches: number[] = [];
     for (let at = text.indexOf(anchor.quote); at !== -1; at = text.indexOf(anchor.quote, at + 1)) {
@@ -492,13 +495,26 @@ test("what waits on the reader is their open questions, the review list and thei
   const counted = waitingOf("alice", issue, decisions, coverage, [change]);
   expect(counted).toEqual(["approval:approve-spec", "decision:listed", "question:mine"]);
 
-  const root = buildIssueTree({ comments: [change], coverage, decisions, issue, viewer: "alice" });
+  // The page hands the tree its reader of a stored text (`slots/providers.tsx`), which reads the
+  // words of a decision whose read sent no reading, as these decisions' reads send none.
+  const root = buildIssueTree({
+    comments: [change],
+    coverage,
+    decisions,
+    issue,
+    read: storedReading,
+    viewer: "alice",
+  });
   // The decisions no question holds are drawn above the conversation (`ROOT_ORDER`).
   expect(waitingIn(root)).toEqual(["spec#b-listed", "mine"]);
 
   const unknown = waitingOf(undefined, issue, decisions, coverage, [change]);
   expect(unknown).toEqual([]);
-  expect(waitingIn(buildIssueTree({ comments: [change], coverage, decisions, issue }))).toEqual([]);
+  expect(
+    waitingIn(
+      buildIssueTree({ comments: [change], coverage, decisions, issue, read: storedReading })
+    )
+  ).toEqual([]);
 });
 
 // R7 and R13, and R3 of dispatch://INFRA-1523: a Change its author deleted asks nothing any
@@ -520,7 +536,14 @@ test("a Change its author deleted leaves its decision on the review list and in 
     "question:mine",
   ]);
 
-  const root = buildIssueTree({ comments: [deleted], coverage, decisions, issue, viewer: "alice" });
+  const root = buildIssueTree({
+    comments: [deleted],
+    coverage,
+    decisions,
+    issue,
+    read: storedReading,
+    viewer: "alice",
+  });
   expect(waitingIn(root)).toEqual(["spec#b-listed", "spec#b-changed", "mine"]);
   expect(parentsOf(root, deleted.id)).toEqual(["spec#b-changed"]);
   const node = nodesInOrder(root).find((one) => one.id === deleted.id);
@@ -551,7 +574,7 @@ test("a decision's document is the one the read names, before the issue read lis
   };
   const read: IssueDecisions = { ...decisions, entries: [asked, ...(decisions.entries ?? [])] };
 
-  expect(decisionChangeComments(read, [change], unlisted, undefined)).toEqual(
+  expect(decisionChangeComments(read, [change], unlisted, undefined, storedReading)).toEqual(
     new Map([[change.id, `dispatch://${KEY}/spec#b-changed`]])
   );
   expect(changeDocumentIds(unlisted, read)).toEqual(new Set([spec.id]));
@@ -564,6 +587,7 @@ test("a decision's document is the one the read names, before the issue read lis
     coverage,
     decisions: read,
     issue: unlisted,
+    read: storedReading,
     viewer: "alice",
   });
   const listed = nodesInOrder(root).find(
@@ -585,14 +609,17 @@ test("a person's comment on a decision block a person decided asks no change of 
   };
   const read: IssueDecisions = { ...decisions, entries: [decided] };
 
-  expect(decisionChangeComments(read, [change], issue, undefined)).toEqual(new Map());
-  expect(decisionChanges(read, [change], issue, undefined)).toEqual(new Map());
+  expect(decisionChangeComments(read, [change], issue, undefined, storedReading)).toEqual(
+    new Map()
+  );
+  expect(decisionChanges(read, [change], issue, undefined, storedReading)).toEqual(new Map());
   expect(changeDocumentIds(issue, read)).toEqual(new Set());
   const root = buildIssueTree({
     comments: [change],
     coverage,
     decisions: read,
     issue,
+    read: storedReading,
     viewer: "alice",
   });
   const node = nodesInOrder(root).find((one) => one.reference === decided.ref);
@@ -611,7 +638,7 @@ test("a person's comment on a decision block a person decided asks no change of 
 // hold it. A block no decision's block holds - the spec's own paragraph - belongs to no decision,
 // and a Change written there is none. The header's count reads no blocks
 // (dispatch://INFRA-5702/spec#b-r-header-count: a Change is matched by its anchor as
-// `decision-review.ts` matches it with no blocks read), so it counts the second as waiting, as the
+// `outline-core.ts` matches it with no blocks read), so it counts the second as waiting, as the
 // tree does with no blocks read.
 test("a Change goes under the decision whose block holds its anchor, and the count, which reads no blocks, places it by its quote", () => {
   const worded = (blockId: string, shaped: readonly string[], own: string): Decision => ({
@@ -665,34 +692,38 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
     decisions: both,
     documents,
     issue,
+    read: storedReading,
     viewer: "alice",
   });
   const waitingDecisions = specDecisions(waitingIn(root));
 
   expect(waitingDecisions).toEqual([]);
   expect(parentsOf(root, moved.id)).toEqual(["spec#b-d2"]);
-  expect(decisionChangeComments(both, [moved], issue, documents)).toEqual(
+  expect(decisionChangeComments(both, [moved], issue, documents, storedReading)).toEqual(
     new Map([["c-change", second.ref]])
   );
 
   const onBlock: Comment = { ...moved, anchor: { ...anchor, block_id: "d2" } };
-  expect(decisionChangeComments(both, [onBlock], issue, documents)).toEqual(
+  expect(decisionChangeComments(both, [onBlock], issue, documents, storedReading)).toEqual(
     new Map([["c-change", second.ref]])
   );
 
   const unplaced: Comment = { ...moved, anchor: { ...anchor, block_id: null } };
-  expect(decisionChangeComments(both, [unplaced], issue, documents)).toEqual(
+  expect(decisionChangeComments(both, [unplaced], issue, documents, storedReading)).toEqual(
     new Map([["c-change", first.ref]])
   );
 
   const outside: Comment = { ...moved, anchor: { ...anchor, block_id: "intro" } };
-  expect(decisionChangeComments(both, [outside], issue, documents)).toEqual(new Map());
+  expect(decisionChangeComments(both, [outside], issue, documents, storedReading)).toEqual(
+    new Map()
+  );
 
   const unread = buildIssueTree({
     comments: [moved],
     coverage,
     decisions: both,
     issue,
+    read: storedReading,
     viewer: "alice",
   });
   expect(specDecisions(waitingIn(unread))).toEqual(["spec#b-d2"]);
@@ -833,7 +864,7 @@ test("a Change of a decision whose first sentence another decision also opens wi
     ["Keep the model pure.", [1, 0, 2]],
   ] as const) {
     const document = specReading(intro, blocks);
-    expect(rows.map((row) => changeAnchor(entryOf(row), document))).toEqual([
+    expect(rows.map((row) => changeAnchor(entryOf(row), document, storedReading))).toEqual([
       { occurrence: occurrences[0], quote: "Keep the model pure." },
       { occurrence: occurrences[1], quote: "Read it from one place." },
       { occurrence: occurrences[2], quote: "Keep the model pure." },
@@ -843,7 +874,9 @@ test("a Change of a decision whose first sentence another decision also opens wi
   }
 
   const headingOnly = readDecision("d4", "Heading only", "", []);
-  expect(changeAnchor(entryOf(headingOnly), specReading(PLAIN_INTRO, blocks))).toBeUndefined();
+  expect(
+    changeAnchor(entryOf(headingOnly), specReading(PLAIN_INTRO, blocks), storedReading)
+  ).toBeUndefined();
 });
 
 // The server counts a quote's places over the
@@ -865,11 +898,11 @@ test("a Change counts the quote's match in the spec's intro above the first deci
     rows.map(blockOf)
   );
 
-  expect(changeAnchor(entryOf(first), document)).toEqual({
+  expect(changeAnchor(entryOf(first), document, storedReading)).toEqual({
     occurrence: 1,
     quote: "Keep the model pure.",
   });
-  expect(changeAnchor(entryOf(second), document)).toEqual({
+  expect(changeAnchor(entryOf(second), document, storedReading)).toEqual({
     occurrence: 0,
     quote: "Read it from one place.",
   });
@@ -909,7 +942,7 @@ test("a Change counts the quote's matches in a replaced decision and in a # sect
     blockOf(again),
   ]);
 
-  expect(rows.map((row) => changeAnchor(entryOf(row), document))).toEqual([
+  expect(rows.map((row) => changeAnchor(entryOf(row), document, storedReading))).toEqual([
     { occurrence: 1, quote: "Keep the model pure." },
     { occurrence: 2, quote: "Keep the model pure." },
     { occurrence: 4, quote: "Keep the model pure." },
@@ -930,7 +963,7 @@ test("a Change of a decision whose first block is a list counts the same words i
   const second = readDecision("d2", "Ship after the hold", "- Hold the deploy.\n- Then ship.", [
     bulletList(["Hold the deploy.", "Then ship."]),
   ]);
-  expect(anchorQuote(second)).toBe("Hold the deploy. Then ship.");
+  expect(anchorQuote(second, storedReading)).toBe("Hold the deploy. Then ship.");
 
   for (const [items, inFirst] of [
     [["Hold the deploy."], 0],
@@ -945,7 +978,7 @@ test("a Change of a decision whose first block is a list counts the same words i
       ["Hold the deploy. Then ship.", 1],
     ] as const) {
       const document = specReading(intro, rows.map(blockOf));
-      expect(changeAnchor(entryOf(second), document)).toEqual({
+      expect(changeAnchor(entryOf(second), document, storedReading)).toEqual({
         occurrence: inIntro + inFirst,
         quote: "Hold the deploy. Then ship.",
       });
@@ -972,14 +1005,14 @@ test("a Change counts a match that starts in the decision's heading and runs int
     ["go go go", 1],
   ] as const) {
     const document = specReading(intro, rows.map(blockOf));
-    expect(changeAnchor(entryOf(second), document)).toEqual({
+    expect(changeAnchor(entryOf(second), document, storedReading)).toEqual({
       occurrence: 3 + inIntro,
       quote: "go go go",
     });
     const places = changePlaces(rows, document);
     expect(places.chosen).toEqual(places.own);
     const alone = specReading(intro, [blockOf(second)]);
-    expect(changeAnchor(entryOf(second), alone)).toEqual({
+    expect(changeAnchor(entryOf(second), alone, storedReading)).toEqual({
       occurrence: 1 + inIntro,
       quote: "go go go",
     });
@@ -1013,19 +1046,19 @@ test("a Change names no occurrence where the spec's reading does not line up wit
     specReading(intro, [blockOf(first), blockOf(second), thirdBlock]);
 
   const whole = withThird(blockOf(third));
-  expect(changeAnchor(entryOf(third), whole)).toEqual({
+  expect(changeAnchor(entryOf(third), whole, storedReading)).toEqual({
     occurrence: 2,
     quote: "Keep the model pure.",
   });
   const placed = changePlaces(rows, whole);
   expect(placed.chosen).toEqual(placed.own);
 
-  expect(changeAnchor(entryOf(third), undefined)).toStrictEqual(quoteAlone);
+  expect(changeAnchor(entryOf(third), undefined, storedReading)).toStrictEqual(quoteAlone);
   const lacking = specReading(intro, [blockOf(first), blockOf(third)]);
-  expect(changeAnchor(entryOf(second), lacking)).toStrictEqual({
+  expect(changeAnchor(entryOf(second), lacking, storedReading)).toStrictEqual({
     quote: "Read it from one place.",
   });
-  expect(changeAnchor(entryOf(third), lacking)).toEqual({
+  expect(changeAnchor(entryOf(third), lacking, storedReading)).toEqual({
     occurrence: 2,
     quote: "Keep the model pure.",
   });
@@ -1036,7 +1069,7 @@ test("a Change names no occurrence where the spec's reading does not line up wit
       paragraph("Test it alone."),
     ])
   );
-  expect(changeAnchor(entryOf(third), reworded)).toStrictEqual(quoteAlone);
+  expect(changeAnchor(entryOf(third), reworded, storedReading)).toStrictEqual(quoteAlone);
   const elsewhere = withThird(
     decisionNode("d4", [
       headingNode(2, "Purity again"),
@@ -1044,7 +1077,7 @@ test("a Change names no occurrence where the spec's reading does not line up wit
       paragraph("Test it alone."),
     ])
   );
-  expect(changeAnchor(entryOf(third), elsewhere)).toStrictEqual(quoteAlone);
+  expect(changeAnchor(entryOf(third), elsewhere, storedReading)).toStrictEqual(quoteAlone);
   const renamed = withThird(
     decisionNode("d3", [
       headingNode(2, "Purity, again"),
@@ -1052,7 +1085,7 @@ test("a Change names no occurrence where the spec's reading does not line up wit
       paragraph("Test it alone."),
     ])
   );
-  expect(changeAnchor(entryOf(third), renamed)).toEqual({
+  expect(changeAnchor(entryOf(third), renamed, storedReading)).toEqual({
     occurrence: 2,
     quote: "Keep the model pure.",
   });
@@ -1061,9 +1094,9 @@ test("a Change names no occurrence where the spec's reading does not line up wit
     headingNode(3, "Why"),
     paragraph("Keep the model pure."),
   ]);
-  expect(anchorQuote(underWhy)).toBe("Keep the model pure.");
+  expect(anchorQuote(underWhy, storedReading)).toBe("Keep the model pure.");
   const below = withThird(blockOf(underWhy));
-  expect(changeAnchor(entryOf(underWhy), below)).toEqual({
+  expect(changeAnchor(entryOf(underWhy), below, storedReading)).toEqual({
     occurrence: 2,
     quote: "Keep the model pure.",
   });
@@ -1104,13 +1137,13 @@ test("a Change of a decision read with no reading is read by its stored text's r
   );
   const rows = [first, second];
 
-  expect(rows.map((row) => changeAnchor(entryOf(row), PURITY_DOCUMENT))).toEqual([
+  expect(rows.map((row) => changeAnchor(entryOf(row), PURITY_DOCUMENT, storedReading))).toEqual([
     { occurrence: 1, quote: "Keep the model pure." },
     { occurrence: 2, quote: "Keep the model pure." },
   ]);
 
   const marked = worded("d1", "Purity", "## Purity\n\n**Keep** the model pure.");
-  expect(anchorQuote(marked)).toBe("Keep the model pure.");
+  expect(anchorQuote(marked, storedReading)).toBe("Keep the model pure.");
   const strong = specReading(PLAIN_INTRO, [
     decisionNode("d1", [
       headingNode(2, "Purity"),
@@ -1123,7 +1156,7 @@ test("a Change of a decision read with no reading is read by its stored text's r
       },
     ]),
   ]);
-  expect(changeAnchor(entryOf(marked), strong)).toStrictEqual({
+  expect(changeAnchor(entryOf(marked), strong, storedReading)).toStrictEqual({
     occurrence: 0,
     quote: "Keep the model pure.",
   });
@@ -1150,8 +1183,8 @@ test("a decision whose reading holds no blocks is read by its stored markdown", 
   );
   const rows = [first, second];
 
-  expect(anchorQuote(first)).toBe("Keep the model pure.");
-  expect(rows.map((row) => changeAnchor(entryOf(row), PURITY_DOCUMENT))).toEqual([
+  expect(anchorQuote(first, storedReading)).toBe("Keep the model pure.");
+  expect(rows.map((row) => changeAnchor(entryOf(row), PURITY_DOCUMENT, storedReading))).toEqual([
     { occurrence: 1, quote: "Keep the model pure." },
     { occurrence: 2, quote: "Keep the model pure." },
   ]);
@@ -1167,7 +1200,7 @@ test("a decision whose reading holds no blocks is read by its stored markdown", 
     },
     id: "c-quoted",
   };
-  expect(decisionChangeComments(decisionsRead(rows), [quoted], issue, undefined)).toEqual(
-    new Map([["c-quoted", first.ref]])
-  );
+  expect(
+    decisionChangeComments(decisionsRead(rows), [quoted], issue, undefined, storedReading)
+  ).toEqual(new Map([["c-quoted", first.ref]]));
 });

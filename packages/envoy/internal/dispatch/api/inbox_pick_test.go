@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,7 +22,7 @@ type inboxOpenRowEntry struct {
 	Viewer  string                     `json:"viewer"`
 	Now     time.Time                  `json:"now"`
 	Asks    []inboxAsk                 `json:"asks"`
-	Threads []model.MyReplyRow         `json:"threads"`
+	Threads []displaymodel.MyReplyRow  `json:"threads"`
 	Query   map[string]json.RawMessage `json:"query"`
 	Opened  *string                    `json:"opened"`
 }
@@ -84,7 +85,7 @@ func TestInboxOpenRowMatchesTheSharedTable(t *testing.T) {
 }
 
 // The landing of the Inbox names the row its reading column opens, picked from the rows the
-// landing itself read: the shell's inbox, and the threads of the list the address shows. Two
+// landing itself read: the Inbox page's asks, and the threads of the list the address shows. Two
 // asks on one issue that resolves no priority stand in one band, newest first, so the newer opens
 // unless the address names the older; a list the address narrows to nothing opens none, and so
 // does the Dismissed view of a reader who has dismissed nothing, which reads its own threads.

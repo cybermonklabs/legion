@@ -8,12 +8,21 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { session as listedSession } from "../../__tests__/registry-page";
+import { seedChunk } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
+import {
+  documentSummaryQuery,
+  issueCollaboratorsQuery,
+  issueSummaryQuery,
+} from "../../api/queries";
 import type {
   AskRead,
   CommentRead,
   DocumentReferenceSummary,
+  IssueCollaborators,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
 } from "../../api/types";
@@ -30,6 +39,7 @@ import {
   restoreParseWorker,
 } from "./parse-worker-fixture";
 import { HeldReferenceNames } from "./RefLink";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1204,6 +1214,65 @@ test("a dispatch reference inside a code span stays literal text, not a link", a
   }
 });
 
+// A body far from the screen holds its references' reads (`ReferenceReadsHeld`). A session's and a
+// role's reference keep their portal there and draw the name the client already holds for the
+// party, reading nothing: the session by its title, and a role a states read answered no session
+// holds, which the issue's stored roles do not record either, as its words with no link. Every
+// other reference is drawn as its author's words, with no portal, whatever the cache holds for it:
+// the issue's summary is here, and no status mark is drawn.
+test("a held body draws its parties by the names the client holds, and every other reference as its words", async () => {
+  const sessionId = "01a1058e-f14f-7684-87eb-3dc885955551";
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(issueSummaryQuery("CORE-1").queryKey, issueSummary([]));
+  seedChunk(
+    client,
+    [`session:${sessionId}`, "role:reviewer"],
+    [listedSession(sessionId, { title: "Planner" })]
+  );
+  const stored: IssueCollaborators = {
+    agents: [],
+    issue_key: "CORE-1",
+    legion_registry: "ok",
+    people: [],
+  };
+  client.setQueryData(issueCollaboratorsQuery("CORE-1").queryKey, stored);
+  const reads = [
+    spyOn(api, "listAgentStates").mockRejectedValue(new Error("a held body reads no state")),
+    spyOn(api, "getIssueCollaborators").mockRejectedValue(new Error("nor any stored role")),
+    spyOn(api, "getIssueSummary").mockRejectedValue(new Error("nor any issue")),
+  ];
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReferenceReadsHeld.Provider value={true}>
+          <MarkdownBody
+            markdown={`Ask [@Old name](dispatch://agent/${sessionId}) and dispatch://role/reviewer about dispatch://CORE-1.`}
+            source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          />
+        </ReferenceReadsHeld.Provider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const mention = await within(view.container).findByRole("link", { name: "@Planner" });
+    expect(mention).toHaveAttribute("href", `/agents/${sessionId}/live`);
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-dispatch-missing="dispatch://role/reviewer"]')
+      ).not.toBeNull()
+    );
+    const issue = within(view.container).getByRole("link", { name: "dispatch://CORE-1" });
+    expect(issue.querySelector("svg[data-status-glyph]")).toBeNull();
+    expect((view.container.textContent ?? "").replace(/\s+/g, " ").trim()).toBe(
+      "Ask @Planner and dispatch://role/reviewer about dispatch://CORE-1."
+    );
+    expect(reads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
+  } finally {
+    view.unmount();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
 test("an external URL unrelated to the app renders as an ordinary link", async () => {
   const view = render(<MarkdownBody markdown="See https://example.com/docs for details" />);
 
@@ -1550,6 +1619,86 @@ describe("The names a body's links read, with the engine's chunk held", () => {
       engine.restore();
       getProjectDocumentSummary.mockRestore();
       getComment.mockRestore();
+    }
+  });
+
+  // A body far from the screen holds its links' reads (`ReferenceReadsHeld`), which read nothing
+  // there, so it mounts no early read for them and builds no read of their targets. Once its hold
+  // ends after its paint has landed, its links make their own reads and no early read stands
+  // beside them, as a body never held keeps none once it has drawn; a text handed to it after that
+  // reads its links before the engine draws them, as any body's does.
+  test("a held body mounts no early read, and once its hold ends mounts one only for a text it has not painted", async () => {
+    const markdown = "Read dispatch://CORE/artifact/runbook-md first.";
+    const next = "Then read dispatch://CORE/artifact/handbook-md.";
+    const handbook: DocumentReferenceSummary = {
+      ...runbook,
+      id: "artifact-2",
+      name: "Handbook.md",
+      slug: "handbook-md",
+    };
+    const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockImplementation(
+      async (_project, slug) => (slug === handbook.slug ? handbook : runbook)
+    );
+    const heldClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ownClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    /** How many mounted readers observe the read of `slug`'s summary in `client`; undefined where
+     *  no reader built that read. */
+    const observers = (client: QueryClient, slug: string) =>
+      client
+        .getQueryCache()
+        .find({ queryKey: documentSummaryQuery("CORE", slug).queryKey })
+        ?.getObserversCount();
+    const body = (client: QueryClient, held: boolean, text: string) => (
+      <QueryClientProvider client={client}>
+        <ReferenceReadsHeld.Provider value={held}>
+          <MarkdownBody markdown={text} tree={displayTree(text)} />
+        </ReferenceReadsHeld.Provider>
+      </QueryClientProvider>
+    );
+    let engine = holdEngine();
+    const heldView = render(body(heldClient, true, markdown));
+    const ownView = render(body(ownClient, false, markdown));
+    try {
+      await waitFor(() =>
+        expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md")
+      );
+      expect(
+        observers(heldClient, "runbook-md"),
+        "the held body built no read of its link's target"
+      ).toBeUndefined();
+      await engine.release();
+      await within(ownView.container).findByRole("link", { name: "Runbook.md" });
+      await waitFor(() =>
+        expect(heldView.container.textContent).toContain("dispatch://CORE/artifact/runbook-md")
+      );
+      expect(observers(heldClient, "runbook-md"), "nor once its paint landed").toBeUndefined();
+      const drawn = observers(ownClient, "runbook-md");
+      expect(drawn, "the body never held reads its link's target").toBeGreaterThan(0);
+
+      heldView.rerender(body(heldClient, false, markdown));
+      await within(heldView.container).findByRole("link", { name: "Runbook.md" });
+      expect(
+        observers(heldClient, "runbook-md"),
+        "its links' own reads alone, as the body never held has once it drew"
+      ).toBe(drawn);
+
+      engine.restore();
+      engine = holdEngine();
+      heldView.rerender(body(heldClient, false, next));
+      await waitFor(() =>
+        expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "handbook-md")
+      );
+      expect(
+        within(heldView.container).queryByRole("link", { name: "Handbook.md" }),
+        "the new text's link was read before the engine drew it"
+      ).toBeNull();
+      await engine.release();
+      await within(heldView.container).findByRole("link", { name: "Handbook.md" });
+    } finally {
+      heldView.unmount();
+      ownView.unmount();
+      engine.restore();
+      getProjectDocumentSummary.mockRestore();
     }
   });
 
@@ -2867,74 +3016,6 @@ describe("A long body parsed in the worker", () => {
         }}
       />
     );
-  }
-
-  // With the engine warm, stored trees supply the parse answer synchronously, so stepping page
-  // timers alone advances their paint.
-  function stepPageTasks() {
-    const tasks = new Map<number, () => void>();
-    let nextId = -1;
-    const nativeSetTimeout = window.setTimeout.bind(window);
-    const nativeClearTimeout = window.clearTimeout;
-    const schedule = spyOn(window, "setTimeout").mockImplementation(((
-      callback: TimerHandler,
-      delay?: number,
-      ...args: unknown[]
-    ) => {
-      if (delay !== 0 || typeof callback !== "function") {
-        return nativeSetTimeout(callback, delay, ...args);
-      }
-      const id = nextId--;
-      tasks.set(id, () => callback(...args));
-      return id;
-    }) as typeof window.setTimeout);
-    const cancel = spyOn(window, "clearTimeout").mockImplementation((id) => {
-      if (typeof id !== "number" || !tasks.delete(id)) {
-        Reflect.apply(nativeClearTimeout, window, [id]);
-      }
-    });
-    const takeTask = (): (() => void) | undefined => {
-      const task = tasks.entries().next().value;
-      if (task === undefined) return;
-      const [id, run] = task;
-      tasks.delete(id);
-      return run;
-    };
-    const stepUntil = (done: () => boolean): void => {
-      for (let step = 0; step < 20 && !done(); step += 1) {
-        const run = takeTask();
-        if (run === undefined) break;
-        act(run);
-      }
-      expect(done()).toBe(true);
-    };
-    const stepUntilError = (): unknown => {
-      for (let step = 0; step < 20; step += 1) {
-        const run = takeTask();
-        if (run === undefined) break;
-        let threw = false;
-        let thrown: unknown;
-        act(() => {
-          try {
-            run();
-          } catch (error) {
-            threw = true;
-            thrown = error;
-          }
-        });
-        if (threw) return thrown;
-      }
-      throw new Error("Expected a scheduled page task to throw.");
-    };
-    return {
-      stepUntil,
-      stepUntilError,
-      pending: () => tasks.size,
-      restore: () => {
-        cancel.mockRestore();
-        schedule.mockRestore();
-      },
-    };
   }
 
   test("preserves unchanged blocks from multiple visible batches while the first paint is pending", () => {

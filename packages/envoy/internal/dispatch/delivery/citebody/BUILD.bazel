@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "citebody",
+    srcs = ["citebody.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/citebody",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "citebody_test",
+    srcs = ["citebody_test.go"],
+    embed = [":citebody"],
+)

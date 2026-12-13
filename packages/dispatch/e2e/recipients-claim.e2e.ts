@@ -14,6 +14,7 @@ import {
   putIssueState,
   releaseClaim,
 } from "./api";
+import { openAskRecipients } from "./ask-card";
 import { inboxRow } from "./inbox-pane";
 import { isLanding, rewriteLanding } from "./landing";
 import { expect, test } from "./test";
@@ -57,9 +58,10 @@ test("the ask card lists the issue's claimant and route, and drops the claimant 
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    // The routing list is in the popover the chevron beside the asker's name opens; the card
+    // itself carries no line of it.
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 3");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     await expect(
       recipients.getByRole("list", { name: "Followers" }).locator(`[title='${asker.id}']`)
     ).toHaveCount(1);
@@ -140,9 +142,8 @@ test("a follower that holds the claim is listed once, and unfollowing it says th
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     await expect(recipients.locator(`[title='${asker.id}']`)).toHaveCount(1);
     await expect(recipients.getByRole("list", { name: "Via claim or route" })).toHaveCount(0);
 
@@ -205,10 +206,9 @@ test("a role route held by the claimant is counted once, under the claim that na
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const recipients = await openAskRecipients(card);
     // The asker and the claimant: the route reaches the claimant, already counted.
     await expect(recipients).toContainText("Reaches 2");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     const viaIssue = recipients.getByRole("list", { name: "Via claim or route" });
     await expect(viaIssue.getByRole("listitem")).toHaveCount(1);
     const holderRow = viaIssue.getByRole("listitem");
@@ -274,15 +274,10 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
       response,
     });
   });
-  // The same two reads where the landing carries them, which on a cold page is where both come
-  // from: its one answer holds the issue of the page the address names and the Inbox rows of
-  // the shell, each seeded under the key its own route's reader holds
-  // (`web/src/api/queries.ts`, `seedIssuePage` and `seedShell`). Rewriting only the routes
-  // above would leave each page drawing the listener's real answer, where this row is about
-  // what the page draws when that answer never came.
+  // Rewrite the same data where an issue or actual Inbox landing carries it.
   await rewriteLanding(page, (answer) => {
     const landed = answer.page.issue;
-    const rows = answer.shell.inbox;
+    const inbox = answer.page.inbox;
     return {
       ...answer,
       page: {
@@ -291,15 +286,15 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
           landed === null || landed.issue === null
             ? landed
             : { ...landed, issue: { ...landed.issue, ...unknownReach } },
-      },
-      shell: {
-        ...answer.shell,
         inbox:
-          rows === null
-            ? rows
-            : rows.map((row) =>
-                row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
-              ),
+          inbox === null || inbox.inbox === null
+            ? inbox
+            : {
+                ...inbox,
+                inbox: inbox.inbox.map((row) =>
+                  row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
+                ),
+              },
       },
     };
   });
@@ -314,9 +309,8 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
 
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1 + route (unknown)");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     const routeRow = recipients
       .getByRole("list", { name: "Via claim or route" })
       .getByRole("listitem")
@@ -370,12 +364,11 @@ test("a route change in a status write moves the open card's route row without a
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
-    await expect(recipients).toContainText("Reaches 2");
     // From 1280 px this card is the reading column's: the question the Inbox selected when the
-    // page opened, with the list's short rows beside it. The toggle is in the column, so the
-    // reader's hand is on no row at all.
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
+    // page opened, with the list's short rows beside it. The list is in the popover the chevron
+    // beside the asker's name opens, in the column, so the reader's hand is on no row at all.
+    const recipients = await openAskRecipients(card);
+    await expect(recipients).toContainText("Reaches 2");
     const viaIssue = recipients.getByRole("list", { name: "Via claim or route" });
     const routeRow = (session: string) =>
       viaIssue.getByRole("listitem").filter({ has: page.locator(`[title='${session}']`) });
@@ -405,6 +398,7 @@ test("a route change in a status write moves the open card's route row without a
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(card).toContainText("Withdrawn when alice closed the issue");
     await expect(recipients).toHaveCount(0);
+    await expect(card.locator('[data-control="panel-trigger"]')).toHaveCount(0);
     await expect(card).toBeVisible();
     await expect(page.getByTestId("ask-unsent-answer")).toContainText(typed);
     await expect(inboxRow(page, ask.id)).toHaveCount(0);
@@ -435,7 +429,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
   const page = await alice.newPage();
   // The Inbox's first load is composed now, before the claim, and held on the wire until after
   // it. That load is the landing: its one answer carries the Inbox rows this page draws and
-  // seeds them under the key the list reads them by (`web/src/api/queries.ts`, `seedShell`), so
+  // seeds them under the key the list reads them by (`web/src/api/queries.ts`, `seedInboxPage`), so
   // the page asks `/inbox` not at all and the body the card mounts from is this one. No cached
   // thread names the ask yet, so the claim's refresh of the threads on its issue reaches
   // nothing: only the issue's mark sends the card that mounts from this body to the ask
@@ -456,7 +450,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
     if (landingReads === 1) {
       const response = await route.fetch();
       const body = (await response.json()) as LandingResponse;
-      staleClaimant = body.shell.inbox?.find((row) => row.id === ask.id)?.thread.claimant;
+      staleClaimant = body.page.inbox?.inbox?.find((row) => row.id === ask.id)?.thread.claimant;
       firstFetched.resolve();
       await releaseFirst.promise;
       await route.fulfill({ response });
@@ -487,9 +481,8 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
 
     // The card mounts from the body that names no claimant, and shows the claim anyway.
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
     const claimRow = recipients
       .getByRole("list", { name: "Via claim or route" })
       .getByRole("listitem")

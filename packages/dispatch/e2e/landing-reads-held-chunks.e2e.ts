@@ -41,12 +41,39 @@
  */
 import { once } from "node:events";
 
-import { baseUrl } from "./api";
+import type { LandingResponse } from "../web/src/api/types";
+import { baseUrl, createComment, createIssue, createProject, listComments } from "./api";
 import { expectTimeout } from "./expect-timeout";
-import { isLanding } from "./landing";
-import { type Landing, landingsOf, openLanding, PAGES } from "./landing-reads-seed";
+import { inboxRow } from "./inbox-pane";
+import { replyRowId } from "./inbox-threads";
+import { isLanding, watchLandings } from "./landing";
+import {
+  credentialOrderFaults,
+  type Landing,
+  landingsOf,
+  openLanding,
+  PAGES,
+} from "./landing-reads-seed";
 import { seedWorld } from "./landing-reads-world";
-import { isServerPath, type Read, recordReads, stamp, waterfall, wavesOf } from "./landing-waves";
+import {
+  drawnScope,
+  initialRegistryScope,
+  requestedScope,
+  type ScopeEvidence,
+  scopeEvidence,
+  scopeFaults,
+  scopeReport,
+} from "./landing-scope";
+import {
+  isServerPath,
+  type Read,
+  recordReads,
+  stamp,
+  WAVE_BOUND,
+  waterfall,
+  wavesOf,
+} from "./landing-waves";
+import { issueReferenceName, type NamedIssue } from "./reference-surfaces";
 import {
   type Browser,
   type BrowserContext,
@@ -308,7 +335,7 @@ function watchQuiet(context: BrowserContext, held: (request: Request) => boolean
 }
 
 /** What a load that never drew `landing`'s own content fails with. */
-function neverDrew(landing: Landing): string {
+function neverDrew(landing: Landing<string>): string {
   const never = `${landing.name} never drew its own content`;
   return landing.opens === undefined ? never : `${never}: ${landing.opens}`;
 }
@@ -319,6 +346,10 @@ interface FreeLoad {
   readonly waves: readonly (readonly Read[])[];
   /** Every read it sent, until its network was quiet after its content showed. */
   readonly sent: readonly Read[];
+  /** The reads it started by the time its content showed, the window the landing row groups into
+   *  waves. */
+  readonly contentReads: readonly Read[];
+  readonly scope: ScopeEvidence;
   /** Whether its network went quiet after its content showed; where it did not, `sent` holds what
    *  it sent until the bound. */
   readonly quiet: boolean;
@@ -330,7 +361,7 @@ interface FreeLoad {
 }
 
 /** Loads `landing` with every chunk free and records what it sends. */
-async function freeLoad(browser: Browser, landing: Landing): Promise<FreeLoad> {
+async function freeLoad(browser: Browser, landing: Landing<string>): Promise<FreeLoad> {
   const { context, tab } = await openLanding(browser, landing, { withHold: false });
   let holding: HeldWrites | undefined;
   try {
@@ -346,10 +377,20 @@ async function freeLoad(browser: Browser, landing: Landing): Promise<FreeLoad> {
     // The window's reads are the ones started by its close. They are grouped once the network is
     // quiet, when each has its answer, as the landing row groups its reads after theirs; an answer
     // that came after the close comes after every read of the window started, so it cuts no wave.
-    const waves = wavesOf(reads.filter((read) => read.startedAt <= until)).slice(0, 2);
+    const contentReads = reads.filter((read) => read.startedAt <= until);
+    const waves = wavesOf(contentReads).slice(0, 2);
     const sent = [...reads];
+    const scope = scopeEvidence(sent, await drawnScope(tab), await initialRegistryScope(tab));
     const unrefused = await holding.close(tab);
-    return { quiet, sent, unrefused, waves, writes: [...holding.writes] };
+    return {
+      contentReads,
+      quiet,
+      scope,
+      sent,
+      unrefused,
+      waves,
+      writes: [...holding.writes],
+    };
   } finally {
     // The hold closes the context once no write can get through (`holdWrites`); it answers the
     // same here where the load closed it above.
@@ -361,6 +402,12 @@ async function freeLoad(browser: Browser, landing: Landing): Promise<FreeLoad> {
 interface HeldLoad {
   /** Every read it sent before it let any chunk go. */
   readonly sent: readonly Read[];
+  /** Reads inside the same first-content-visible boundary as the normal landing row. */
+  readonly contentReads: readonly Read[];
+  readonly scope: ScopeEvidence;
+  /** Exact selected membership, captured while chunks are still held, before a late first
+   *  scoped request could make the post-release initial-scope snapshot look complete. */
+  readonly selectedScope: Pick<ScopeEvidence, "initial" | "registered"> | undefined;
   /** The lazy chunks it held by then, in the order the page asked for them. */
   readonly chunks: readonly string[];
   /** When the landing answered, from the navigation; undefined where it never did. */
@@ -379,7 +426,11 @@ interface HeldLoad {
 
 /** Loads `landing` with every lazy chunk held until its network is quiet after the landing has
  *  answered, and records what it sends before it lets them go. */
-async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promise<HeldLoad> {
+async function heldLoad(
+  browser: Browser,
+  landing: Landing<string>,
+  entry: Entry
+): Promise<HeldLoad> {
   const { context, tab } = await openLanding(browser, landing, { withHold: false });
   let holding: HeldWrites | undefined;
   try {
@@ -407,13 +458,29 @@ async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promi
       network.arm();
     });
     const reads = recordReads(tab, from);
+    const contentShown = landing
+      .content(tab)
+      .waitFor({ state: "visible" })
+      .then(
+        () => ({ at: performance.now() - from }),
+        (error: unknown) => ({ error })
+      );
     // The navigation is over once its document answers: the `load` it waits for by default can
     // wait on a held chunk's preload, which only the quiet below lets go.
     await tab.goto(landing.address, { waitUntil: "commit" });
     const quiet = await network.quiet();
+    const selectedInitial =
+      landing.expectedScope === undefined ? undefined : await initialRegistryScope(tab);
     // Nothing the page asks for has started for `QUIET_MS`, so these are every read it sent
     // before any chunk came, and no read its chunks start is among them.
     const sent = [...reads];
+    const selectedScope =
+      landing.expectedScope === undefined
+        ? undefined
+        : {
+            initial: selectedInitial ?? { roles: [], sessions: [] },
+            registered: requestedScope(sent),
+          };
     const heldChunks = [...chunks];
     const releasedAt = performance.now() - from;
     release.resolve();
@@ -421,12 +488,24 @@ async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promi
       landing.content(tab),
       `${neverDrew(landing)} once its held chunks were let go`
     ).toBeVisible();
+    const content = await contentShown;
+    if ("error" in content) throw content.error;
+    const contentReads = reads.filter((read) => read.startedAt <= content.at);
+    await expect
+      .poll(async () => (await drawnScope(tab)).unresolved, {
+        message: `${landing.name}: every drawn session has its final name and state`,
+      })
+      .toEqual([]);
+    const scope = scopeEvidence(sent, await drawnScope(tab), await initialRegistryScope(tab));
     const unrefused = await holding.close(tab);
     return {
       chunks: heldChunks,
+      contentReads,
       landedAt,
       quiet,
       releasedAt,
+      scope,
+      selectedScope,
       sent,
       unrefused,
       writes: [...holding.writes],
@@ -440,7 +519,7 @@ async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promi
 
 /** One landing's two loads, compared. */
 interface Comparison {
-  readonly landing: Landing;
+  readonly landing: Landing<string>;
   readonly free: FreeLoad;
   readonly held: HeldLoad;
   /** Each read of the free load's first two waves that the held load did not send, with the wave
@@ -462,7 +541,7 @@ function identity(read: Read): string {
  *  that read's answer from its first send, so a second send that waits on a chunk is no read the
  *  page waits for. In the same way a read the held load sends twice is waste only where the free
  *  load never sent it at all. */
-function compare(landing: Landing, free: FreeLoad, held: HeldLoad): Comparison {
+function compare(landing: Landing<string>, free: FreeLoad, held: HeldLoad): Comparison {
   const heldSent = new Set(held.sent.map(identity));
   const freeSent = new Set(free.sent.map(identity));
   const waits = new Map<string, number>();
@@ -493,6 +572,11 @@ function reportOf({ free, held, landing, waits, waste }: Comparison): string {
     `${landing.name} (${landing.address}): ${firstTwo.length} reads in the free load's first ` +
       `two waves, ${held.sent.length} sent by the held load before it let any chunk go`,
     waterfall(free.waves),
+    `  free ${scopeReport(free.scope)}`,
+    `  held ${scopeReport(held.scope)}`,
+    ...(held.selectedScope === undefined
+      ? []
+      : [`  held selected scope before chunk release ${JSON.stringify(held.selectedScope)}`]),
     ...(free.quiet ? [] : [`  free load: not quiet for ${QUIET_MS} ms after its content showed`]),
     `  held load: landing answered ${landed}, ${quiet}, ${held.chunks.length} chunk(s) let go ` +
       `at ${stamp(held.releasedAt)}: ${held.chunks.join(", ") || "none"}`,
@@ -525,6 +609,34 @@ function reportOf({ free, held, landing, waits, waste }: Comparison): string {
  *  page draws with, and a load that closed its context with a write its route had not refused. */
 function faultsOf({ free, held, landing, waits, waste }: Comparison, entry: Entry): string[] {
   const faults: string[] = [];
+  if (JSON.stringify(free.scope.initial) !== JSON.stringify(held.scope.initial)) {
+    faults.push(
+      `${landing.name}: free and held initial session/role scopes differ: ${JSON.stringify(free.scope.initial)} vs ${JSON.stringify(held.scope.initial)}`
+    );
+  }
+  if (landing.expectedScope !== undefined) {
+    const expected = {
+      roles: [...landing.expectedScope.roles].sort(),
+      sessions: landing.expectedScope.sessions.map((session) => session.id).sort(),
+    };
+    for (const kind of ["initial", "registered"] as const) {
+      const selected = held.selectedScope?.[kind];
+      if (JSON.stringify(selected) !== JSON.stringify(expected)) {
+        faults.push(
+          `${landing.name} held: ${kind} scope before chunk release must name exactly the selected sessions and roles: ` +
+            `${JSON.stringify(selected)} vs ${JSON.stringify(expected)}`
+        );
+      }
+    }
+  }
+  if (landing.credentialSessions !== undefined) {
+    const waves = wavesOf(held.contentReads);
+    if (waves.length > WAVE_BOUND) {
+      faults.push(
+        `the held credential Inbox drew in ${waves.length} waves before its first pane item:\n${waterfall(waves)}`
+      );
+    }
+  }
   if (waits.length > 0) {
     faults.push(
       `the ${landing.name} sent ${waits.length} read(s) of its free load's first two waves ` +
@@ -563,6 +675,8 @@ function faultsOf({ free, held, landing, waits, waste }: Comparison, entry: Entr
     ["free", free],
     ["held", held],
   ] as const) {
+    faults.push(...credentialOrderFaults(landing, load.sent).map((fault) => `${name}: ${fault}`));
+    faults.push(...scopeFaults(load.scope).map((fault) => `${landing.name} ${name}: ${fault}`));
     if (load.unrefused.length > 0) {
       faults.push(
         `the ${name} load of the ${landing.name} closed its context with ` +
@@ -575,13 +689,13 @@ function faultsOf({ free, held, landing, waits, waste }: Comparison, entry: Entr
   return faults;
 }
 
-// SLOW(>=2s): fifteen cold landings loaded twice, each load a fresh Chromium context of its own,
+// SLOW(>=2s): eighteen cold landings loaded twice, each load a fresh Chromium context of its own,
 // and each held load quiet for a second before its chunks go. The cost is the measurement: a warm
 // context would answer reads from its caches and parse chunks an earlier load fetched.
 // No `@pr` tag: the pull-request lane's real-stack budget is full. It runs on the full lane at the
 // merge queue, as the landing row does.
 test("no read of a cold landing's first two waves waits on a lazy chunk", async ({ browser }) => {
-  // Thirty cold loads: the landing row drives fifteen under the suite's 60 s row budget
+  // Thirty-six cold loads: the landing row drives eighteen under the suite's 60 s row budget
   // (`testTimeout`, e2e/playwright.config.ts), and this row drives each of them twice, holding
   // each load on the screen for `QUIET_MS` besides, so it is given four times that budget.
   test.setTimeout(240_000);
@@ -612,4 +726,154 @@ test("no read of a cold landing's first two waves waits on a lazy chunk", async 
     compared.flatMap((comparison) => faultsOf(comparison, entry)).join("\n"),
     `what each landing sent with its lazy chunks free and held:\n\n${report}`
   ).toBe("");
+});
+
+/**
+ * A thread root that opens with a blank line is cut after it (`refs.FirstLine`), so its subject is
+ * a piece of the root that starts with the root's U+FEFF. On the wire it is the same subject as
+ * that of a root that starts with the mark, a whole text whose mark a reader drops, and no answer
+ * says which cut it came from: the row's early reader (`InboxThreadRowReads`) and its title
+ * (`ThreadTitle`) read both whole and name the key after the mark. So the landing's cited part,
+ * read here from the server's own answer, must carry that key's summary too, or the page reads
+ * it from its route after the landing has answered. The Inbox is loaded free and with every lazy
+ * chunk held (`freeLoad`, `heldLoad`), and each summary read is printed with its wave.
+ */
+// SLOW(>=2s): a seed, then two cold loads of the Inbox, each in a context of its own and each on
+// the screen until its network has been quiet for `QUIET_MS`.
+test("an Inbox subject cut after a blank line reads no issue name its landing left out", async ({
+  browser,
+}) => {
+  await createProject({ key: "SUBJ", name: "Subject extents" });
+  const host = await createIssue({ project: "SUBJ", title: "Schedule the database maintenance" });
+  const whole = await createIssue({ project: "SUBJ", title: "Shorten the nightly backup window" });
+  const piece = await createIssue({ project: "SUBJ", title: "Rotate the archive encryption keys" });
+  const thread = async (target: NamedIssue, body: string) => {
+    const root = await createComment(host.key, { body });
+    await createComment(host.key, { body: "Noted.", reply_to: root.id }, { login: "bob" });
+    return { body, root: root.id, target };
+  };
+  const wholeThread = await thread(whole, `\uFEFF${whole.key}`);
+  const pieceThread = await thread(piece, `\n\uFEFF${piece.key}`);
+  const threads = [wholeThread, pieceThread];
+  const stored = await listComments(host.key);
+  expect(
+    threads.map(({ root }) => stored.find((comment) => comment.id === root)?.body),
+    "each root as stored: the whole one starts with the mark, the piece one with a blank line"
+  ).toEqual(threads.map(({ body }) => body));
+
+  const answers: (() => Promise<LandingResponse[]>)[] = [];
+  const landing: Landing<string> = {
+    address: "/",
+    // Both rows' readers ask for the names their subjects cite as the rows mount, before the
+    // engine paints, so the window closes once the paint has drawn both titles: the whole
+    // subject's key by the name its summary gives it, and the cut subject's words.
+    content: (page) =>
+      page
+        .locator("body")
+        .filter({
+          has: inboxRow(page, replyRowId(wholeThread.root)).locator(
+            `a[data-inbox-owner] [data-dispatch-ref="dispatch://${whole.key}"]` +
+              `[aria-label=${JSON.stringify(issueReferenceName(whole))}]`
+          ),
+        })
+        .locator(
+          inboxRow(page, replyRowId(pieceThread.root)).locator(
+            "a[data-inbox-owner] [data-markdown-preview]"
+          ),
+          { hasText: piece.key }
+        ),
+    name: "inbox with a subject cut after a blank line",
+    opens:
+      `the rows of ${wholeThread.root} and ${pieceThread.root}, the first naming ` +
+      `${whole.key} and the second drawing ${piece.key}`,
+    ownData: (read) =>
+      isLanding(new URL(read.path, baseUrl)) &&
+      new URLSearchParams(read.search).get("page") === "inbox" &&
+      read.status === 200,
+    // Each load opens its tab in a context of its own, so the answers the page is given are
+    // watched from the tab's opening.
+    prepare: async (context) => {
+      context.on("page", (tab) => {
+        answers.push(watchLandings(tab));
+      });
+    },
+    // Below the reading column's width the Inbox draws its rows alone, so each subject is read
+    // by its row's early reader and its title, and by no pane.
+    viewport: { height: 800, width: 1024 },
+  };
+  const entry = await entryOf(browser, baseUrl);
+  const free = await freeLoad(browser, landing);
+  const held = await heldLoad(browser, landing, entry);
+  const comparison = compare(landing, free, held);
+  const [freeAnswers = [], heldAnswers = []] = await Promise.all(answers.map((read) => read()));
+
+  const summaries = new Set(threads.map(({ target }) => `/api/v1/issues/${target.key}/summary`));
+  const [earlyNames, pageNames] = [held.sent, free.sent].map((reads) => [
+    ...new Set(reads.filter((read) => summaries.has(read.pathname)).map(identity)),
+  ]);
+  const normalWaves = wavesOf(free.contentReads);
+  const [normalReads = [], earlyReads = []] = [free.sent, held.sent].map((reads) =>
+    wavesOf(reads).flatMap((wave, index) =>
+      wave
+        .filter((read) => summaries.has(read.pathname))
+        .map((read) => `wave ${index + 1} ${identity(read)}`)
+    )
+  );
+  const report = [
+    reportOf(comparison),
+    `normal load to its content: ${normalWaves.flat().length} reads in ${normalWaves.length} ` +
+      "wave(s)",
+    waterfall(normalWaves),
+    `  subject summary reads: ${normalReads.join(", ") || "none"}`,
+    `held load before any lazy chunk: subject summary reads ${earlyReads.join(", ") || "none"}`,
+    "cited issues of each landing answer, normal then held: " +
+      JSON.stringify(
+        [...freeAnswers, ...heldAnswers].map(
+          (answer) => answer.page.inbox?.cited?.issues?.map(({ key }) => key) ?? null
+        )
+      ),
+  ].join("\n");
+  console.log(`LANDING-READS-SUBJECT\n${report}`);
+
+  for (const [load, answered] of [
+    ["normal", freeAnswers],
+    ["held", heldAnswers],
+  ] as const) {
+    expect(answered, `the ${load} load's landing answers\n${report}`).toHaveLength(1);
+    const rows = answered[0]?.page.inbox?.threads?.rows ?? [];
+    expect(
+      threads.map(({ root }) => rows.find((row) => row.thread_id === root)?.subject),
+      `the ${load} load's landing carries both subjects in the one form a reader sees`
+    ).toEqual(threads.map(({ target }) => `\uFEFF${target.key}`));
+  }
+  expect(
+    earlyNames,
+    `the readers that run before any lazy chunk name what the whole page names\n${report}`
+  ).toEqual(pageNames);
+  const faults = faultsOf(comparison, entry);
+  if (normalReads.length > 0) {
+    faults.push(
+      "the normal load read a subject's issue summary its landing left out: " +
+        normalReads.join(", ")
+    );
+  }
+  if (earlyReads.length > 0) {
+    faults.push(
+      "before any lazy chunk, the held load read a subject's issue summary its landing left " +
+        `out: ${earlyReads.join(", ")}`
+    );
+  }
+  if (normalWaves.length > WAVE_BOUND) {
+    faults.push(
+      `the normal load took ${normalWaves.length} waves to its content, over the ${WAVE_BOUND} ` +
+        "R9 of dispatch://INFRA-6276/spec allows"
+    );
+  }
+  expect(faults.join("\n"), report).toBe("");
+  for (const answered of [freeAnswers, heldAnswers]) {
+    expect(
+      answered[0]?.page.inbox?.cited?.issues?.map(({ key }) => key),
+      `the landing's cited part names each subject's key\n${report}`
+    ).toEqual(expect.arrayContaining(threads.map(({ target }) => target.key)));
+  }
 });

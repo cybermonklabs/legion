@@ -1,0 +1,61 @@
+{
+  "properties": {
+    "cited": {
+      "$ref": "#/components/schemas/LandingCited"
+    },
+    "dismissed": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MyRepliesResponse"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "inbox": {
+      "items": {
+        "$ref": "#/components/schemas/InboxRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "opened": {
+      "description": "The id of the row the Inbox opens in its reading column at the address this query names, for this reader, when column=1 is sent: an ask's id, or reply:\u003cthread id\u003e or agent:\u003cthread id\u003e, the value of that address's ?item=. Null where column=1 is absent, where the Inbox opens none there, and where the landing could not read the rows it draws: the page's inbox, or the reader's threads of the list the address shows.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "opened_reads": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LandingInboxOpenedReads"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "threads": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MyRepliesResponse"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "inbox",
+    "threads",
+    "dismissed",
+    "opened",
+    "opened_reads"
+  ],
+  "type": "object"
+}

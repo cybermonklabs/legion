@@ -177,7 +177,7 @@ func (r *docsWriterRig) settledRetraction() docsWriter {
 			editLiveTree(t, r.service, document, func(tree *pmdoc.Node) *pmdoc.Node {
 				kept := tree.Children[:0]
 				for _, child := range tree.Children {
-					if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != block {
+					if child.ID() != block {
 						kept = append(kept, child)
 					}
 				}

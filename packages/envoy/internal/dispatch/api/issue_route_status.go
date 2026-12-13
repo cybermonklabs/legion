@@ -36,7 +36,7 @@ import (
 // connection held (envoy_resolve.go carries the reason). A read that waits for the fetch waits on
 // the listener too, so the rule binds every caller of readRouteRoster: both versions' issue lists
 // (loadIssueListing and readIssueListing) and issue reads (loadIssueDetail, getIssueV2) call it
-// only once their pooled reads have finished, loadAgents before its two aggregates run, and a new
+// only once their pooled reads have finished, agentRows before its two aggregates run, and a new
 // caller must do the same. A landing (GET /api/v1/landing) reads it once for all of its parts, on
 // a connection mark of its own (startLandingRoster).
 //
@@ -46,9 +46,8 @@ import (
 // roster: GET /v1/roles/{role} does report a lapsed holder's last_seen, and takes nothing from
 // that holder to do it (its claim_released is always false), but it answers for one role per
 // call, which is the lookup per issue this file's whole design refuses, and the last-seen memory
-// behind it is the answering listener's own process cache, not the shared registry. The owner
-// audit (skills/legion-controller/references/backlog-stewardship.md) and
-// `dispatch issues --help` (route_status) ask for two reads ten minutes apart instead.
+// behind it is the answering listener's own process cache, not the shared registry.
+// `dispatch issues --help` (route_status) asks for two reads ten minutes apart instead.
 
 // routeRoster is one listener answer about who is running. answered is false when the listener
 // is unconfigured or gave no list; every route then reads unknown, and reason says why:
@@ -123,8 +122,9 @@ var errListenerRefill = fmt.Errorf("%w: the listener was refilling its sessions 
 const routeRosterTimeout = 2 * time.Second
 
 // routeRosterTTL is how long one listener answer serves every process's issue reads and agents
-// lists. A route that reads no_holder already means only "nobody right now" (above), and the
-// owner audit reads ten minutes apart, so five seconds of age changes no decision, nor does it
+// lists. A route that reads no_holder already means only "nobody right now" (above), and
+// `dispatch issues` counts an issue unowned only when a read ten minutes later agrees, so five
+// seconds of age changes no decision, nor does it
 // for an agents list a human or a session reads to pick a target; it takes the listener call off
 // every read but one in five seconds, and the decode of the whole fleet's list off every read but
 // one per process. A test process may set another (Deps.RouteRosterTTL).

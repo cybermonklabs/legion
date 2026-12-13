@@ -1,13 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 
-import { api, type WriteBounds } from "../../api/client";
-import {
-  inboxQuery,
-  issueDecisionsQuery,
-  ownerCommentsQuery,
-  userStateQuery,
-} from "../../api/queries";
+import { api } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
+import { issueDecisionsQuery, ownerCommentsQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
@@ -21,8 +17,9 @@ import type {
 } from "../../api/types";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
-import type { CarriedBlockIds } from "../conversation/send-request";
+import type { SaveCommentEdit } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
+import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { isDecisionEntry } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
@@ -236,6 +233,7 @@ export function useMarginItems(
     documentShown = false,
     held = NO_THREADS,
     issue,
+    issueClosed,
   }: {
     /** Whether the document whose margin this is has reported its layout: the issue page keeps
      *  its Spec editor mounted while the Conversation covers it, so without this the decisions
@@ -250,17 +248,18 @@ export function useMarginItems(
      *  answers one; undefined until the read answers. */
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
+    /** Whether the margin's issue is closed, from the issue read the margin already holds:
+     *  undefined for a document, and while that read has not answered, when only the open asks
+     *  anchored to the visible document are the issue's for certain. */
+    readonly issueClosed?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
-  // The owner's lists - its comments here, its asks in `useAnsweredAsks` - under the keys every
-  // other reader of them reads them by (`marginListOwner`). With no owner yet there is no list to
-  // read, and each read's `enabled` holds it.
+  // The owner's lists share the keys seeded by the landing.
   const listOwner = marginListOwner(owner);
   const commentsQuery = ownerCommentsQuery(listOwner);
   const commentsQueryKey = commentsQuery.queryKey;
-  const asks = useQuery(inboxQuery());
   const freshness = useNewIssuePageFreshness();
   const comments = useQuery({ ...commentsQuery, enabled: owner !== undefined, ...freshness });
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
@@ -324,9 +323,34 @@ export function useMarginItems(
       ];
     });
   }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
+  // Needs-you cards use Inbox order, not anchor order. Closed issues have no Inbox entries,
+  // so their margin retains the visible document's order instead. An ask the reader's answer or
+  // decline has taken out of the Inbox leaves Needs you as it leaves the Inbox: while that press
+  // is out, and after it lands until the owner's list answers again. One of the visible
+  // document's asks stays where the reader is, and moves to the decided asks in place once its
+  // list holds it answered.
+  const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
+  const takenOut = useAsksTakenOut();
+  const listedAt = answeredAsks.updatedAt;
   const needsYou = useMemo(
-    () => needsYouAsks(asks.data, answeredAsks.asks, owner, blockFilterId),
-    [answeredAsks.asks, asks.data, blockFilterId, owner]
+    () =>
+      needsYouAsks(
+        answeredAsks.all,
+        answeredAsks.asks,
+        comments.data ?? [],
+        everyOpenAsk,
+        blockFilterId,
+        (id) => takenOut(id, listedAt)
+      ),
+    [
+      answeredAsks.all,
+      answeredAsks.asks,
+      blockFilterId,
+      comments.data,
+      everyOpenAsk,
+      listedAt,
+      takenOut,
+    ]
   );
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
@@ -512,25 +536,18 @@ export function useMarginItems(
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
-    asksPending: asks.isPending,
     commentsError: comments.isError,
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],
     /** The decisions beside the spec's blocks, in the spec's order. */
     decisions,
-    /** One attempt of an edit's save, under the composer's key (`sendRequest`), carrying the
-     *  block ids the editor followed through the edit: what it saved is read again once it
-     *  lands. */
-    editComment: async (
-      id: string,
-      body: string,
-      carried: CarriedBlockIds | undefined,
-      bounds: WriteBounds
-    ) => {
-      const saved = await api.editComment(id, { body, ...carried }, bounds);
-      void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
+    /** One attempt of an edit's save, as the composer's press made it (`SaveCommentEdit`): what
+     *  it saved is read again once it lands (`readAfterOwnEdit`). */
+    editComment: (async (id, save) => {
+      const saved = await save();
+      void readAfterOwnEdit(queryClient, commentsQueryKey, id);
       return saved;
-    },
+    }) satisfies SaveCommentEdit,
     items,
     marginItems,
     needsYou,

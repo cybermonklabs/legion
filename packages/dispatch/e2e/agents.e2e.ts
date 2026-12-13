@@ -43,7 +43,6 @@ import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
-import { landingWithout } from "./landing";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { closeControlPanel } from "./table-controls";
@@ -279,6 +278,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
 
     const plannerToggle = plannerCard.getByRole("button", { exact: true, name: "Planner" });
     await plannerToggle.click();
+    await page.mouse.move(0, 0);
     await expect(plannerCard.getByRole("form", { name: "Comment composer" })).toBeVisible();
     // Until a message is typed the hint's line says why Send waits; then it says how to send.
     await expect(plannerCard).toContainText("Type a message first.");
@@ -384,6 +384,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     await page.goto("/agents");
     const card = agentRow(page, planner.session_id);
     await card.getByRole("button", { exact: true, name: "Planner" }).click();
+    await page.mouse.move(0, 0);
     const composer = card.getByRole("textbox", { name: "Comment" });
     await expect(composer).toBeVisible();
     // The session ends after the page listed it, with no record left in the registry or the
@@ -627,6 +628,13 @@ test("opening a row marks read the newer of two replies written in one milliseco
     body: "Question A",
     delivery: "aside",
   });
+  // Write Alice's follow-up before any session reply exists, so it marks no reply read.
+  // Its assigned time still puts A first, where the page meets the older session reply.
+  const followUp = await createAgentMessage(planner.session_id, {
+    body: "Follow-up on A",
+    delivery: "aside",
+    in_reply_to: askA.id,
+  });
   const answerA = (await replyToMessageDelivery(
     askA.id,
     { attempt: 1, body: "Answer A" },
@@ -641,13 +649,6 @@ test("opening a row marks read the newer of two replies written in one milliseco
     { attempt: 1, body: "Answer B" },
     plannerActor
   )) as Message;
-  // Alice's follow-up moves exchange A above B in the server's order, so the page meets the older
-  // reply first: a comparison to the millisecond would keep it.
-  const followUp = await createAgentMessage(planner.session_id, {
-    body: "Follow-up on A",
-    delivery: "aside",
-    in_reply_to: answerA.id,
-  });
   const second = Math.floor((Date.now() - 120_000) / 1000) * 1000;
   const at = (offsetSeconds: number, fraction = "") =>
     `${new Date(second + offsetSeconds * 1000).toISOString().slice(0, 19)}${fraction}Z`;
@@ -838,6 +839,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await expect(chips).toHaveText(["Reviewer ✕", "Planner A ✕", "Planner B ✕"]);
 
     await row("Planner B").uncheck();
+    await page.mouse.move(0, 0);
     await expect(header).toBeChecked({ indeterminate: true });
     await expect(header).toHaveJSProperty("indeterminate", true);
     await count("1 of 2 matching selected · 1 more selected outside the filter");
@@ -2089,20 +2091,12 @@ test("a session that registers under the filter after select-all is not swept in
 // drops one - is retried, so the page loads rather than saying it could not load agents until its
 // next poll, 15 s later.
 //
-// The request dropped is the page's own first read of the agents. A cold page is handed the agent
-// list in its landing answer, which seeds it under the key the Agents page reads it by
-// (`seedShell`, `web/src/api/queries.ts`), and a page given it sends no `/api/v1/agents` of its
-// own when it loads: the first such request would then be the 15 s poller's, and a row holding
-// that one would wait fifteen seconds for it and assert a list the landing drew, which no retry
-// decides. So the landing here answers with no agent list - null, what a Dispatch with no Envoy
-// listener answers, which the seed leaves to the list's own route - and the read the page makes
-// as it mounts is the one held and dropped, as the 10 s bound on the heading below means.
+// Hold and drop the page's first direct full-list read, before the poll can refresh it.
 test("the Agents page loads through one dropped request for its agents", async ({ browser }) => {
   await setLiveSessions([planner]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await landingWithout(page, "agents");
     const first = await holdFirstRequest(page, /\/api\/v1\/agents$/u);
     await page.goto("/agents");
     await (await first.held).abort("connectionreset");

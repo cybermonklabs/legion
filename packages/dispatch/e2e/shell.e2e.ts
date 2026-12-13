@@ -4,7 +4,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
 import { holdFirstRequest } from "./editor";
-import { isViewerRead } from "./landing";
+import { isLanding, isViewerRead, watchLandings } from "./landing";
+import { pauseClock } from "./page-clock";
 import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
 import { expect, test } from "./test";
 import { loadsDocument } from "./traffic";
@@ -121,6 +122,91 @@ test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and open
   expect(refused).toBe(refusals);
 
   await context.close();
+});
+
+// It is no stubbed row: only the unsupported landing is intercepted; whoami and the page's
+// ordinary reads must reach the real server in each fresh context.
+// SLOW(>=2s): Two fresh contexts each draw an Inbox through the ordinary fallback reads.
+test("an unsupported landing falls back once to whoami without waiting", async ({ browser }) => {
+  const cases: unknown[] = [];
+  for (const status of [404, 500]) {
+    await test.step(`${status}`, async () => {
+      const context = await asUser(browser, "alice");
+      try {
+        const page = await context.newPage();
+        const landings = watchLandings(page);
+        const landingReads: string[] = [];
+        const whoamiReads: string[] = [];
+        const ordinaryReads: string[] = [];
+        page.on("request", (request) => {
+          if (request.method() !== "GET") return;
+          const url = new URL(request.url());
+          const read = `GET ${url.pathname}${url.search}`;
+          if (isLanding(url)) landingReads.push(read);
+          else if (url.pathname === "/auth/whoami") whoamiReads.push(read);
+          else if (url.pathname.startsWith("/api/v1/")) ordinaryReads.push(read);
+        });
+        await page.route(isLanding, (route) =>
+          route.fulfill({
+            contentType: "application/json",
+            json:
+              status === 404
+                ? {
+                    code: "NOT_FOUND",
+                    error: "no route for GET /api/v1/landing",
+                    hint: "GET /api/v1 lists every route",
+                  }
+                : { error: "the landing could not be read" },
+            status,
+          })
+        );
+        await page.clock.install();
+        await pauseClock(page);
+        await page.goto("/");
+        // No page time passes here. Restoring the no-route retry leaves whoami unread while
+        // its first wait is held, so this fails a request assertion rather than a paint timeout.
+        await expect
+          .poll(() => whoamiReads.length, `${status}: whoami starts without spending a retry wait`)
+          .toBe(1);
+        expect(landingReads, `${status}: the unsupported landing is sent once`).toHaveLength(1);
+        expect(whoamiReads).toEqual(["GET /auth/whoami"]);
+        expect(await landings(), "an unsupported landing seeds no successful part").toEqual([]);
+        await page.clock.resume();
+
+        await expect(
+          page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })
+        ).toBeVisible();
+        await expect(page.getByText("Nothing needs you")).toBeVisible();
+        expect(ordinaryReads).toEqual(
+          expect.arrayContaining([
+            "GET /api/v1/projects",
+            "GET /api/v1/inbox",
+            "GET /api/v1/credential-requests?approver=me",
+          ])
+        );
+        expect(landingReads).toHaveLength(1);
+        expect(whoamiReads).toHaveLength(1);
+        cases.push({
+          subcase: `${status}`,
+          count: 1,
+          landingReads,
+          whoamiReads,
+          ordinaryReads,
+          counts: {
+            landings: landingReads.length,
+            whoami: whoamiReads.length,
+            successfulLandings: 0,
+          },
+          whoamiWhileClockPaused: true,
+        });
+      } finally {
+        await context.close();
+      }
+    });
+  }
+  console.log(
+    `UNSUPPORTED-LANDING-FALLBACK ${JSON.stringify({ rows: 1, subcases: cases.length, cases })}`
+  );
 });
 
 // It is no stubbed row: the claim is the server's, that logout advanced alice's session

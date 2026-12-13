@@ -114,9 +114,9 @@ func appSpecWithout(t *testing.T, m *pulumitest.Mocks, names ...string) map[stri
 
 // trustedProxyRanges is refused by its own name, as a core.InputError naming it, before anything
 // registers, in every mode that takes it, on each entry Dispatch refuses to start on
-// (parseTrustedProxyRanges in packages/envoy/cmd/dispatch/main.go): one that is not a CIDR, an
-// IPv4-mapped IPv6 prefix, which no peer's address is ever inside, one not written as the network
-// it names, and a range of length 0, IPv4's or IPv6's, which would trust every peer's
+// (parseTrustedProxyRanges in packages/envoy/cmd/dispatch/boot_config_features.go): one that is not
+// a CIDR, an IPv4-mapped IPv6 prefix, which no peer's address is ever inside, one not written as
+// the network it names, and a range of length 0, IPv4's or IPv6's, which would trust every peer's
 // X-Forwarded-For. The refusal names the entry by its index. A seed in an entry is refused as in
 // every plain input, and clusterOnly refuses the input as it refuses every input that configures
 // Dispatch (TestDispatchClusterOnlyRefusesEveryDispatchInput).

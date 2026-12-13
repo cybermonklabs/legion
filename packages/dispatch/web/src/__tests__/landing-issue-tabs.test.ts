@@ -159,7 +159,10 @@ test("a document and an inbox landing seed the summaries of what their texts cit
         },
       },
     ],
-    ["/", { inbox: { cited, dismissed: null, opened: null, opened_reads: null, threads } }],
+    [
+      "/",
+      { inbox: { inbox: [], cited, dismissed: null, opened: null, opened_reads: null, threads } },
+    ],
   ];
   try {
     for (const [address, page] of pages) {

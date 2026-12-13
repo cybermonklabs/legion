@@ -12,6 +12,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -37,12 +38,10 @@ var (
 )
 
 // inboxUrgencies are an ask's urgencies, lowest first (ASK_URGENCIES_ASCENDING,
-// features/inbox/ask-urgency.ts); inboxRowTypes the kinds of row, in the order a Type band and a
-// type sort put them (INBOX_ROW_TYPES, features/inbox/list-row.ts); and inboxTurnBands the
-// Waiting on bands, top to bottom (INBOX_SECTIONS, features/inbox/sections.ts).
+// features/inbox/ask-urgency.ts), and inboxTurnBands the Waiting on bands, top to bottom
+// (INBOX_SECTIONS, features/inbox/sections.ts).
 var (
 	inboxUrgencies = []string{"low", "med", "high", "blocking"}
-	inboxRowTypes  = []string{"question", "decision", "approval", myReplyKindReply, myReplyKindAgent}
 	inboxTurnBands = []string{"human", "agent", inboxLaterBand}
 )
 
@@ -54,7 +53,7 @@ var (
 	inboxFilterValues = map[string][]string{
 		"priority": {"P0", "P1", "P2", "P3", inboxNoValue},
 		"urgency":  slices.Concat(inboxUrgencies, []string{inboxNoValue}),
-		"type":     inboxRowTypes,
+		"type":     inboxThreadTypes,
 	}
 )
 
@@ -100,11 +99,11 @@ func isDecisionBlock(ask *model.Ask) bool {
 	return ask.BlockID != nil && ask.BlockArtifact != nil
 }
 
-// inboxPickRow is one row of the Inbox's list as the pick reads it: an open ask of the shell's
-// inbox, or one of the reader's threads, with what the sort reads of it worked out once.
+// inboxPickRow is one row of the Inbox's list as the pick reads it: one of the Inbox page's asks,
+// or one of the reader's threads, with what the sort reads of it worked out once.
 type inboxPickRow struct {
 	ask    *inboxAsk
-	thread *model.MyReplyRow
+	thread *displaymodel.MyReplyRow
 	// id is the row's identity, exactly what ?item= carries: an ask by its id, a thread by its
 	// kind of row and its thread id.
 	id string
@@ -124,7 +123,7 @@ type inboxBand struct {
 
 // inboxOpenRow answers the row the Inbox at narrowing opens in its reading column for viewer, the
 // caller's login, at now, or the zero row, whose id is "", where it opens none. asks are the
-// shell's inbox (loadInbox) and threads the caller's threads of the list narrowing shows
+// Inbox page's asks (loadInbox) and threads the caller's threads of the list narrowing shows
 // (readMyReplies in the state that list reads); the row answered points into them.
 //
 // The page makes this pick for itself, from the same rows, by the rule of features/inbox/
@@ -136,7 +135,7 @@ type inboxBand struct {
 // order of every locale for the keys and logins a list holds but for a few that sort letters of
 // their own (aa in Danish, say). A time the page cannot read throws its sort, which draws no list,
 // so where one may be compared this answers no row.
-func inboxOpenRow(viewer string, now time.Time, asks []inboxAsk, threads []model.MyReplyRow, narrowing inboxNarrowing) inboxPickRow {
+func inboxOpenRow(viewer string, now time.Time, asks []inboxAsk, threads []displaymodel.MyReplyRow, narrowing inboxNarrowing) inboxPickRow {
 	nowMilli := now.UnixMilli()
 	collator := collate.New(language.Und)
 	// Who the list is for: the address's selection, and the reader alone where it names none.
@@ -179,7 +178,7 @@ func inboxOpenRow(viewer string, now time.Time, asks []inboxAsk, threads []model
 // narrowing's agent and section keep, then the threads. A list of asks alone - an agent's, or
 // what waits on a person now - holds no thread, and the Dismissed view holds no ask, since an ask
 // is never dismissed.
-func inboxCandidateRows(asks []inboxAsk, threads []model.MyReplyRow, narrowing inboxNarrowing, nowMilli int64) []inboxPickRow {
+func inboxCandidateRows(asks []inboxAsk, threads []displaymodel.MyReplyRow, narrowing inboxNarrowing, nowMilli int64) []inboxPickRow {
 	rows := make([]inboxPickRow, 0, len(asks)+len(threads))
 	if !narrowing.dismissed {
 		for index := range asks {
@@ -204,7 +203,11 @@ func inboxCandidateRows(asks []inboxAsk, threads []model.MyReplyRow, narrowing i
 	for index := range threads {
 		thread := &threads[index]
 		row := inboxPickRow{thread: thread, at: thread.Reply.CreatedAt, known: true}
-		row.id = inboxRowType(&row) + ":" + thread.ThreadID
+		kind := myReplyKindReply
+		if thread.Kind == myReplyKindAgent {
+			kind = myReplyKindAgent
+		}
+		row.id = kind + ":" + thread.ThreadID
 		rows = append(rows, row)
 	}
 	return rows
@@ -308,7 +311,7 @@ func inboxRowText(row *inboxPickRow) string {
 }
 
 // inboxRowValue is what one field says of row, in the words the address and the bands use:
-// P0 to P3, an urgency, a kind of row, a project's key or a login - none where the field says
+// P0 to P3, an urgency, a type, a project's key or a login - none where the field says
 // nothing of the row, and unassigned for an ask nobody holds.
 func inboxRowValue(row *inboxPickRow, field, viewer string) string {
 	switch field {
@@ -369,15 +372,23 @@ func inboxRowValue(row *inboxPickRow, field, viewer string) string {
 	}
 }
 
-// inboxRowType is the kind of row: a thread is an Agent row or a Reply row, and an ask a decision
-// where it was written as a document's typed block, an approval where it is a document review,
-// and a question otherwise.
+// inboxRowType is the row's type (rowType, features/inbox/list-row.ts): a thread the type of the
+// item it starts from (threadType), and an ask a decision where it was written as a document's
+// typed block, an approval where it is a document review, and a question otherwise.
 func inboxRowType(row *inboxPickRow) string {
 	if row.thread != nil {
-		if row.thread.Kind == myReplyKindAgent {
+		switch row.thread.Kind {
+		case myReplyKindAgent:
 			return myReplyKindAgent
+		case "ask":
+			if row.thread.AskType == "" {
+				return "question"
+			}
+			return row.thread.AskType
+		case "message":
+			return "message"
 		}
-		return myReplyKindReply
+		return "comment"
 	}
 	if isDecisionBlock(&row.ask.Ask) {
 		return "decision"
@@ -389,8 +400,9 @@ func inboxRowType(row *inboxPickRow) string {
 }
 
 // inboxValueRank is where value sits among its field's own: none and unassigned last, a priority
-// by its number, an urgency most urgent first, a kind of row in inboxRowTypes' order, and every
-// other value - a project's key, a login - level, for its text to order.
+// by its number, an urgency most urgent first, a type in inboxThreadTypes' order
+// (INBOX_THREAD_TYPES), and every other value - a project's key, a login - level, for its text
+// to order.
 func inboxValueRank(field, value string) int {
 	if value == inboxNoValue || value == inboxUnassigned {
 		return math.MaxInt
@@ -406,7 +418,7 @@ func inboxValueRank(field, value string) int {
 		}
 		return len(inboxUrgencies) - 1 - ascending
 	case "type":
-		return slices.Index(inboxRowTypes, value)
+		return slices.Index(inboxThreadTypes, value)
 	}
 	return 0
 }
