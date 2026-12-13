@@ -775,6 +775,9 @@ For a local run, name `--project=chromium-large-document-cost` and set `LARGE_DO
 
 The row checks its generated Markdown against `e2e/large-document-census.json` before uploading it.
 It measures presses while typing, receiving remote edits and scrolling through the document at the server's element limit.
+Each scroll press follows a wheel step and a click into the ordinary paragraph nearest the middle of the screen, or of the last block for the last press, at the vertical middle of its part on screen.
+The clicks alternate between a column near the editor's left edge and the paragraph's horizontal middle, so that no click lands within 10 px of the one before.
+ProseMirror reads a press within 10 px and 500 ms of the one before as a double click, and the next as a triple click, which selects the whole paragraph; in a document of paragraphs of one height, or of one paragraph taller than the screen, clicks in one column can each land a few pixels from the last.
 It also measures two floors, each 50 presses typed into the same block sequence with no editor, Y.Doc or room: a bare `contenteditable` that holds every block, and a static page whose middle block alone is `contenteditable`.
 Each run measures both floors at its own setting, and in each 4× run the bare `contenteditable` also at 2× and 390×844.
 For each run, the row prints each phase's and floor's press count, slowest and second slowest press, long tasks, 75th percentile and median.
