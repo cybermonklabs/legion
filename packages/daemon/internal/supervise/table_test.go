@@ -533,6 +533,7 @@ func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
 		RequestSpawn{Claim: other},
 		StreamHello{Claim: other, Generation: 1},
 		RuntimeObservation{Observation: runtime.Observation{Locator: runtime.Locator{Claim: other}}},
+		RestoreReleased{Claim: other},
 	} {
 		if err := h.handle(ev); err == nil || !strings.Contains(err.Error(), string(other)) {
 			t.Errorf("%T for %s handled by %s's machine: %v", ev, other, testToken, err)

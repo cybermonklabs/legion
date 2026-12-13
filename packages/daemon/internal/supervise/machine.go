@@ -2108,6 +2108,9 @@ type Machine struct {
 
 	timers map[TimerKind]armed
 	seq    uint64
+	// restoreWatchHeld keeps a restored process from being charged while its hello cannot be
+	// admitted. A hello may arm its own deadline before RestoreReleased takes the hold off.
+	restoreWatchHeld bool
 	// send is the prompt in flight, from the moment its goroutine starts to the moment its
 	// outcome is handled; helloDuringSend is a shim hello that arrived meanwhile — the trigger for
 	// a re-send, should that send fail.
@@ -2862,11 +2865,13 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // keep (rebuild names each, with its reason), and a field added to Machine is one or the other
 // (TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt).
 //
-// A claim that was booting, or registered and not yet ready, is watched again from now, and a
-// delivery that may already have been sent is sent again only after asking the agent — except the
-// one the claim's open update round holds, which no daemon has sent. The pods an agent of the claim
-// registered in are the row's joined with those memory holds, none for a new machine; a load of
-// the claim's pod is adopted only where the machine holds none (adoptPodLoad).
+// A claim that was booting, or registered and not yet ready, is watched again from now unless
+// the daemon still holds its hello back (Deps.RestorePending); that watch waits for RestoreReleased,
+// so the claim is not charged for the daemon's wait. A delivery that may already have been sent is
+// sent again only after asking the agent — except the one the claim's open update round holds,
+// which no daemon has sent. The pods an agent of the claim registered in are the row's joined with
+// those memory holds, none for a new machine; a load of the claim's pod is adopted only where the
+// machine holds none (adoptPodLoad), even while the process watch waits.
 //
 // A queued start survives a restart only while the start is under way or the claim records the
 // process end whose relaunch a report or the boot's replay raises again (Claim.StartOwedSince).
@@ -2891,6 +2896,8 @@ func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
+	m.restoreWatchHeld = (c.State == StateLaunching || c.State == StateShimConnected || c.State == StateRegistered) &&
+		m.deps.RestorePending != nil && m.deps.RestorePending()
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
@@ -2917,12 +2924,16 @@ func (m *Machine) build(c Claim, event string) {
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
-		m.armBoot()
+		if !m.restoreWatchHeld {
+			m.armBoot()
+		}
 		if m.podLoad == nil {
 			m.adoptPodLoad()
 		}
 	case StateRegistered:
-		m.armRegistration()
+		if !m.restoreWatchHeld {
+			m.armRegistration()
+		}
 	case StateReady, StateIdle:
 		// A task the claim's open update round holds gets no such mark (openRoundHoldsTask).
 		// askFirst is the statement that the agent may already hold the task, and of this one it
