@@ -1029,13 +1029,10 @@ func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarn
 					return ans.status == http.StatusNotFound || ans.status == http.StatusOK
 				})
 			}
-			// Include an unknown JSON field preserved by DecodeKeeping so the listener's readLoop
-			// observes the TCP EOF from the armed cut before RefreshFromLeader checks conn status.
 			r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
 				"holder_session_id":   holderID,
 				"claimed_at":          time.Now().UnixMilli(),
 				"previous_session_id": "",
-				"pad":                 strings.Repeat("p", 64*1024),
 			})
 
 			wantKey := "$KV.envoy_roles." + roleName
