@@ -29,8 +29,10 @@ import traceback
 from urllib.parse import unquote, urlparse
 
 sys.dont_write_bytecode = True
-from pi_netns_protocol import (CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Unsupported,
-                               baseline_state, canary_identity, check_links, check_routes, control_coverage,
+from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTITY_FIELDS,
+                               CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Unsupported,
+                               baseline_state, canary_component_hashes, canary_identity,
+                               canary_start_error, canary_state, check_links, check_routes, control_coverage,
                                firewall_configuration_bytes, firewall_rules, firewall_state, hashed,
                                lifecycle_rows, live, loopback,
                                native_command, process, require, tcp)
@@ -45,28 +47,77 @@ LIBC = ctypes.CDLL(None, use_errno=True)
 UNIT_CONFIG = ("ExecStart", "Environment", "FragmentPath", "DropInPaths", "RootDirectory", "RootImage",
                "PrivateMounts", "BindPaths", "BindReadOnlyPaths", "MountFlags", "NetworkNamespacePath",
                "PrivateNetwork", "JoinsNamespaceOf")
-TCP_PROGRAM = """import errno,json,os,socket,sys
-f=int(sys.argv[1]); s=socket.socket(socket.AF_INET if f==4 else socket.AF_INET6,socket.SOCK_STREAM); s.settimeout(5)
-r={'family':f,'netns':os.stat('/proc/self/ns/net').st_ino}
-try:
- s.connect((sys.argv[2],443)); r.update(outcome='connected',errno=0)
-except OSError as e:
- r.update(outcome='rejected' if e.errno in (1,13,101,111,113) else 'unknown',errno=e.errno)
-print(json.dumps(r))
+TCP_PROGRAM = r"""use strict;
+use warnings;
+use Socket qw(AF_INET AF_INET6 SOCK_STREAM IPPROTO_TCP inet_pton pack_sockaddr_in pack_sockaddr_in6);
+use Errno qw(EPERM EACCES ENETUNREACH ECONNREFUSED EHOSTUNREACH);
+@ARGV == 3 && $ARGV[0] =~ /\A[46]\z/ && $ARGV[2] =~ /\A[0-9]+\z/
+    && $ARGV[2] > 0 && $ARGV[2] <= 65535 or die "invalid-input\n";
+my ($family, $address, $port) = @ARGV;
+my $af = $family == 4 ? AF_INET : AF_INET6;
+my $packed = inet_pton($af, $address);
+defined($packed) or die "invalid-address\n";
+my $peer = $family == 4 ? pack_sockaddr_in($port, $packed) : pack_sockaddr_in6($port, $packed);
+my @namespace = stat("/proc/self/ns/net");
+@namespace && $namespace[1] > 0 or die "namespace-unavailable\n";
+my ($connected, $error, $outcome) = (0, undef, "unknown");
+my $socket;
+if (socket($socket, $af, SOCK_STREAM, IPPROTO_TCP)) {
+    my $completed = eval {
+        local $SIG{ALRM} = sub { die "connect-timeout\n"; };
+        alarm 5;
+        if (connect($socket, $peer)) {
+            ($connected, $error) = (1, 0);
+        } else {
+            $error = 0 + $!;
+            $outcome = "rejected" if grep { $error == $_ } (EPERM, EACCES, ENETUNREACH, ECONNREFUSED, EHOSTUNREACH);
+        }
+        alarm 0;
+        1;
+    };
+    alarm 0;
+    ($connected, $error, $outcome) = (0, undef, "unknown") unless $completed;
+    close($socket);
+} else {
+    $error = 0 + $!;
+}
+$outcome = "connected" if $connected;
+printf qq({"family":%d,"netns":%d,"outcome":"%s","errno":%s}\n),
+    $family, $namespace[1], $outcome, defined($error) ? $error : "null";
 """
-LOOPBACK_PROGRAM = """import json,socket
-r=[]
-for address in ('127.0.0.1','127.73.29.11','::1'):
- f=socket.AF_INET6 if ':' in address else socket.AF_INET
- with socket.socket(f,socket.SOCK_STREAM) as s:
-  s.bind((address,0)); s.listen(1)
-  with socket.socket(f,socket.SOCK_STREAM) as c:
-   c.settimeout(2); c.connect(s.getsockname()); a,_=s.accept()
-   with a:
-    c.sendall(b'loopback')
-    if a.recv(8)!=b'loopback': raise RuntimeError('loopback-unhealthy')
- r.append({'address':address,'healthy':True})
-print(json.dumps(r))
+LOOPBACK_PROGRAM = r"""use strict;
+use warnings;
+use Socket qw(AF_INET AF_INET6 SOCK_STREAM IPPROTO_TCP inet_pton pack_sockaddr_in pack_sockaddr_in6);
+@ARGV == 0 or die "invalid-input\n";
+my @rows;
+for my $address ("127.0.0.1", "127.73.29.11", "::1") {
+    my $af = $address eq "::1" ? AF_INET6 : AF_INET;
+    my $peer = $af == AF_INET ? pack_sockaddr_in(0, inet_pton($af, $address))
+        : pack_sockaddr_in6(0, inet_pton($af, $address));
+    my ($listener, $client, $accepted);
+    my $healthy = eval {
+        local $SIG{ALRM} = sub { die "loopback-timeout\n"; };
+        alarm 2;
+        socket($listener, $af, SOCK_STREAM, IPPROTO_TCP) or die "listen-socket\n";
+        bind($listener, $peer) or die "bind\n";
+        listen($listener, 1) or die "listen\n";
+        socket($client, $af, SOCK_STREAM, IPPROTO_TCP) or die "client-socket\n";
+        connect($client, getsockname($listener)) or die "connect\n";
+        defined(accept($accepted, $listener)) or die "accept\n";
+        my $sent = send($client, "loopback", 0);
+        defined($sent) && $sent == 8 or die "send\n";
+        my $received = "";
+        defined(recv($accepted, $received, 8, 0)) && $received eq "loopback" or die "receive\n";
+        alarm 0;
+        1;
+    };
+    alarm 0;
+    for my $socket ($accepted, $client, $listener) {
+        close($socket) if defined($socket);
+    }
+    push @rows, sprintf q({"address":"%s","healthy":%s}), $address, $healthy ? "true" : "false";
+}
+print "[", join(",", @rows), "]\n";
 """
 
 
@@ -404,6 +455,7 @@ class Prototype:
         self.dropins = []
         self.created_dirs = []
         self.canaries = {}
+        self.canary_components = {}
         self.canary_intents = {}
         self.services_restored = False
         self.owned = {}
@@ -456,7 +508,13 @@ class Prototype:
             row["duration_ns"] = row["finished_ns"] - row["started_ns"]
             if row["state"] == "failed":
                 self.report.setdefault("first_failed_operation", row.copy())
-            self.save()
+            primary_failure = sys.exc_info()[0] is not None
+            try:
+                self.save()
+            except BaseException as error:
+                if not primary_failure:
+                    raise
+                self.report.setdefault("operation_publication_failures", []).append(failure_site(error))
 
     def save(self):
         if self.out is not None:
@@ -630,6 +688,8 @@ class Prototype:
                         command.communicate()
                         raise Unsupported("cancelled" if cancelled else "control-command-timeout") from None
             if command.returncode and check:
+                if len(argv) == 3 and argv[:2] == ["docker", "start"] and argv[2] in self.canaries:
+                    receipt["canary_start_error"] = canary_start_error(stderr)
                 with (self.directory / "diagnostics").open("ab") as private:
                     private.write(stdout + b"\n" + stderr + b"\n")
                 raise Unsupported("control-command-failed")
@@ -652,7 +712,13 @@ class Prototype:
                     target.close()
             receipt.update(finished_ns=time.monotonic_ns(), status=command.returncode if command is not None else None)
             receipt["duration_ns"] = receipt["finished_ns"] - receipt["started_ns"]
-            self.save()
+            primary_failure = sys.exc_info()[0] is not None
+            try:
+                self.save()
+            except BaseException as error:
+                if not primary_failure:
+                    raise
+                self.report.setdefault("command_publication_failures", []).append(failure_site(error))
 
     def text(self, argv, **kw):
         return self.run(argv, **kw)[1].decode().strip()
@@ -1099,18 +1165,27 @@ class Prototype:
             argv = ["create", "--pull=never", "--name=" + name, "--network=" + mode,
                     "--cpus=0.25", "--memory=128m", "--user=0:0", "--read-only", "--cap-drop=ALL",
                     "--security-opt=no-new-privileges", "--pids-limit=32", "--label=org.legion.namespace-prototype=canary",
-                    "--entrypoint=python3", self.image, "-c", "import time; time.sleep(120)"]
+                    "--entrypoint=" + CANARY_ENTRYPOINT[0], self.image, *CANARY_COMMAND]
             self.canary_intents[name] = mode
             with self.operation("canary-create", mode=mode, family=family):
                 cid = self.docker(*argv)
                 require(re.fullmatch(r"[0-9a-f]{64}", cid) is not None, "invalid-canary-id")
                 inspect = self.document(["docker", "inspect", cid])[0]
                 self.canaries[cid] = canary_identity(inspect, self.image, self.image_id, self.image_env, mode, name)
+                self.canary_components[cid] = canary_component_hashes(inspect)
             try:
                 with self.operation("canary-start", mode=mode, family=family):
-                    self.docker("start", cid)
-                    inspect = self.document(["docker", "inspect", cid])[0]
-                    held = HeldProcess(int(inspect["State"]["Pid"]))
+                    start_receipt_index = len(self.report.get("command_receipts", []))
+                    try:
+                        self.docker("start", cid)
+                        inspect = self.document(["docker", "inspect", cid])[0]
+                        held = HeldProcess(int(inspect["State"]["Pid"]))
+                    except BaseException:
+                        try:
+                            self.canary_start_failure(cid, mode, family, start_receipt_index)
+                        except BaseException as error:
+                            self.report.setdefault("canary_diagnostic_failures", []).append(failure_site(error))
+                        raise
                 try:
                     with self.operation("canary-namespace", mode=mode, family=family):
                         namespace = held.identity["netns"]
@@ -1123,12 +1198,13 @@ class Prototype:
                                 require(set(networks) == {"bridge"}, "canary-outside-network")
                                 self.network_state()
                     with self.operation("canary-loopback", mode=mode, family=family):
-                        healthy = json.loads(self.docker("exec", cid, "python3", "-c", LOOPBACK_PROGRAM, seconds=10))
+                        healthy = json.loads(self.docker("exec", cid, *CANARY_ENTRYPOINT, "-e", LOOPBACK_PROGRAM, seconds=10))
                         require(healthy == [{"address": a, "healthy": True} for a in ("127.0.0.1", "127.73.29.11", "::1")],
                                 "container-loopback-unhealthy")
                         self.fact("container-loopback", phase=phase, mode=mode, family=family, controls=healthy)
                     with self.operation("canary-outside", mode=mode, family=family):
-                        row = json.loads(self.docker("exec", cid, "python3", "-c", TCP_PROGRAM, str(family), ENDPOINTS[family], seconds=10))
+                        row = json.loads(self.docker("exec", cid, *CANARY_ENTRYPOINT, "-e", TCP_PROGRAM,
+                                                     str(family), ENDPOINTS[family], "443", seconds=10))
                         require(row["netns"] == namespace, "container-exec-wrong-namespace")
                         self.fact("container-namespace", phase=phase, mode=mode, family=family,
                                   id_sha256=hashed(cid), image_id_sha256=hashed(self.image_id), **held.identity)
@@ -1151,6 +1227,39 @@ class Prototype:
                   outcome=row["outcome"], errno=row["errno"], netns=row.get("netns"))
         return row
 
+    def canary_start_failure(self, cid, mode, family, start_index):
+        diagnostic = {"mode": mode, "family": family, "id_sha256": hashed(cid),
+                      "command_receipt_index": None, "inspection_receipt_index": None,
+                      "state": canary_state(None),
+                      "error": canary_start_error(None) | {"source": "unknown"}}
+        self.report.setdefault("canary_start_failures", []).append(diagnostic)
+        receipts = self.report.get("command_receipts", [])
+        start = receipts[start_index] if start_index < len(receipts) else None
+        if start is not None and start["argv_sha256"] == hashed(["docker", "start", cid]):
+            diagnostic["command_receipt_index"] = start_index
+            error = start.get("canary_start_error", canary_start_error(None))
+            if error["classification"] != "unknown":
+                diagnostic["error"] = error | {"source": "stderr"}
+        inspection_index = len(receipts)
+        try:
+            row = self.document(["docker", "inspect", cid])[0]
+            require(row["Id"] == cid, "canary-diagnostic-identity-changed")
+            state = row.get("State")
+            diagnostic["state"] = canary_state(state)
+            if (diagnostic["command_receipt_index"] is not None and start.get("status") not in (0, None)
+                    and diagnostic["error"]["classification"] == "unknown" and isinstance(state, dict)):
+                error = canary_start_error(state.get("Error"))
+                if error["classification"] != "unknown":
+                    diagnostic["error"] = error | {"source": "state-error"}
+        except BaseException as error:
+            diagnostic["inspection_failure"] = failure_site(error)
+        finally:
+            receipts = self.report.get("command_receipts", [])
+            if (inspection_index < len(receipts) and
+                    receipts[inspection_index]["argv_sha256"] == hashed(["docker", "inspect", cid])):
+                diagnostic["inspection_receipt_index"] = inspection_index
+            self.save()
+
     def remove_canary(self, cid):
         if cid not in self.canaries:
             return
@@ -1159,9 +1268,22 @@ class Prototype:
             require(cid not in self.docker("ps", "-aq", "--no-trunc").splitlines(), "canary-inspection-unavailable")
         else:
             row = json.loads(raw)[0]
-            require(hashed({k: row[k] for k in ("Id", "Created", "Image", "Config", "HostConfig")}) == self.canaries[cid], "canary-identity-changed")
+            actual = hashed({k: row[k] for k in CANARY_IDENTITY_FIELDS})
+            if actual != self.canaries[cid]:
+                after = canary_component_hashes(row)
+                before = self.canary_components[cid]
+                self.report.setdefault("canary_identity_mismatches", []).append({
+                    "id_sha256": hashed(cid), "before_sha256": self.canaries[cid], "after_sha256": actual,
+                    "components": {key: {"before_sha256": before[key], "after_sha256": after[key],
+                                         "changed": before[key] != after[key]} for key in CANARY_IDENTITY_FIELDS}})
+                try:
+                    self.save()
+                except BaseException as error:
+                    self.report.setdefault("canary_diagnostic_failures", []).append(failure_site(error))
+            require(actual == self.canaries[cid], "canary-identity-changed")
             self.docker("rm", "--force", "--volumes", cid)
         del self.canaries[cid]
+        del self.canary_components[cid]
 
     def dns(self, phase):
         for database, name in (("ahostsv4", "localhost"), ("ahostsv6", "localhost"), ("hosts", "example.com")):
@@ -1337,7 +1459,10 @@ class Prototype:
                 status, raw = self.run(["docker", "container", "inspect", name], check=False)
                 if status == 0:
                     row = json.loads(raw)[0]
-                    self.canaries[row["Id"]] = canary_identity(row, self.image, self.image_id, self.image_env, mode, name)
+                    identity = canary_identity(row, self.image, self.image_id, self.image_env, mode, name)
+                    if row["Id"] not in self.canaries:
+                        self.canaries[row["Id"]] = identity
+                        self.canary_components[row["Id"]] = canary_component_hashes(row)
                 self.canary_intents.pop(name, None)
             attempt(recover, "canary-recovery")
         for cid in list(self.canaries):

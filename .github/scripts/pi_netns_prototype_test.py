@@ -73,8 +73,8 @@ def authority():
 
 def canary():
     return {"Id": "1" * 64, "Name": "/owned", "Created": "fixture", "Image": "sha256:source",
-            "Mounts": [], "Config": {"Image": "source@sha256:pin", "Entrypoint": ["python3"],
-                "Cmd": ["-c", "import time; time.sleep(120)"], "Env": ["PUBLIC=value"], "User": "0:0",
+            "Mounts": [], "Config": {"Image": "source@sha256:pin", "Entrypoint": list(protocol.CANARY_ENTRYPOINT),
+                "Cmd": list(protocol.CANARY_COMMAND), "Env": ["PUBLIC=value"], "User": "0:0",
                 "Labels": {"org.legion.namespace-prototype": "canary"}},
             "HostConfig": {"NetworkMode": "bridge", "NanoCpus": 250000000, "Memory": 134217728,
                 "ReadonlyRootfs": True, "PidsLimit": 32, "Privileged": False, "CapDrop": ["ALL"],
@@ -205,6 +205,7 @@ class ParserControls(unittest.TestCase):
         for path, value in ((["Image"], "substitute"), (["Name"], "/other"), (["Mounts"], ["mount"]),
                             (["Config", "User"], "1000:1000"), (["Config", "Env"], ["SECRET=value"]),
                             (["Config", "Cmd"], ["other"]), (["HostConfig", "NetworkMode"], "host"),
+                            (["Config", "Entrypoint"], ["python3"]),
                             (["HostConfig", "Memory"], 1), (["HostConfig", "Privileged"], True),
                             (["HostConfig", "CapAdd"], ["NET_ADMIN"])):
             row = canary()
@@ -214,6 +215,12 @@ class ParserControls(unittest.TestCase):
             target[path[-1]] = value
             with self.subTest(path=path), self.assertRaises(protocol.Unsupported):
                 protocol.canary_identity(row, *image_args)
+
+    def test_old_python_keepalive_is_not_an_owned_canary(self):
+        row = canary()
+        row["Config"].update(Entrypoint=["python3"], Cmd=["-c", "import time; time.sleep(120)"])
+        with self.assertRaisesRegex(protocol.Unsupported, "^changed-proof-canary$"):
+            protocol.canary_identity(row, "source@sha256:pin", "sha256:source", ["PUBLIC=value"], "bridge", "owned")
 
     def test_lifecycle_requires_actual_nats_processes_and_full_stop(self):
         rows, observed = [], {}
@@ -1218,6 +1225,7 @@ class LifecycleControls(unittest.TestCase):
         p.server.stop.side_effect = lambda: self.calls.append("server-stop")
         p.owned = {10: child, 11: p.server}
         p.canaries, p.canary_intents, p.dropins, p.created_dirs = {}, {}, [], []
+        p.canary_components = {}
         p.image, p.image_was_present, p.services_restored = None, True, False
         p.before = {"services": {"docker.service": {"identity": {"netns": 1}, "config": {}, "unit_bytes": "unit", "exe": "exe", "argv": "argv"}},
                     "socket": {"ActiveState": "active"}, "socket_config": "socket", "settings": {},
@@ -2303,6 +2311,9 @@ class UntouchedPreflightControls(unittest.TestCase):
                 row = canary()
                 row["Id"] = f"{len(containers) + 1:064x}"
                 row["Name"], row["Config"]["Image"] = "/" + name, self.pin
+                row["Config"]["Entrypoint"] = [
+                    next(word.partition("=")[2] for word in args if word.startswith("--entrypoint="))]
+                row["Config"]["Cmd"] = list(args[args.index(self.pin) + 1:])
                 row["HostConfig"]["NetworkMode"] = mode
                 row["State"] = {"Pid": 300 if mode == "host" else 301}
                 containers[row["Id"]] = row
@@ -2311,6 +2322,7 @@ class UntouchedPreflightControls(unittest.TestCase):
             if args[0] == "start":
                 return ""
             if args[0] == "exec":
+                self.assertEqual(args[2:4], ("/usr/bin/perl", "-e"))
                 self.assertEqual(options, {"seconds": 10})
                 if args[4] == supervisor.LOOPBACK_PROGRAM:
                     healthy = copy.deepcopy(self.loopbacks)
@@ -2320,6 +2332,7 @@ class UntouchedPreflightControls(unittest.TestCase):
                 self.assertEqual(args[4], supervisor.TCP_PROGRAM)
                 family = int(args[5])
                 self.assertEqual(args[6], protocol.ENDPOINTS[family])
+                self.assertEqual(args[7], "443")
                 return json.dumps(self.rows[(row["HostConfig"]["NetworkMode"], family)])
             self.assertEqual(args[:3], ("rm", "--force", "--volumes"))
             if self.container_remove_failure:
@@ -2385,6 +2398,276 @@ class UntouchedPreflightControls(unittest.TestCase):
         self.assertFalse(self.p.canary_intents)
         self.assertEqual(self.p.report["restoration"], "verified")
         self.assertNotIn("private-owned-removal-error", json.dumps(self.p.report))
+
+    def test_container_exec_namespace_mismatch_refuses_outside_evidence_and_removes_owned_canary(self):
+        containers, removed = self.container_backend()
+        self.rows[("bridge", 4)]["netns"] = 1
+        with mock.patch.object(supervisor, "HeldProcess", return_value=mock.Mock(
+                identity={"pid": 301, "parent": 100, "start_ticks": 20, "netns": 2})):
+            with self.assertRaisesRegex(protocol.Unsupported, "^container-exec-wrong-namespace$"):
+                self.p.probe("bridge", 4, "before")
+        self.assertEqual(set(removed), set(containers))
+        self.assertFalse(self.p.canaries or self.p.canary_components)
+        self.assertEqual(self.p.report["first_failed_operation"]["operation"], "canary-outside")
+        self.assertFalse(any(row["kind"] == "outside-control" for row in self.p.events))
+
+    def test_timeout_and_unsupported_container_errors_never_prove_a_baseline(self):
+        for code in (errno.ETIMEDOUT, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT):
+            with self.subTest(code=code):
+                self.setUp()
+                containers, removed = self.container_backend()
+                self.rows[("bridge", 4)].update(outcome="unknown", errno=code)
+                with mock.patch.object(supervisor, "HeldProcess", return_value=mock.Mock(
+                        identity={"pid": 301, "parent": 100, "start_ticks": 20, "netns": 2})):
+                    with self.assertRaisesRegex(protocol.Unsupported, "^outside-baseline-unknown$"):
+                        self.p.outside_controls("before")
+                self.assertEqual(set(removed), set(containers))
+                outside = [row for row in self.p.events if row["kind"] == "outside-control" and row["mode"] == "bridge"]
+                self.assertEqual([(row["family"], row["outcome"], row["errno"]) for row in outside],
+                                 [(4, "unknown", code)])
+                self.assertFalse(self.p.canaries or self.p.canary_components)
+
+    def test_recovery_cannot_replace_a_pre_start_identity_hash_after_created_changes(self):
+        containers, removed = self.container_backend()
+        self.container_loopback_failure = self.container_remove_failure = True
+        with mock.patch.object(supervisor, "HeldProcess", return_value=mock.Mock(
+                identity={"pid": 301, "parent": 100, "start_ticks": 20, "netns": 2})):
+            with self.assertRaisesRegex(protocol.Unsupported, "^container-loopback-unhealthy$"):
+                self.p.outside_controls("before")
+        cid, = containers
+        expected = self.p.canaries[cid]
+        containers[cid]["Created"] = "private-changed-creation"
+        self.container_remove_failure = False
+        with self.assertRaisesRegex(protocol.Unsupported, "^restoration-failed$"):
+            self.p.cleanup()
+        self.assertFalse(removed)
+        self.assertEqual(self.p.canaries[cid], expected)
+        difference, = self.p.report["canary_identity_mismatches"]
+        self.assertTrue(difference["components"]["Created"]["changed"])
+        self.assertFalse(difference["components"]["Config"]["changed"])
+        self.assertNotIn("private-changed-creation", json.dumps(self.p.report))
+
+
+class CanaryDiagnosticControls(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
+        self.addCleanup(self.temporary.cleanup)
+        p = self.p = supervisor.Prototype.__new__(supervisor.Prototype)
+        p.directory, p.root, p.env = Path(self.temporary.name), ROOT, {"PRIVATE_ENV": "private-env-value"}
+        p.cancelled, p.restoring, p.nsfd, p.host_ns, p.out = None, False, None, 1, None
+        p.canaries, p.canary_components, p.canary_intents = {}, {}, {}
+        p.events = []
+        p.report = {"phase": "baseline-canaries", "facts": p.events}
+        p.image, p.image_id, p.image_env = "source@sha256:pin", "sha256:source", ["PUBLIC=value"]
+        self.row = canary()
+        self.state = {"Status": "created", "Running": False, "Pid": 0, "ExitCode": 127,
+                      "OOMKilled": False, "Dead": False,
+                      "Error": 'OCI runtime create failed: exec: "/usr/bin/perl": stat /usr/bin/perl: no such file or directory: unknown'}
+        self.stderr = b"private-unrecognized-start-error"
+        self.commands, self.removed = [], []
+        self.inspect_count = 0
+        self.inspect_failure = False
+        self.change = None
+
+        def popen(argv, **options):
+            self.commands.append(argv)
+            status, stdout, stderr = 0, b"", b""
+            if argv[:2] == ["docker", "create"]:
+                self.row["Name"] = "/" + next(word.partition("=")[2] for word in argv if word.startswith("--name="))
+                self.row["HostConfig"]["NetworkMode"] = next(
+                    word.partition("=")[2] for word in argv if word.startswith("--network="))
+                self.row["Config"]["Entrypoint"] = [
+                    next(word.partition("=")[2] for word in argv if word.startswith("--entrypoint="))]
+                self.row["Config"]["Cmd"] = argv[argv.index(p.image) + 1:]
+                stdout = self.row["Id"].encode()
+            elif argv[:2] == ["docker", "start"]:
+                status, stderr = 1, self.stderr
+                self.row["State"] = copy.deepcopy(self.state)
+                if self.change is not None:
+                    self.change(self.row)
+            elif argv[:2] == ["docker", "inspect"]:
+                self.inspect_count += 1
+                if self.inspect_failure and self.inspect_count == 2:
+                    status, stderr = 1, b"private-inspection-error"
+                else:
+                    stdout = json.dumps([self.row]).encode()
+            elif argv[:4] == ["docker", "rm", "--force", "--volumes"]:
+                self.removed.append(argv[-1])
+            else:
+                raise AssertionError(("unexpected-command", argv))
+            command = mock.Mock(returncode=status)
+            command.communicate.return_value = stdout, stderr
+            command.poll.return_value = status
+            return command
+
+        patch = mock.patch.object(supervisor.subprocess, "Popen", side_effect=popen)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def start_failure(self, mode="bridge", family=4):
+        with self.assertRaisesRegex(protocol.Unsupported, "^control-command-failed$"):
+            self.p.probe(mode, family, "before")
+        diagnostic, = self.p.report["canary_start_failures"]
+        return diagnostic
+
+    def test_start_failure_links_real_receipts_and_only_typed_state(self):
+        self.stderr = (b'Error response from daemon: OCI runtime create failed: exec: "/usr/bin/perl": '
+                       b'stat /usr/bin/perl: no such file or directory: unknown\n')
+        diagnostic = self.start_failure("host", 6)
+        self.assertEqual((diagnostic["mode"], diagnostic["family"]), ("host", 6))
+        self.assertEqual(diagnostic["command_receipt_index"], 2)
+        self.assertEqual(diagnostic["inspection_receipt_index"], 3)
+        self.assertEqual(diagnostic["error"], {
+            "classification": "executable-not-found", "rule": "oci-exec-absolute-missing-v1", "source": "stderr"})
+        self.assertEqual(diagnostic["state"], {key: self.state[key] for key in
+                         ("Status", "Running", "Pid", "ExitCode", "OOMKilled", "Dead")})
+        receipt = self.p.report["command_receipts"][diagnostic["command_receipt_index"]]
+        self.assertEqual(receipt["status"], 1)
+        self.assertEqual(receipt["argv_sha256"], protocol.hashed(["docker", "start", self.row["Id"]]))
+        self.assertEqual(self.removed, [self.row["Id"]])
+        self.assertEqual(self.p.report["first_failed_operation"]["operation"], "canary-start")
+        self.assertIn(self.stderr, (self.p.directory / "diagnostics").read_bytes())
+        for private in (self.row["Id"], self.row["Name"], self.p.image, "PUBLIC=value", "private-env-value",
+                        self.state["Error"], self.stderr.decode(), "/usr/bin/perl"):
+            self.assertNotIn(private, json.dumps(self.p.report))
+
+    def test_state_error_is_classified_only_by_a_recognized_rule(self):
+        diagnostic = self.start_failure()
+        self.assertEqual(diagnostic["error"], {
+            "classification": "executable-not-found", "rule": "oci-exec-absolute-missing-v1", "source": "state-error"})
+        self.assertNotIn(self.state["Error"], json.dumps(self.p.report))
+
+    def test_unrecognized_start_error_and_exit_127_remain_unknown(self):
+        self.state["Error"] = "private-other-start-error /private/path"
+        diagnostic = self.start_failure()
+        self.assertEqual(diagnostic["error"], {
+            "classification": "unknown", "rule": "unrecognized", "source": "unknown"})
+        self.assertEqual(diagnostic["state"]["ExitCode"], 127)
+        for private in ("private-other-start-error", "/private/path", self.stderr.decode()):
+            self.assertNotIn(private, json.dumps(self.p.report))
+
+    def test_start_error_rules_do_not_classify_generic_missing_or_permission_errors(self):
+        rows = [
+            (b'OCI runtime create failed: exec: "python3": executable file not found in $PATH: unknown',
+             {"classification": "executable-not-found", "rule": "oci-exec-path-missing-v1"}),
+            (b'OCI runtime create failed: exec: "/usr/bin/perl": permission denied: unknown',
+             {"classification": "executable-permission-denied", "rule": "oci-exec-permission-denied-v1"}),
+            (b"private-file: no such file or directory", {"classification": "unknown", "rule": "unrecognized"}),
+            (b"private-file: permission denied", {"classification": "unknown", "rule": "unrecognized"}),
+            (b"executable file not found in $PATH", {"classification": "unknown", "rule": "unrecognized"}),
+            (b'exec: "/private/program": permission denied', {"classification": "unknown", "rule": "unrecognized"}),
+            (b'exec: "/usr/bin/perl": permission denied plus private-text',
+             {"classification": "unknown", "rule": "unrecognized"}),
+        ]
+        for raw, expected in rows:
+            with self.subTest(raw=raw):
+                self.assertEqual(protocol.canary_start_error(raw), expected)
+
+    def test_state_projection_rejects_strings_booleans_as_integers_and_unknown_status(self):
+        self.assertEqual(protocol.canary_state({
+            "Status": "/private/status", "Running": "false", "Pid": True, "ExitCode": "127",
+            "OOMKilled": 0, "Dead": [], "Error": "private-error", "Other": "private-other"}), {
+                "Status": "unknown", "Running": None, "Pid": None, "ExitCode": None,
+                "OOMKilled": None, "Dead": None})
+        self.assertEqual(protocol.canary_state(None), {
+            "Status": "unknown", "Running": None, "Pid": None, "ExitCode": None,
+            "OOMKilled": None, "Dead": None})
+        for status in ("created", "restarting", "running", "removing", "paused", "exited", "dead"):
+            with self.subTest(status=status):
+                self.assertEqual(protocol.canary_state({"Status": status})["Status"], status)
+
+    def test_diagnostic_inspection_failure_preserves_start_failure_and_owned_cleanup(self):
+        self.inspect_failure = True
+        diagnostic = self.start_failure()
+        self.assertEqual(diagnostic["state"], protocol.canary_state(None))
+        self.assertEqual(diagnostic["inspection_receipt_index"], 3)
+        self.assertEqual(self.p.report["command_receipts"][3]["status"], 1)
+        self.assertIn("inspection_failure", diagnostic)
+        self.assertEqual(self.removed, [self.row["Id"]])
+        self.assertNotIn("private-inspection-error", json.dumps(self.p.report))
+
+    def test_diagnostic_publication_failure_cannot_replace_primary_start_error(self):
+        failed = []
+
+        def save():
+            if (any(row["inspection_receipt_index"] is not None
+                    for row in self.p.report.get("canary_start_failures", [])) and not failed):
+                failed.append(True)
+                raise OSError(errno.ENOSPC, "private-publication-error", "/private/report-path")
+
+        self.p.save = save
+        self.start_failure()
+        self.assertTrue(failed)
+        self.assertEqual(self.removed, [self.row["Id"]])
+        self.assertEqual(self.p.report["canary_diagnostic_failures"][0]["errno"], errno.ENOSPC)
+        for private in ("private-publication-error", "/private/report-path"):
+            self.assertNotIn(private, json.dumps(self.p.report))
+
+    def test_receipt_and_operation_publication_errors_cannot_replace_primary_start_error(self):
+        failures = set()
+
+        def save():
+            receipts = self.p.report.get("command_receipts", [])
+            if receipts and receipts[-1].get("status") == 1 and "command" not in failures:
+                failures.add("command")
+                raise OSError(errno.ENOSPC, "private-command-receipt-error")
+            if (self.p.report.get("first_failed_operation", {}).get("operation") == "canary-start"
+                    and "operation" not in failures):
+                failures.add("operation")
+                raise OSError(errno.EROFS, "private-operation-receipt-error")
+
+        self.p.save = save
+        self.start_failure()
+        self.assertEqual(failures, {"command", "operation"})
+        self.assertEqual(self.p.report["command_publication_failures"][0]["errno"], errno.ENOSPC)
+        self.assertEqual(self.p.report["operation_publication_failures"][0]["errno"], errno.EROFS)
+        self.assertEqual(self.removed, [self.row["Id"]])
+        self.assertNotIn("private-command-receipt-error", json.dumps(self.p.report))
+        self.assertNotIn("private-operation-receipt-error", json.dumps(self.p.report))
+
+    def test_unrelated_receipt_cannot_be_linked_as_start_evidence(self):
+        self.p.report["command_receipts"] = [{"argv_sha256": protocol.hashed(["private-other-command"]),
+                                             "status": 1, "canary_start_error": {
+                                                 "classification": "executable-not-found",
+                                                 "rule": "oci-exec-path-missing-v1"}}]
+        self.state["Error"] = "private-unknown-error"
+        self.row["State"] = self.state
+        self.p.canary_start_failure(self.row["Id"], "bridge", 4, 0)
+        diagnostic, = self.p.report["canary_start_failures"]
+        self.assertIsNone(diagnostic["command_receipt_index"])
+        self.assertEqual(diagnostic["error"]["classification"], "unknown")
+        self.assertNotIn("private-other-command", json.dumps(self.p.report))
+
+    def test_full_identity_mismatch_records_each_component_without_authorizing_removal(self):
+        for field in ("Id", "Created", "Image", "Config", "HostConfig"):
+            with self.subTest(field=field):
+                self.setUp()
+                original = copy.deepcopy(self.row)
+
+                def change(row):
+                    if field in ("Config", "HostConfig"):
+                        row[field]["private-key"] = "private-changed-value"
+                    else:
+                        row[field] = "private-changed-value"
+
+                self.change = change
+                self.start_failure()
+                self.assertFalse(self.removed)
+                cid = original["Id"]
+                self.assertEqual(self.p.canaries[cid], protocol.hashed(
+                    {key: original[key] for key in ("Id", "Created", "Image", "Config", "HostConfig")}))
+                difference, = self.p.report["canary_identity_mismatches"]
+                self.assertEqual(set(difference["components"]), {"Id", "Created", "Image", "Config", "HostConfig"})
+                for key, component in difference["components"].items():
+                    self.assertEqual(component["changed"], key == field)
+                    self.assertEqual(component["before_sha256"], protocol.hashed(original[key]))
+                    self.assertEqual(component["after_sha256"], protocol.hashed(self.row[key]))
+                self.assertEqual(self.p.report["canary_cleanup_failures"][0]["exception_class"], "Unsupported")
+                for private in ("private-key", "private-changed-value", "PUBLIC=value", cid):
+                    self.assertNotIn(private, json.dumps(self.p.report))
+                with self.assertRaisesRegex(protocol.Unsupported, "^canary-identity-changed$"):
+                    self.p.remove_canary(cid)
+                self.assertFalse(self.removed)
 
 
 class EntryWitnessControls(unittest.TestCase):
