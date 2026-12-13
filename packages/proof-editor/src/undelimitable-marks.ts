@@ -527,18 +527,79 @@ interface Writing {
   readonly failures: Failure[];
 }
 
-/** Writings of `leaves` with Milkdown's nesting, with the guarded one (`guardedOrder`), and with
- *  links inside the delimiter marks. A link's brackets let a delimiter open before, or close
- *  after, its words instead of right beside a raw control character. Splitting the link around
- *  that mark keeps the same link over the same characters. Fewer failing runs comes first;
- *  Milkdown's order wins a tie, then the guarded order. */
+/** Precomputed inclusive `[from, to]` leaf bounds of each mark type at every leaf index, in one
+ *  forward and one backward pass per present mark type, so `splitAroundControl` reads each mark's
+ *  span in O(1) instead of rescanning `leaves` inside a sort comparator. */
+function markSpanBounds(
+  leaves: readonly Leaf[]
+): ReadonlyMap<string, { readonly from: Int32Array; readonly to: Int32Array }> {
+  const types = new Set<string>();
+  for (const leaf of leaves) {
+    for (const mark of leaf.marks) types.add(mark.node.type);
+  }
+  const bounds = new Map<string, { readonly from: Int32Array; readonly to: Int32Array }>();
+  const length = leaves.length;
+  for (const type of types) {
+    const from = new Int32Array(length);
+    const to = new Int32Array(length);
+    let start = -1;
+    for (let index = 0; index < length; index++) {
+      const held = leaves[index].marks.some((mark) => mark.node.type === type);
+      if (held) {
+        if (start < 0) start = index;
+        from[index] = start;
+      } else {
+        start = -1;
+        from[index] = -1;
+      }
+    }
+    let end = -1;
+    for (let index = length - 1; index >= 0; index--) {
+      if (from[index] >= 0) {
+        if (end < 0) end = index;
+        to[index] = end;
+      } else {
+        end = -1;
+        to[index] = -1;
+      }
+    }
+    bounds.set(type, { from, to });
+  }
+  return bounds;
+}
+
+/** Writings of `leaves` with Milkdown's nesting, with the guarded one (`guardedOrder`), with
+ *  links inside the delimiter marks, and with delimiter marks that cross a raw-control boundary
+ *  nested inside the marks that open or close at that boundary (`splitAroundControl`). A link's
+ *  brackets or a split enclosing mark's delimiter run (such as `~~`) lets a run that would
+ *  otherwise stand beside U+0085 open or close beside punctuation instead, while keeping the
+ *  split mark continuous in the reader. Fewer failing runs comes first; Milkdown's order wins a
+ *  tie, then the guarded order. */
 function writingsOf(leaves: readonly Leaf[]): Writing[] {
   const guarded = guardedOrder(leaves);
   const linksInside: Nesting = (leaf, index, open) =>
     guarded(leaf, index, open).sort(
       (one, other) => Number(one.node.type === "link") - Number(other.node.type === "link")
     );
-  return [milkdownOrder, guarded, linksInside]
+  const spans = markSpanBounds(leaves);
+  const atBoundary = leaves.map((_, index) => besideRawControl(leaves, index));
+  const splitAroundControl: Nesting = (leaf, index, open) => {
+    const base = guarded(leaf, index, open);
+    const beforeControl = atBoundary[index];
+    const afterControl = index + 1 < leaves.length && atBoundary[index + 1];
+    const crosses = (mark: Mark): boolean => {
+      const bound = spans.get(mark.node.type);
+      if (bound === undefined) return false;
+      return (
+        (bound.from[index] < index && beforeControl) || (index < bound.to[index] && afterControl)
+      );
+    };
+    return [...base].sort(
+      (one, other) =>
+        Number(crosses(one)) - Number(crosses(other)) || base.indexOf(one) - base.indexOf(other)
+    );
+  };
+  return [milkdownOrder, guarded, linksInside, splitAroundControl]
     .map((nesting) => {
       const children = build(leaves, nesting);
       return { children, failures: failingRuns(asWritten(children)) };

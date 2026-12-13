@@ -585,9 +585,7 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
     ],
     dropped: [],
   },
-  // Plain `b`, then strikethrough over `` `Z `` under emphasis held with `*`, two tabs under
-  // emphasis held with `_` and strong, U+0085 and `Z\` under strong: the emphasis, one mark over
-  // `` `Z `` and the tabs, closes after a tab and right before U+0085 (4).
+  // U+0085 is neither whitespace nor punctuation to the engine, so every mark keeps its range.
   {
     name: "F 5378",
     runs: [
@@ -598,10 +596,11 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
       { text: "Z\\", marks: [STRONG_STAR, STRIKETHROUGH] },
     ],
     kept: [
+      ["emphasis", 1, 5],
       ["strike_through", 1, 8],
       ["strong", 3, 8],
     ],
-    dropped: [["emphasis", 1, 5]],
+    dropped: [],
   },
   // Each condition with each character it applies to: (1) the words start with the character.
   {
@@ -773,9 +772,8 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
       ["strong", 4, 8],
     ],
   },
-  // In a quote, emphasis and strong over U+00A0 right before U+0085, a strikethrough opening at
-  // U+0085, and emphasis over a backslash right after it: all go; the strong over U+FEFF and `a`
-  // stays.
+  // In a quote, splitting the enclosing strikethrough across the U+0085/`\` junction lets every
+  // mark keep its range without encoding U+0085.
   {
     name: "F 5354",
     block: "blockquote",
@@ -785,16 +783,16 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
       { text: "\\", marks: [EMPHASIS_STAR, STRIKETHROUGH] },
       { text: "\ufeffa", marks: [EMPHASIS_STAR, STRONG_STAR, STRIKETHROUGH] },
     ],
-    kept: [["strong", 3, 5]],
-    dropped: [
+    kept: [
       ["emphasis", 0, 1],
       ["strong", 0, 1],
       ["strike_through", 1, 5],
       ["emphasis", 2, 5],
+      ["strong", 3, 5],
     ],
+    dropped: [],
   },
-  // A strikethrough over `a` and U+0085 goes; the emphasis held with `_` over `qb*` and with `*`
-  // over `&c`, one emphasis to the readers, right after U+0085, stays, written with one marker.
+  // U+0085 inside the closing strikethrough and before the emphasis leaves both marks intact.
   {
     name: "B ['D', 'E_', 'E*'] ['U+0085', 'U+0071', 'U+002A', 'U+0026']",
     runs: [
@@ -804,8 +802,11 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
       { text: "&c", marks: [EMPHASIS_STAR] },
       plain("y"),
     ],
-    kept: [["emphasis", 3, 8]],
-    dropped: [["strike_through", 1, 3]],
+    kept: [
+      ["strike_through", 1, 3],
+      ["emphasis", 3, 8],
+    ],
+    dropped: [],
   },
 ];
 

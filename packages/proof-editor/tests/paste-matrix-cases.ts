@@ -1,3 +1,4 @@
+import type { DocumentJSON } from "../src/document-json";
 import type { Clipboard } from "./paste";
 
 /**
@@ -47,6 +48,8 @@ export interface PasteCase {
    *  differently, so paste-matrix.test.ts compares through its writer normaliser, and compares
    *  each column's alignment with the one this markdown's delimiter row names. */
   readonly stored: string;
+  /** A saved reading instead of a spelling where the paste's required gap spreads its item. */
+  readonly reading?: DocumentJSON;
   /** How many hard breaks (`hardbreak` nodes) the document must then hold. */
   readonly hardBreaks?: number;
   /** The text of each cell the editor must then hold, row by row. */
@@ -567,6 +570,68 @@ const tableRows = (header: readonly string[], body: readonly string[], indent = 
   [header, header.map(() => "---"), body]
     .map((cells) => `${indent}| ${cells.join(" | ")} |\n`)
     .join("");
+function nestedTableReading(header: readonly string[], body: readonly string[]): DocumentJSON {
+  const paragraph = (text: string): DocumentJSON => ({
+    type: "paragraph",
+    ...(text === "" ? {} : { content: [{ type: "text", text }] }),
+  });
+  const itemAttrs = { checked: null, label: "•", listType: "bullet", spread: false };
+  const cellAttrs = { alignment: null, colspan: 1, colwidth: null, rowspan: 1 };
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "bullet_list",
+        attrs: { spread: false },
+        content: [
+          {
+            type: "list_item",
+            attrs: itemAttrs,
+            content: [
+              paragraph("top"),
+              {
+                type: "bullet_list",
+                attrs: { spread: false },
+                content: [
+                  {
+                    type: "list_item",
+                    attrs: { ...itemAttrs, spread: true },
+                    content: [
+                      paragraph("Intro"),
+                      {
+                        type: "table",
+                        content: [
+                          {
+                            type: "table_header_row",
+                            content: header.map((text) => ({
+                              type: "table_header",
+                              attrs: cellAttrs,
+                              content: [paragraph(text)],
+                            })),
+                          },
+                          {
+                            type: "table_row",
+                            content: body.map((text) => ({
+                              type: "table_cell",
+                              attrs: cellAttrs,
+                              content: [paragraph(text)],
+                            })),
+                          },
+                        ],
+                      },
+                      paragraph(" end"),
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
 for (const [row, clipboard, header, body] of [
   ["first", emptyFirstRow, ["", ""], ["a", "b"]],
   ["last", emptyLastRow, ["a", "b"], ["", ""]],
@@ -593,6 +658,9 @@ for (const [row, clipboard, header, body] of [
       name: `a table whose ${row} row is empty, pasted into ${context}, keeps its cells`,
       spec,
       stored,
+      ...(context === "a nested list"
+        ? { reading: nestedTableReading(header, body), rows: [header, body] }
+        : {}),
       target: { caretAfter: "Intro" },
       // The hang this case exists for: without the prosemirror-tables patch fixTables runs forever
       // on a cell-less header row, inside appendTransaction and synchronously, so the case never

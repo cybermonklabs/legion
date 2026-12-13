@@ -543,3 +543,58 @@ test("tight and spread task items keep their checkboxes around a callout", () =>
     expect(write(tree), name).toContain("[ ] b");
   }
 });
+
+test("an empty sublist after a table in a tight item opens on its marker line", () => {
+  for (const [name, markdown, markerLine] of [
+    [
+      "bullet list container",
+      "- ```\n  indented code\n  ```\n  | a | b |\n  | --- | --- |\n  - - \n\nNext.\n",
+      "  * *\n",
+    ],
+    [
+      "ordered list container",
+      "1. ```\n   indented code\n   ```\n   | a | b |\n   | --- | :---: |\n   1. - \n\nNext.\n",
+      "   1. *\n",
+    ],
+  ] as const) {
+    const tree = roundTrip(markdown);
+    const written = write(tree);
+    expect(written, name).toContain(markerLine);
+  }
+  // Three nested empty bullet lists after a table stay safe from becoming a `* * *` rule.
+  roundTrip("- ```\n  x\n  ```\n  | a | b |\n  | - | - |\n  -\n    -\n      -\n\nNext.\n");
+});
+
+test("a single empty item after a standalone table uses a compatible bullet", () => {
+  for (const [markdown, markerLine] of [
+    ["- ```\n  indented code\n  ```\n  | a | b |\n  | - | - |\n  -\n\nNext.\n", "  -\n"],
+    ["1. ```\n   indented code\n   ```\n   | a | b |\n   | - | - |\n   -\n\nNext.\n", "   -\n"],
+  ]) {
+    const tree = roundTrip(markdown);
+    expect(write(tree)).toContain(markerLine);
+  }
+  roundTrip("* intro\n  | a | b |\n  | - | - |\n  *\n\nNext.\n");
+});
+
+test("a required table gap is stable on the first write of an edited tight item", () => {
+  for (const rows of ["|   |   |\n| - | - |\n| a | b |", "| a | b |\n| - | - |\n|   |   |"]) {
+    const table = rows
+      .split("\n")
+      .map((line) => `    ${line}`)
+      .join("\n");
+    const settled = read(`- top\n  - Intro\n\n${table}\n\n    &#x20;end\n`);
+    const tighten = (node: DocumentJSON): DocumentJSON => ({
+      ...node,
+      ...(node.type === "list_item" && node.content?.some((child) => child.type === "table")
+        ? { attrs: { ...node.attrs, spread: false } }
+        : {}),
+      ...(node.content === undefined ? {} : { content: node.content.map(tighten) }),
+    });
+    const edited = tighten(settled);
+    const before = JSON.stringify(edited);
+    const first = write(edited);
+    expect(JSON.stringify(edited)).toBe(before);
+    expect(read(first)).toEqual(settled);
+    expect(write(read(first))).toBe(first);
+  }
+});

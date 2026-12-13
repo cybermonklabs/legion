@@ -1,7 +1,8 @@
 /** @stack real pastes into the live editor, read back after a reload */
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { getArtifactText } from "./api";
 import { documentEditor, openIssue, openWithCaret, paste } from "./editor";
-import { engineTables, goReadBack } from "./read-back";
+import { engineReadBack, engineShapes, engineTables, engineWriting, goReadBack } from "./read-back";
 import { type Browser, expect, type Page, test } from "./test";
 
 // What is left of the clipboard matrix: the rows no headless test can make. Every other row
@@ -107,18 +108,11 @@ const writtenRows = (header: readonly string[], body: readonly string[]) =>
     ),
     ""
   );
-const unpaddedRows = (header: readonly string[], body: readonly string[], indent: string) =>
-  tableRows([header, header.map(() => "---"), body], indent);
 for (const [row, clipboard, header, body] of [
   ["first", emptyFirstRow, ["", ""], ["a", "b"]],
   ["last", emptyLastRow, ["a", "b"], ["", ""]],
 ] as const) {
   const rows = writtenRows(header, body);
-  const nestedRows = unpaddedRows(header, body, "    ");
-  // Both readers give back the stored bytes exactly, except in a tight list item: a paragraph after
-  // a table there is written after a blank line, so it does not read back as one more table row,
-  // and the blank line reads back as a spread item, the canonicalisation markdown has for it, in Go
-  // as in the engine (LEGION-290). There only the table's own rows are compared.
   for (const [context, spec, stored, storedRows, readsBackExactly] of [
     ["a paragraph", "Intro end.\n", `Intro\n\n${rows}\n&#x20;end.\n`, rows, true],
     [
@@ -129,13 +123,6 @@ for (const [row, clipboard, header, body] of [
       true,
     ],
     ["a heading", "# Intro end\n", `# Intro\n\n${rows}\n# &#x20;end\n`, rows, true],
-    [
-      "a nested list",
-      "- top\n  - Intro end\n",
-      `- top\n  - Intro\n${nestedRows}\n    &#32;end\n`,
-      nestedRows,
-      false,
-    ],
   ] as const) {
     test(`a table whose ${row} row is empty, pasted into ${context}, keeps its cells`, async ({
       browser,
@@ -163,6 +150,97 @@ for (const [row, clipboard, header, body] of [
       }
     });
   }
+  // SLOW(>=2s): the real paste waits for the server's saved document and reloads the editor.
+  test(`a table whose ${row} row is empty, pasted into a nested list, keeps its cells`, async ({
+    browser,
+  }) => {
+    const paragraph = (text: string): DocumentJSON => ({
+      type: "paragraph",
+      ...(text === "" ? {} : { content: [{ type: "text", text }] }),
+    });
+    const itemAttrs = { checked: null, label: "•", listType: "bullet", spread: false };
+    const cellAttrs = { alignment: null, colspan: 1, colwidth: null, rowspan: 1 };
+    const expected: DocumentJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "bullet_list",
+          attrs: { spread: false },
+          content: [
+            {
+              type: "list_item",
+              attrs: itemAttrs,
+              content: [
+                paragraph("top"),
+                {
+                  type: "bullet_list",
+                  attrs: { spread: false },
+                  content: [
+                    {
+                      type: "list_item",
+                      attrs: { ...itemAttrs, spread: true },
+                      content: [
+                        paragraph("Intro"),
+                        {
+                          type: "table",
+                          content: [
+                            {
+                              type: "table_header_row",
+                              content: header.map((text) => ({
+                                type: "table_header",
+                                attrs: cellAttrs,
+                                content: [paragraph(text)],
+                              })),
+                            },
+                            {
+                              type: "table_row",
+                              content: body.map((text) => ({
+                                type: "table_cell",
+                                attrs: cellAttrs,
+                                content: [paragraph(text)],
+                              })),
+                            },
+                          ],
+                        },
+                        paragraph(" end"),
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const [want] = engineShapes([expected]);
+    const { alice, issue, page } = await openWithCaret(
+      browser,
+      "Table paste",
+      "- top\n  - Intro end\n",
+      "Intro",
+      "end"
+    );
+    try {
+      await paste(page, clipboard);
+      let stored = "";
+      await expect
+        .poll(async () => {
+          stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+          return engineReadBack(expected, stored)[1];
+        })
+        .toEqual(want);
+      expect(engineWriting(stored)).toBe(stored);
+      expect(await goReadBack(stored)).toBe(stored);
+      await page.reload();
+      await expect(documentEditor(page)).toContainText("Intro");
+      const afterReload = (await getArtifactText(issue.primary_artifact_id)).markdown;
+      expect(engineReadBack(expected, afterReload)[1]).toEqual(want);
+      expect(afterReload).toBe(stored);
+    } finally {
+      await alice.close();
+    }
+  });
 }
 
 // A `|` after an even run of backslashes ends a table cell, and one after an odd run is the cell's
