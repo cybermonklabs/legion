@@ -61,6 +61,8 @@ function run(script: string, args: readonly string[], env: Record<string, string
   return {
     exitCode: result.exitCode,
     out: result.stdout.toString() + result.stderr.toString(),
+    // The refusal's own line: refuse() prints the usage after it, which names every input.
+    error: result.stderr.toString().split("\n")[0] ?? "",
     manifest: existsSync(manifest)
       ? (Bun.YAML.parse(readFileSync(manifest, "utf8")) as {
           metadata: { labels: Record<string, string> };
@@ -160,15 +162,29 @@ for (const harness of harnesses) {
   describe(harness.script, () => {
     for (const row of refusals) {
       test(`refuses ${row.name} before any kubectl call`, () => {
-        const { exitCode, out, manifest, calls } = run(harness.script, args(harness, row), row.env);
+        const { exitCode, error, manifest, calls } = run(
+          harness.script,
+          args(harness, row),
+          row.env
+        );
         expect({ exitCode, calls, manifest }).toEqual({
           exitCode: 2,
           calls: [],
           manifest: undefined,
         });
-        const input =
-          row.names === "LEGION_PROJECT" ? "LEGION_PROJECT" : harness[row.names]("").join(" ");
-        expect(out).toContain(input);
+        const value = row.names === "LEGION_PROJECT" ? row.env.LEGION_PROJECT : row[row.names];
+        if (value === undefined) {
+          expect(error).toContain(
+            harness[row.names === "LEGION_PROJECT" ? "project" : row.names]("").join(" ")
+          );
+        } else {
+          const input =
+            row.names === "LEGION_PROJECT"
+              ? `LEGION_PROJECT=${value}`
+              : harness[row.names](value).join(" ");
+          expect(error).toContain(input);
+          expect(error).toContain("breaks the rule of a label value");
+        }
       });
     }
     for (const row of renders) {
