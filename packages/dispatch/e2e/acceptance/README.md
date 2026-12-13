@@ -610,6 +610,9 @@ With the API on A, it opens an older Agent conversation, marks its replies read,
 session window leave out the root. A read mark refreshes the Inbox rows, not the cached session
 window, so the writer adds one unrelated conversation on A to make that window read again.
 That addition is not a reply to the selected root and cannot bring it back into the window.
+The initial open must emit a completed RUM mark before this addition: the refresh can replace
+the open's result before its native-paint observation completes. Over-bound marks do not count
+as completed opens.
 The spec holds the resulting first read by `root` until the API moves to B, then rotates the
 live socket onto B. Each row runs one change on a conversation still outside the window:
 a withdrawal, a registry rename, or a reply.

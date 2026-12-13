@@ -153,7 +153,13 @@ async function watchCompletedOpens(page: Page): Promise<() => Promise<number>> {
       set: (value: DatadogRum) => {
         const addAction = value.addAction.bind(value);
         value.addAction = (name, context) => {
-          if (name === "dispatch.inbox.open") state.marks += 1;
+          if (
+            name === "dispatch.inbox.open" &&
+            context !== undefined &&
+            "duration_ms" in context &&
+            typeof context.duration_ms === "number"
+          )
+            state.marks += 1;
           addAction(name, context);
         };
         api = value;
@@ -235,6 +241,7 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
       );
       await page.goto("/?assignee=everyone");
       await openParityThread(page, seed, thread);
+      await expect.poll(openMarks).toBeGreaterThan(0);
       await inboxPane(page).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
       const mark = await marked;
       expect(mark.ok()).toBe(true);
@@ -262,7 +269,6 @@ for (const change of ["withdrawal", "registry rename", "reply"] as const) {
             "the unrelated conversation refreshes the session window and starts the root read",
         })
         .toBe(true);
-      await expect.poll(openMarks).toBeGreaterThan(0);
       const beforeMarks = await openMarks();
       const firstOld = page.waitForResponse((response) => isRootRead(new URL(response.url())));
       upstream = "b";
