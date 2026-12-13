@@ -8,7 +8,7 @@ body: |-
     from the settlement's new `concluded_runs`; the fence keeps that run's id and verdict beside the
     skipped run, so an older run reported later changes nothing. A `neutral` run still decides its
     check. The fence keeps the skipped run as the check's newest, and the merge gate reads it green
-    as before.
+    as before. Changes to the shared CI conclusion vocabulary also release an updated daemon.
 time: 2026-12-12T17:54:24Z
 custom:
     Issue: INFRA-6469

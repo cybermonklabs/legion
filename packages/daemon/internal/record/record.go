@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -33,7 +35,7 @@ import (
 // has reported a check run on that head itself (classify.ChecksConcludedOnHead). A skipped run
 // answers the last two exactly as a succeeded one does (RunConclusion says why); for the first, a
 // run GitHub concluded skipped by its word says nothing, and its name comes to what Verdict says
-// (classify's ranNothing).
+// (RanNothing).
 //
 // Both are optional in the stored JSON, so a row written before dispatch://INFRA-714 added them
 // still parses, and such a row carries neither. It fails closed on both readings: an empty Head
@@ -47,12 +49,12 @@ import (
 // other decision read Conclusion, so two runs that differ only in their word decide alike. It is
 // kept so the texts the roles read name a run by GitHub's own word rather than by the coarser
 // conclusion, and the failing and cancelled lists they read take a run whose word is skipped as
-// saying nothing of its name (classify's ranNothing), since the skipped group holds neutral runs
+// saying nothing of its name (RanNothing), since the skipped group holds neutral runs
 // too, and a neutral run is a conclusion its job chose. It is optional in the stored
 // JSON too: a row written before dispatch://INFRA-4135 added it carries no word and reads as it
 // did, a run named by its conclusion, and a daemon of the release before this one ignores it.
 //
-// Verdict is kept on a run GitHub concluded skipped (classify's ranNothing) alone: the newest run
+// Verdict is kept on a run GitHub concluded skipped (RanNothing) alone: the newest run
 // of its name below it that the settlements of the head reported and that was not skipped, which is
 // what the name comes to in the failing and cancelled lists (classify's concludedBy), and the run
 // a later report of the name must be newer than to change that (mergeAttemptSets). It is no run of
@@ -69,6 +71,18 @@ type AttemptRun struct {
 	Conclusion       RunConclusion `json:"conclusion,omitempty"`
 	GitHubConclusion string        `json:"githubConclusion,omitempty"`
 	Verdict          RunVerdict    `json:"verdict,omitzero"`
+}
+
+// RanNothing reports whether the run says nothing of what its check came to, for the failing and
+// cancelled lists the roles read: GitHub concluded it skipped, by its word, and no list of the
+// settlement named it failed or cancelled. The shared CI conclusion vocabulary
+// (cievidence.Conclusion.RanNothing) gives the literal-skipped meaning: a neutral run is a
+// conclusion its job chose and decides, and a run whose word was not carried decides as before.
+// This adapts that vocabulary to the record, as CommitStatus.Failed and StampedWith interpret
+// their fields, so classify reads the record without importing the CI evidence contract.
+// The fence and merge gate continue to read Conclusion, where RunSkipped is green.
+func (run AttemptRun) RanNothing() bool {
+	return cievidence.Conclusion(run.GitHubConclusion).RanNothing() && run.Conclusion != RunFailed && run.Conclusion != RunCancelled
 }
 
 // RunVerdict is a run of a check name as it decides that name beside a newer run of the name that

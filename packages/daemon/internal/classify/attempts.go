@@ -56,7 +56,7 @@ func CompareAttemptSets(stored, incoming []record.AttemptRun) AttemptSetOrder {
 // is taken, which is how a run stored before it carried a head and a conclusion gains them.
 //
 // The one fact a kept run takes from other runs is its Verdict, and only where GitHub concluded
-// the run skipped (ranNothing): the newest run of its name over both sets, below it, that was not
+// the run skipped (record.AttemptRun.RanNothing): the newest run of its name over both sets, below it, that was not
 // skipped - a run of either set itself, or the verdict a skipped run of either set already carries
 // (from an earlier merge, or from the settlement's concluded runs, stampedRuns). It is ordered by
 // its id alone, apart from the fence's own order, so an older run that did not skip, reported
@@ -78,7 +78,7 @@ func mergeAttemptSets(stored, incoming []record.AttemptRun) []record.AttemptRun 
 	fence := make([]record.AttemptRun, 0, len(merged))
 	for _, run := range merged {
 		run.Verdict = record.RunVerdict{}
-		if verdict := verdicts[run.Name]; ranNothing(run) && verdict.ID < run.ID {
+		if verdict := verdicts[run.Name]; run.RanNothing() && verdict.ID < run.ID {
 			run.Verdict = verdict
 		}
 		fence = append(fence, run)
@@ -90,7 +90,7 @@ func mergeAttemptSets(stored, incoming []record.AttemptRun) []record.AttemptRun 
 // verdictOf is what run says of its name for the failing and cancelled lists: itself, where it was
 // not skipped and carries a conclusion, and otherwise the verdict it carries (zero for none).
 func verdictOf(run record.AttemptRun) record.RunVerdict {
-	if ranNothing(run) || run.Conclusion == "" {
+	if run.RanNothing() || run.Conclusion == "" {
 		return run.Verdict
 	}
 	return record.RunVerdict{ID: run.ID, Conclusion: run.Conclusion, GitHubConclusion: run.GitHubConclusion}

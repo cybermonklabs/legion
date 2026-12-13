@@ -533,7 +533,7 @@ func (v settledView) line() string {
 // re-ran the red check is woken by that settlement (wakeOnSettlement), even where its line, which
 // keeps the failed check's word, is told's already, so that tellChecks tells it to no role. So is
 // a newer run GitHub skipped of a check told failed or cancelled: the check keeps that word, since
-// a skipped run says nothing of it (classify's ranNothing), and the run is a newer run of it.
+// a skipped run says nothing of it (record.AttemptRun.RanNothing), and the run is a newer run of it.
 //
 // A settlement in which no run changed - a newer generation of the same runs, or one whose commit
 // statuses the decoder could not read - is never this, and neither is one whose only change is
