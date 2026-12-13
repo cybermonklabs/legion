@@ -21,19 +21,26 @@ const clientName = "legion-session-client"
 
 // logRecord is what the log rule reads of one line of PostgreSQL 16's jsonlog: the backend's pid;
 // the application_name in effect when the line was written, a key the server leaves out where the
-// name is empty; the severity and the message; the text of the statement the line was written in,
-// which an ERROR line carries under log_min_error_statement = error; and the backend's type, which
-// the test reads to find the fixture's client sessions (write_jsonlog in
+// name is empty; the severity, the SQLSTATE and the message; the text of the statement the line was
+// written in, which an ERROR line carries under log_min_error_statement = error; the backend's
+// state as ps shows it, such as "idle in transaction (aborted)"; and the backend's type, which the
+// test reads to find the fixture's client sessions (write_jsonlog in
 // src/backend/utils/error/jsonlog.c at PostgreSQL's tag REL_16_16, and
 // https://www.postgresql.org/docs/16/runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-JSONLOG).
 type logRecord struct {
 	PID             *uint32 `json:"pid"`
 	ApplicationName *string `json:"application_name"`
 	Severity        string  `json:"error_severity"`
+	Code            string  `json:"state_code"`
 	Message         string  `json:"message"`
 	Statement       *string `json:"statement"`
+	State           string  `json:"ps"`
 	BackendType     string  `json:"backend_type"`
 }
+
+// idleInTransactionEnd is the SQLSTATE of the FATAL line a backend writes when its
+// idle_in_transaction_session_timeout ends it (ERRCODE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT).
+const idleInTransactionEnd = "25P03"
 
 // statementMessage is the message of the line log_min_duration_statement = 0 has the server write
 // when a statement ends: "duration: <ms> ms  statement: <text>" for a query of the simple protocol,
@@ -141,6 +148,9 @@ func excerpt(line []byte) string {
 //     server writes what it writes for the ROLLBACK the client sends next, such as that statement's
 //     parse tree, under the session's own name, and the rule leaves it out as it leaves out the
 //     ROLLBACK line; a statement or an ERROR line there still counts, and must show clientName;
+//   - a FATAL line of idleInTransactionEnd after an ERROR line of the window ends the window: the
+//     abort set the opening's idle_in_transaction_session_timeout back too, so a left one ended the
+//     backend before the client's ROLLBACK came (endedAborted), and the line records no statement;
 //   - a line of any other shape (logStatement) is a problem, a duration with no text among them.
 //
 // A line outside every window is left out: PgBouncer's own statements on a server connection, such
@@ -187,6 +197,8 @@ func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int
 		named := record.ApplicationName != nil && *record.ApplicationName == clientName
 		where := fmt.Sprintf("line %d (pid %d)", number, pid)
 		switch {
+		case !ok && aborted[pid] && record.Severity == "FATAL" && record.Code == idleInTransactionEnd:
+			inWindow[pid] = false
 		case !ok && serverNote(record):
 			if !named && !aborted[pid] {
 				problems = append(problems, fmt.Sprintf("%s: the server's %s line %s shows %s, want %q", where, record.Severity,
@@ -253,10 +265,12 @@ var fixtureSessions = []struct {
 // writes in a window under legion-session-client, as debug_print_parse writes one there, is held to
 // the name and counts no statement, and one after the refused statement of session 1 under psql's
 // name, as the server writes it for the ROLLBACK once the error set the SET LOCAL back, is left out.
-// The controls are lines the rule must name as problems: a line of a client's pid that is not JSON,
-// a line in a window of no shape the rule reads, a bind line under another name, and a parse tree
-// line under another name before any error; a line that is not JSON of a pid the client did not use
-// is left out.
+// So is the FATAL line of idleInTransactionEnd after that refused statement, which a backend writes
+// when a left idle_in_transaction_session_timeout ends it before the ROLLBACK comes: it ends the
+// window. The controls are lines the rule must name as problems: a line of a client's pid that is
+// not JSON, a line in a window of no shape the rule reads, a bind line under another name, a parse
+// tree line under another name before any error, and that FATAL line before any error; a line that
+// is not JSON of a pid the client did not use is left out.
 func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 	captured, err := os.ReadFile(logFixture)
 	if err != nil {
@@ -340,6 +354,13 @@ func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 		line := replaced(lines[parse], `"message":"`+records[parse].Message+`"`, `"message":"parse tree:","detail":"   {QUERY \n   :commandType 1 \n   }"`)
 		return replaced(line, `"application_name":"legion-session-client"`, `"application_name":"`+name+`"`)
 	}
+	// idleEnd is the FATAL line backend pid writes when its idle_in_transaction_session_timeout ends
+	// it in an aborted transaction, as PostgreSQL 16.16 wrote it under the left-settings test.
+	idleEnd := func(pid uint32) string {
+		return fmt.Sprintf(`{"timestamp":"2026-12-13 05:19:58.102 UTC","user":"legion_client","dbname":"leftset","pid":%d,`+
+			`"remote_host":"[local]","ps":"idle in transaction (aborted)","error_severity":"FATAL","state_code":"25P03",`+
+			`"message":"terminating connection due to idle-in-transaction timeout","backend_type":"client backend","query_id":0}`, pid)
+	}
 	_, bound, _ := logStatement(records[find(1, "execute", "")])
 	type row struct {
 		name       string
@@ -389,6 +410,11 @@ func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
 			problem: fmt.Sprintf(`line %d (pid %d): the server's LOG line "parse tree:" shows application_name "psql"`, parse+2, sessions[0].pid)},
 		row{name: "a parse tree line after the refused statement under the session's name, the ROLLBACK's, is left out",
 			jsonlog: with(find(0, "ERROR", ""), tree("psql")), pids: all, statements: statements, other: other},
+		row{name: "the server's end of the backend by its idle_in_transaction_session_timeout after the refused statement ends the window",
+			jsonlog: with(find(0, "ERROR", ""), idleEnd(sessions[0].pid)), pids: all, statements: statements, other: other},
+		row{name: "control: that end in a window with no error before it",
+			jsonlog: with(execute, idleEnd(sessions[0].pid)), pids: all, statements: statements, other: other,
+			problem: fmt.Sprintf(`line %d (pid %d) is in a transaction of the client and has no shape the rule reads: error_severity "FATAL"`, execute+2, sessions[0].pid)},
 	)
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
