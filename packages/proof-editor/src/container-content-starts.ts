@@ -188,19 +188,30 @@ export function recordContentStarts(construct: Construct): void {
     ok: State,
     nok: State
   ): State {
-    return onLine.call(
-      this,
-      effects,
-      (code: Code) => {
-        record(this);
-        return ok(code);
-      },
-      nok
-    );
+    return onLine.call(this, effects, recordingSuccess(this, ok), nok);
   };
 }
 
 const recorded = new WeakSet<Construct>();
+
+const continuationSuccesses = new WeakMap<TokenizeContext, WeakMap<State, State>>();
+
+function recordingSuccess(context: TokenizeContext, ok: State): State {
+  let successes = continuationSuccesses.get(context);
+  if (successes === undefined) {
+    successes = new WeakMap();
+    continuationSuccesses.set(context, successes);
+  }
+  let success = successes.get(ok);
+  if (success === undefined) {
+    success = (code) => {
+      record(context);
+      return ok(code);
+    };
+    successes.set(ok, success);
+  }
+  return success;
+}
 
 /**
  * Records the content starts of each footnote definition the micromark extensions read, the

@@ -184,6 +184,11 @@ export function boundBlockNesting(): void {
 
 const rewritten = new WeakSet<object>();
 
+const continuationSuccesses = new WeakMap<
+  TokenizeContext,
+  WeakMap<ContainerState, WeakMap<State, State>>
+>();
+
 /** The container state micromark set before it ran a container's start or continuation. */
 function containerStateOf(context: TokenizeContext): ContainerState {
   const state = context.containerState;
@@ -254,14 +259,25 @@ function bound(
     nok: State
   ): State {
     const state = containerStateOf(this);
-    return onLine.call(
-      this,
-      effects,
-      (code: Code) => {
-        if (state._nestDepth !== undefined) recordContinued(this, state._nestDepth);
+    let states = continuationSuccesses.get(this);
+    if (states === undefined) {
+      states = new WeakMap();
+      continuationSuccesses.set(this, states);
+    }
+    let successes = states.get(state);
+    if (successes === undefined) {
+      successes = new WeakMap();
+      states.set(state, successes);
+    }
+    let success = successes.get(ok);
+    if (success === undefined) {
+      const context = this;
+      success = (code) => {
+        if (state._nestDepth !== undefined) recordContinued(context, state._nestDepth);
         return ok(code);
-      },
-      nok
-    );
+      };
+      successes.set(ok, success);
+    }
+    return onLine.call(this, effects, success, nok);
   };
 }
