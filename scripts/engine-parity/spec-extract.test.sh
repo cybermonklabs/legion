@@ -68,6 +68,30 @@ caller_dump "$out/head-judge.test" TestEngineParitySpecExtract "$out/bad.jsonl" 
 jq -e '.facts.spec_extract.refusal != null and .facts.spec_extract.value == null' "$out/bad-out.jsonl" > /dev/null
 echo "ok the broker refuses a server outline whose byte ranges do not index its markdown"
 
+bun - "$tool" "$out" "$inputs" <<'TS'
+import { join } from "node:path";
+const [tool, out, inputs] = process.argv.slice(2);
+const { startServer } = await import(join(tool, "serve.ts"));
+const base = await startServer([join(out, "base-judge.test"), "-test.run", "^TestEngineParitySpecExtract$", "-test.count=1", "-test.timeout=0"]);
+const outline = await startServer([join(out, "head-api.test"), "-test.run", "^TestEngineParitySpecOutlines$", "-test.count=1", "-test.timeout=0"]);
+const head = await startServer([join(out, "head-judge.test"), "-test.run", "^TestEngineParitySpecExtract$", "-test.count=1", "-test.timeout=0"]);
+for (let chunk = 0; chunk < 2; chunk++) {
+  const baseOut = join(out, `base-rpc-${chunk}.jsonl`);
+  const outlined = join(out, `outline-rpc-${chunk}.jsonl`);
+  const headOut = join(out, `head-rpc-${chunk}.jsonl`);
+  await base.call({ in: inputs, out: baseOut });
+  await outline.call({ in: inputs, out: outlined });
+  await head.call({ in: outlined, out: headOut });
+  for (const [actual, expected] of [[baseOut, "base-spec.jsonl"], [outlined, "outlined.jsonl"], [headOut, "head-spec.jsonl"]]) {
+    if (await Bun.file(actual).text() !== await Bun.file(join(out, expected)).text()) throw Error("persistent caller changed its answer");
+  }
+}
+await head.call({ in: join(out, "bad.jsonl"), out: join(out, "bad-rpc.jsonl") });
+if (await Bun.file(join(out, "bad-rpc.jsonl")).text() !== await Bun.file(join(out, "bad-out.jsonl")).text()) throw Error("persistent caller changed its refusal");
+await Promise.all([base.close(), outline.close(), head.close()]);
+console.log("ok caller processes reuse their engines across chunks with exact answers and refusals");
+TS
+
 if [ -n "${ENGINE_PARITY_TEST_ARTIFACTS:-}" ]; then
   mkdir -p "$ENGINE_PARITY_TEST_ARTIFACTS"
   cp "$out/base-spec.jsonl" "$out/head-spec.jsonl" "$out/outlined.jsonl" \

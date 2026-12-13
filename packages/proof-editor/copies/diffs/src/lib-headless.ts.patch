@@ -446,7 +446,7 @@
 +        // step (./hard-break-before-html.ts).
 +        ...hardBreakHandlers(readWriterSyntax),
 +        // An autolink's address is written without escapes (./autolink-address.ts).
-+        ...autolinkHandlers,
++        ...autolinkHandlers(readWriterSyntax),
 +        // Text and the delimiter-run marks, as the live editor writes them: a character beside a
 +        // run that would keep it from opening or closing is a character reference, and a line
 +        // ending beside it is as it is (./inline-attention.ts).

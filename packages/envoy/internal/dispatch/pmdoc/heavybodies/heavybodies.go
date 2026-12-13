@@ -91,13 +91,12 @@ func nestedRefusal(line int) string {
 // of list markers on one line; and a typed fence whose label opens a run of brackets. Two more
 // froze no tab. Footnote references and then their definitions hold the resolution of a body's
 // references to their definitions linear in their number, for a reference equal to a definition's
-// label, one equal to it up to case and one equal to none: goldmark's footnote parser found each
-// reference's definition by walking the definitions from the first (footnoteParser.Parse,
-// extension/footnote.go:155 at v1.8.6), work that grows with the square of the references, and
-// pmdoc's reference parser no longer calls it (footnoteReferenceParser, pmdoc/footnotes.go). A line
-// of bangs, each before a letter and a caret, beside a footnote definition, holds the reading of a
-// bang linear in the line: goldmark's parser read the byte after each such bang's letter as a
-// reference's caret, and looked for the label's closer to the end of the line for every one.
+// label, one equal to it up to case and one equal to none, where a reader that walks the
+// definitions from the first for each reference does work that grows with the square of the
+// references. A line of bangs, each before a letter and a caret, beside a footnote definition,
+// holds the reading of a bang linear in the line, where a reader that takes the byte after each
+// bang's letter as a reference's caret looks for the label's closer to the end of the line for
+// every one.
 //
 // A list opener opens a list and its first item, two of the blocks MaxNesting counts, so 49 items
 // nested by indentation stand inside 98 blocks and are stored, while the 51st line of 100 such

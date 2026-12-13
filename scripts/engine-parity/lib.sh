@@ -23,16 +23,20 @@ archive_tree() { # <name> <rev or directory>
 }
 
 # One Go test binary per revision, built from an archive of its packages/envoy with the dump
-# copied in. An api file or a sentinel that does not compile at the revision is left out and
-# named, and the build tried again without it. With cgo, where CC (or clang) names a compiler, the
-# binary builds with CGO_ENABLED=1, CC and CXX, as a head whose pmdoc runs the engine through cgo
-# needs (the caller's CGO_* flags apply); ENGINE_PARITY_HEAD_PREBUILD, where set, is a command run
-# in the archive's tree before the build. Otherwise the build takes the caller's environment.
+# and callers/pmdoc's helpers copied in. An api file or a sentinel that does not compile at the
+# revision is left out and named, and the build tried again without it. With cgo, where CC (or
+# clang) names a compiler, the binary builds with CGO_ENABLED=1, CC and CXX, as a head whose pmdoc
+# runs the engine through cgo needs (the caller's CGO_* flags apply); ENGINE_PARITY_HEAD_PREBUILD,
+# where set, is a command run in the archive's tree before the build. Otherwise the build takes the
+# caller's environment.
 build_dump() { # <name> <rev or directory> [cgo]
   local name=$1 source=$2 root=$out/$1-tree
   archive_tree "$name" "$source"
   local pmdoc=$root/packages/envoy/internal/dispatch/pmdoc
   cp "$tool/dump_test.go" "$pmdoc/zz_engine_parity_dump_test.go"
+  for file in "$tool"/callers/pmdoc/*.go; do
+    cp "$file" "$pmdoc/zz_engine_parity_$(basename "$file")"
+  done
   for file in "$tool"/api/*_test.go; do
     cp "$file" "$pmdoc/zz_engine_parity_api_$(basename "$file")"
   done

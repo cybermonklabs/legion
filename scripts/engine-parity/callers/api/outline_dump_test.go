@@ -11,19 +11,15 @@ import (
 	"testing"
 )
 
-func TestEngineParitySpecOutlines(t *testing.T) {
-	inPath, outPath := os.Getenv("ENGINE_PARITY_INPUT"), os.Getenv("ENGINE_PARITY_OUT")
-	if inPath == "" || outPath == "" {
-		t.Skip("the parity driver supplies input and output paths")
-	}
+func parityOutlineDump(inPath, outPath string) error {
 	in, err := os.Open(inPath)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer in.Close()
 	out, err := os.Create(outPath)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer out.Close()
 	writer := bufio.NewWriter(out)
@@ -42,35 +38,43 @@ func TestEngineParitySpecOutlines(t *testing.T) {
 			Source         string          `json:"source"`
 			MD             *string         `json:"md,omitempty"`
 			Tree           json.RawMessage `json:"tree,omitempty"`
-			Expect         json.RawMessage `json:"expect,omitempty"`
 			Outline        json.RawMessage `json:"outline,omitempty"`
 			OutlineRefusal string          `json:"outline_refusal,omitempty"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &input) != nil {
-			t.Fatalf("input line %d is no JSON object", line)
+			return fmt.Errorf("input line %d is no JSON object", line)
 		}
 		if input.MD != nil {
 			outline, err := documentOutline(*input.MD)
 			if err != nil {
 				input.OutlineRefusal = fmt.Sprintf("%T", err)
-			} else {
-				input.Outline, err = json.Marshal(outline)
-				if err != nil {
-					t.Fatalf("outline line %d does not encode", line)
-				}
+			} else if input.Outline, err = json.Marshal(outline); err != nil {
+				return fmt.Errorf("outline line %d does not encode", line)
 			}
 		}
 		if encoder.Encode(input) != nil {
-			t.Fatalf("record line %d does not encode", line)
+			return fmt.Errorf("record line %d does not encode", line)
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	if err := writer.Flush(); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	if err := out.Close(); err != nil {
+	return out.Close()
+}
+
+func TestEngineParitySpecOutlines(t *testing.T) {
+	if os.Getenv("ENGINE_PARITY_SERVE") == "1" {
+		parityServe(t, parityOutlineDump)
+		return
+	}
+	in, out := os.Getenv("ENGINE_PARITY_INPUT"), os.Getenv("ENGINE_PARITY_OUT")
+	if in == "" || out == "" {
+		t.Skip("the parity driver supplies input and output paths")
+	}
+	if err := parityOutlineDump(in, out); err != nil {
 		t.Fatal(err)
 	}
 }

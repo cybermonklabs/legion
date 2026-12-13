@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,21 +209,23 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	// with the bytes the server wrote ahead of the caller's markdown weighing nothing.
 	counting := options.budget != nil && options.budget.elements.limit > 0
 	if counting || options.measure {
-		remaining := measuredElements
+		remaining, limit, nodes := measuredElements, measuredElements, 0
 		if counting {
 			remaining = options.budget.elements.limit - options.budget.elements.made
+			limit = options.budget.elements.limit
+			nodes = options.budget.elements.nodes
 		}
 		server := options.at.server
 		if inserted >= 0 && server > inserted {
 			server++
 		}
-		policy.Elements = &mdengine.ElementBudget{Remaining: remaining, Server: server}
+		policy.Elements = &mdengine.ElementBudget{Remaining: remaining, Server: server, Limit: limit, Nodes: nodes}
 	}
 	e, err := engine()
 	if err != nil {
 		return engineReading{}, err
 	}
-	result, err := e.Read(context.Background(), source, policy, options.syntax)
+	result, err := readShared(e, source, policy, options.syntax)
 	if err != nil {
 		if at, stopped, ok := elementsPassedAt(err); ok {
 			if inserted >= 0 && at > inserted {
@@ -239,6 +240,11 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 				options.at.line+lineOf(markdown, at), "; an upload of data rather than prose can go up as a file of another content type")
 		}
 		return engineReading{}, namedRefusal(refusalAt(err, options.at.line, inserted >= 0), markdown, options.at.line)
+	}
+	if result.Syntax != nil && (placeholder != 0 || inserted >= 0) {
+		if result.Syntax, err = cloneSyntax(result.Syntax); err != nil {
+			return engineReading{}, err
+		}
 	}
 	if placeholder != 0 {
 		restoreLoneCRs(&result, placeholder)
@@ -261,6 +267,7 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	}
 	elements := result.Elements
 	if counting {
+		options.budget.elements.nodes += result.GuardNodes
 		options.budget.elements.spend(elements, 0)
 	}
 	for _, row := range padded {

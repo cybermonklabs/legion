@@ -19,9 +19,11 @@ beforeAll(async () => {
   await host.ready;
 });
 
-/** A strict read of `markdown` with `remaining` elements left of its budget, or with none. */
+/** A strict read of `markdown` with `remaining` elements left of its budget, or with none, as the
+ *  first read of a write whose limit is `remaining`. */
 function read(markdown: string, remaining?: number, server = 0): EngineAnswer {
-  const elements = remaining === undefined ? {} : { elements: { remaining, server } };
+  const elements =
+    remaining === undefined ? {} : { elements: { remaining, server, limit: remaining, nodes: 0 } };
   return host.call({
     op: "read",
     markdown,
@@ -174,4 +176,22 @@ test("a strict guard counts each mark made by attention resolution", () => {
   const stopped = refusal(read("*a* ".repeat(300), 650));
   expect(stopped.kind).toBe("elements");
   expect(JSON.parse(stopped.message).stopped).toBe(true);
+});
+
+test("a strict guard holds the nodes a write's reads counted against twice its limit", () => {
+  const items = "- a\n".repeat(100);
+  const call = (remaining: number, nodes: number): EngineAnswer =>
+    host.call({
+      op: "read",
+      markdown: items,
+      policy: { ...strict, elements: { remaining, server: 0, limit: 65_536, nodes } },
+    });
+  const first = call(65_536, 0);
+  const counted = "guardNodes" in first && first.guardNodes !== undefined ? first.guardNodes : 0;
+  expect(counted).toBeGreaterThan(0);
+  expect(call(65_536, 2 * 65_536 - counted)).toHaveProperty("doc");
+  expect(JSON.parse(refusal(call(65_536, 2 * 65_536 - counted + 1)).message).stopped).toBe(true);
+  // Ten elements left of the write's limit leave the guard to the write's nodes: the read weighs
+  // the whole tree and names where its weight passes what is left.
+  expect(JSON.parse(refusal(call(10, 0)).message).stopped).toBeUndefined();
 });

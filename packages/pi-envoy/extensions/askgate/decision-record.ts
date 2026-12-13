@@ -80,7 +80,7 @@ import {
   stillRunningText,
   writeStillRunning,
 } from "@legion/envoy-client/dispatch-http";
-import { fencedCode } from "@legion/envoy-client/markdown";
+import { fencedCode, paragraphMarkdown } from "@legion/envoy-client/markdown";
 import pkg from "../../package.json";
 
 /**
@@ -543,9 +543,10 @@ async function document(
   // plugin version in it, so two attempts of it — two processes', or one process's own, a day
   // apart — are the same request under the same key, which Dispatch replays rather than refusing
   // as a key reused (`422 KEY_REUSED`).
-  const content =
+  const content = `${paragraphMarkdown(
     `AskGate rule decisions of session ${sessionId}. One fenced block per decision follows, ` +
-    "each holding one JSON record.\n";
+      "each holding one JSON record."
+  )}\n`;
   try {
     const created = await client.projectArtifact(
       project,

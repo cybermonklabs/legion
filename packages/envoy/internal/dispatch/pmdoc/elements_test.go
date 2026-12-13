@@ -232,26 +232,27 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 	}
 }
 
-// A refusal names the line where the markdown's weight passes the limit. Lines of one character
-// each pass it on their 65,534th line, a paragraph weighing three and each line one, however many
-// lines follow.
-func TestAnElementRefusalNamesTheLineThatPassesTheLimit(t *testing.T) {
+// A refusal at the guard names the line goldmark stopped reading at as that, never as where the
+// weight passed the limit, which a tree the guard left unbuilt cannot tell. A mebibyte of lines of
+// one character each passes the limit on its 65,534th line, a paragraph weighing three and each line
+// one, and the guard stops reading its blocks on line 131,073; 70,000 such lines it stops reading in
+// their inline syntax, on line 61,074, ahead of the 65,534th, where their weight passes the limit.
+func TestARefusalAtTheGuardSaysWhereReadingStopped(t *testing.T) {
 	t.Parallel()
-	for _, lines := range []int{1 << 19, 70_000} {
+	for lines, stopped := range map[int]int{1 << 19: 131_073, 70_000: 61_074} {
 		_, err := ParseForWrite(strings.Repeat("a\n", lines), nil)
-		if want := "more than 65536 elements, passing that at line 65534;"; !errors.Is(err, ErrTooManyElements) || !strings.Contains(err.Error(), want) {
+		if want := fmt.Sprintf("more than 65536 elements, too many to read past line %d;", stopped); !errors.Is(err, ErrTooManyElements) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%d one-character lines: %v, want a refusal saying %q", lines, err, want)
 		}
 	}
 }
 
-// A write's elements are weighed before the schema holds its markdown: past the limit, a typed
-// block the schema does not know is refused for the elements on either side of the line that
-// passes it. A long list stops the parse once the blocks it has opened weigh more than the limit,
-// so only what stands before that line is read again to name the refusal: a block or a typed block
-// nested past its bound there keeps its own refusal, and where the lines read weigh past the limit
-// the refusal names the line that passes it. Text nested past the inline bound leaves the stop's
-// refusal, which names the line the parse stopped at; nesting after the list is never read.
+// A write's elements are weighed before the schema holds its markdown. A block or typed block
+// nested past its bound ahead of a long list keeps its nesting refusal. Otherwise the parse stops
+// in the list once what it has made passes twice the limit, whatever nesting stands before or after
+// the list, and the refusal names the line it stopped reading at. Past the limit without a list, a
+// typed block the schema does not know is refused for the elements, naming the line that passes the
+// limit; within the limit it keeps its schema refusal.
 func TestAWritesElementsAreWeighedBeforeTheSchemaHoldsIt(t *testing.T) {
 	t.Parallel()
 	inline := strings.Repeat("**", 101) + "x" + strings.Repeat("**", 101)
@@ -265,15 +266,14 @@ func TestAWritesElementsAreWeighedBeforeTheSchemaHoldsIt(t *testing.T) {
 		want           error
 		says           string
 	}{
-		// The list's 21,846th item takes the three elements each item weighs at least past the
-		// limit; of the lines before it, the list and its first 9,362 items, seven elements each,
-		// weigh past it.
-		{"inline nesting before a list", inline + "\n\n" + lists, ErrTooManyElements, "too many to read past line 21848;"},
-		{"inline nesting after a list", lists + "\n\n" + inline, ErrTooManyElements, "passing that at line 9362;"},
+		// The list's first item makes three nodes, the list among them, and each later item two,
+		// so the parse stops on the list's 65,536th item.
+		{"inline nesting before a list", inline + "\n\n" + lists, ErrTooManyElements, "too many to read past line 65538;"},
+		{"inline nesting after a list", lists + "\n\n" + inline, ErrTooManyElements, "too many to read past line 65536;"},
 		{"block nesting before a list", blocks + "\n" + lists, ErrSchema, "line 1 opens a block inside 100 blocks"},
-		{"block nesting after a list", lists + "\n" + blocks, ErrTooManyElements, "passing that at line 9362;"},
+		{"block nesting after a list", lists + "\n" + blocks, ErrTooManyElements, "too many to read past line 65536;"},
 		{"typed nesting before a list", typed + "\n" + lists, ErrSchema, "line 33 opens a typed block inside 32 typed blocks"},
-		{"typed nesting after a list", lists + "\n" + typed, ErrTooManyElements, "passing that at line 9362;"},
+		{"typed nesting after a list", lists + "\n" + typed, ErrTooManyElements, "too many to read past line 65536;"},
 		// The typed block weighs seven elements and each heading four.
 		{"an unknown typed block before headings", unknown + "\n" + headings, ErrTooManyElements, "passing that at line 16387;"},
 		{"an unknown typed block after headings", headings + "\n" + unknown, ErrTooManyElements, "passing that at line 16385;"},

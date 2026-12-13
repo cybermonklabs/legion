@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -46,6 +47,8 @@ type Engine struct {
 	// engine, so a later isolate compiles less.
 	cache  *v8.CompilerCachedData
 	closed bool
+	// reads counts the reads this engine was asked to run, refused and failed ones among them.
+	reads atomic.Uint64
 }
 
 // New makes an Engine. It makes no isolate until a call needs one.
@@ -140,6 +143,7 @@ func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, s
 	if err != nil {
 		return ReadResult{}, err
 	}
+	e.reads.Add(1)
 	text, err := e.call(ctx, request)
 	if err != nil {
 		return ReadResult{}, err
@@ -151,7 +155,21 @@ func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, s
 	if got.Doc == nil {
 		return ReadResult{}, errors.New("mdengine: a read answered no document")
 	}
-	return ReadResult{Doc: got.Doc, Blocks: got.Blocks, Syntax: got.Syntax, AskBlocks: got.AskBlocks, Elements: got.Elements}, nil
+	return ReadResult{Doc: got.Doc, Blocks: got.Blocks, Syntax: got.Syntax, AskBlocks: got.AskBlocks, Elements: got.Elements, GuardNodes: got.GuardNodes}, nil
+}
+
+// Reads is how many reads this engine was asked to run since it was made.
+func (e *Engine) Reads() uint64 { return e.reads.Load() }
+
+// ReadGeneration changes on every schema install. A kept read must belong to this generation
+// before and after it runs, since an install during it can change the schema it read under.
+func (e *Engine) ReadGeneration() (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return 0, ErrClosed
+	}
+	return e.version, nil
 }
 
 // Write writes a ProseMirror document, as its JSON, into Markdown.
@@ -293,6 +311,7 @@ type answer struct {
 	Syntax         *SyntaxNode          `json:"syntax"`
 	AskBlocks      []AskBlock           `json:"askBlocks"`
 	Elements       int                  `json:"elements"`
+	GuardNodes     int                  `json:"guardNodes"`
 	Refusal        *Refusal             `json:"refusal"`
 	Error          *ScriptError         `json:"error"`
 }
