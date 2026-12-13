@@ -8,6 +8,7 @@ import (
 )
 
 func TestRecordGroupKeepsEachLeftOutHead(t *testing.T) {
+	t.Parallel()
 	s, pool := openStore(t)
 	first := group(t, pool, "acme/widgets", day.Add(time.Hour))
 	for i := range first.LeftOut {
