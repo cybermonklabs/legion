@@ -110,9 +110,10 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
-	// deployed is plan.deploymentApps, set once openWorkflow returns, which identity and
-	// knownIdentity read each role's App over (appauth.AppRoleFor).
-	deployed appauth.DeploymentApps
+	// roleApps is the App of each role for a claim of an issue, the boot's one value (run's
+	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
+	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
+	roleApps appauth.RoleApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -156,7 +157,15 @@ type workflowRuntime struct {
 	// then — the outbox's boot sweep finds every row written before it ran. The engine's read of a
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
-	catchUps   *catchUpPacing
+	// gatewayClassLane is the boot's own outbox runner of the gateway-class lane alone
+	// (startGatewayClassLane), which runs from right after the boot's listing has applied, before
+	// the roots' catch-up and attach; nil where the runtime writes no mark (gatewayClassWriter) or
+	// before the boot started it. The records' wake of a row of that lane reaches it (wakeOutbox),
+	// and the outbox attach builds leaves the lane to it.
+	// stopGatewayClassLane ends it and waits for it to return (stop).
+	gatewayClassLane     atomic.Pointer[outbox]
+	stopGatewayClassLane func()
+	catchUps             *catchUpPacing
 	// totalsClock is the clock of each read of an agent's totals before a fact (readTotals):
 	// plan.totalsClock, which run sets before any fact applies. nil, in a runtime a test builds by
 	// hand, is the wall clock.
@@ -1129,6 +1138,87 @@ func (w *workflowRuntime) stampRecordedBoot() {
 	}
 }
 
+// gatewayClassBootLine is the one line the boot's step of the gateway-class mark writes
+// (queueGatewayClassBoot), with the number of rows it queued.
+const gatewayClassBootLine = "legion workflow boot queued a gateway-class write for each Sandbox whose mark differs from its target's"
+
+// queueGatewayClassBoot is the boot's step of the gateway-class mark, which run takes once the
+// boot's listing has applied (reconcile) and before the roots' catch-up. It tells marks the id of
+// this boot, the one recordBoot recorded and takeBoot hands run later, which every write of the
+// controller's mark carries from then on, and asks it for each Sandbox of the project whose mark
+// differs from what its target wants, with the uid it read. That is the runtime's first word of
+// the boot's id, and it comes before supervision launches anything: the controller's launch is
+// supervision's start, after attach (run). It then queues one gateway_class row for each
+// difference in one transaction (enqueueGatewayClass), and raises no record's counter, since each
+// row raises it when it runs (RaiseGatewayClass), and it logs one line with their count. A read or
+// a queue that fails is its error, and run tries the step again as it tries its other boot probes.
+func (w *workflowRuntime) queueGatewayClassBoot(ctx context.Context, marks runtime.GatewayClassWriter) error {
+	differences, err := marks.GatewayClassDifferences(ctx, w.bootRecord)
+	if err != nil {
+		return fmt.Errorf("read the gateway-class marks of %s's Sandboxes at boot %d: %w", w.dispatchProject, w.bootRecord, err)
+	}
+	if err := w.enqueueGatewayClass(ctx, differences...); err != nil {
+		return err
+	}
+	w.log.Info(gatewayClassBootLine, "project", w.dispatchProject, "boot", w.bootRecord, "rows", len(differences))
+	return nil
+}
+
+// enqueueGatewayClass queues one gateway_class row for each of targets, due now and keyed so the
+// project's own outbox runs it (gatewayClassRow), in one transaction of its own, through the
+// workflow's records (projectRecords), whose commit hook wakes each row's lane once the transaction
+// commits. It is the queue of the boot's rows (queueGatewayClassBoot) and of the launch's word of a
+// mark it could not write (launchMarks). No target queues nothing and opens no transaction.
+func (w *workflowRuntime) enqueueGatewayClass(ctx context.Context, targets ...runtime.GatewayClassTarget) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	rows := make([]record.OutboxRow, 0, len(targets))
+	for _, target := range targets {
+		row, err := gatewayClassRow(w.dispatchProject, target, now)
+		if err != nil {
+			return fmt.Errorf("queue the gateway-class write of %+v: %w", target, err)
+		}
+		rows = append(rows, row)
+	}
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, row := range rows {
+			if err := w.records.Enqueue(ctx, tx, row); err != nil {
+				return fmt.Errorf("queue the gateway-class write keyed %s: %w", row.Issue, err)
+			}
+		}
+		return nil
+	})
+}
+
+// startGatewayClassLane starts the boot's own outbox runner of the gateway-class lane alone: run
+// starts it once the boot's listing has applied and its step of the mark has queued its rows
+// (queueGatewayClassBoot), before the roots' catch-up, whose attempt is bounded at an hour
+// (catchUpAttemptBound), so a change of a record that the listing or a later fact commits reaches
+// its pod within 30 seconds of its commit however long the catch-up runs.
+// It sweeps at once and every outboxSweep, as the outbox attach builds does, and the records' wake
+// of a row of its lane reaches it (wakeOutbox). That outbox leaves the lane to it (attach), so each
+// lane has one runner, and no row of another kind runs before attach. Its rows write through marks
+// and start no turn, so it needs no supervisor. It runs until ctx ends or stop ends it, and stop
+// waits for it to return, the row it runs settled first (Run).
+func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter) {
+	runner := &outbox{pool: w.pool, records: w.records, project: w.projectID, dispatchProject: w.dispatchProject, log: w.log,
+		now: time.Now, clock: supervise.RealClock{}, sweepEvery: w.outboxSweep, marks: marks,
+		runs: func(lane record.OutboxLane) bool { return lane == record.LaneGatewayClass }}
+	running, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	w.gatewayClassLane.Store(runner)
+	go func() {
+		defer close(done)
+		runner.Run(store.ForConcurrentWorker(running))
+	}()
+	w.stopGatewayClassLane = sync.OnceFunc(func() {
+		cancel()
+		<-done
+	})
+}
+
 // queueGatedStepsPublish queues the deployment's design-gate steps for the project's Dispatch
 // row. The boot queues it rather than writing it, so a Dispatch that is down or has not got the
 // route refuses no boot; the outbox's first sweep after attach runs the row.
@@ -1450,8 +1540,13 @@ func (w *workflowRuntime) enqueueRoleHolders(ctx context.Context, tx pgx.Tx, iss
 }
 
 // wakeOutbox is the records' wake (projectRecords.wake): it reaches the outbox attach stored, and
-// nothing before attach.
+// nothing before attach, but for a row of the gateway-class lane, which reaches the boot's own
+// runner of that lane where the boot started one (startGatewayClassLane), from its start on.
 func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
+	if r := w.gatewayClassLane.Load(); r != nil && record.LaneOf(kind) == record.LaneGatewayClass {
+		r.wake(issue, kind)
+		return
+	}
 	if r := w.outboxWake.Load(); r != nil {
 		r.wake(issue, kind)
 	}
@@ -1663,10 +1758,12 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's default steps are what an issue whose
 // owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
-// a step and each role of `roles`, with its type) is the engine's, which a stored step takes the
-// type of its role from, and its own project's declared experiments are what each issue the
-// engine records is drawn for. hookPrompts are the words boot read for the hooks that name a file
-// (readBoot), which engineHooks puts in the place of each such hook's path.
+// a step and each role of `roles`, each with its type, its model and its harness, and the listed
+// models) is the engine's, which a stored step takes the type of its role from, through
+// plan.RolesOf (the type the plan's own role gives, else the deployment's), and its own project's
+// declared experiments are what each issue the engine records is drawn for. hookPrompts are the
+// words boot read for the hooks that name a file (readBoot), which engineHooks puts in the place of
+// each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
@@ -2745,25 +2842,33 @@ func deploymentApps(roles []config.Role) appauth.DeploymentApps {
 	return apps
 }
 
-// identity is the bot a role's commits are authored by: its App's (appauth.AppRoleFor, over the
-// deployment's roles), from the lease the token source mints for the owner whose installation
-// holds the repository the role works (the identity is fetched once per App and cached). A role
-// that neither Legion nor the deployment defines is given no App by AppRoleFor, and its identity
-// is that error.
+// identity is the bot a role's commits are authored by on issue: its App's (appauth.RoleApps.Of:
+// Legion's roles, the deployment's, and a role of the issue's plan by its type), as identityAs
+// mints it. A role that none of Legion, the deployment and the issue's plan defines is given no
+// App, and its identity is that error. It is the identity of a working copy's adoption
+// (adoptIdentity), which holds no resolution of the claim's role; a launch resolved its role's App
+// already and asks identityAs.
+func (w *workflowRuntime) identity(ctx context.Context, issue string, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
+	app, err := w.roleApps.Of(ctx, issue, role)
+	if err != nil {
+		return runtime.GitIdentity{}, err
+	}
+	return w.identityAs(ctx, app, role, recorded)
+}
+
+// identityAs is the bot of app, the App role acts as, from the lease the token source mints for
+// the owner whose installation holds the repository the role works (the identity is fetched once
+// per App and cached).
 //
 // recorded is the repository the issue's record names, and the mint is made for the owner GitHub
 // serves it under now (repositories.serving): the record keeps the name it was written under
 // until the one-time rename pass writes the pair's `to` over it (renamePass), while after a
 // transfer the installation that covers the repository is the owner it moved to's. Taking the
-// repository rather than an owner is what keeps that rule here, in
-// the one place both callers reach — a launch's spec (specs.SpawnSpec) and a working copy's
-// adoption (adoptIdentity) — so neither can mint on an owner the repository has left and fail
-// every launch of a tree open at the transfer.
-func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
-	app, err := appauth.AppRoleFor(role, w.deployed)
-	if err != nil {
-		return runtime.GitIdentity{}, err
-	}
+// repository rather than an owner is what keeps that rule here, in the one place both callers
+// reach — a launch's spec (specs.SpawnSpec) and a working copy's adoption (identity,
+// adoptIdentity) — so neither can mint on an owner the repository has left and fail every launch
+// of a tree open at the transfer.
+func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
@@ -2772,20 +2877,17 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 	return lease.Identity, nil
 }
 
-// knownIdentity is the bot identity role's App commits as where the token source already holds
-// it (appauth.KnownIdentities: the identity a lease of that App fetched), read with no mint and
-// no call to GitHub; false before that App's first lease, and for a token source that answers no
+// knownIdentity is the bot identity app commits as where the token source already holds it
+// (appauth.KnownIdentities: the identity a lease of that App fetched), read with no mint and no
+// call to GitHub; false before that App's first lease, and for a token source that answers no
 // such read, a test's fake among them. A bot identity is the App's own and no owner's, so it
-// needs no repository. A launch's table of every role's identity reads it for the roles of the
-// other App than the claim's own (specs.knownIdentity), so it costs that App no mint while the
-// daemon knows its identity. A role that acts as no App (appauth.ErrRoleNotDefined) has none.
-func (w *workflowRuntime) knownIdentity(role claim.Role) (runtime.GitIdentity, bool) {
+// needs no repository. A launch's table of every role's identity reads it for the other App than
+// the one the claim's role acts as on its issue (specs.knownIdentity), so it costs that App no
+// mint while the daemon knows its identity. The caller names the App, since the App of a role of
+// an issue's plan is that issue's (appauth.RoleApps.Of).
+func (w *workflowRuntime) knownIdentity(app appauth.AppRole) (runtime.GitIdentity, bool) {
 	known, ok := w.tokens.(appauth.KnownIdentities)
 	if !ok {
-		return runtime.GitIdentity{}, false
-	}
-	app, err := appauth.AppRoleFor(role, w.deployed)
-	if err != nil {
 		return runtime.GitIdentity{}, false
 	}
 	return known.KnownIdentity(app)
@@ -2952,7 +3054,10 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // which also drops that repository (podEndsOn). The outbox judges each queued merge-forward
 // message by the deployment this runtime's running engine holds (workflow.Engine.Deployment),
 // whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
-// zero deployment.
+// zero deployment. Where the boot started its own runner of the gateway-class lane
+// (startGatewayClassLane), the outbox leaves that lane to it, so the lane keeps one runner; under
+// a runtime that writes no mark the outbox runs the lane, and each of its rows finishes with no
+// act (outbox.gatewayClass).
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
@@ -2980,6 +3085,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.outbox.deployment = w.engine.Deployment()
 	}
 	w.outbox.catchUps = w.catchUps
+	if w.gatewayClassLane.Load() != nil {
+		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
+	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
@@ -4287,15 +4395,19 @@ func (w *workflowRuntime) closeNATS() {
 	}
 }
 
-// stop stamps the boot the runtime still answers for (stampRecordedBoot), a boot that returns
-// before it is ready, while the store is still open, then closes the workflow's connections
-// (closeNATS) and ends every token_command its token manager still runs (appauth.Manager.Close),
-// waiting for each to exit, so a command waiting on a person's approval does not outlive the
-// daemon. Each return of run before it takes the boot over (takeBoot) calls it before it closes
-// the store.
+// stop ends the boot's own runner of the gateway-class lane, where the boot started one, and waits
+// for it to return (startGatewayClassLane), then stamps the boot the runtime still answers for
+// (stampRecordedBoot), a boot that returns before it is ready, while the store is still open, then
+// closes the workflow's connections (closeNATS) and ends every token_command its token manager
+// still runs (appauth.Manager.Close), waiting for each to exit, so a command waiting on a person's
+// approval does not outlive the daemon. Each return of run before it takes the boot over
+// (takeBoot) calls it before it closes the store.
 func (w *workflowRuntime) stop() {
 	if w == nil {
 		return
+	}
+	if w.stopGatewayClassLane != nil {
+		w.stopGatewayClassLane()
 	}
 	w.stampRecordedBoot()
 	w.closeNATS()

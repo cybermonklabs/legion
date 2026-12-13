@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -156,12 +157,15 @@ func isTokenRequest(seen proxyrulestest.Request) bool {
 // UNLISTED_APP_KEY, which a requesters tag naming somebody else turns into a denial — beside
 // PLAIN_KEY, a stored secret of the same owner and tier, which is the request that names no GitHub
 // profile at all. Each App is served through a profile of its own name: the github block a test
-// gives it (profileFixtureOptions.github), else policytest.AppProfile's.
+// gives it (profileFixtureOptions.github), else policytest.AppProfile's. loader is the policy's
+// loader as the fixture built it, before its first load, which onClock loads again on another
+// clock.
 type profileFixture struct {
 	*requests.Machine
 	enrollmentID string
 	key          *ecdsa.PrivateKey
 	stand        *gitHubStand
+	loader       policy.Loader
 }
 
 // appNames are the github-app secrets of every profileFixture.
@@ -191,9 +195,11 @@ func newProfileFixture(t *testing.T, installations map[string]int64, github map[
 	}
 	enrollmentID, key := newEnrollment(t, st)
 	stand := newGitHubStand(t, installations)
+	loader := policytest.Loader(local)
+	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(profiles...))
 	machine := &requests.Machine{
 		Store:      st,
-		Policy:     policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(profiles...)),
+		Policy:     policytest.Bound(t, loader, st, nil),
 		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,
@@ -202,7 +208,19 @@ func newProfileFixture(t *testing.T, installations map[string]int64, github map[
 		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: stand.service.URL()}.Mint},
 	}
 	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Policy)
-	return &profileFixture{Machine: machine, enrollmentID: enrollmentID, key: key, stand: stand}
+	return &profileFixture{Machine: machine, enrollmentID: enrollmentID, key: key, stand: stand, loader: loader}
+}
+
+// onClock sets clk as f's clock and gives f a policy of its own loader on the same clock, with a
+// chain verifier that reads it, as cmd/cipherd gives the machine and its Current one clock: an
+// approval's and a release's age bound (requests.PolicyAgeLimit) reads the policy's full
+// validation on the clock the row moves. The new policy's first load finds the fixture's revision
+// unchanged and only validates it, at clk's time.
+func (f *profileFixture) onClock(t *testing.T, clk clock.Clock) {
+	t.Helper()
+	f.Clock = clk
+	f.Policy = policytest.Bound(t, f.loader, f.Store, clk)
+	f.Chain = requests.NewChainVerifier(f.Store, checkAudience, time.Minute, f.Policy)
 }
 
 // skippedChecks are the NarrowingCheckSkippedMessage records capture holds, in the order the
