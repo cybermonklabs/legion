@@ -28,6 +28,8 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_ASKS_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
@@ -2344,6 +2346,20 @@ export class DispatchApiClient {
         { schema_creatable: schemaCreatable, schema_version: schemaVersion }
       ),
       { signal }
+    );
+  }
+
+  /** Whether Dispatch holds document `id` retired now: the header its present read of the
+   *  document answers a retired one with (`DISPATCH_DOCUMENT_RETIRED_HEADER`). A refusal throws,
+   *  and says nothing of retirement. */
+  artifactRetired(id: string, signal?: AbortSignal): Promise<boolean> {
+    return this.exchange(
+      routeUrl("/api/v1/artifacts/{id}", { id }),
+      { signal },
+      undefined,
+      async (response) =>
+        response.headers.get(DISPATCH_DOCUMENT_RETIRED_HEADER)?.trim() ===
+        DISPATCH_DOCUMENT_RETIRED_VALUE
     );
   }
 

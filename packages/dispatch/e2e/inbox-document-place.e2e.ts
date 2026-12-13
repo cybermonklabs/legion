@@ -1137,3 +1137,68 @@ test("a retired document whose current text cannot be read says so and keeps the
     await alice.close();
   }
 });
+
+/** The column's answer to a decision in a retired document whose facts could not be read: the
+ *  question alone, with the retirement and the failure said, nothing to answer, and no room. */
+async function expectUnreadableDecision(pane: Locator, rooms: () => string[]): Promise<void> {
+  const fallback = pane.locator("[data-inbox-pane-fallback]");
+  await expect(fallback.getByText("This question's facts could not be read.")).toBeVisible();
+  await expect(fallback).toContainText("This document is retired.");
+  await expect(fallback).toContainText(DECISION_QUESTION);
+  await expect(fallback.getByRole("radio")).toHaveCount(0);
+  await expect(fallback.getByRole("textbox")).toHaveCount(0);
+  await expect(
+    fallback.getByRole("button", { name: /Answer|Ask back|More actions|Rewrite/ })
+  ).toHaveCount(0);
+  await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
+  await expect(pane.locator(".ProseMirror")).toHaveCount(0);
+  expect(rooms()).toEqual([]);
+}
+
+// SLOW(>=2s): a decision seeded and its document retired, then its readiness read refused.
+test("a decision in a retired document whose readiness read fails shows its question with nothing to answer and opens no room", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const seeded = await seedRetiredDecision(page, "failread-order");
+    const rooms = watchRooms(page);
+    await failReadiness(page);
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectInboxRow(page, seeded.row);
+    await expectUnreadableDecision(inboxPane(page), rooms);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a decision seeded and its document retired, then its readiness answered without it.
+test("a decision in a retired document whose readiness answers without its block shows its question with nothing to answer and opens no room", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const seeded = await seedRetiredDecision(page, "noblock-order");
+    const rooms = watchRooms(page);
+    await page.route(READINESS, async (route) => {
+      const response = await route.fetch();
+      const readiness = await response.json();
+      await route.fulfill({
+        json: {
+          ...readiness,
+          node: { content: [{ text: "Not a decision.", type: "text" }], type: "paragraph" },
+        },
+        response,
+      });
+    });
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectInboxRow(page, seeded.row);
+    await expectUnreadableDecision(inboxPane(page), rooms);
+  } finally {
+    await alice.close();
+  }
+});

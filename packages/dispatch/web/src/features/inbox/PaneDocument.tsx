@@ -42,6 +42,7 @@ import {
   surfaceBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
+import { AskOptionList } from "../ask-body/AskOptionList";
 import { markdownText } from "../ask-body/ask-text";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
@@ -710,29 +711,37 @@ export function DocumentPane(pane: DocumentPaneProps): ReactNode {
 }
 
 /** What the early form of a decision draws from, once every fact it needs has answered; `ended`
- *  where one never will, which leaves the question to the column's path with no early form. */
+ *  where one never will, which leaves the question to the column's path with no early form, and
+ *  `unreadable` where its document is authoritatively retired but the facts its actions need could
+ *  not be read. */
 type EarlyDecision =
   | { readonly kind: "ended" }
+  | { readonly kind: "unreadable" }
   | { readonly kind: "waiting" }
   | ({ readonly kind: "ready"; readonly retired: boolean } & PlacedAskBlock);
 
 function earlyDecisionOf(
   readiness: BlockReadiness | undefined,
   failed: boolean,
+  /** Whether the document's present read says it is retired, read only once the readiness read
+   *  failed; undefined until it answers. */
+  retiredOnFailure: boolean | undefined,
   ownerRead: boolean,
   isClosed: boolean,
   { ask, artifactId, blockId }: { ask: Ask; artifactId: string; blockId: string }
 ): EarlyDecision {
-  if (readiness === undefined) return { kind: failed ? "ended" : "waiting" };
-  // A retired document's room is refused, and the projection gives the disposition apart from
-  // retirement. Without that disposition, as with any other refusal, nothing here may grant or
-  // complete the question, so it takes the column's path, as the base does.
-  const retirement = retirementOf(readiness);
-  if (readiness.admission.state === "refused" && (retirement ?? "unknown") === "unknown") {
-    return { kind: "ended" };
+  if (readiness === undefined) {
+    if (!failed || retiredOnFailure === undefined) return { kind: "waiting" };
+    return { kind: retiredOnFailure ? "unreadable" : "ended" };
   }
+  // A retired document's room is refused, and the projection gives the disposition apart from
+  // retirement. Any other refusal takes the column's path, as the base does; a retired one whose
+  // block or disposition could not be read grants nothing and completes nothing.
+  const retirement = retirementOf(readiness);
+  if (readiness.admission.state === "refused" && retirement === undefined) return { kind: "ended" };
   const node = readinessNode(readiness);
-  if (node === undefined) return { kind: "ended" };
+  if (node === undefined) return { kind: retirement === undefined ? "ended" : "unreadable" };
+  if (retirement === "unknown") return { kind: "unreadable" };
   if (!ownerRead) return { kind: "waiting" };
   const served = servedAskOfBlock(
     [ask],
@@ -850,17 +859,36 @@ function DocumentPaneBody({
     initialData: decision?.initialThread,
   });
   const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
+  // Where the readiness read fails, the document's present read says whether it is retired: the
+  // server's own fact, with no room. A refusal of that read says nothing of retirement.
+  const retirementRead = useQuery({
+    enabled: decision !== undefined && readiness.isError,
+    queryFn: ({ signal }) => api.artifactRetired(artifactId, signal),
+    queryKey: ["artifact", artifactId, "retired"],
+  });
+  const retiredOnFailure = !readiness.isError
+    ? undefined
+    : retirementRead.isSuccess
+      ? retirementRead.data
+      : retirementRead.isError
+        ? false
+        : undefined;
   const earlyForm =
     decisionAsk === undefined
       ? undefined
-      : earlyDecisionOf(readiness.data, readiness.isError, document.ownerRead, document.isClosed, {
-          artifactId,
-          ask: decisionAsk,
-          blockId,
-        });
+      : earlyDecisionOf(
+          readiness.data,
+          readiness.isError,
+          retiredOnFailure,
+          document.ownerRead,
+          document.isClosed,
+          { artifactId, ask: decisionAsk, blockId }
+        );
   // A retired document whose disposition is known opens no live room: its question completes
-  // from its readiness, and its current text is drawn without one (`RetiredContext`).
+  // from its readiness, and its current text is drawn without one (`RetiredContext`). One whose
+  // facts could not be read opens none either, and shows its fall-back as a failed open.
   const retired = earlyForm?.kind === "ready" && earlyForm.retired;
+  const unreadable = earlyForm?.kind === "unreadable";
   if (decision !== undefined && blockFound === true && earlyItem !== item && lateItem !== item) {
     setLateItem(item);
   }
@@ -871,12 +899,14 @@ function DocumentPaneBody({
     setDrawnItem(item);
   }
   const movesFooter = decision !== undefined && earlyItem === item && earlyForm?.kind === "ready";
-  const fallsBack = !retired && (failed || (hasThread && blockFound === false));
+  const fallsBack = !retired && !unreadable && (failed || (hasThread && blockFound === false));
   // The question's result is drawn once its early form is, or once the column is on the base's
   // path: the form ended, the block placed with its readiness still out, or the card fallen back.
   useInboxOpenResult(
     decision?.open,
-    decision !== undefined && (earlyForm?.kind !== "waiting" || lateItem === item || fallsBack)
+    decision !== undefined &&
+      !unreadable &&
+      (earlyForm?.kind !== "waiting" || lateItem === item || fallsBack)
       ? decision.ask
       : undefined,
     item,
@@ -884,6 +914,7 @@ function DocumentPaneBody({
   );
   const builds =
     !retired &&
+    !unreadable &&
     !fallsBack &&
     document.ready &&
     artifact !== undefined &&
@@ -1036,6 +1067,9 @@ function DocumentPaneBody({
     if (thread !== undefined) {
       return underBlock ? null : thread.alone(<ThreadHost hold={holdAlone} />, fallsBack);
     }
+    if (unreadable && decisionAsk !== undefined) {
+      return <UnreadableDecision ask={decisionAsk} paneBody={paneBody} />;
+    }
     if (failed && !retired) return fallback;
     if (
       decision === undefined ||
@@ -1064,7 +1098,9 @@ function DocumentPaneBody({
   // The editor stands at one place in this tree for a thread and for a question alike, so a move
   // between them in one document keeps it. The skeleton stands only where no early form does.
   const drawsDocument =
-    thread === undefined ? !failed && (builds || decisionFooter === undefined) : builds;
+    thread === undefined
+      ? !failed && !unreadable && (builds || decisionFooter === undefined)
+      : builds;
   const body = (
     <>
       {alone()}
@@ -1182,6 +1218,57 @@ function DocumentPaneBody({
     >
       {body}
     </PaneFrame>
+  );
+}
+
+/**
+ * A decision in a retired document whose own facts could not be read: the question the ask row
+ * holds, its options and its answer as they stand, the retirement and the failure. Every action
+ * a decision offers needs those facts, so none is offered, and nothing here is the open's result.
+ */
+function UnreadableDecision({
+  ask,
+  paneBody,
+}: {
+  ask: Ask & Pick<AskWithTrees, "question_tree">;
+  paneBody: DocumentPaneProps["paneBody"];
+}): ReactNode {
+  const source = textSourceOf("ask", ask.id, ask.issue_key);
+  return (
+    <div data-inbox-pane-body={paneBody} data-inbox-pane-fallback="">
+      <section
+        aria-label="Decision"
+        className={`rounded-xl border p-4 ${borderDefault} ${surfaceBg}`}
+      >
+        <p className={`text-sm font-medium ${textMutedOnSurfaceMuted}`}>
+          This document is retired.
+        </p>
+        <p className={`mt-1 text-sm ${dangerText}`}>This question's facts could not be read.</p>
+        <div className="mt-2" data-ask-question="">
+          {markdownText({
+            markdown: ask.question,
+            source,
+            surface: "ask-card-question",
+            tree: ask.question_tree,
+          })}
+        </div>
+        {ask.options === null || ask.options.length === 0 ? null : (
+          <div className="mt-3">
+            <AskOptionList
+              options={ask.options}
+              rowClassName={surfaceBg}
+              selected={ask.answer?.selected ?? []}
+              source={source}
+            />
+          </div>
+        )}
+        {ask.answer === null || ask.answer.text === "" ? null : (
+          <div className={`mt-2 text-sm ${textMutedOnSurfaceMuted}`} data-dispatch-ask-answer="">
+            {markdownText({ markdown: ask.answer.text, source, surface: "answered-ask" })}
+          </div>
+        )}
+      </section>
+    </div>
   );
 }
 

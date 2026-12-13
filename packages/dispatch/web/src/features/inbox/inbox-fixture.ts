@@ -13,6 +13,7 @@ export interface InboxApiMocks {
   getReferences: Mock<typeof api.getReferences>;
   getCredentialPending: Mock<typeof api.getCredentialPending>;
   blockReadiness: Mock<typeof api.blockReadiness>;
+  artifactRetired: Mock<typeof api.artifactRetired>;
 }
 
 /** Installs the shared fixtures `Inbox.test.tsx`, `Inbox.reading-view.test.tsx` and
@@ -38,11 +39,13 @@ export function installInboxApiMocks(): InboxApiMocks {
       edges: [],
       node: graphNode({ id: "", kind: "ask" }),
     });
-    // A decision's readiness read refused, which ends its early form: a suite that does not test
-    // that form keeps the column's path with no early stage. Its own rows answer it.
+    // A decision's readiness read refused, in a document the artifact read does not say is
+    // retired, which ends its early form: a suite that does not test that form keeps the column's
+    // path with no early stage. Its own rows answer both reads.
     mocks.blockReadiness = spyOn(api, "blockReadiness").mockRejectedValue(
       new ApiError(404, { code: "NOT_FOUND", error: "no readiness seeded" })
     );
+    mocks.artifactRetired = spyOn(api, "artifactRetired").mockResolvedValue(false);
   });
   afterEach(() => {
     mocks.whoAmI.mockRestore();
@@ -51,6 +54,7 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.getArtifactSubscribers.mockRestore();
     mocks.getReferences.mockRestore();
     mocks.blockReadiness.mockRestore();
+    mocks.artifactRetired.mockRestore();
   });
   return mocks;
 }
