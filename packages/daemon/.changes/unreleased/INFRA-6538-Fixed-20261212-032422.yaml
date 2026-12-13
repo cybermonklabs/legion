@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A plan read takes a typed block attribute whose value Dispatch serves as a JSON number, as a
+  Dispatch that holds integer minutes serves a plan task's `size`, and holds it as the number's
+  decimal text; before, such a value failed the whole plan read, so `register_plan` refused the
+  plan. A value that is neither a JSON string nor a JSON number still fails the read, naming it.
+time: 2026-12-12T03:24:22Z
+custom:
+  Issue: INFRA-6538

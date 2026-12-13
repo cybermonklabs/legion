@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "block_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "mark_id": {
+      "type": "string"
+    },
+    "orphaned": {
+      "type": "boolean"
+    },
+    "quote": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "block_id",
+    "mark_id",
+    "version",
+    "quote",
+    "orphaned"
+  ],
+  "type": "object"
+}

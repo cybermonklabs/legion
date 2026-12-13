@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Envoy tests capture log and program output with the shared synchronized buffer while preserving cursor-based readers.
+time: 2026-12-09T20:27:46Z
+custom:
+  Issue: log-capture-buffer

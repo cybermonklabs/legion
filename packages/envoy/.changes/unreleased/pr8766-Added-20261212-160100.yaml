@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Legion daemon can ask Dispatch to check and write Markdown instead of linking its parser.
+  The new `POST /api/v2/body-checks` checks a delayed post as the comment and message routes
+  would, and `POST /api/v2/markdown-writes` writes a client-built tree with the server
+  serializer. A version read with `Dispatch-Trees: 1` carries `typed_blocks`, and each block read
+  with `?blocks=true` carries `content_from` and `content_to`, the parser's range for its content.
+time: 2026-12-12T16:01:00Z
+custom:
+    Issue: pr8766

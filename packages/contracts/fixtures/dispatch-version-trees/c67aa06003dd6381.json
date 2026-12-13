@@ -1,0 +1,46 @@
+{
+  "markdown": ":::check{#k1 serves=\"dispatch://LEGION-120/spec#b-g1\" surface=\"api\"}\nA check.\n:::\n\n",
+  "markdown_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "check",
+        "attrs": {
+          "blockId": "k1",
+          "serves": [
+            "dispatch://LEGION-120/spec#b-g1"
+          ],
+          "surface": "api",
+          "when": "before_merge"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "A check."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "typed_blocks": [
+    {
+      "id": "k1",
+      "type": "check",
+      "refs": [
+        {
+          "attribute": "serves",
+          "text": "dispatch://LEGION-120/spec#b-g1",
+          "issue": "LEGION-120",
+          "primary": true,
+          "block": "g1",
+          "pin": 0
+        }
+      ]
+    }
+  ]
+}

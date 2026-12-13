@@ -1,0 +1,61 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "consumernames",
+    srcs = [
+        "doc.go",
+        "family.go",
+        "kv.go",
+        "mode.go",
+        "names.go",
+        "names_step0.go",
+        "owner.go",
+        "pgkeys.go",
+        "record.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/consumernames",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "consumernames_test",
+    srcs = [
+        "family_keys_test.go",
+        "family_test.go",
+        "forced_order_test.go",
+        "harness_test.go",
+        "kv_decode_test.go",
+        "kv_malformed_test.go",
+        "kv_sentinel_key_test.go",
+        "kv_test.go",
+        "mode_test.go",
+        "names_abandon_test.go",
+        "names_check_test.go",
+        "names_fence_test.go",
+        "names_fixed_delete_test.go",
+        "names_inflight_test.go",
+        "names_refused_bound_test.go",
+        "names_replace_nostart_test.go",
+        "names_reserved_budget_test.go",
+        "names_skew_test.go",
+        "names_test.go",
+        "record_dropretired_test.go",
+        "record_test.go",
+        "store_write_check_test.go",
+    ],
+    embed = [":consumernames"],
+    # forced-order.sh's runs of this package compile its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/internal/forcedorder",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)

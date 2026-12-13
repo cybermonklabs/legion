@@ -1,0 +1,1 @@
+{"part": "0xd49:4", "cpus": 4, "mem_kib": 16324084, "kernel": "7.0.0-1020-azure", "probe_one": 2163.1, "probe_all": 8048.9, "cache_entries": 21074, "goflags": "-exec=/home/runner/work/legion/legion/.github/scripts/go-cpu-exec.py", "model": "Neoverse-N2", "start_time": 1796207535.82}

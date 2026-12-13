@@ -1,0 +1,15 @@
+exports_files(
+    [
+        "build.sh",
+        "finalize-cyclic-bins.mjs",
+        "runner.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "from": {
+      "type": "integer"
+    },
+    "level": {
+      "type": "integer"
+    },
+    "to": {
+      "type": "integer"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "level",
+    "words",
+    "from",
+    "to"
+  ],
+  "type": "object"
+}

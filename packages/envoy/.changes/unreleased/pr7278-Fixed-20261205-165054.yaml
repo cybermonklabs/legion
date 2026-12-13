@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch's reader of a CI-results run now takes the report of a job whose checks are all
+  `models` checks, as the models command writes it. Before, the reader refused the whole run as
+  `CHECK_NOT_IN_FILES` at the first test of the report that no check of the job names, and the
+  models command's report holds each property of a model it runs, named or not, and the go test
+  events of each model's Go comparison under their own package and test names, so every run of
+  the job `formal-models` was refused and no result of a model property was written. A
+  `models:<id>` test of a model that a check of the job names, and a test of any other package,
+  now give no refusal, and a result only where a check's selector picks them; a `models:<id>`
+  test of a model that no check of the job names is still refused, and a job with a check of any
+  runner other than `models` keeps the rule it had.
+time: 2026-12-05T16:50:54Z
+custom:
+    Issue: pr7278

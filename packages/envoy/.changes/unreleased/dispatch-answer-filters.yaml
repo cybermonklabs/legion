@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Filter your answer history by project, issue tree, recorded token and time.
+  Read direct document reviews through `/api/v1/me/reviews` with the same filters.
+  Answer rows include their issue's project and tree root; the frozen v2 answer
+  shape is unchanged.

@@ -1,0 +1,26 @@
+{
+  "answer": "413-forward-too-large",
+  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
+  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "run": "job/<capture-job>",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19020"
+    },
+    "body_gzip": "413-forward-too-large.request.json.gz",
+    "body_sha256": "baae932ec8e452027502129cefbc9a44e37a3d055e5e60177f6512709775d75c"
+  },
+  "response": {
+    "status": 413,
+    "headers": {
+      "Content-Length": "119",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"too large to publish whole: an envelope of 1573391 bytes against the server's max payload of 1048576 bytes\"}\n"
+  }
+}

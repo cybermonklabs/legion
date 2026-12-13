@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The generated Dispatch API types include the body-check and markdown-write routes, a
+  version's `typed_blocks`, and each version block's optional `content_from` and `content_to`.
+time: 2026-12-12T16:01:00Z
+custom:
+    Issue: pr8766

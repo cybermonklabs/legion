@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Claude Code and Codex compare delivered messages with transcript rows using picture ranges
+  from Dispatch's one Markdown engine. Pictures written in code stay literal text rather than
+  being removed from the comparison. The bundled dispatch command uses that engine to read
+  ask blocks and picture addresses and to write picture lines and highlighted search snippets.
+time: 2026-12-12T16:00:00Z
+custom:
+    Issue: pr8766

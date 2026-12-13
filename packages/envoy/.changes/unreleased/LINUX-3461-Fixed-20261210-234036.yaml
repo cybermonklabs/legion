@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Dispatch uses the editor's Markdown parser and serializer for browser editing, clipboard
+  operations, display reads and server writes. The Go server runs the same JavaScript bundle
+  in V8, with CPU-time and heap limits for each call. The API still accepts and returns Markdown.
+  Source ranges, block offsets and written attributes come from that engine rather than a
+  separate Go parser or writer.
+
+  The shared writer preserves strong, emphasis and strikethrough ranges beside punctuation,
+  including symbols outside the Basic Multilingual Plane, and at tab and Unicode-whitespace
+  boundaries. It keeps leading paragraph spaces and spaces inside marks. Touching marks retain
+  their separate ranges; an underscore delimiter that cannot open or close is written with
+  asterisks. Characters that would decode as U+FFFD from a numeric reference are written literally.
+
+  The renderer version is now 10. Cached display trees are keyed by the reader version, so
+  the server rebuilds trees made by its previous parser.
+time: 2026-12-10T23:40:36Z
+custom:
+  Issue: LINUX-3461

@@ -1,0 +1,64 @@
+{
+  "markdown": "# R\n\nDelivers: dispatch://LEGION-150/spec#b-p2@v3, the whole of P2.\n\n:::check{#ks serves=\"dispatch://LEGION-150/spec#b-p2\" surface=\"api\"}\nA check.\n:::\n\n",
+  "markdown_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "heading",
+        "content": [
+          {
+            "type": "text",
+            "text": "R"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Delivers: dispatch://LEGION-150/spec#b-p2@v3, the whole of P2."
+          }
+        ]
+      },
+      {
+        "type": "check",
+        "attrs": {
+          "blockId": "ks",
+          "serves": [
+            "dispatch://LEGION-150/spec#b-p2"
+          ],
+          "surface": "api",
+          "when": "before_merge"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "A check."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "typed_blocks": [
+    {
+      "id": "ks",
+      "type": "check",
+      "refs": [
+        {
+          "attribute": "serves",
+          "text": "dispatch://LEGION-150/spec#b-p2",
+          "issue": "LEGION-150",
+          "primary": true,
+          "block": "p2",
+          "pin": 0
+        }
+      ]
+    }
+  ]
+}

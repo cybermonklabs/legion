@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "columns": {
+      "items": {
+        "$ref": "#/components/schemas/LegionBoardColumn"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "computed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "header": {
+      "$ref": "#/components/schemas/LegionBoardHeader"
+    },
+    "issues": {
+      "additionalProperties": {
+        "$ref": "#/components/schemas/LegionBoardFacts"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "settings": {
+      "additionalProperties": {},
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "project",
+    "header",
+    "columns",
+    "issues",
+    "settings",
+    "computed_at"
+  ],
+  "type": "object"
+}

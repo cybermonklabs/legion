@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "score": {
+      "format": "double",
+      "type": "number"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "score"
+  ],
+  "type": "object"
+}

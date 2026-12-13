@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dispatch-route-adopt_lib",
+    srcs = [
+        "adopt.go",
+        "git.go",
+        "main.go",
+        "names.go",
+        "split.go",
+        "vcs.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-route-adopt",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/dispatch/routefile"],
+)
+
+go_binary(
+    name = "dispatch-route-adopt",
+    embed = [":dispatch-route-adopt_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-route-adopt_test",
+    timeout = "long",  # keep
+    srcs = ["adopt_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":dispatch-route-adopt_lib"],
+    deps = ["//packages/envoy/testexec"],
+)

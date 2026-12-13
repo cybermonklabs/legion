@@ -1,0 +1,712 @@
+//go:build twobuild
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+const storedCompatBaseline = "398b70c60159342a5175dc81bf6a27d3dfde8aac"
+const storedCompatMain = "b60d365b8652033883baf645c427175e14133e91"
+
+func storedCompatBuilds(t *testing.T) *twoBuilds {
+	t.Helper()
+	build := openPreviousBuild(t)
+	if build.commit != storedCompatBaseline {
+		t.Skipf("the parser-switch comparison needs baseline %s; DISPATCH_PREVIOUS_BUILD holds %s", storedCompatBaseline, build.commit)
+	}
+	return newTwoBuildsOf(t, build)
+}
+
+type compatText struct {
+	Markdown string                `json:"markdown"`
+	Token    string                `json:"token"`
+	Tree     json.RawMessage       `json:"markdown_tree"`
+	Blocks   []model.ArtifactBlock `json:"blocks"`
+}
+
+func compatRead(t *testing.T, p *dispatchProcess, id string) compatText {
+	t.Helper()
+	header := asReaderOfAsks(dispatchTestLogin)
+	header.Set("Dispatch-Trees", "1")
+	answer := p.send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/text?blocks=true", "", header)
+	var read compatText
+	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &read) != nil || read.Token == "" || len(read.Tree) == 0 {
+		t.Fatalf("read document %s: %s", id, answer)
+	}
+	return read
+}
+
+func compatSameJSON(t *testing.T, what string, got, want json.RawMessage) {
+	t.Helper()
+	var a, b any
+	if err := json.Unmarshal(got, &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(want, &b); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(a, b) {
+		t.Errorf("kind (c), %s: H=%s B=%s", what, got, want)
+	}
+}
+
+func compatRecord(t *testing.T, builds *twoBuilds, step, id string, readers ...*dispatchProcess) string {
+	t.Helper()
+	var state string
+	err := builds.database.Pool.QueryRow(context.Background(), `select jsonb_build_object(
+		'versions', coalesce((select jsonb_agg(jsonb_build_object('number',number,'named',named,'summary',summary,'renderer',renderer_version,'markdown',markdown) order by number) from artifact_versions where artifact_id=$1), '[]'::jsonb),
+		'reviews', coalesce((select jsonb_agg(to_jsonb(r) order by version) from artifact_reviews r where artifact_id=$1), '[]'::jsonb),
+		'approval', (select to_jsonb(a)->'approval' from artifacts a where id=$1))::text`, id).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("STORED step=%s document=%s state=%s", step, id, state)
+	for _, reader := range readers {
+		read := compatRead(t, reader, id)
+		t.Logf("STORED step=%s build=%s document=%s text=%q token=%q blocks=%s tree=%s", step, builds.buildName(reader), id, read.Markdown, read.Token, jsonBody(t, read.Blocks), read.Tree)
+	}
+	return state
+}
+
+func compatVersionCount(t *testing.T, builds *twoBuilds, id string) int {
+	t.Helper()
+	var count int
+	if err := builds.database.Pool.QueryRow(context.Background(), `select count(*) from artifact_versions where artifact_id=$1`, id).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func compatEdit(t *testing.T, p *dispatchProcess, id, token, find, with string) []byte {
+	t.Helper()
+	body := map[string]any{"ops": []map[string]string{{"op": "replace", "find": find, "with": with}}, "actor": map[string]string{"kind": "session", "id": "stored-compat-agent"}}
+	if token != "" {
+		body["precondition"] = map[string]string{"document": token}
+	}
+	answer := p.send(t, http.MethodPost, "/api/v1/artifacts/"+id+"/edits", jsonBody(t, body), agentBearer())
+	if answer.status != http.StatusOK {
+		t.Errorf("kind (c), quote input=%q replacement=%q token=%q answer=%s", find, with, token, answer)
+	}
+	return answer.body
+}
+
+type compatInventoryMember struct {
+	id, markdown string
+	tree         *pmdoc.Node
+}
+
+func compatInventory(t *testing.T) []compatInventoryMember {
+	t.Helper()
+	root := filepath.Join("..", "..", "..", "proof-editor", "tests", "fixtures")
+	var parts []compatInventoryMember
+	var source string
+	add := func(value map[string]any, markdown string, tree any) {
+		name, _ := value["name"].(string)
+		original, err := pmdoc.FromJSON([]byte(jsonBody(t, tree)))
+		if err != nil {
+			t.Fatalf("inventory %s/%s tree: %v", source, name, err)
+		}
+		parts = append(parts, compatInventoryMember{source + "/" + name, markdown, original})
+	}
+	var visit func(any)
+	visit = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, child := range value {
+				visit(child)
+			}
+		case map[string]any:
+			if seed, ok := value["seed"].(string); ok {
+				add(value, seed, value["input"])
+				return
+			}
+			if runs, ok := value["runs"].([]any); ok {
+				var seed strings.Builder
+				var content []any
+				for _, raw := range runs {
+					run := raw.(map[string]any)
+					text, _ := run["text"].(string)
+					var encoded strings.Builder
+					for _, r := range text {
+						if r < 32 || r >= 127 && r <= 159 || r >= 0xFDD0 && r <= 0xFDEF || r&0xFFFF >= 0xFFFE {
+							encoded.WriteRune(r)
+						} else {
+							fmt.Fprintf(&encoded, "&#x%X;", r)
+						}
+					}
+					word := encoded.String()
+					marks, _ := run["marks"].([]any)
+					var originalMarks []any
+					for _, rawMark := range marks {
+						mark := rawMark.(map[string]any)
+						original := map[string]any{"type": mark["type"]}
+						if marker, held := mark["marker"]; held {
+							original["attrs"] = map[string]any{"marker": marker}
+						}
+						originalMarks = append(originalMarks, original)
+					}
+					content = append(content, map[string]any{"type": "text", "text": text, "marks": originalMarks})
+					for i := len(marks) - 1; i >= 0; i-- {
+						mark := marks[i].(map[string]any)
+						marker, _ := mark["marker"].(string)
+						if marker == "" {
+							marker = "*"
+						}
+						switch mark["type"] {
+						case "strong":
+							word = marker + marker + word + marker + marker
+						case "emphasis":
+							word = marker + word + marker
+						case "strike_through":
+							word = "~~" + word + "~~"
+						case "inlineCode":
+							if i != len(marks)-1 {
+								t.Fatalf("inventory code mark is not innermost: %v", marks)
+							}
+							fence := "`"
+							for strings.Contains(text, fence) {
+								fence += "`"
+							}
+							word = fence + " " + text + " " + fence
+						default:
+							t.Fatalf("unhandled inventory mark %v", mark)
+						}
+					}
+					seed.WriteString(word)
+				}
+				var block any = map[string]any{"type": "paragraph", "content": content}
+				markdown := seed.String() + "\n"
+				switch value["block"] {
+				case "blockquote":
+					block = map[string]any{"type": "blockquote", "content": []any{block}}
+					markdown = "> " + strings.ReplaceAll(strings.TrimSuffix(markdown, "\n"), "\n", "\n> ") + "\n"
+				case "list_item":
+					block = map[string]any{"type": "bullet_list", "content": []any{map[string]any{"type": "list_item", "content": []any{block}}}}
+					markdown = "- " + strings.ReplaceAll(strings.TrimSuffix(markdown, "\n"), "\n", "\n  ") + "\n"
+				}
+				add(value, markdown, map[string]any{"type": "doc", "content": []any{block}})
+				return
+			}
+			for _, key := range slices.Sorted(maps.Keys(value)) {
+				visit(value[key])
+			}
+		}
+	}
+	for _, name := range []string{"inline-unicode-boundaries.json", "inline-touching-edges.json", "inline-writer-trees.json"} {
+		source = name
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			t.Fatal(err)
+		}
+		before := len(parts)
+		visit(value)
+		if len(parts) == before {
+			t.Fatalf("inventory %s contributed no text", name)
+		}
+		t.Logf("INVENTORY file=%s inputs=%d", name, len(parts)-before)
+	}
+	return parts
+}
+
+func compatInventoryChunks(parts []compatInventoryMember) []string {
+	var chunks []string
+	var chunk strings.Builder
+	for _, part := range parts {
+		if chunk.Len()+len(part.markdown) > 12_000 {
+			chunks = append(chunks, chunk.String())
+			chunk.Reset()
+		}
+		chunk.WriteString(part.markdown)
+		chunk.WriteString("\n\n---\n\n")
+	}
+	if chunk.Len() > 0 {
+		chunks = append(chunks, chunk.String())
+	}
+	return chunks
+}
+
+func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
+	builds := storedCompatBuilds(t)
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"SC","name":"Stored compatibility"}`, http.StatusCreated)
+	manifest := readManifest(t, builds.build.path("pmdoc", "schema", "blocks.json"))
+	currentManifest := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json"))
+	typed := typedBlocksMarkdown(t, manifest, currentManifest)
+	bodyManifest := manifest
+	bodyManifest.Types = slices.DeleteFunc(slices.Clone(manifest.Types), func(typed manifestType) bool { return typed.Name == "ask" })
+	bodyTyped := typedBlocksMarkdown(t, bodyManifest, currentManifest)
+	var accepted, refused []compatInventoryMember
+	for _, member := range compatInventory(t) {
+		answer := previous.send(t, http.MethodPost, "/api/v1/markdown/round-trip", jsonBody(t, map[string]any{"markdown": member.markdown, "new_document": true}), asUser(dispatchTestLogin))
+		if answer.status == http.StatusOK {
+			accepted = append(accepted, member)
+			continue
+		}
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(answer.body, &refusal) != nil || refusal.Code != "INVALID_MARKDOWN" {
+			t.Fatalf("classifying baseline member %q: %s", member.id, answer)
+		}
+		refused = append(refused, member)
+		t.Errorf("BASELINE-SEED-UNMET member=%q code=%s input=%q answer=%s", member.id, refusal.Code, member.markdown, answer.body)
+	}
+	t.Logf("BASELINE-SEED-COUNTS accepted=%d refused=%d total=%d", len(accepted), len(refused), len(accepted)+len(refused))
+	type seeded struct {
+		issue, id, pending, request, first, body string
+		count                                    int
+		bodies                                   map[string]string
+		refusedBodies                            map[string]string
+	}
+	var documents []seeded
+	for i, inventory := range compatInventoryChunks(accepted) {
+		body := "# Stored compatibility\n\n" + inventory + "\n" + typed + "\nCompatibility edit target.\n"
+		itemBody := "# Stored compatibility\n\n" + inventory + "\n" + bodyTyped + "\nCompatibility edit target.\n"
+		issue, id := createDocument(t, previous, "SC", fmt.Sprintf("Inventory %d", i), body)
+		waitForSettled(t, builds, id)
+		first := previous.documentText(t, id)
+		editExcerptDoc(t, previous, id, []map[string]any{{"op": "insert", "after": "end", "markdown": "Named version tail.\n"}}, "Named before switch")
+		previous.call(t, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+		pending := uploadExcerptDoc(t, previous, issue, "pending.md", body)
+		answer := previous.call(t, http.MethodPost, "/api/v1/artifacts/"+pending.ID+"/approval-requests", `{"summary":"Review the stored inventory","actor":{"kind":"session","id":"stored-compat-agent"}}`, http.StatusCreated)
+		var request struct {
+			Ask struct {
+				ID string `json:"id"`
+			} `json:"ask"`
+		}
+		if json.Unmarshal(answer, &request) != nil || request.Ask.ID == "" {
+			t.Fatalf("approval request: %s", answer)
+		}
+		bodies := map[string]string{}
+		refusedBodies := map[string]string{}
+		for _, kind := range []string{"comments", "messages"} {
+			refusal := previous.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/"+kind, jsonBody(t, map[string]string{"body": body}), asUser(dispatchTestLogin))
+			var decoded struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			if refusal.status != http.StatusBadRequest || json.Unmarshal(refusal.body, &decoded) != nil || decoded.Code != "DECISION_BLOCK_IN_BODY" || decoded.Error == "" {
+				t.Fatalf("seed refusal %s with ask block on B: %s", kind, refusal)
+			}
+			refusedBodies[kind] = decoded.Error
+			t.Logf("BODY-REFUSAL-PARITY build=%s kind=%s code=%s error=%q", builds.buildName(previous), kind, decoded.Code, decoded.Error)
+			answer := previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/"+kind, jsonBody(t, map[string]string{"body": itemBody}), http.StatusCreated)
+			var posted struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(answer, &posted) != nil || posted.ID == "" {
+				t.Fatalf("seed %s: %s", kind, answer)
+			}
+			bodies[kind+":"+posted.ID] = itemBody
+		}
+		answer = previous.call(t, http.MethodPost, "/api/v1/priorities", jsonBody(t, map[string]string{"title": fmt.Sprintf("Inventory %d", i), "description": body}), http.StatusCreated)
+		var priority struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(answer, &priority) != nil || priority.ID == "" {
+			t.Fatalf("seed priority: %s", answer)
+		}
+		bodies["priorities:"+priority.ID] = body
+		waitForSettled(t, builds, id)
+		waitForSettled(t, builds, pending.ID)
+		compatRecord(t, builds, "0-before-switch", id, previous)
+		documents = append(documents, seeded{issue: issue, id: id, pending: pending.ID, request: request.Ask.ID, first: first, body: body, count: compatVersionCount(t, builds, id), bodies: bodies, refusedBodies: refusedBodies})
+	}
+	current := builds.startCurrent(t, referenceEnv())
+	storedRefused := 0
+	for _, member := range refused {
+		answer := current.send(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{"project": "SC", "title": "Previously refused inventory member", "spec": member.markdown, "force": true}), asUser(dispatchTestLogin))
+		var issue struct {
+			PrimaryArtifactID string `json:"primary_artifact_id"`
+		}
+		t.Logf("H-REFUSED-MEMBER member=%q input=%q response=%s", member.id, member.markdown, answer)
+		if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &issue) != nil || issue.PrimaryArtifactID == "" {
+			t.Errorf("H did not store baseline-refused member %q: %s", member.id, answer)
+			continue
+		}
+		read := compatRead(t, current, issue.PrimaryArtifactID)
+		tree, err := pmdoc.FromJSON(read.Tree)
+		if err != nil || !member.tree.Equal(tree) {
+			want, marshalErr := member.tree.JSON()
+			t.Errorf("H changed baseline-refused member %q: input=%q want=%s got=%s decode=%v encode=%v", member.id, member.markdown, want, read.Tree, err, marshalErr)
+			continue
+		}
+		storedRefused++
+	}
+	t.Logf("H-REFUSED-MEMBER-COUNTS stored-exactly=%d required=%d", storedRefused, len(refused))
+	page := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json")).page(true)
+	for _, doc := range documents {
+		t.Run(doc.issue, func(t *testing.T) {
+			compatRecord(t, builds, "1-before-open", doc.id, previous, current)
+			beforeOpen := compatRead(t, current, doc.id)
+			for record, want := range doc.bodies {
+				parts := strings.SplitN(record, ":", 2)
+				column := "body"
+				if parts[0] == "priorities" {
+					column = "description"
+				}
+				var got string
+				if err := builds.database.Pool.QueryRow(context.Background(), "select "+column+" from "+parts[0]+" where id=$1", parts[1]).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				if got != want {
+					t.Errorf("step (4), stored %s changed without a save: got=%q want=%q", record, got, want)
+				}
+			}
+			for kind, wantError := range doc.refusedBodies {
+				refusal := current.send(t, http.MethodPost, "/api/v1/issues/"+doc.issue+"/"+kind, jsonBody(t, map[string]string{"body": doc.body}), asUser(dispatchTestLogin))
+				var decoded struct {
+					Code  string `json:"code"`
+					Error string `json:"error"`
+				}
+				t.Logf("BODY-REFUSAL-PARITY build=%s kind=%s status=%d answer=%s", builds.buildName(current), kind, refusal.status, refusal.body)
+				if refusal.status != http.StatusBadRequest || json.Unmarshal(refusal.body, &decoded) != nil || decoded.Code != "DECISION_BLOCK_IN_BODY" || decoded.Error != wantError {
+					t.Errorf("kind (c), %s body holding ask block refusal differs: B=%q H=%s", kind, wantError, refusal)
+				}
+			}
+			socket := openDocumentSocket(t, current, doc.id, page)
+			socket.awaitRoomAnswer(t)
+			if err := socket.connection.Close(); err != nil {
+				t.Fatal(err)
+			}
+			<-socket.ended
+			compatEdit(t, current, doc.id, beforeOpen.Token, "Compatibility edit target.", "Compatibility edit target.")
+			waitForSettled(t, builds, doc.id)
+			if got := compatVersionCount(t, builds, doc.id); got != doc.count {
+				t.Errorf("step (1): unchanged document wrote %d versions, had %d", got, doc.count)
+			}
+			compatSameJSON(t, "step (1) unchanged display", compatRead(t, current, doc.id).Tree, beforeOpen.Tree)
+			compatRecord(t, builds, "1-after-close", doc.id, previous, current)
+			for _, reader := range []*dispatchProcess{previous, current} {
+				var reviews []servedReview
+				getJSON(t, reader, "/api/v1/artifacts/"+doc.id+"/reviews", &reviews)
+				if len(reviews) == 0 || reviews[0].State != "approved" {
+					t.Errorf("step (2): reviews=%+v", reviews)
+				}
+				var read struct {
+					Ask struct {
+						State string `json:"state"`
+					} `json:"ask"`
+				}
+				getJSON(t, reader, "/api/v1/asks/"+doc.request, &read)
+				if read.Ask.State != "open" {
+					t.Errorf("step (2): request=%s state=%s", doc.request, read.Ask.State)
+				}
+			}
+			compatRecord(t, builds, "2-approvals-kept", doc.pending, previous, current)
+			uploadExcerptDoc(t, current, doc.issue, "spec.md", doc.first)
+			compatSameJSON(t, "step (3) restored version", compatRead(t, current, doc.id).Tree, pmdoc.DisplayJSON(doc.first, pmdoc.DisplayLatest))
+			compatRecord(t, builds, "3-restored", doc.id, previous, current)
+			for _, writer := range []*dispatchProcess{previous, current} {
+				read := compatRead(t, writer, doc.id)
+				before := compatVersionCount(t, builds, doc.id)
+				compatEdit(t, writer, doc.id, read.Token, "Compatibility edit target.", "Compatibility edit target.")
+				waitForSettled(t, builds, doc.id)
+				if got := compatVersionCount(t, builds, doc.id); got != before {
+					t.Errorf("step (5): spelling alone wrote a version: before=%d after=%d", before, got)
+				}
+				appendParagraph(t, writer, doc.id, "An edit through "+builds.buildName(writer)+".")
+				for _, reader := range []*dispatchProcess{previous, current} {
+					if !strings.Contains(reader.documentText(t, doc.id), "An edit through "+builds.buildName(writer)+".") {
+						t.Errorf("step (5): edit lost on %s", builds.buildName(reader))
+					}
+				}
+			}
+			compatRecord(t, builds, "5-edits-kept", doc.id, previous, current)
+		})
+	}
+	stop(t, previous)
+	for _, doc := range documents {
+		t.Run(doc.issue+"-H-alone", func(t *testing.T) {
+			before := compatVersionCount(t, builds, doc.id)
+			socket := openDocumentSocket(t, current, doc.id, page)
+			socket.awaitRoomAnswer(t)
+			if err := socket.connection.Close(); err != nil {
+				t.Fatal(err)
+			}
+			<-socket.ended
+			read := compatRead(t, current, doc.id)
+			compatEdit(t, current, doc.id, read.Token, "Compatibility edit target.", "Compatibility edit target.")
+			waitForSettled(t, builds, doc.id)
+			if got := compatVersionCount(t, builds, doc.id); got != before {
+				t.Errorf("step (1), H alone: versions before=%d after=%d", before, got)
+			}
+			compatRecord(t, builds, "H-alone", doc.id, current)
+		})
+	}
+}
+
+func TestStoredCompatDisplayTreeUsesReadersVersion(t *testing.T) {
+	builds := storedCompatBuilds(t)
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"SCD","name":"Display compatibility"}`, http.StatusCreated)
+	issue, _ := createDocument(t, previous, "SCD", "Reader version", "A plain spec.\n")
+	const input = "x\\\n</ div>\n"
+	answer := previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonBody(t, map[string]string{"body": input}), http.StatusCreated)
+	var posted struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(answer, &posted) != nil || posted.ID == "" {
+		t.Fatalf("comment=%s", answer)
+	}
+	readTree := func(p *dispatchProcess) json.RawMessage {
+		header := asUser(dispatchTestLogin)
+		header.Set("Dispatch-Trees", "1")
+		answer := p.send(t, http.MethodGet, "/api/v1/comments/"+posted.ID, "", header)
+		var read struct {
+			Comment struct {
+				BodyTree json.RawMessage `json:"body_tree"`
+			} `json:"comment"`
+		}
+		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &read) != nil || len(read.Comment.BodyTree) == 0 {
+			t.Fatalf("comment read=%s", answer)
+		}
+		return read.Comment.BodyTree
+	}
+	before := readTree(previous)
+	current := builds.startCurrent(t, referenceEnv())
+	engine := pmdoc.DisplayJSON(input, pmdoc.DisplayBody)
+	if reflect.DeepEqual(jsonValue(t, before), jsonValue(t, engine)) {
+		t.Fatalf("step (6) needs differing readings: B=%s H=%s input=%q", before, engine, input)
+	}
+	for _, phase := range []string{"both", "H-alone"} {
+		if phase == "H-alone" {
+			stop(t, previous)
+		}
+		got := readTree(current)
+		t.Logf("STORED step=6 phase=%s input=%q B-tree=%s H-tree=%s engine=%s B-display-stamp=8 H-display-stamp=%d", phase, input, before, got, engine, pmdoc.DisplayTreeVersion)
+		compatSameJSON(t, "step (6) reader-specific kept tree", got, engine)
+	}
+}
+
+func jsonValue(t *testing.T, raw []byte) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func TestStoredCompatRendererStampIsAboveMain(t *testing.T) {
+	builds := storedCompatBuilds(t)
+	command := exec.Command("git", "show", storedCompatMain+":packages/envoy/internal/dispatch/pmdoc/render.go")
+	command.Dir = filepath.Join("..", "..")
+	source, err := command.Output()
+	if err != nil {
+		t.Fatalf("read main's renderer stamp at %s: %v", storedCompatMain, err)
+	}
+	match := regexp.MustCompile(`(?m)^const RendererVersion = ([0-9]+)$`).FindSubmatch(source)
+	if len(match) != 2 {
+		t.Fatal("main's renderer stamp was not found")
+	}
+	mainStamp, err := strconv.Atoi(string(match[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pmdoc.RendererVersion != mainStamp+1 {
+		t.Errorf("step (7): H renderer stamp=%d N=%d, want N+1", pmdoc.RendererVersion, mainStamp)
+	}
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"SCS","name":"Renderer stamps"}`, http.StatusCreated)
+	_, id := createDocument(t, previous, "SCS", "Stamp the changed version", "Before the change.\n")
+	compatRecord(t, builds, "7-before", id, previous)
+	current := builds.startCurrent(t, referenceEnv())
+	appendParagraph(t, current, id, "Changed on H.")
+	var old, head int
+	if err := builds.database.Pool.QueryRow(context.Background(), `select min(renderer_version), max(renderer_version) from artifact_versions where artifact_id=$1`, id).Scan(&old, &head); err != nil {
+		t.Fatal(err)
+	}
+	if head != mainStamp+1 || old >= head {
+		t.Errorf("step (7): stored B=%d H=%d N=%d; H must be N+1 and above every B stamp", old, head, mainStamp)
+	}
+	compatRecord(t, builds, "7-after", id, previous, current)
+}
+
+type compatSpelling struct {
+	name, old, next, oldQuote, nextQuote string
+}
+
+var compatSpellings = []compatSpelling{
+	{"backslash escape", "See [**RFC** [7231]](https://x.test) for details.\n", "See [**RFC** \\[7231\\]](https://x.test) for details.\n", "See [**RFC** [7231]](https://x.test) for details.", "See [**RFC** \\[7231\\]](https://x.test) for details."},
+	{"reference to escape", "Plain &#126;a&#126;&#126; text.\n", "Plain \\~a\\~\\~ text.\n", "Plain &#126;a&#126;&#126; text.", "Plain \\~a\\~\\~ text."},
+	{"table cell padding", "| header |\n| --- |\n| cell |\n", "| header |\n| ------ |\n| cell   |\n", "cell", "cell"},
+	{"bullet marker", "- a\n- b\n", "* a\n* b\n", "- b", "* b"},
+	{"rule", "first\n\n---\n", "first\n\n***\n", "first", "first"},
+	{"whitespace-only code line", "x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n", "x[^f1]\n\n[^f1]: > ```\n    > ```\n", "x", "x"},
+	{"empty attribute bare", ":::callout{#c kind=\"note\" title=\"\"}\ntext\n:::\n", ":::callout{#c kind=\"note\" title}\ntext\n:::\n", "text", "text"},
+	{"email autolink", "Write to [a@b.test](mailto:a@b.test).\n", "Write to <a@b.test>.\n", "Write to [a@b.test](mailto:a@b.test).", "Write to <a@b.test>."},
+	{"URL autolink", "see https://example.com/docs\n", "see <https://example.com/docs>\n", "see https://example.com/docs", "see <https://example.com/docs>"},
+	{"blank quote line", "> ```\n> a\n> \n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n", "a", "a"},
+	{"blank line before sublist", "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n", "more", "more"},
+	{"destination escape", "see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n", "see [https://x.y/a<b](https://x.y/a<b)", "see [https://x.y/a\\<b](https://x.y/a\\<b)"},
+	{"www explicit link", "see www.x.test b\n", "see [www.x.test](http://www.x.test) b\n", "see www.x.test b", "see [www.x.test](http://www.x.test) b"},
+}
+
+func TestStoredCompatSpellingClassCallers(t *testing.T) {
+	builds := storedCompatBuilds(t)
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"SCP","name":"Spelling callers"}`, http.StatusCreated)
+	type seeded struct {
+		issue, id string
+		read      compatText
+	}
+	documents := make([]seeded, len(compatSpellings))
+	for i, row := range compatSpellings {
+		issue, id := createDocument(t, previous, "SCP", row.name, row.old+"\nZz qq.\n")
+		waitForSettled(t, builds, id)
+		previous.call(t, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+		documents[i] = seeded{issue, id, compatRead(t, previous, id)}
+	}
+	current := builds.startCurrent(t, referenceEnv())
+	for i, row := range compatSpellings {
+		t.Run(row.name, func(t *testing.T) {
+			doc := documents[i]
+			before := compatVersionCount(t, builds, doc.id)
+			read := compatRead(t, current, doc.id)
+			t.Logf("CALLER class=%q input=%q B-text=%q H-text=%q B-token=%q H-token=%q", row.name, row.old, doc.read.Markdown, read.Markdown, doc.read.Token, read.Token)
+			if doc.read.Markdown == read.Markdown {
+				t.Errorf("class %q did not exercise a differing B/H spelling", row.name)
+			}
+			if doc.read.Token != read.Token {
+				t.Errorf("kind (c), %s: unchanged document token differs: B=%q H=%q", row.name, doc.read.Token, read.Token)
+			}
+			compatSameJSON(t, row.name+" unchanged content", read.Tree, doc.read.Tree)
+			for _, pair := range []struct {
+				writer       *dispatchProcess
+				quote, token string
+			}{{current, row.oldQuote, doc.read.Token}, {previous, row.nextQuote, read.Token}} {
+				if row.name == "reference to escape" {
+					for _, writer := range []*dispatchProcess{previous, current} {
+						compatQuoteBoundary(t, writer, doc.id, pair.quote)
+					}
+				} else {
+					answer := compatEdit(t, pair.writer, doc.id, pair.token, pair.quote, pair.quote)
+					t.Logf("CALLER class=%q build=%s operation=old-new-quote-noop answer=%s", row.name, builds.buildName(pair.writer), answer)
+				}
+			}
+			waitForSettled(t, builds, doc.id)
+			if got := compatVersionCount(t, builds, doc.id); got != before {
+				t.Errorf("step (5), kind (c), %s: spelling alone wrote a version: B=%d H=%d", row.name, before, got)
+			}
+			for _, writer := range []*dispatchProcess{current, previous} {
+				quote := compatRead(t, writer, doc.id)
+				compatEdit(t, writer, doc.id, quote.Token, "Zz qq.", "Zz rr.")
+				compatEdit(t, writer, doc.id, "", "Zz rr.", "Zz qq.")
+				waitForSettled(t, builds, doc.id)
+				var reviews []servedReview
+				getJSON(t, writer, "/api/v1/artifacts/"+doc.id+"/reviews", &reviews)
+				if len(reviews) < 2 || reviews[0].State != "approved" {
+					t.Errorf("kind (c), %s: approval did not carry after restore: %+v", row.name, reviews)
+				}
+			}
+			compatBlockCallers(t, builds, previous, current, row, doc.issue, doc.id, doc.read)
+			for _, pair := range []struct {
+				writer *dispatchProcess
+				source compatText
+				quote  string
+			}{{current, doc.read, row.oldQuote}, {previous, read, row.nextQuote}} {
+				t.Run("quote-"+builds.buildName(pair.writer), func(t *testing.T) {
+					if strings.Count(pair.source.Markdown, pair.quote) != 1 {
+						t.Fatalf("class=%q quote=%q is not unique in the source read %q", row.name, pair.quote, pair.source.Markdown)
+					}
+					if row.name == "reference to escape" {
+						compatQuoteBoundary(t, pair.writer, doc.id, pair.quote)
+						return
+					}
+					const replacement = "Selected passage was replaced."
+					before := compatRead(t, pair.writer, doc.id)
+					compatEdit(t, pair.writer, doc.id, before.Token, pair.quote, replacement)
+					expectedReplacement, restore := replacement, pair.quote
+					if row.name == "bullet marker" {
+						expectedReplacement, restore = pair.quote[:2]+replacement, "b"
+					}
+					want := strings.Replace(pair.source.Markdown, pair.quote, expectedReplacement, 1)
+					for _, reader := range []*dispatchProcess{previous, current} {
+						got := compatRead(t, reader, doc.id)
+						compatSameJSON(t, row.name+" selected range after replacement on "+builds.buildName(reader), got.Tree, pmdoc.DisplayJSON(want, pmdoc.DisplayLatest))
+					}
+					compatEdit(t, pair.writer, doc.id, "", replacement, restore)
+					compatSameJSON(t, row.name+" quote restore", compatRead(t, current, doc.id).Tree, doc.read.Tree)
+				})
+			}
+			t.Run("results", func(t *testing.T) { compatResultCallers(t, builds, previous, current, row) })
+			t.Run("decision-Keep", func(t *testing.T) { compatDecisionKeep(t, builds, previous, current, row) })
+			compatRecord(t, builds, "spelling-callers-"+row.name, doc.id, previous, current)
+		})
+	}
+}
+
+func TestStoredCompatSpellingAloneKeepsVersion(t *testing.T) {
+	builds := storedCompatBuilds(t)
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.createProject(t, "SCS", "Spelling-only version")
+	_, id := createDocument(t, previous, "SCS", "One spelling change", compatSpellings[0].old)
+	waitForSettled(t, builds, id)
+	before := compatVersionCount(t, builds, id)
+	current := builds.startCurrent(t, referenceEnv())
+	read := compatRead(t, current, id)
+	if read.Markdown == previous.documentText(t, id) {
+		t.Fatal("the spelling-only control needs different B and H bytes")
+	}
+	compatEdit(t, current, id, read.Token, compatSpellings[0].oldQuote, compatSpellings[0].oldQuote)
+	waitForSettled(t, builds, id)
+	if got := compatVersionCount(t, builds, id); got != before {
+		t.Errorf("step (5): spelling alone wrote a version: before=%d after=%d", before, got)
+	}
+	compatRecord(t, builds, "5-spelling-alone", id, previous, current)
+}
+
+func TestStoredCompatSublistLedgerThroughBaselineRoutes(t *testing.T) {
+	builds := storedCompatBuilds(t)
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.createProject(t, "SCL", "Sublist ledger routes")
+	const input = "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n"
+	issue, id := createDocument(t, previous, "SCL", "Ledger sublist", input)
+	current := builds.startCurrent(t, referenceEnv())
+	reproduced := 0
+	record := func(route, document string) {
+		t.Helper()
+		b, h := compatRead(t, previous, document), compatRead(t, current, document)
+		t.Logf("SUBLIST-LEDGER route=%q document=%s input=%q B-bytes=%q H-bytes=%q B-tree=%s H-tree=%s", route, document, input, b.Markdown, h.Markdown, b.Tree, h.Tree)
+		compatSameJSON(t, "sublist route "+route, h.Tree, b.Tree)
+		if strings.Contains(b.Markdown, "more\n  * [x] C") || strings.Contains(b.Markdown, "more\n  - [x] C") {
+			if strings.Contains(h.Markdown, "more\n\n  * [x] C") || strings.Contains(h.Markdown, "more\n\n  - [x] C") {
+				reproduced++
+			}
+		}
+	}
+	record("issue create", id)
+	before := compatRead(t, previous, id)
+	compatEdit(t, previous, id, before.Token, "more", "more changed by B")
+	compatEdit(t, previous, id, "", "more changed by B", "more")
+	waitForSettled(t, builds, id)
+	record("server-side quote edit and restore inside the list", id)
+	uploaded := uploadExcerptDoc(t, previous, issue, "ledger.md", input)
+	record("artifact upload", uploaded.ID)
+	appendParagraph(t, previous, uploaded.ID, "A server-side edit outside the list.")
+	waitForSettled(t, builds, uploaded.ID)
+	record("server-side insert outside the list", uploaded.ID)
+	t.Logf("SUBLIST-LEDGER-COVERAGE blank-line-reproduced=%d routes=4; zero reproductions count only under bullet marker", reproduced)
+}

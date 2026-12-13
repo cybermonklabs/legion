@@ -1,0 +1,46 @@
+# ryl's configuration for the quality report (tools/quality): yamllint's rules, in Rust, from
+# ryl's `default` preset. Each change from that preset says why.
+[files]
+yaml = ["*.yaml", "*.yml"]
+
+[lint.rules]
+anchors = "enable"
+brackets = "enable"
+colons = "enable"
+commas = "enable"
+document-end = "disable"
+# No YAML file here is a stream of several documents, and changie writes fragments without `---`.
+document-start = "disable"
+empty-lines = "enable"
+empty-values = "disable"
+float-values = "disable"
+hyphens = "enable"
+indentation = "enable"
+key-duplicates = "enable"
+key-ordering = "disable"
+# Workflow expressions, changelog bodies and pinned data rows do not wrap, and no rule here sets a
+# YAML width.
+line-length = "disable"
+new-line-at-end-of-file = "enable"
+new-lines = "enable"
+octal-values = "disable"
+quoted-strings = "disable"
+trailing-spaces = "enable"
+
+# Matrix rows are written `{ job: daemon, arch: x64 }`.
+[lint.rules.braces]
+min-spaces-inside = 0
+max-spaces-inside = 1
+
+# The action pin form `uses: owner/action@<sha> # v1.2.3` puts one space before the comment.
+[lint.rules.comments]
+level = "warning"
+min-spaces-from-content = 1
+
+[lint.rules.comments-indentation]
+level = "warning"
+
+# GitHub Actions' trigger key is `on:`. Values are still checked.
+[lint.rules.truthy]
+level = "warning"
+check-keys = false
