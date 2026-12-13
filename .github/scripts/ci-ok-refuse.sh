@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # Fails `.github/workflows/ci.yaml#ci-ok` job before its verdict, saying why, in the two runs it
-# refuses: a draft pull request (`draft`,
-# .github/ci-notes/ci.md#why-a-draft-pull-request-is-refused-in-a-step) and a re-run attempt of a
-# merge-group run (`rerun`,
-# .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step). Each is
+# refuses: a draft pull request (`draft`) and a re-run attempt of a merge-group run (`rerun`). Each is
 # a step of its own whose `if:` decides the refusal; this script only prints its words and fails.
 # The words live here and not in ci.yaml because check-workflow-files.sh holds ci.yaml to 64,000
 # bytes, and prose belongs in a file a job reads.

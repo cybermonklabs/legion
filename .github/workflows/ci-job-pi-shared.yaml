@@ -9,7 +9,6 @@ name: CI job pi-shared
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -63,7 +62,7 @@ jobs:
       # Code and Codex order targets of packages/claude-envoy, each a "long" test, which the
       # configuration's --test_timeout=60,300,300,3600 bounds at 300 s, so that Bazel names a hung
       # target before the job's 11 minutes end.
-      # why: .github/ci-notes/ci.md#the-attempt-order-targets-in-the-pi-shared-and-tooling-checks-jobs
+      # why: .github/ci-notes/ci-job-pi-shared.md#the-attempt-order-targets-in-the-pi-shared-and-tooling-checks-jobs
       - name: Run the reached pi-shared targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

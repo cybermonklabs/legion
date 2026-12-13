@@ -165,7 +165,7 @@ genrule(
 # rows. Each order remains a separate row under the script's 60000 ms guard. The population keeps
 # Bazel's default bounds, so the launcher holds the targets' 480 s bound: it ends the run 480 s
 # after its start. _ORDER_SHARDS, the count of targets, is each target's denominator (the
-# attempt-order section of .github/ci-notes/ci.md says what sets it).
+# attempt-order section of .github/ci-notes/ci-job-pi-shared.md says what sets it).
 _ORDER_SHARDS = 4
 
 [

@@ -246,7 +246,7 @@ done | xargs -0 sha256sum | sed -E 's#^([0-9a-f]{64})  bazel-out/[^/]+/bin/#\\1 
 """
 
 # Each host's count of order targets, their denominator (the attempt-order section of
-# .github/ci-notes/ci.md says what sets it).
+# .github/ci-notes/ci-job-pi-shared.md says what sets it).
 _ORDER_SHARDS = {
     "claude": 6,
     "codex": 1,

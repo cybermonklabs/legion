@@ -73,7 +73,7 @@ import { ATTEMPT_KINDS } from "@legion/pi-shared/test/attempt-table";
  * orders may add a tenth of the whole cover's time. After the batches the launcher prints, for
  * each kind, the milliseconds its passed cover orders and seeded orders took, so a reader can
  * compare them with that bound; nothing enforces it (the attempt-order section of
- * `.github/ci-notes/ci.md` gives the readings).
+ * `.github/ci-notes/ci-job-pi-shared.md` gives the readings).
  */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, command: 500 };
 
