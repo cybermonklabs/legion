@@ -149,6 +149,7 @@ type Bot struct {
 	Teller          Teller
 	Flaky           FlakyRecord
 	Writes          LandWrites
+	QueueLease      func(context.Context, func(context.Context) error) (bool, error)
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
