@@ -11,11 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // An issue's own PATCH made for a run names the issue as changed by the run only where it changed
@@ -95,13 +98,16 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 
 	takeNode := func(why string) {
 		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `delete from graph_tuples where from_kind = $1 and from_id = $2`, graphstore.KindIssue, issue); err != nil {
-			t.Fatalf("take the tuples out of the issue away %s: %v", why, err)
-		}
-		tag, err := database.Pool.Exec(ctx, `delete from graph_nodes where kind = $1 and id = $2`, graphstore.KindIssue, issue)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("take the issue's node away %s: %d rows, %v", why, tag.RowsAffected(), err)
-		}
+		storetest.WithCopiesOff(t, database, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `delete from graph_tuples where from_kind = $1 and from_id = $2`, graphstore.KindIssue, issue); err != nil {
+				t.Fatalf("take the tuples out of the issue away %s: %v", why, err)
+			}
+			tag, err := tx.Exec(ctx, `delete from graph_nodes where kind = $1 and id = $2`, graphstore.KindIssue, issue)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("take the issue's node away %s: %d rows, %v", why, tag.RowsAffected(), err)
+			}
+			return nil
+		})
 	}
 	// shape is the issue's node as the store holds it, less its cause: its row, and every base
 	// attribute tuple ever stated of it (graphstore.History, since a value is no relation

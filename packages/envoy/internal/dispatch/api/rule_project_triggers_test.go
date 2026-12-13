@@ -55,10 +55,13 @@ func seedCopiedProjectOwners(t *testing.T, database *store.Store) {
 }
 
 func init() {
-	ruleProjectSourceInventories["runtime_copy_and_source_rules"] = func(t *testing.T, _ *ruleProjectInventory) { testCopiedProjectRuntime(t) }
+	ruleProjectSourceInventories["runtime_copy_and_source_rules"] = testCopiedProjectRuntime
 }
 
-func testCopiedProjectRuntime(t *testing.T) {
+func testCopiedProjectRuntime(t *testing.T, inventory *ruleProjectInventory) {
+	t.Run("an_ask_pointer_restore_matches_the_base", func(t *testing.T) {
+		testCopiedAskPointerRestore(t, inventory)
+	})
 	t.Run("an_insert_that_names_no_copy_holds_its_project", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedCopiedProjectOwners(t, database)

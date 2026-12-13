@@ -304,9 +304,9 @@ func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
 	}
 	var expired string
 	if err := r.pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, signing_keys, heartbeat_at)
-		values (gen_random_uuid(), '{key}', clock_timestamp() - interval '1 hour')
-		returning instance::text`).Scan(&expired); err != nil {
+		insert into server_processes (instance, signing_keys, heartbeat_at, rule_project_writer)
+		values (gen_random_uuid(), '{key}', clock_timestamp() - interval '1 hour', $1)
+		returning instance::text`, processes.RuleProjectWriter).Scan(&expired); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(t.Context(), `
@@ -316,7 +316,8 @@ func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
 	}
 	// This newer live process is off and therefore has no barrier registration.
 	if _, err := r.pool.Exec(t.Context(), `
-		insert into server_processes (instance, signing_keys) values (gen_random_uuid(), '{key}')`); err != nil {
+		insert into server_processes (instance, signing_keys, rule_project_writer)
+		values (gen_random_uuid(), '{key}', $1)`, processes.RuleProjectWriter); err != nil {
 		t.Fatal(err)
 	}
 	r.WithMergeableReadSince(pairRead.Add(-time.Second), time.Minute)
@@ -375,8 +376,8 @@ func TestOffReconcilerRepairsForALivePrintProcess(t *testing.T) {
 			}
 			var instance string
 			if err := r.pool.QueryRow(t.Context(), `
-				insert into server_processes (instance, signing_keys)
-				values (gen_random_uuid(), '{key}') returning instance::text`).Scan(&instance); err != nil {
+				insert into server_processes (instance, signing_keys, rule_project_writer)
+				values (gen_random_uuid(), '{key}', $1) returning instance::text`, processes.RuleProjectWriter).Scan(&instance); err != nil {
 				t.Fatal(err)
 			}
 			if livePrint {

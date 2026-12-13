@@ -13,11 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -1068,30 +1071,25 @@ func putBlocksBeforeTheStore(t *testing.T, database *store.Store, artifactID str
 	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
 		t.Fatalf("read the ref_key of %s: %v", artifactID, err)
 	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin taking the store's rows of the blocks of %s away: %v", refKey, err)
-	}
-	defer tx.Rollback(ctx)
-	for _, statement := range []string{
-		`update document_blocks set node_kind = null, node_address = null, parent_block_id = null where artifact_id = $1`,
-		`update block_refs set node_kind = null, node_address = null where artifact_id = $1`,
-	} {
-		if _, err := tx.Exec(ctx, statement, artifactID); err != nil {
-			t.Fatalf("take the node columns off the rows of %s: %v", refKey, err)
+	storetest.WithCopiesOff(t, database, func(ctx context.Context, tx pgx.Tx) error {
+		for _, statement := range []string{
+			`update document_blocks set node_kind = null, node_address = null, parent_block_id = null where artifact_id = $1`,
+			`update block_refs set node_kind = null, node_address = null where artifact_id = $1`,
+		} {
+			if _, err := tx.Exec(ctx, statement, artifactID); err != nil {
+				t.Fatalf("take the node columns off the rows of %s: %v", refKey, err)
+			}
 		}
-	}
-	for _, statement := range []string{
-		`delete from graph_tuples where from_kind = $1 and starts_with(from_id, $2)`,
-		`delete from graph_nodes where kind = $1 and starts_with(id, $2)`,
-	} {
-		if _, err := tx.Exec(ctx, statement, refs.BlockNodeKind, refKey+"#"); err != nil {
-			t.Fatalf("take the store's rows of the blocks of %s away: %v", refKey, err)
+		for _, statement := range []string{
+			`delete from graph_tuples where from_kind = $1 and starts_with(from_id, $2)`,
+			`delete from graph_nodes where kind = $1 and starts_with(id, $2)`,
+		} {
+			if _, err := tx.Exec(ctx, statement, refs.BlockNodeKind, refKey+"#"); err != nil {
+				t.Fatalf("take the store's rows of the blocks of %s away: %v", refKey, err)
+			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit taking the store's rows of the blocks of %s away: %v", refKey, err)
-	}
+		return nil
+	})
 }
 
 // requireParentsAfterVersionOne fails unless the store holds part_of tuples of the blocks of

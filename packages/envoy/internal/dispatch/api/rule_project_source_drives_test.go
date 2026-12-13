@@ -1,6 +1,7 @@
 package api
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -553,4 +554,253 @@ func TestCopiedSourcesRefuseHigherIsolationBeforeTheirRowsChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+type copiedAskPointerResult struct {
+	updateState, sourceLockState, dependentLockState, answers string
+	rows                                                      int64
+}
+
+func testCopiedAskPointerRestore(t *testing.T, inventory *ruleProjectInventory) {
+	var columns []string
+	for column := range inventory.base.columns["asks"] {
+		if column != "block_id" && column != "block_artifact_id" {
+			columns = append(columns, pgx.Identifier{column}.Sanitize())
+		}
+	}
+	slices.Sort(columns)
+	unchanged := "select " + strings.Join(columns, ",") + " from asks where id='" + copiedFixtureAsk + "'"
+	for _, owner := range []string{"issue", "artifact"} {
+		t.Run(owner, func(t *testing.T) {
+			want, wantSource := map[string]copiedAskPointerResult{}, map[string]copiedAskPointerResult{}
+			refused := 0
+			for _, phase := range []string{"base", "writing_off", "writing_on", "stale_watch"} {
+				t.Run(phase, func(t *testing.T) {
+					var database *store.Store
+					switch phase {
+					case "base":
+						database = openRuleProjectBase(t)
+					case "writing_off":
+						database = storetest.OpenCopiesOff(t)
+					default:
+						database = storetest.Open(t)
+					}
+					prepareCopiedSource(t, database, "asks")
+					copiedProjectExec(t, database.Pool, `insert into artifacts(id,issue_key,project_key,slug,name,kind,created_by)
+						values ('00000000-0000-4000-8000-000000000043','BETA-1','BETA','restore','Restore','doc','{}')`)
+					if owner == "artifact" {
+						copiedProjectExec(t, database.Pool, `update asks set issue_key=null,artifact_id=$2::uuid where id=$1::uuid`, copiedFixtureAsk, copiedFixtureArtifact)
+					}
+					copiedProjectExec(t, database.Pool, `update asks set block_id = $2, block_artifact_id = $3::uuid where id = $1::uuid`,
+						copiedFixtureAsk, "original", copiedFixtureArtifact)
+					copiedSourceDependent(t, database, "asks", "update")
+					copiedProjectExec(t, database.Pool, `update projects set visibility='private'`)
+					copiedProjectExec(t, database.Pool, `delete from refs_grammar_owed
+						where (kind='ask' and id=$1::uuid) or (kind='scope' and id in ($2::uuid,'00000000-0000-4000-8000-000000000043'))`, copiedFixtureAsk, copiedFixtureArtifact)
+					copiedProjectExec(t, database.Pool, `delete from refs_forms_owed where kind='ask' and id=$1::uuid`, copiedFixtureAsk)
+					if phase == "stale_watch" {
+						// The installer's column-listed asks triggers with block_artifact_id watched again: a
+						// control whose pointer restore the base comparison must refuse.
+						watched := "id, issue_key, artifact_id, block_artifact_id"
+						changed := "old.id is distinct from new.id or old.issue_key is distinct from new.issue_key or old.artifact_id is distinct from new.artifact_id or old.block_artifact_id is distinct from new.block_artifact_id"
+						for _, statement := range []string{
+							"create or replace trigger z_rule_project_lock before update of " + watched + ", rule_project on public.asks for each row when (" + changed + " or old.rule_project is distinct from new.rule_project) execute function public.dispatch_rule_project_lock_source()",
+							"create or replace trigger rule_project_source_update after update of " + watched + ", rule_project on public.asks for each row when (" + changed + " or old.rule_project is distinct from new.rule_project) execute function public.dispatch_rule_project_source()",
+							"create or replace trigger a0_rule_project_refuse_update before update of " + watched + " on public.asks for each row when (" + changed + ") execute function public.dispatch_rule_project_refuse_isolation()",
+						} {
+							copiedProjectExec(t, database.Pool, statement)
+						}
+					}
+					for _, role := range []string{"none", "dispatch_app"} {
+						t.Run(role, func(t *testing.T) {
+							for _, level := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead, pgx.Serializable} {
+								t.Run(string(level), func(t *testing.T) {
+									got, source := driveCopiedAskPointerRestore(t, database, unchanged, owner, role, phase, level)
+									key := role + "/" + string(level)
+									switch phase {
+									case "base":
+										want[key], wantSource[key] = got, source
+									case "stale_watch":
+										expected := copiedAskPointerResult{updateState: "40001"}
+										if level == pgx.ReadCommitted {
+											expected = want[key]
+											expected.sourceLockState, expected.dependentLockState = "55P03", "55P03"
+										}
+										if got != expected {
+											t.Fatalf("the reinstated block_artifact_id watch: got %+v, want %+v", got, expected)
+										}
+										if got != want[key] {
+											refused++
+										}
+									default:
+										if got != want[key] {
+											t.Fatalf("pointer restore differs from the base: got %+v, want %+v", got, want[key])
+										}
+										expected := wantSource[key]
+										if phase == "writing_on" {
+											expected = copiedAskPointerResult{updateState: "40001"}
+											if level == pgx.ReadCommitted {
+												expected = copiedAskPointerResult{rows: 1, sourceLockState: "55P03", dependentLockState: "55P03"}
+											}
+										}
+										if source != expected {
+											t.Fatalf("real %s source change: got %+v, want %+v", owner, source, expected)
+										}
+									}
+								})
+							}
+						})
+					}
+				})
+			}
+			if refused == 0 {
+				t.Fatal("the base comparison refuses no pointer restore under the reinstated block_artifact_id watch")
+			}
+		})
+	}
+}
+
+func driveCopiedAskPointerRestore(t *testing.T, database *store.Store, unchanged, owner, role, phase string, level pgx.TxIsoLevel) (copiedAskPointerResult, copiedAskPointerResult) {
+	t.Helper()
+	const target = "00000000-0000-4000-8000-000000000043"
+	tx, err := database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: level})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	before := ruleProjectReadRows(t, tx, unchanged)
+	dependent := copiedProjectValue(t, tx, `select to_jsonb(r)::text from refs r where from_id='held-dependent'`)
+	revisions := func() [2]int64 {
+		var weights [2]int64
+		if err := tx.QueryRow(t.Context(), `select
+			(select coalesce(sum(weight),0)::bigint from question_document_revisions where artifact_id=$1::uuid),
+			(select coalesce(sum(weight),0)::bigint from question_document_revisions where artifact_id=$2::uuid)`,
+			copiedFixtureArtifact, target).Scan(&weights[0], &weights[1]); err != nil {
+			t.Fatal(err)
+		}
+		return weights
+	}
+	beforeRevisions := revisions()
+	copiedProjectExec(t, tx, `select set_config('dispatch.viewer_open','true',true),set_config('dispatch.viewer_private','true',true),
+		set_config('dispatch.viewer_sees','ACME',true),set_config('dispatch.viewer_person','owner@example.com',true),
+		set_config('dispatch.viewer_session','',true),set_config('dispatch.viewer_credential','',true)`)
+	copiedProjectExec(t, tx, `select set_config('role',$1,true)`, role)
+	copiedProjectExec(t, tx, `savepoint pointer_write`)
+	tag, err := tx.Exec(t.Context(), `update asks set block_id = $2, block_artifact_id = $3::uuid where id = $1::uuid`,
+		copiedFixtureAsk, "restored", target)
+	pointer := copiedAskPointerResult{updateState: copiedProjectSQLState(err), rows: tag.RowsAffected()}
+	refused := err != nil
+	if refused {
+		if phase != "stale_watch" || level == pgx.ReadCommitted || pointer.updateState != "40001" {
+			t.Fatalf("pointer restore: %v", err)
+		}
+		copiedProjectExec(t, tx, `rollback to savepoint pointer_write`)
+	} else if pointer.rows != 1 {
+		t.Fatalf("pointer restore changed %d asks", pointer.rows)
+	}
+	copiedProjectExec(t, tx, `set local role none`)
+	ruleProjectSameRows(t, before, ruleProjectReadRows(t, tx, unchanged))
+	if got := copiedProjectValue(t, tx, `select to_jsonb(r)::text from refs r where from_id='held-dependent'`); got != dependent {
+		t.Fatalf("pointer restore rewrote its project dependent: before=%s after=%s", dependent, got)
+	}
+	block, artifact := "restored", target
+	bump, grammar, forms := int64(1), "3", "1"
+	if refused {
+		block, artifact = "original", copiedFixtureArtifact
+		bump, grammar, forms = 0, "0", "0"
+	}
+	if got := copiedProjectValue(t, tx, `select block_id || '/' || block_artifact_id::text from asks where id=$1::uuid`, copiedFixtureAsk); got != block+"/"+artifact {
+		t.Fatalf("pointer=%q, want %s/%s", got, block, artifact)
+	}
+	if after := revisions(); after[0]-beforeRevisions[0] != bump || after[1]-beforeRevisions[1] != bump {
+		t.Fatalf("document revision weights: before=%v after=%v, want each to rise by %d", beforeRevisions, after, bump)
+	}
+	if got := copiedProjectValue(t, tx, `select count(*)::text from refs_grammar_owed
+		where (kind='ask' and id=$1::uuid) or (kind='scope' and id in ($2::uuid,$3::uuid))`, copiedFixtureAsk, copiedFixtureArtifact, target); got != grammar {
+		t.Fatalf("pointer grammar work=%s, want %s", got, grammar)
+	}
+	if got := copiedProjectValue(t, tx, `select count(*)::text from refs_forms_owed where kind='ask' and id=$1::uuid`, copiedFixtureAsk); got != forms {
+		t.Fatalf("pointer forms work=%s, want %s", got, forms)
+	}
+	if refused {
+		return pointer, copiedAskPointerResult{}
+	}
+	copyValue := "ACME"
+	if phase == "writing_off" {
+		copyValue = ""
+	}
+	if phase != "base" {
+		for _, statement := range []string{
+			`select rule_project from asks where id='` + copiedFixtureAsk + `'`,
+			`select to_rule_project from refs where from_id='held-dependent'`,
+		} {
+			if got := copiedProjectValue(t, tx, statement); got != copyValue {
+				t.Fatalf("pointer restore ownership: %s = %q, want %q", statement, got, copyValue)
+			}
+		}
+	}
+	probeLock := func(statement string) string {
+		probe, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.Rollback(t.Context())
+		_, err = probe.Exec(t.Context(), statement)
+		if err != nil && copiedProjectSQLState(err) != "55P03" {
+			t.Fatalf("lock probe: %v", err)
+		}
+		return copiedProjectSQLState(err)
+	}
+	pointer.sourceLockState = probeLock(`select from asks where id='` + copiedFixtureAsk + `' for key share nowait`)
+	pointer.dependentLockState = probeLock(`select from refs where from_id='held-dependent' for update nowait`)
+	for _, project := range []string{"ACME", "BETA"} {
+		copiedProjectExec(t, tx, `set local role dispatch_app`)
+		copiedProjectExec(t, tx, `select set_config('dispatch.viewer_sees',$1,true)`, project)
+		visible := "false"
+		if project == "ACME" {
+			visible = "true"
+		}
+		if got := copiedProjectValue(t, tx, `select dispatch_ask_visible($1::uuid)::text`, copiedFixtureAsk); got != visible {
+			t.Fatalf("%s sees restored ask=%s, want %s", project, got, visible)
+		}
+		pointer.answers += project + ":" + copiedProjectValue(t, tx, `select (select count(*) from asks where id=$1::uuid)::text
+			|| '/' || (select count(*) from refs where from_id='held-dependent')::text`, copiedFixtureAsk) + " "
+	}
+	if phase == "stale_watch" {
+		return pointer, copiedAskPointerResult{}
+	}
+	copiedProjectExec(t, tx, `set local role none`)
+	copiedProjectExec(t, tx, `savepoint source_write`)
+	statement := copiedSourceUpdate("asks")
+	if owner == "artifact" {
+		statement = `update asks set artifact_id='` + target + `' where id='` + copiedFixtureAsk + `'`
+	}
+	tag, err = tx.Exec(t.Context(), statement)
+	source := copiedAskPointerResult{updateState: copiedProjectSQLState(err), rows: tag.RowsAffected()}
+	if err != nil {
+		if phase != "writing_on" || level == pgx.ReadCommitted || source.updateState != "40001" {
+			t.Fatalf("real %s source change: %v", owner, err)
+		}
+		copiedProjectExec(t, tx, `rollback to savepoint source_write`)
+		return pointer, source
+	}
+	if source.rows != 1 {
+		t.Fatalf("real %s source change changed %d asks", owner, source.rows)
+	}
+	source.sourceLockState = probeLock(`select from asks where id='` + copiedFixtureAsk + `' for key share nowait`)
+	source.dependentLockState = probeLock(`select from refs where from_id='held-dependent' for update nowait`)
+	if phase != "base" {
+		if phase == "writing_on" {
+			copyValue = "BETA"
+		}
+		for _, query := range []string{
+			`select rule_project from asks where id='` + copiedFixtureAsk + `'`,
+			`select to_rule_project from refs where from_id='held-dependent'`,
+		} {
+			if got := copiedProjectValue(t, tx, query); got != copyValue {
+				t.Fatalf("real %s upkeep: %s = %q, want %q", owner, query, got, copyValue)
+			}
+		}
+	}
+	return pointer, source
 }

@@ -224,8 +224,16 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.Rol
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `
+		with locked as materialized (
+			select event_id, role, keep_attempt from outbox_role_copy_expiries
+			where event_id = $1 and role = $2 and settled_at is null
+			  and dispatch_rule_project_writing()
+			order by event_id, role, keep_attempt
+			for no key update
+		)
 		update outbox_role_copy_expiries set settled_at = now(), outcome = $3
 		where event_id = $1 and role = $2 and settled_at is null
+		  and (select count(*) from locked) >= 0
 	`, record.EventID, record.Role, expiryUndelivered); err != nil {
 		return nil, err
 	}
@@ -637,6 +645,15 @@ const expiryRecordQuery = `
 		), outcome as (
 			select * from unnest($1::bigint[], $2::text[], $3::int[], $4::timestamptz[], $5::text[], $6::interval[], $7::bool[])
 				as o(event_id, role, keep_attempt, claim, outcome, retry_after, counted)
+		), locked as materialized (
+			select x.event_id, x.role, x.keep_attempt
+			from outbox_role_copy_expiries x, outcome o
+			cross join hold h
+			where x.event_id = o.event_id and x.role = o.role and x.keep_attempt = o.keep_attempt
+				and x.settled_at is null and x.next_attempt_at = o.claim and h.mine
+				and dispatch_rule_project_writing()
+			order by x.event_id, x.role, x.keep_attempt
+			for no key update of x
 		), recorded as (
 			update outbox_role_copy_expiries x set
 				settled_at = case when o.outcome is not null then now() end,
@@ -647,6 +664,7 @@ const expiryRecordQuery = `
 			cross join hold h
 			where x.event_id = o.event_id and x.role = o.role and x.keep_attempt = o.keep_attempt
 				and x.settled_at is null and x.next_attempt_at = o.claim and h.mine
+				and (select count(*) from locked) >= 0
 		)
 		select mine from hold
 	`

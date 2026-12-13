@@ -1,8 +1,8 @@
 package sourcetest
 
 import (
+	"encoding/json"
 	"iter"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -153,18 +153,166 @@ func LookupChildren(t testing.TB, q catalogQueryer) (children, columns map[strin
 	return children, columns
 }
 
-// cascadeSources is the table CascadeTables reads: the lookups' when the head has them, else
-// plan section 5's with group D read from the base's policies.
-func cascadeSources(t testing.TB, q catalogQueryer) (deleted, updated map[string][]string, followed map[string]map[string]bool, derivation string) {
+type cascadeEdge struct {
+	Table, Predicate string
+}
+
+func directCascadeSources(children map[string]map[string]bool, edges map[string][]cascadeEdge, sources map[string]bool) (map[string][]string, map[string]map[string][]string, []string) {
+	direct := map[string][]string{}
+	predicates := map[string]map[string][]string{}
+	var problems []string
+	for source, rows := range edges {
+		for _, edge := range rows {
+			if !children[source][edge.Table] {
+				problems = append(problems, source+" -> "+edge.Table+": declared cascade edge has no canonical lookup dependency")
+			}
+			if _, err := ParseSQL("select 1 where " + edge.Predicate); err != nil {
+				problems = append(problems, source+" -> "+edge.Table+": cannot read cascade predicate: "+err.Error())
+			}
+			direct[source] = append(direct[source], edge.Table)
+			if predicates[source] == nil {
+				predicates[source] = map[string][]string{}
+			}
+			predicates[source][edge.Table] = append(predicates[source][edge.Table], edge.Predicate)
+		}
+		slices.Sort(direct[source])
+		direct[source] = slices.Compact(direct[source])
+	}
+	for source := range sources {
+		reached := map[string]bool{}
+		var follow func(string)
+		follow = func(table string) {
+			for _, child := range direct[table] {
+				if !reached[child] {
+					reached[child] = true
+					follow(child)
+				}
+			}
+		}
+		follow(source)
+		for child := range children[source] {
+			if !reached[child] {
+				problems = append(problems, source+" -> "+child+": canonical lookup dependent has no declared cascade path")
+			}
+		}
+	}
+	// A table no source trigger repairs, such as graph_nodes, has its dependents repaired by
+	// the writer's own code (graphstore's owner repair), so the runtime edge list omits it and
+	// only the lookups' provenance names those dependents. No predicate proves an FK branch for
+	// such an edge, so none of its dependents goes with the delete.
+	for source, tables := range children {
+		if sources[source] {
+			continue
+		}
+		for table := range tables {
+			direct[source] = append(direct[source], table)
+		}
+		slices.Sort(direct[source])
+		direct[source] = slices.Compact(direct[source])
+	}
+	return direct, predicates, problems
+}
+
+// foreignKeyProtects reports whether key makes a delete of parent set no row of child: before
+// the lookups exist the plan's table holds no predicate and the FK alone decides, as section 5
+// reads it; once they do, key must constrain every ownership branch of every runtime edge from
+// parent to child, and an edge only lookup provenance names has no branch it can prove.
+func foreignKeyProtects(key cascadeForeignKey, predicates map[string]map[string][]string, parent, child string) bool {
+	if predicates == nil {
+		return true
+	}
+	branches := predicates[parent][child]
+	return len(branches) > 0 && !slices.ContainsFunc(branches, func(predicate string) bool { return !key.protects(predicate) })
+}
+
+type cascadeForeignKey struct {
+	Child, Parent []string
+}
+
+func sourceRowColumn(node *pg.Node) string {
+	for node.GetTypeCast() != nil {
+		node = node.GetTypeCast().GetArg()
+	}
+	expression := node.GetAExpr()
+	if expression == nil || len(expression.GetName()) != 1 || expression.GetName()[0].GetString_().GetSval() != "->>" ||
+		expression.GetLexpr().GetParamRef().GetNumber() != 1 {
+		return ""
+	}
+	return expression.GetRexpr().GetAConst().GetSval().GetSval()
+}
+
+func (key cascadeForeignKey) protects(predicate string) bool {
+	tree, err := ParseSQL("select 1 where " + predicate)
+	if err != nil || len(tree.GetStmts()) != 1 || len(key.Child) == 0 || len(key.Child) != len(key.Parent) {
+		return false
+	}
+	where := tree.GetStmts()[0].GetStmt().GetSelectStmt().GetWhereClause()
+	for index, child := range key.Child {
+		var proves func(*pg.Node) bool
+		proves = func(node *pg.Node) bool {
+			if boolean := node.GetBoolExpr(); boolean != nil {
+				switch boolean.GetBoolop() {
+				case pg.BoolExprType_AND_EXPR:
+					return slices.ContainsFunc(boolean.GetArgs(), proves)
+				case pg.BoolExprType_OR_EXPR:
+					return len(boolean.GetArgs()) > 0 && !slices.ContainsFunc(boolean.GetArgs(), func(argument *pg.Node) bool { return !proves(argument) })
+				}
+			}
+			expression := node.GetAExpr()
+			if expression == nil || expression.GetKind() != pg.A_Expr_Kind_AEXPR_OP || len(expression.GetName()) != 1 ||
+				expression.GetName()[0].GetString_().GetSval() != "=" {
+				return false
+			}
+			for _, sides := range [][2]*pg.Node{{expression.GetLexpr(), expression.GetRexpr()}, {expression.GetRexpr(), expression.GetLexpr()}} {
+				if columnOf(sides[0], "l") == child && sourceRowColumn(sides[1]) == key.Parent[index] {
+					return true
+				}
+			}
+			return false
+		}
+		if !proves(where) {
+			return false
+		}
+	}
+	return true
+}
+
+// A delete reaches direct readers before FK protection is applied. Transitive lookup reads
+// would jump over a protected intermediate row; the runtime edge predicates also retain
+// ownership branches, such as an event's JSON document, that no FK protects.
+func cascadeSources(t testing.TB, q catalogQueryer) (deleted, updated map[string][]string, followed map[string]map[string]bool, predicates map[string]map[string][]string, derivation string) {
 	t.Helper()
 	deleted, updated = map[string][]string{}, map[string][]string{}
 	children, columns := LookupChildren(t, q)
 	if len(columns) > 0 {
-		for source, tables := range children {
-			deleted[source] = slices.Sorted(maps.Keys(tables))
-			updated[source] = deleted[source]
+		edges := map[string][]cascadeEdge{}
+		for _, row := range catalogPairs(t, q, `
+			select source_table, jsonb_build_object('Table', table_name, 'Predicate', predicate)::text
+			from public.dispatch_rule_project_edges() order by source_table, table_name, predicate`) {
+			var edge cascadeEdge
+			if err := json.Unmarshal([]byte(row[1]), &edge); err != nil {
+				t.Fatal(err)
+			}
+			edges[row[0]] = append(edges[row[0]], edge)
 		}
-		return deleted, updated, columns, "the lookups' pg_depend and the P4 triggers that call them"
+		sources := map[string]bool{}
+		for _, row := range catalogPairs(t, q, `
+			select distinct c.relname::text, p.proname::text
+			from pg_trigger g join pg_class c on c.oid=g.tgrelid join pg_proc p on p.oid=g.tgfoid
+			where not g.tgisinternal and c.relnamespace='public'::regnamespace
+				and p.pronamespace='public'::regnamespace and p.proname='dispatch_rule_project_source'
+			order by 1, 2`) {
+			sources[row[0]] = true
+		}
+		var problems []string
+		deleted, predicates, problems = directCascadeSources(children, edges, sources)
+		for _, problem := range problems {
+			t.Error(problem)
+		}
+		for source, tables := range deleted {
+			updated[source] = tables
+		}
+		return deleted, updated, columns, predicates, "the direct dispatch_rule_project_edges() paths, validated against the lookups' pg_depend and P4 callers, and the lookups' dependents of each table no source trigger repairs"
 	}
 	var groupD []string
 	for _, policy := range catalogPairs(t, q, `
@@ -194,7 +342,7 @@ func cascadeSources(t testing.TB, q catalogQueryer) (deleted, updated map[string
 			addPair(followed, source, column)
 		}
 	}
-	return deleted, updated, followed, "plan section 5's source table, since the head holds no lookup whose pg_depend could be read (before T2); group D from the viewer policies that call dispatch_artifact_visible: " + strings.Join(groupD, ", ")
+	return deleted, updated, followed, nil, "plan section 5's source table, since the head holds no lookup whose pg_depend could be read (before T2); group D from the viewer policies that call dispatch_artifact_visible: " + strings.Join(groupD, ", ")
 }
 
 // CascadeTables is each table a production cascade sets, with the write that starts it: a
@@ -206,14 +354,26 @@ func cascadeSources(t testing.TB, q catalogQueryer) (deleted, updated map[string
 // header), so they start no cascade a server statement can meet.
 func CascadeTables(t testing.TB, q catalogQueryer, statements iter.Seq[Statement]) (cascade map[string]string, derivation string) {
 	t.Helper()
-	deleted, updated, followed, derivation := cascadeSources(t, q)
+	deleted, updated, followed, predicates, derivation := cascadeSources(t, q)
 	goesWith := map[string]map[string]bool{}
 	for _, pair := range catalogPairs(t, q, `
-		select ch.relname::text, pa.relname::text
+		select ch.relname::text || '.' || pa.relname::text,
+			jsonb_build_object('Child', array_agg(ca.attname::text order by key.ordinality),
+				'Parent', array_agg(pa_col.attname::text order by key.ordinality))::text
 		from pg_constraint k join pg_class ch on ch.oid = k.conrelid join pg_class pa on pa.oid = k.confrelid
+		cross join lateral unnest(k.conkey, k.confkey) with ordinality key(child, parent, ordinality)
+		join pg_attribute ca on ca.attrelid=k.conrelid and ca.attnum=key.child
+		join pg_attribute pa_col on pa_col.attrelid=k.confrelid and pa_col.attnum=key.parent
 		where k.contype = 'f' and k.confdeltype in ('c', 'r', 'a') and ch.relnamespace = 'public'::regnamespace
-		order by 1, 2`) {
-		addPair(goesWith, pair[0], pair[1])
+		group by k.oid, ch.relname, pa.relname order by 1, 2`) {
+		child, parent, _ := strings.Cut(pair[0], ".")
+		var key cascadeForeignKey
+		if err := json.Unmarshal([]byte(pair[1]), &key); err != nil {
+			t.Fatal(err)
+		}
+		if foreignKeyProtects(key, predicates, parent, child) {
+			addPair(goesWith, child, parent)
+		}
 	}
 	cascade = map[string]string{}
 	var add func(table, why string)

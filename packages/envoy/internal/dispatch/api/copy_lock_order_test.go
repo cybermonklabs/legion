@@ -750,6 +750,37 @@ func (g *lockGraph) calleesAndPassed(call *ast.CallExpr) []*lockFunction {
 	return callees
 }
 
+func sourceInventoryLockGraph(t *testing.T, sources map[string]string, entry string) *lockGraph {
+	t.Helper()
+	root := t.TempDir()
+	listed := map[string]listedPackage{}
+	for path, text := range sources {
+		dir := filepath.Join(root, filepath.FromSlash(path))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "control.go"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		listed[path] = listedPackage{ImportPath: path, Dir: dir, GoFiles: []string{"control.go"}, Module: &struct{ Main bool }{Main: true}}
+	}
+	modules := &moduleImporter{
+		fset: token.NewFileSet(), listed: listed, exported: plantedImports{},
+		checked: map[string]*types.Package{},
+		info: &types.Info{
+			Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+			Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+		},
+	}
+	if _, err := modules.Import(entry); err != nil {
+		t.Fatal(err)
+	}
+	if len(modules.problems) != 0 {
+		t.Fatalf("type-check source inventory controls: %v", modules.problems)
+	}
+	return newLockGraph(root, modules, nil)
+}
+
 // taken is what a path through a function has taken so far, and where it first took it.
 type taken struct {
 	effect lockEffect

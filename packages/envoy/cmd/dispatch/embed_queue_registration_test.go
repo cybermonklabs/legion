@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -90,9 +91,9 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 	var peer string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, signing_keys, heartbeat_at)
-		values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour')
-		returning instance::text`).Scan(&peer); err != nil {
+		insert into server_processes (instance, signing_keys, heartbeat_at, rule_project_writer)
+		values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour', $1)
+		returning instance::text`, processes.RuleProjectWriter).Scan(&peer); err != nil {
 		t.Fatalf("register the refusing peer: %v", err)
 	}
 

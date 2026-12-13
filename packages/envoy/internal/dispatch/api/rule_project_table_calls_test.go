@@ -195,13 +195,49 @@ func testRuleProjectWorkflowCalls(t *testing.T) {
 
 func testRuleProjectSchemaCalls(t *testing.T) {
 	database := storetest.Open(t)
+	ruleProjectAssertCopiedWrites(t, database, []string{"graph_tuples"})
+	budget := ruleProjectReaderBudget(t, database, "graph_tuples")
+	if budget.decisions == 0 {
+		t.Fatal("the mixed schema corpus has no dynamic end to count")
+	}
+	const wholeTable = `select from_kind,from_id,to_kind,to_id from graph_tuples`
+	const settingsOnly = wholeTable + ` where from_kind in ('supertag','attribute','lens_kind') and to_kind in ('supertag','attribute','lens_kind','value')`
+	all := ruleProjectReadRows(t, database.Pool, wholeTable)
+	settings := ruleProjectReadRows(t, database.Pool, settingsOnly)
+	if len(settings) == 0 {
+		t.Fatal("the intrinsic settings-only tuple subset is empty")
+	}
 	counter := newRuleProjectCounter(t, database)
-	ruleProjectAs(t, database, model.Viewer{Open: false, AnyPrivate: true, Person: "reader@example.com"}, func(ctx context.Context, tx pgx.Tx) {
-		counter.reset(t)
-		if len(ruleProjectReadRows(t, tx, `select from_kind,from_id,to_kind,to_id from graph_tuples`)) == 0 {
-			t.Fatal("schema tuples absent")
-		}
-		ruleProjectNoRowCalls(t, counter.counts(t))
+	viewer := model.Viewer{Open: false, AnyPrivate: true, Person: "reader@example.com"}
+	t.Run("whole_table", func(t *testing.T) {
+		ruleProjectAs(t, database, viewer, func(ctx context.Context, tx pgx.Tx) {
+			counter.reset(t)
+			got := ruleProjectReadRows(t, tx, wholeTable)
+			counts := counter.counts(t)
+			ruleProjectSameRows(t, all, got)
+			ruleProjectCallsWithinBudget(t, "graph_tuples", counts, budget)
+			for name, calls := range counts {
+				var want int64
+				switch name {
+				case "dispatch_viewer_projects":
+					continue
+				case "dispatch_tuple_end_visible", "dispatch_node_visible":
+					want = budget.decisions
+				}
+				if calls != want {
+					t.Errorf("%s=%d, want %d for the mixed schema corpus", name, calls, want)
+				}
+			}
+		})
+	})
+	t.Run("intrinsic_settings_only", func(t *testing.T) {
+		ruleProjectAs(t, database, viewer, func(ctx context.Context, tx pgx.Tx) {
+			counter.reset(t)
+			got := ruleProjectReadRows(t, tx, settingsOnly)
+			counts := counter.counts(t)
+			ruleProjectSameRows(t, settings, got)
+			ruleProjectNoRowCalls(t, counts)
+		})
 	})
 }
 

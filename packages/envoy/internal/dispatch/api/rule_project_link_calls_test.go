@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -252,4 +253,37 @@ func testRuleProjectSourceCallCounts(t *testing.T) {
 			})
 		})
 	}
+}
+
+func ruleProjectCountedClosureViewer(t *testing.T, database *store.Store, viewer model.Viewer) (model.Viewer, []string) {
+	t.Helper()
+	prepared := viewer
+	prepared.Sees = nil
+	var restricted, private, listed bool
+	if err := database.Pool.QueryRow(t.Context(), access.VisibleProjectsSQL(), viewer.Person, false, true, viewer.Sees).
+		Scan(&prepared.Sees, &restricted, &private, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if restricted != viewer.Restricted || !restricted != viewer.Open || private != viewer.AnyPrivate || listed != (len(viewer.Sees) > 0) {
+		t.Fatalf("public-project preparation changed the reader's limits: restricted=%v private=%v listed=%v viewer=%+v", restricted, private, listed, viewer)
+	}
+	var projects []string
+	var addedPublic, deniedPrivate int64
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(key order by key collate "C"),
+		count(*) filter (where visibility='public' and not key=any($1::text[])),
+		count(*) filter (where visibility='private' and not key=any($1::text[]))
+		from projects`, viewer.Sees).Scan(&projects, &addedPublic, &deniedPrivate); err != nil {
+		t.Fatal(err)
+	}
+	if addedPublic == 0 || deniedPrivate == 0 {
+		t.Fatalf("public-project preparation has no public addition or private denial: public=%d denied=%d", addedPublic, deniedPrivate)
+	}
+	if len(prepared.Sees) != len(viewer.Sees)+int(addedPublic) {
+		t.Fatalf("the materialized list has %d projects, want %d listed plus %d public projects", len(prepared.Sees), len(viewer.Sees), addedPublic)
+	}
+	const privateProjects = `select key from projects where visibility='private' and key=any($1::text[])`
+	ruleProjectSameRows(t,
+		ruleProjectReadRows(t, database.Pool, privateProjects, viewer.Sees),
+		ruleProjectReadRows(t, database.Pool, privateProjects, prepared.Sees))
+	return prepared, projects
 }

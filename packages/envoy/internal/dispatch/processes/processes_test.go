@@ -1252,25 +1252,25 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 	database := storetest.Open(t)
 	ctx := context.Background()
 	registration := mustRegister(t, database, "c1", "K0")
-	insert := func(what string, vectors int) string {
+	insert := func(what string, vectors, writer int) string {
 		t.Helper()
 		var id string
 		if err := database.Pool.QueryRow(ctx, `
 			with registered as (
-				insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
-				values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1)
+				insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, rule_project_writer)
+				values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1, $3)
 				returning instance
 			), keywords as (
 				insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 				select instance, $2::integer from registered
 			)
-			select instance::text from registered`, fingerprints(t, "K0"), vectors).Scan(&id); err != nil {
+			select instance::text from registered`, fingerprints(t, "K0"), vectors, writer).Scan(&id); err != nil {
 			t.Fatalf("insert %s: %v", what, err)
 		}
 		return id
 	}
-	earlier := insert("a row of a build before this one, at keyword_spec_vectors 0", 0)
-	lapsed := insert("a row of this build", KeywordSpecVectors)
+	earlier := insert("a row of a build before this one, at keyword_spec_vectors 0", 0, 0)
+	lapsed := insert("a row of this build", KeywordSpecVectors, RuleProjectWriter)
 	ageHeartbeat(t, database, lapsed, LiveWindow+time.Second)
 
 	if got := liveProcess(t, database, registration.ID).KeywordSpecVectors; got != KeywordSpecVectors {

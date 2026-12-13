@@ -256,9 +256,10 @@ declare
 	copy_source boolean;
 	keys_sql text := '';
 begin
+	-- Membership copies use their own always-active trigger, not this fleet-gated one.
 	for t in select distinct relation.relname from pg_class relation join pg_namespace n on n.oid = relation.relnamespace
 		where n.nspname = 'public' and cardinality(public.dispatch_rule_project_columns(relation.relname)) > 0
-		and relation.relname not in ('dashboard_builds', 'server_processes', 'priority_nodes') order by relation.relname loop
+		and relation.relname not in ('dashboard_builds', 'server_processes', 'priority_nodes', 'priority_members') order by relation.relname loop
 		select array_agg(a.attname::text order by k.n) into walk_keys
 		from pg_index i cross join lateral unnest(i.indkey) with ordinality k(attnum, n)
 		join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum

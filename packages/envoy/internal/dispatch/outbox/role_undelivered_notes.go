@@ -256,18 +256,36 @@ func dueUndeliveredWindows(ctx context.Context, deps Deps, instance uuid.UUID) (
 
 func markUndeliveredWindowPosted(ctx context.Context, deps Deps, instance uuid.UUID, window undeliveredWindow, messageID string) error {
 	_, err := deps.Store.Pool.Exec(ctx, `
+		with locked as materialized (
+			select event_id, role from outbox_role_undelivered_notes
+			where event_id = any($1) and role = $2 and posted_at is null
+			  and exists (select 1 from duty_holds where name = $5 and holder = $4 and expires_at > now())
+			  and dispatch_rule_project_writing()
+			order by event_id, role
+			for no key update
+		)
 		update outbox_role_undelivered_notes set posted_at = now(), message_id = $3::uuid, next_attempt_at = null
 		where event_id = any($1) and role = $2 and posted_at is null
 		  and exists (select 1 from duty_holds where name = $5 and holder = $4 and expires_at > now())
+		  and (select count(*) from locked) >= 0
 	`, window.eventIDs(), window.role, messageID, instance, publisherHold)
 	return err
 }
 
 func backOffUndeliveredWindow(ctx context.Context, deps Deps, instance uuid.UUID, window undeliveredWindow, retryAfter time.Duration) error {
 	_, err := deps.Store.Pool.Exec(ctx, `
+		with locked as materialized (
+			select event_id, role from outbox_role_undelivered_notes
+			where event_id = any($1) and role = $2 and posted_at is null
+			  and exists (select 1 from duty_holds where name = $5 and holder = $4 and expires_at > now())
+			  and dispatch_rule_project_writing()
+			order by event_id, role
+			for no key update
+		)
 		update outbox_role_undelivered_notes set attempt_count = attempt_count + 1, next_attempt_at = now() + $3::interval
 		where event_id = any($1) and role = $2 and posted_at is null
 		  and exists (select 1 from duty_holds where name = $5 and holder = $4 and expires_at > now())
+		  and (select count(*) from locked) >= 0
 	`, window.eventIDs(), window.role, retryAfter, instance, publisherHold)
 	return err
 }

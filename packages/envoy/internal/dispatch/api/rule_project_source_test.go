@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"iter"
@@ -55,7 +56,9 @@ var projectSources = sync.OnceValues(func() (*projectSourceFacts, error) {
 	if err != nil {
 		return nil, err
 	}
-	constants, err := sourcetest.StringConstants(sources)
+	constants, err := sourcetest.StringConstants(sources, map[string]string{
+		"model.DeliveryClaimLapseInterval": model.DeliveryClaimLapseInterval,
+	})
 	return &projectSourceFacts{sources: sources, constants: constants}, err
 })
 
@@ -176,13 +179,17 @@ func noStatementRequestsNowait(t *testing.T, _ *ruleProjectInventory) {
 // constant that holds the setting is listed through each function that uses it.
 var projectLockTimeoutSites = map[string]string{
 	"cmd/dispatch/startup_database.go searchFillTableHoldsRow":                                                       "the boot check's read of the search fill table bounds its ACCESS SHARE wait",
+	"infra/aws/secretsbroker_bootstrap.sql":                                                                          "5s: the secrets broker's role bootstrap, not a Dispatch database writer",
 	"internal/cipher/enroll/serving.go Beat":                                                                         "the secrets broker's heartbeat bounds its waits on its own tables",
 	"internal/cipher/requests/machine_state.go approvalLanded":                                                       "the broker's wait for a landed approval, bounded at half the run's time left (landedWait)",
 	"internal/dispatch/api/artifact_removal.go removeArtifact":                                                       "5s: bounds the removal after the owner's lock (the base's removeArtifact contract)",
 	"internal/dispatch/api/search.go embeddingProjectKeysFilled":                                                     "200ms: the progress row is no lookup source",
 	"internal/dispatch/docs/service.go lockSettlementCursor":                                                         "100ms: a settlement's wait for the room's cursor, short against ShutdownDrainBudget",
 	"internal/dispatch/store/repo_rename_pass.go rewriteRepoRenameLine":                                              "5s: a head line is retried at the next pass",
+	"internal/dispatch/store/storetest/server_template.go waitForBuildLock":                                          "test support bounds the template build-lock wait by the test's end, at most lockTimeoutMax, then resets it",
 	"internal/dispatch/textversions/fill.go batch":                                                                   "5s: the text-version fill's own cursor and plain reads (batchBoundsQuery)",
+	"internal/dispatch/textversions/restore.go restoreTx":                                                            "1s: sweepBoundsQuery bounds the keyword restore's own cursor-row wait",
+	"internal/dispatch/textversions/specvectors.go sweep":                                                            "1s: sweepBoundsQuery bounds the keyword sweep's own cursor-row wait",
 	"internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql owner_lock_legacy_registration": "the base's registration trigger bounds its wait for the owner lock gate at 5s",
 	"internal/dispatch/store/migrations/20261212195003_rule_project_arrivals.up.sql rule_project_registration":       "the registration's arrival trigger bounds its wait for R1's gate at 5s, as the owner lock's does (section 6, Arrivals)",
 }
@@ -220,20 +227,37 @@ func lockTimeoutSites(s sourcetest.Statement, users map[string][]string) []strin
 		}
 		return []string{s.Path}
 	}
+	return projectStatementSites(s, users)
+}
+
+func projectStatementSites(s sourcetest.Statement, users map[string][]string) []string {
 	if s.Function == "" && s.Value != "" {
-		if functions := users[filepath.ToSlash(filepath.Dir(s.Path))+" "+s.Value]; len(functions) > 0 {
-			return functions
+		var sites []string
+		for _, name := range strings.Split(s.Value, ", ") {
+			functions := users[filepath.ToSlash(filepath.Dir(s.Path))+" "+name]
+			if len(functions) == 0 {
+				return []string{s.Site()}
+			}
+			sites = append(sites, functions...)
 		}
+		slices.Sort(sites)
+		return slices.Compact(sites)
 	}
 	return []string{s.Site()}
 }
 
 // constantUsers is, for each named package-level value, each function of its package whose body
 // names it.
-func constantUsers(t *testing.T, names map[string]bool) map[string][]string {
+func constantUsers(t *testing.T, names map[string]bool, fixtures ...[]sourcetest.Source) map[string][]string {
 	t.Helper()
 	users := map[string][]string{}
-	for _, source := range sourceFacts(t).sources {
+	var sources []sourcetest.Source
+	if len(fixtures) != 0 {
+		sources = fixtures[0]
+	} else {
+		sources = sourceFacts(t).sources
+	}
+	for _, source := range sources {
 		path := ruleProjectPath(source.Path)
 		dir := filepath.ToSlash(filepath.Dir(path))
 		for _, decl := range source.File.Decls {
@@ -3250,10 +3274,18 @@ func everyArmCallIsReviewed(t *testing.T, _ *ruleProjectInventory) {
 }
 
 func projectCallName(graph *lockGraph, fn *lockFunction, call *ast.CallExpr) string {
-	if name := calledFunctionName(graph, call); name != "" {
+	resolved := *call
+	resolved.Fun = ast.Unparen(call.Fun)
+	switch generic := resolved.Fun.(type) {
+	case *ast.IndexExpr:
+		resolved.Fun = generic.X
+	case *ast.IndexListExpr:
+		resolved.Fun = generic.X
+	}
+	if name := calledFunctionName(graph, &resolved); name != "" {
 		return name
 	}
-	switch fun := call.Fun.(type) {
+	switch fun := resolved.Fun.(type) {
 	case *ast.Ident:
 		return fn.pkg + "." + fun.Name
 	case *ast.SelectorExpr:
@@ -3278,6 +3310,58 @@ func blockRetryProblems(graph *lockGraph) []string {
 			}
 		}
 	}
+	retryParameters := map[*lockFunction]map[int]bool{}
+	for object, fn := range graph.declared {
+		protectedUses := map[*ast.Ident]bool{}
+		for _, call := range ownCalls(fn) {
+			if projectCallName(graph, fn, call) != "store.RetryDeadlock" {
+				continue
+			}
+			for _, argument := range call.Args {
+				callback, ok := argument.(*ast.FuncLit)
+				if !ok {
+					continue
+				}
+				ast.Inspect(callback.Body, func(node ast.Node) bool {
+					switch node.(type) {
+					case *ast.FuncLit, *ast.GoStmt, *ast.DeferStmt:
+						return false
+					}
+					invoke, ok := node.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					id, ok := invoke.Fun.(*ast.Ident)
+					if !ok {
+						return true
+					}
+					for index := range object.Signature().Params().Len() {
+						parameter := object.Signature().Params().At(index)
+						if _, callable := parameter.Type().Underlying().(*types.Signature); callable && graph.info.Uses[id] == parameter {
+							if retryParameters[fn] == nil {
+								retryParameters[fn] = map[int]bool{}
+							}
+							retryParameters[fn][index] = true
+							protectedUses[id] = true
+						}
+					}
+					return true
+				})
+			}
+		}
+		ast.Inspect(fn.body, func(node ast.Node) bool {
+			id, ok := node.(*ast.Ident)
+			if !ok || protectedUses[id] {
+				return true
+			}
+			for index := range object.Signature().Params().Len() {
+				if graph.info.Uses[id] == object.Signature().Params().At(index) {
+					delete(retryParameters[fn], index)
+				}
+			}
+			return true
+		})
+	}
 	var seeds []*lockFunction
 	begins := map[*lockFunction]bool{}
 	for _, fn := range graph.functions {
@@ -3297,9 +3381,30 @@ func blockRetryProblems(graph *lockGraph) []string {
 				begins[fn] = true
 			}
 			for _, callee := range callees {
-				reverse[callee] = append(reverse[callee], incoming{fn, name == "store.RetryDeadlock"})
-				if returnsTx[callee] {
-					begins[fn] = true
+				retried := false
+				for index, argument := range call.Args {
+					protected := name == "store.RetryDeadlock"
+					for _, target := range callees {
+						protected = protected || retryParameters[target][index]
+					}
+					if protected && slices.Contains(graph.functionValue(argument), callee) {
+						retried = true
+					}
+				}
+				reverse[callee] = append(reverse[callee], incoming{fn, retried})
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for callee, edges := range reverse {
+			if !returnsTx[callee] || !begins[callee] {
+				continue
+			}
+			for _, edge := range edges {
+				if !begins[edge.caller] {
+					begins[edge.caller] = true
+					changed = true
 				}
 			}
 		}
@@ -3365,9 +3470,155 @@ func everyBlockDeleteRetriesADeadlock(t *testing.T, _ *ruleProjectInventory) {
 	reportProjectProblems(t, blockRetryProblems(graph))
 }
 
+func TestBlockRetryProvenanceFollowsBeginsAndForwardedCallbacks(t *testing.T) {
+	t.Parallel()
+	graph := sourceInventoryLockGraph(t, map[string]string{
+		"github.com/jackc/pgx/v5": `package pgx
+type Tx interface{}
+func Begin() Tx { return nil }
+`,
+		"control/store": `package store
+import "github.com/jackc/pgx/v5"
+func RetryDeadlock(write func(pgx.Tx)) { write(pgx.Begin()) }
+`,
+		"control/refs": `package refs
+func PlanBlocks() {}
+`,
+		"control/docs": `package docs
+import ("github.com/jackc/pgx/v5"; "control/store"; "control/refs")
+func txFromContext() pgx.Tx { return nil }
+func begin() pgx.Tx { return pgx.Begin() }
+func joined() { _ = txFromContext(); refs.PlanBlocks() }
+func unprotected() { _ = begin(); joined() }
+func retryWrite(write func(pgx.Tx)) { store.RetryDeadlock(func(tx pgx.Tx) { write(tx) }) }
+func retryWriteResult[T any](write func(pgx.Tx)) { store.RetryDeadlock(func(tx pgx.Tx) { write(tx) }) }
+func mixed(write, after func(pgx.Tx)) {
+	store.RetryDeadlock(func(tx pgx.Tx) { write(tx) })
+	after(nil)
+}
+func alsoOutside(write func(pgx.Tx)) {
+	store.RetryDeadlock(func(tx pgx.Tx) { write(tx) })
+	write(nil)
+}
+func asynchronous(write func(pgx.Tx)) { store.RetryDeadlock(func(tx pgx.Tx) { go write(tx) }) }
+func protected() { retryWrite(func(tx pgx.Tx) { joined() }) }
+func protectedGeneric() { retryWriteResult[int](func(tx pgx.Tx) { joined() }) }
+func unrelatedCallback() { _ = begin(); mixed(func(tx pgx.Tx) {}, func(tx pgx.Tx) { joined() }) }
+func escapedCallback() { _ = begin(); alsoOutside(func(tx pgx.Tx) { joined() }) }
+func asynchronousCallback() { _ = begin(); asynchronous(func(tx pgx.Tx) { joined() }) }
+`,
+	}, "control/docs")
+	problems := blockRetryProblems(graph)
+	unprotected := []string{"unprotected", "unrelatedCallback", "escapedCallback", "asynchronousCallback"}
+	for _, name := range unprotected {
+		if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, "docs."+name+":") }) {
+			t.Errorf("missing unprotected %s: %v", name, problems)
+		}
+	}
+	for _, problem := range problems {
+		if !slices.ContainsFunc(unprotected, func(name string) bool { return strings.HasPrefix(problem, "docs."+name+":") }) {
+			t.Errorf("joined or retry-protected work was classified as a transaction root: %s", problem)
+		}
+	}
+}
+
+func sourceInventoryFixture(t *testing.T, text string) sourcetest.Source {
+	t.Helper()
+	positions := token.NewFileSet()
+	file, err := parser.ParseFile(positions, "source_inventory_control.go", text, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sourcetest.Source{Path: "source_inventory_control.go", File: file, Positions: positions}
+}
+
+func TestFixtureRemovalTakesOnlyADirectCopiesOffStoreAsOff(t *testing.T) {
+	t.Parallel()
+	const removal = "Exec(ctx, `delete from graph_nodes where kind='issue'`)"
+	for _, test := range []struct {
+		name, body string
+		problems   bool
+	}{
+		{"direct copies-off store", "db := storetest.OpenCopiesOff(t); db.Pool." + removal, false},
+		{"ignored off argument", "world := newWorld(t, storetest.OpenCopiesOff(t)); reset, _ := world.database.Pool.Begin(ctx); reset." + removal, true},
+		{"on store from an off receiver", "off := storetest.OpenCopiesOff(t); other := off.Peer(); other.Pool." + removal, true},
+		{"copies-acting template", "db := storetest.OpenFrom(t, actingTemplate, migrate); db.Pool." + removal, true},
+		{"unexecuted callback", "world := newWorld(t, func() { _ = storetest.OpenCopiesOff(t) }); world.database.Pool." + removal, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := sourceInventoryFixture(t, "package fixture; func reset() { "+test.body+" }")
+			problems := fixtureRemovalProblems([]sourcetest.Source{source}, nil)
+			if got := len(problems) != 0; got != test.problems {
+				t.Errorf("fixture removal problems = %v, want finding=%t", problems, test.problems)
+			}
+		})
+	}
+	listed := sourceInventoryFixture(t, "package api; func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) { "+
+		"t.Run(\"the_reset_holds_the_switch_through_its_deletes\", func(t *testing.T) { reset."+removal+" }); "+
+		"t.Run(\"another_subtest\", func(t *testing.T) { reset."+removal+" }) }")
+	listed.Path = "internal/dispatch/api/rule_project_fill_test.go"
+	problems := fixtureRemovalProblems([]sourcetest.Source{listed}, nil)
+	if len(problems) != 1 || !strings.Contains(problems[0], "TestTheFillSetsEachOldRowAndKeepsEachAnswer/another_subtest:") {
+		t.Errorf("a subtest-keyed reason must cover its own subtest alone: %v", problems)
+	}
+	for _, test := range []struct {
+		sql      string
+		problems bool
+	}{
+		{"update graph_nodes set project_key='ACME' where project_key is null", false},
+		{"update graph_nodes set project_key=coalesce(graph_nodes.project_key, 'ACME')", false},
+		{"update graph_nodes set project_key='ACME'", true},
+		{"update graph_nodes set id='moved', project_key='ACME' where project_key is null", true},
+	} {
+		if got := removesProjectNode(test.sql); got != test.problems {
+			t.Errorf("removesProjectNode(%q) = %t, want %t", test.sql, got, test.problems)
+		}
+	}
+}
+
+func TestGraphNodeWriterConstantsRetainEveryConsumer(t *testing.T) {
+	t.Parallel()
+	source := sourceInventoryFixture(t, `package graphstore
+var nodeMove, keptCauseNodeMove = builds()
+func queueNodes() { send(nodeMove); send(keptCauseNodeMove) }
+func unreviewed() { send(nodeMove) }
+`)
+	source.Path = "internal/dispatch/graphstore/write.go"
+	users := constantUsers(t, map[string]bool{
+		"internal/dispatch/graphstore nodeMove":          true,
+		"internal/dispatch/graphstore keptCauseNodeMove": true,
+	}, []sourcetest.Source{source})
+	statement := sourcetest.Statement{
+		Path: source.Path, Value: "nodeMove, keptCauseNodeMove",
+		SQL: "update graph_nodes set project_key=coalesce(graph_nodes.project_key, 'ACME')",
+	}
+	sites := projectStatementSites(statement, users)
+	sourcetest.RequireControl(t, "a shared node move used by an unreviewed writer", graphNodeWriterProblems(statement, sites))
+	delete(users, "internal/dispatch/graphstore nodeMove")
+	sourcetest.RequireControl(t, "a node move whose consumer cannot be resolved", graphNodeWriterProblems(statement, projectStatementSites(statement, users)))
+	users["internal/dispatch/graphstore nodeMove"] = []string{"internal/dispatch/graphstore/write.go queueNodes"}
+	if problems := graphNodeWriterProblems(statement, projectStatementSites(statement, users)); len(problems) != 0 {
+		t.Errorf("reviewed shared node move: %v", problems)
+	}
+	for _, test := range []struct {
+		path, function, sql string
+	}{
+		{"append.go", "queueAppendStatement", "update graph_nodes set project_key=coalesce(graph_nodes.project_key, 'ACME')"},
+		{"lens_row.go", "queueLensArtifactIDs", "update graph_nodes set project_key=coalesce(graph_nodes.project_key, 'ACME')"},
+		{"project_repair.go", "blockNodeProjectRepair", "update graph_nodes set visibility='author'"},
+	} {
+		changed := sourcetest.Statement{Path: "internal/dispatch/graphstore/" + test.path, Function: test.function, SQL: test.sql}
+		sourcetest.RequireControl(t, "a reviewed non-source writer changes a base project input", graphNodeProblems(changed))
+	}
+}
+
 // graph_nodes has no cascade trigger (P12); every writer is reviewed, and each project-bearing
 // insert/fill must lock and repair tuples in its own batch. Migration schema nodes carry none.
 func graphNodeProblems(s sourcetest.Statement) []string {
+	return graphNodeWriterProblems(s, []string{s.Site()})
+}
+
+func graphNodeWriterProblems(s sourcetest.Statement, sites []string) []string {
 	lower := strings.ToLower(s.SQL)
 	if !regexp.MustCompile(`\b(?:insert\s+into|update|delete\s+from)\s+(?:public\.)?graph_nodes\b`).MatchString(lower) {
 		return nil
@@ -3389,16 +3640,44 @@ func graphNodeProblems(s sourcetest.Statement) []string {
 		return []string{s.Site() + ": graph_nodes writer outside graphstore is not reviewed"}
 	}
 	reviewed := map[string]string{
-		"internal/dispatch/graphstore/arms.go nodeArm":                          "node INSERT arm; generated caused and uncaused forms are checked below",
-		"internal/dispatch/graphstore/write.go queueNodes":                      "node insert and null-to-project fill; its ordered batch is checked below",
-		"internal/dispatch/graphstore/scope.go FillScopes":                      "null-scope fill; its lock and repair are checked below",
-		"internal/dispatch/graphstore/write.go queueAppendStatement":            "source_event only, never a copied dependency",
-		"internal/dispatch/graphstore/project_repair.go blockNodeProjectRepair": "owner-run item-block copy repair after its owner node's insert/fill",
+		"internal/dispatch/graphstore/arms.go nodeArm":                               "node INSERT arm; generated caused and uncaused forms are checked below",
+		"internal/dispatch/graphstore/write.go queueNodes":                           "node insert and null-to-project fill; its ordered batch is checked below",
+		"internal/dispatch/graphstore/scope.go FillScopes":                           "null-scope fill; its lock and repair are checked below",
+		"internal/dispatch/graphstore/append.go queueAppendStatement":                "source_event only; node project lookups read kind, id and project_key, not the event mark",
+		"internal/dispatch/graphstore/project_repair.go blockNodeProjectRepair":      "owner-run item-block copy repair after its owner node's insert/fill",
+		"internal/dispatch/graphstore/lens_row.go queueLensArtifactIDs":              "lens attributes only under the issue owner lock; node project lookups read no attributes",
+		"internal/dispatch/graphstore/graphseedtest/graphseedtest.go SeedAuthorOnly": "test-only seed inserts new nodes and updates only visibility, not a followed project input",
+		"internal/dispatch/graphstore/graphseedtest/graphseedtest.go SeedSupertags":  "test-only supertag inserts hold no project",
 	}
-	if reviewed[s.Site()] == "" {
-		return []string{s.Site() + ": unreviewed graph_nodes writer"}
+	for _, site := range sites {
+		if reviewed[site] == "" {
+			return []string{site + ": unreviewed graph_nodes writer from " + s.Site()}
+		}
+		var allowed []string
+		switch site {
+		case "internal/dispatch/graphstore/append.go queueAppendStatement":
+			allowed = []string{"source_event"}
+		case "internal/dispatch/graphstore/lens_row.go queueLensArtifactIDs":
+			allowed = []string{"attributes"}
+		case "internal/dispatch/graphstore/project_repair.go blockNodeProjectRepair":
+			allowed = []string{"rule_project", "source_rule_project"}
+		case "internal/dispatch/graphstore/graphseedtest/graphseedtest.go SeedAuthorOnly":
+			allowed = []string{"visibility"}
+		case "internal/dispatch/graphstore/graphseedtest/graphseedtest.go SeedSupertags":
+			allowed = []string{}
+		}
+		if allowed != nil {
+			for column := range columns {
+				if !slices.Contains(allowed, column) {
+					return []string{site + ": changes unreviewed graph_nodes." + column}
+				}
+			}
+			if !strings.Contains(site, "/graphseedtest/") && regexp.MustCompile(`\binsert\s+into\s+(?:public\.)?graph_nodes\b`).MatchString(lower) {
+				return []string{site + ": inserts graph_nodes outside its reviewed update-only statement"}
+			}
+		}
 	}
-	if columns["project_key"] && !(strings.Contains(lower, "project_key is null") || strings.Contains(lower, "coalesce(graph_nodes.project_key")) {
+	if columns["project_key"] && !fillsNullGraphProject(lower) {
 		return []string{s.Site() + ": cannot classify project fill as null-to-project"}
 	}
 	if columns["parties"] && !(strings.Contains(lower, "coalesce(graph_nodes.parties") || strings.Contains(lower, "coalesce(incoming.parties, graph_nodes.parties)") || strings.Contains(lower, "graph_nodes.parties is null")) {
@@ -3410,8 +3689,19 @@ func everyGraphNodesWriteKeepsItsTuplesCopies(t *testing.T, inventory *ruleProje
 	projectControl(t, "deletesGraphNode", graphNodeProblems)
 	projectControl(t, "insertsProjectNode", graphNodeProblems)
 	projectControl(t, "movesGraphProject", graphNodeProblems)
+	var statements []sourcetest.Statement
+	names := map[string]bool{}
 	for statement := range projectStatements(t, true) {
-		reportProjectProblems(t, graphNodeProblems(statement))
+		statements = append(statements, statement)
+		if statement.Function == "" {
+			for _, name := range strings.Split(statement.Value, ", ") {
+				names[filepath.ToSlash(filepath.Dir(statement.Path))+" "+name] = true
+			}
+		}
+	}
+	users := constantUsers(t, names)
+	for _, statement := range statements {
+		reportProjectProblems(t, graphNodeWriterProblems(statement, projectStatementSites(statement, users)))
 	}
 	graph := copyLockGraph(t)
 	intervalLocks := false
@@ -3879,11 +4169,13 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, held bool)
 		// check on, though the graph cannot follow a call through the returned function value.
 		// joinLiveWrite takes the document owner's lock (lockArtifactOwner) before the writer slot,
 		// or returns the write this transaction already joined, which took it (docs/livewrite.go:269).
+		// lockArtifactOwner's fast return reads heldOwner from this transaction's ledger;
+		// holdOwner is recorded only after LockOwnerAndRead succeeds in that transaction.
 		// The graph does not resolve a call through the docs.API interface: its ReplaceText takes the
 		// live document's owner lock through applyLive (docs.Service.ReplaceText); its SeedText
 		// writes a document the calling transaction created, which no other transaction, the
 		// removal's included, can read before it commits (docs.WriteDocumentText's created).
-		case "store.LockOwner", "store.LockOwners", "store.LockOwnersShared", "store.TryLockOwners", "store.LockOwnerAndRead", "api.lockedOwnerRead", "docs.Service.joinLiveWrite", "docs.API.ReplaceText", "docs.API.SeedText", "docs.LockDocumentRoom", "docs.lockDocumentRoom", "store.lockDocumentSearchRooms":
+		case "store.LockOwner", "store.LockOwners", "store.LockOwnersShared", "store.TryLockOwners", "store.LockOwnerAndRead", "api.lockedOwnerRead", "docs.Service.joinLiveWrite", "docs.lockArtifactOwner", "docs.API.ReplaceText", "docs.API.SeedText", "docs.LockDocumentRoom", "docs.lockDocumentRoom", "store.lockDocumentSearchRooms":
 			held = true
 			return false
 		}
@@ -3926,20 +4218,38 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, held bool)
 // R4 fixture dispositions are keyed by declaration, not line number. Every use is inventoried;
 // the reason states the concrete old state the fixture reconstructs.
 var removedProjectFixtureReasons = map[string]string{
-	"internal/dispatch/graphcensus/backfill_projects_test.go TestTheBackfillGivesEveryRowItsNodeAndProject":        "delete ask node: state before graph backfill",
-	"internal/dispatch/graphcensus/projects_races_test.go TestAStaleCommentBatchDoesNotRestoreARemovedComment":     "delete comment node: stale batch's removed source",
-	"internal/dispatch/graphcensus/sizing_test.go seededDrives":                                                    "clear comment nodes' project: pre-fill state",
-	"internal/dispatch/docs/graph_backfill_census_test.go takeTheStoreOff":                                         "delete block nodes: pre-store census state",
-	"internal/dispatch/docs/graph_edges_cutover_test.go unwriteTheStoreOfADocument":                                "delete block nodes: pre-cutover state",
-	"internal/dispatch/api/block_references_test.go putBlocksBeforeTheStore":                                       "delete block nodes: pre-store references",
-	"internal/dispatch/refs/block_parent_test.go unwriteTheStore":                                                  "delete block nodes: pre-store parent projection",
-	"internal/dispatch/api/object_node_removal_test.go TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation": "delete artifact node: pre-store document",
-	"cmd/dispatch/read_cost_test.go readCostTakeTheStoreOff":                                                       "delete project-bearing block/comment nodes: pre-store cost corpus",
+	"internal/dispatch/graphcensus/backfill_projects_test.go TestTheBackfillGivesEveryRowItsNodeAndProject":                "delete ask node: state before graph backfill",
+	"internal/dispatch/graphcensus/projects_races_test.go TestAStaleCommentBatchDoesNotRestoreARemovedComment":             "delete comment node: stale batch's removed source",
+	"internal/dispatch/graphcensus/sizing_test.go seededDrives":                                                            "clear comment nodes' project: pre-fill state",
+	"internal/dispatch/docs/graph_backfill_census_test.go takeTheStoreOff":                                                 "delete block nodes: pre-store census state",
+	"internal/dispatch/docs/graph_edges_cutover_test.go unwriteTheStoreOfADocument":                                        "delete block nodes: pre-cutover state",
+	"internal/dispatch/api/block_references_test.go putBlocksBeforeTheStore":                                               "delete block nodes: pre-store references",
+	"internal/dispatch/refs/block_parent_test.go unwriteTheStore":                                                          "delete block nodes: pre-store parent projection",
+	"internal/dispatch/api/object_node_removal_test.go TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation":         "delete artifact node: pre-store document",
+	"internal/dispatch/api/going_run_issue_patch_test.go TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt": "delete issue node: pre-backfill state",
+	"cmd/dispatch/read_cost_test.go readCostTakeTheStoreOff":                                                               "delete project-bearing block/comment nodes: pre-store cost corpus",
 }
 var safeProjectFixtureReasons = map[string]string{
-	"internal/dispatch/pmdoc/schemanodes/atomic_schema_test.go": "supertag and attribute schema nodes hold no project",
-	"internal/dispatch/graphstore/append_only_test.go":          "SQL scanner controls, never executed",
-	"internal/pgmigrate/scan_test.go":                           "SQL scanner controls, never executed",
+	"internal/dispatch/pmdoc/schemanodes/atomic_schema_test.go":                                                                                  "supertag and attribute schema nodes hold no project",
+	"internal/dispatch/graphstore/append_only_test.go":                                                                                           "SQL scanner controls, never executed",
+	"internal/pgmigrate/scan_test.go":                                                                                                            "SQL scanner controls, never executed",
+	"cmd/dispatch/schema_versions_multiprocess_test.go schemaBeforeTaskMetadata":                                                                 "the removed task metadata rows are migration schema nodes with no project",
+	"internal/dispatch/api/search_as_of_oracle_test.go cutReadsFewItems":                                                                         "the -7 sentinel selects only nodes this helper inserts without project_key",
+	"internal/dispatch/store/question_map_revisions_test.go TestEveryWriteOfAQuestionMapInputMovesItsKeys":                                       "seedGraphNode inserts these nodes without project_key",
+	"internal/dispatch/texttreefill/texttreefill_test.go openFill":                                                                               "the removed lens-kind and constraint nodes are migration catalogue rows with no project",
+	"internal/dispatch/api/rule_project_source_cache_test.go testCopiedSourceLifetime":                                                           "ownership transitions start from a node with null project_key",
+	"internal/dispatch/api/rule_project_source_cache_test.go testCopiedSourceControls":                                                           "absent_owner_bypass deletes only the owner seeded with null project_key",
+	"internal/dispatch/api/rule_project_source_cache_test.go testCopiedSourceResolverCalls":                                                      "unheld_primary fills a node seeded with null project_key",
+	"internal/dispatch/api/rule_project_triggers_test.go TestMessageAndResultCopiesKeepEveryProjectInput":                                        "the message node's project fill starts from parties only and null project_key",
+	"internal/dispatch/api/rule_project_source_test.go everyGraphNodesWriteKeepsItsTuplesCopies":                                                 "SQL scanner controls, never executed",
+	"internal/dispatch/api/rule_project_source_test.go TestFixtureRemovalTakesOnlyADirectCopiesOffStoreAsOff":                                    "SQL scanner controls, never executed",
+	"internal/dispatch/api/rule_project_source_drives_test.go driveCopiedGraphRefusal":                                                           "the P12 refusal drive compares writing on and off; WithCopiesOff would defeat the refusal control",
+	"internal/dispatch/api/rule_project_fill_test.go TestTheFillSetsEachOldRowAndKeepsEachAnswer/the_reset_holds_the_switch_through_its_deletes": "the reset's own transaction takes R1's gate and turns writing and reading off before its delete; that switch is the subject, which WithCopiesOff would replace",
+	"internal/dispatch/api/rule_project_fill_test.go TestTheFillSetsEachOldRowAndKeepsEachAnswer/a_switch_off_of_its_own_lets_a_delete_meet_P12": "P12 refusal control: after the watcher's pass turns writing on, the delete must fail with 0A000",
+}
+
+func fillsNullGraphProject(sql string) bool {
+	return strings.Contains(sql, "project_key is null") || strings.Contains(sql, "coalesce(graph_nodes.project_key")
 }
 
 func removesProjectNode(sql string) bool {
@@ -3951,7 +4261,7 @@ func removesProjectNode(sql string) bool {
 		return true
 	}
 	columns := changedColumns(sql)["graph_nodes"]
-	return columns["project_key"] || columns["kind"] || columns["id"]
+	return columns["kind"] || columns["id"] || columns["project_key"] && !fillsNullGraphProject(sql)
 }
 func fixtureRemovalProblems(sources []sourcetest.Source, constants map[string]string) []string {
 	var p []string
@@ -3963,6 +4273,9 @@ func fixtureRemovalProblems(sources []sourcetest.Source, constants map[string]st
 				continue
 			}
 			key := path + " " + fn.Name.Name
+			// OpenCopiesOff's own result is the only store the scan proves off: a constructor can
+			// ignore an off argument, a method can return another store, and OpenFrom can clone a
+			// template whose copies act.
 			offHandles := map[*ast.Object]bool{}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				assignment, ok := n.(*ast.AssignStmt)
@@ -3971,10 +4284,7 @@ func fixtureRemovalProblems(sources []sourcetest.Source, constants map[string]st
 				}
 				for index, rhs := range assignment.Rhs {
 					call, ok := rhs.(*ast.CallExpr)
-					if !ok || index >= len(assignment.Lhs) {
-						continue
-					}
-					if functionLeaf(call.Fun) != "OpenFrom" && functionLeaf(call.Fun) != "OpenCopiesOff" {
+					if !ok || index >= len(assignment.Lhs) || functionLeaf(call.Fun) != "OpenCopiesOff" {
 						continue
 					}
 					if name, ok := assignment.Lhs[index].(*ast.Ident); ok {
@@ -4036,7 +4346,7 @@ func fixtureRemovalProblems(sources []sourcetest.Source, constants map[string]st
 					if !known {
 						return true
 					}
-					if removesProjectNode(sql) && !off && !refusal[subtest] && safeProjectFixtureReasons[path] == "" {
+					if removesProjectNode(sql) && !off && !refusal[subtest] && safeProjectFixtureReasons[path] == "" && safeProjectFixtureReasons[key] == "" && safeProjectFixtureReasons[key+"/"+subtest] == "" {
 						p = append(p, key+"/"+subtest+": removes or moves a graph node outside storetest.WithCopiesOff: "+sql)
 					}
 					return false
@@ -4062,7 +4372,7 @@ func everyFixtureThatRemovesAProjectNodeTurnsTheCopiesOff(t *testing.T, _ *ruleP
 // Earlier-build registrations intentionally omit the new column, exactly as that binary writes.
 // A row of this/later build and a parameterized fleet helper must name it.
 var earlierRegistrationReasons = map[string]string{
-	"cmd/dispatch/processes_test.go registerOtherBuild":                                                                        "all four callers register earlierBuildStamp or baseCommit, never this build",
+	"cmd/dispatch/processes_test.go tryRegisterOtherBuild":                                                                     "all callers register earlierBuildStamp or baseCommit, never this build",
 	"internal/dispatch/api/owner_lock_fleet_test.go registerEarlierBuildProcess":                                               "the helper registers 'a process of an earlier build'",
 	"internal/dispatch/api/owner_lock_fleet_test.go earlierBuildArrivals":                                                      "the earlier build's boot sends its publish and registration without fleet columns",
 	"internal/dispatch/docs/block_index_fence_test.go registerEarlierBuildProcess":                                             "the helper registers 'a process of the release before'",
@@ -4076,6 +4386,11 @@ var earlierRegistrationReasons = map[string]string{
 	"internal/dispatch/processes/processes_test.go TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive": "a process before the excerpt owed row is an earlier build",
 	"internal/dispatch/docs/excerpt_writes_test.go registerProcessOwingExcerptsByRow":                                          "the helper explicitly registers 'the release before the owed row'",
 	"internal/dispatch/api/roll_window_approval_test.go whileTheReleaseBeforeServes":                                           "the helper registers the-release-before",
+	"internal/dispatch/docs/decision_step_test.go registerTheReleaseBefore":                                                    "the helper registers 'the-release-before'",
+	"internal/dispatch/processes/excerpt_registration_test.go insertEarlierBuildProcess":                                       "the helper explicitly inserts 'earlier-build'",
+	"internal/dispatch/processes/processes_test.go TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned":     "the fixture is 'A process of the build before this one'",
+	"internal/dispatch/api/rule_project_go_writers_test.go testRuleProjectGoWriters":                                           "the open earlier-build arrival holds R1's gate so graphstore must repair after its failed gate try",
+	"internal/dispatch/api/rule_project_writer_races_test.go testCopiedProjectCrossingVersions":                                "the uncommitted failed_gate_try arrival is an earlier build holding R1's gate",
 }
 
 func earlierRegistrationReason(s sourcetest.Statement) string {

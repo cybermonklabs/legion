@@ -11,7 +11,7 @@ import (
 // copied-project gate), a transaction advisory lock that migration 20261212195003's arrival
 // triggers take exclusively, at an earlier build's dashboard publish and its registration, and that
 // every path of this change that keeps a copy tries shared, never waiting, before it acts (its
-// trigger functions, graphstore's repair and the ordered refs statements, through
+// trigger functions, graphstore's repair, and the ordered refs and outbox statements, through
 // public.dispatch_rule_project_writing): so an arrival, which then turns the copies off, waits for
 // every transaction that acted. RuleProjectDeregisterKey ("RPRJ", 1) is the key the trigger at the
 // last graceful deregistration of this build takes first, which orders two deregistrations. The

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -955,39 +956,33 @@ func requireTheAnnouncementListsTheArmsKinds(t *testing.T, database *store.Store
 // test takes first.
 func unwriteTheStoreOfADocument(t *testing.T, database *store.Store, refKey string) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the unwriting of %s: %v", refKey, err)
-	}
-	defer tx.Rollback(ctx)
 	var rows, links int64
-	for _, unwritten := range []struct {
-		what, statement string
-		touched         *int64
-	}{
-		{"document_blocks", `update document_blocks d set node_kind = null, node_address = null, parent_block_id = null
+	storetest.WithCopiesOff(t, database, func(ctx context.Context, tx pgx.Tx) error {
+		for _, unwritten := range []struct {
+			what, statement string
+			touched         *int64
+		}{
+			{"document_blocks", `update document_blocks d set node_kind = null, node_address = null, parent_block_id = null
 		 from artifacts a where a.id = d.artifact_id and a.ref_key = $1`, &rows},
-		{"block_refs", `update block_refs r set node_kind = null, node_address = null
+			{"block_refs", `update block_refs r set node_kind = null, node_address = null
 		 from artifacts a where a.id = r.artifact_id and a.ref_key = $1`, &links},
-	} {
-		tag, err := tx.Exec(ctx, unwritten.statement, refKey)
-		if err != nil {
-			t.Fatalf("take the node columns off the %s rows of %s: %v", unwritten.what, refKey, err)
+		} {
+			tag, err := tx.Exec(ctx, unwritten.statement, refKey)
+			if err != nil {
+				t.Fatalf("take the node columns off the %s rows of %s: %v", unwritten.what, refKey, err)
+			}
+			*unwritten.touched = tag.RowsAffected()
 		}
-		*unwritten.touched = tag.RowsAffected()
-	}
-	for _, statement := range []string{
-		`delete from graph_tuples where from_kind = $1 and starts_with(from_id, $2)`,
-		`delete from graph_nodes where kind = $1 and starts_with(id, $2)`,
-	} {
-		if _, err := tx.Exec(ctx, statement, refs.BlockNodeKind, refKey+"#"); err != nil {
-			t.Fatalf("take the store's rows of the blocks of %s away: %v", refKey, err)
+		for _, statement := range []string{
+			`delete from graph_tuples where from_kind = $1 and starts_with(from_id, $2)`,
+			`delete from graph_nodes where kind = $1 and starts_with(id, $2)`,
+		} {
+			if _, err := tx.Exec(ctx, statement, refs.BlockNodeKind, refKey+"#"); err != nil {
+				t.Fatalf("take the store's rows of the blocks of %s away: %v", refKey, err)
+			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the unwriting of %s: %v", refKey, err)
-	}
+		return nil
+	})
 	// The reading that follows holds the per-row rule only if this document really left rows
 	// of both tables naming no node.
 	if rows == 0 || links == 0 {

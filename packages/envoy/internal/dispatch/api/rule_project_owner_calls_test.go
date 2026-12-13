@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -189,30 +190,90 @@ func testRuleProjectOwnerAnswers(t *testing.T) {
 
 func testRuleProjectClosureCalls(t *testing.T) {
 	world := newRLSWorld(t)
+	original := model.Viewer{Person: rlsOwner, Open: true, AnyPrivate: true, Sees: []string{rlsHush}}
+	prepared, projects := ruleProjectCountedClosureViewer(t, world.database, original)
 	counter := newRuleProjectCounter(t, world.database)
 	content := world.content[rlsHush]
-	request := storetest.Request(t, world.database)
-	ctx := store.WithViewer(t.Context(), model.Viewer{Person: rlsOwner, Open: true, AnyPrivate: true, Sees: []string{rlsHush}})
-	tx, err := request.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	counter.reset(t)
-	answer, err := refs.Closure(ctx, tx, model.Actor{Kind: "user", ID: rlsOwner, Proven: true}, content.issue, text.Origins{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(answer.Links)+len(answer.LinkedFrom) == 0 {
-		t.Fatal("closure exercised no links")
-	}
-	counts := counter.counts(t)
-	for _, name := range []string{"dispatch_artifact_visible", "dispatch_issue_visible", "dispatch_artifact_row_visible", "dispatch_ref_visible", "dispatch_sees_project"} {
-		if counts[name] != 0 {
-			t.Errorf("closure and loader: %s=%d", name, counts[name])
+	recorder := &statementRecorder{}
+	request := storetest.Request(t, storetest.TracedStore(t, world.database, recorder))
+	who := model.Actor{Kind: "user", ID: rlsOwner, Proven: true}
+	target := refs.Target{Kind: "artifact", ID: content.guide}
+	var originalAnswer refs.References
+	var originalNodes map[refs.Target]refs.TargetNode
+	var originalAdmissions []string
+	var statements []recordedStatement
+	var raw [][]string
+	for i, viewer := range []model.Viewer{original, prepared} {
+		ctx := store.WithViewer(context.WithValue(t.Context(), recordingKey{}, true), viewer)
+		tx, err := request.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		var role string
+		var requestRole bool
+		if err := tx.QueryRow(ctx, `select current_user::text,public.dispatch_request_role()`).Scan(&role, &requestRole); err != nil {
+			t.Fatal(err)
+		}
+		if role != "dispatch_app" || !requestRole {
+			t.Fatalf("closure and loader ran as %s, request role=%v", role, requestRole)
+		}
+		admissions := ruleProjectReadRows(t, tx, `select key,public.dispatch_sees_project(key) from unnest($1::text[]) fixture(key)`, projects)
+		var answer refs.References
+		var nodes map[refs.Target]refs.TargetNode
+		read := func() {
+			answer, err = refs.Closure(ctx, tx, who, content.issue, text.Origins{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nodes, err = refs.TargetNodes(ctx, tx, who, []refs.Target{target}, text.Origins{})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		counter.reset(t)
+		if i == 0 {
+			statements = readStatements(recorder.record(read))
+		} else {
+			read()
+		}
+		counts := counter.counts(t)
+		if len(answer.Links)+len(answer.LinkedFrom) == 0 {
+			t.Fatal("closure exercised no links")
+		}
+		if _, found := nodes[target]; !found {
+			t.Fatal("the document loader did not read the existing project guide")
+		}
+		if i == 0 {
+			if counts["dispatch_sees_project"] == 0 {
+				t.Fatal("the sparse frame did not exercise the native public-project fallback")
+			}
+			originalAnswer, originalNodes, originalAdmissions = answer, nodes, admissions
+			if len(statements) == 0 {
+				t.Fatal("the closure and loader recorded no raw reads")
+			}
+			for _, statement := range statements {
+				raw = append(raw, ruleProjectReadRows(t, tx, statement.SQL, statement.Args...))
+			}
+		} else {
+			ruleProjectSameRows(t, originalAdmissions, admissions)
+			if !reflect.DeepEqual(originalAnswer, answer) || !reflect.DeepEqual(originalNodes, nodes) {
+				t.Fatalf("public-project preparation changed closure or loader answers\nclosure before: %+v\nclosure after: %+v\nloader before: %+v\nloader after: %+v", originalAnswer, answer, originalNodes, nodes)
+			}
+			for _, name := range []string{"dispatch_artifact_visible", "dispatch_issue_visible", "dispatch_artifact_row_visible", "dispatch_ref_visible", "dispatch_sees_project"} {
+				if counts[name] != 0 {
+					t.Errorf("closure and loader: %s=%d", name, counts[name])
+				}
+			}
+			for j, statement := range statements {
+				ruleProjectSameRows(t, raw[j], ruleProjectReadRows(t, tx, statement.SQL, statement.Args...))
+			}
+			t.Logf("closure links=%d linked_from=%d raw_reads=%d projects=%d calls=%v", len(answer.Links), len(answer.LinkedFrom), len(raw), len(projects), counts)
+		}
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil {
+			t.Fatal(err)
 		}
 	}
-	t.Logf("closure links=%d linked_from=%d calls=%v", len(answer.Links), len(answer.LinkedFrom), counts)
 }
 
 func TestEveryCopiedOwnerReaderHasACallDrive(t *testing.T) {

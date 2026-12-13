@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A document's node is addressed by its ref_key, which a later document of the same issue and the
@@ -94,12 +97,15 @@ func TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation(t *testing.T) {
 			document := emptyDocument(t, handler, issue.Key, "Scratch.md")
 			created := row.created(t, database)
 			// The row a build before this one wrote: made by bob at created, with no node.
-			if _, err := database.Pool.Exec(ctx, `
+			storetest.WithCopiesOff(t, database, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `
 				with tuples as (delete from graph_tuples where (from_kind = 'artifact' and from_id = $1) or (to_kind = 'artifact' and to_id = $1))
 				delete from graph_nodes where kind = 'artifact' and id = $1
 			`, document.RefKey); err != nil {
-				t.Fatalf("take the document's node away: %v", err)
-			}
+					t.Fatalf("take the document's node away: %v", err)
+				}
+				return nil
+			})
 			if _, err := database.Pool.Exec(ctx, `
 				update artifacts set created_by = '{"kind":"user","id":"bob"}', created_at = $2 where id = $1
 			`, document.ID, created); err != nil {

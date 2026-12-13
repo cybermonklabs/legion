@@ -1303,3 +1303,107 @@ func overflow() {
 		}
 	}
 }
+
+func TestCascadeSourcesKeepDirectEdgesAndValidateTheirCanonicalDependencies(t *testing.T) {
+	t.Parallel()
+	children := map[string]map[string]bool{
+		"artifacts": {"comments": true, "comment_deliveries": true, "events": true, "outbox_notes": true},
+		"comments":  {"comment_deliveries": true},
+		"events":    {"outbox_notes": true},
+	}
+	edges := map[string][]cascadeEdge{
+		"artifacts": {{Table: "comments", Predicate: "l.artifact_id = ($1->>'id')::uuid"}, {Table: "events", Predicate: "l.artifact_id = ($1->>'id')::uuid or public.dispatch_uuid_of(l.payload->>'artifact_id') = ($1->>'id')::uuid"}},
+		"comments":  {{Table: "comment_deliveries", Predicate: "l.comment_id = ($1->>'id')::uuid"}},
+		"events":    {{Table: "outbox_notes", Predicate: "l.event_id = ($1->>'id')::bigint"}},
+	}
+	sources := map[string]bool{"artifacts": true, "comments": true, "events": true}
+	direct, _, problems := directCascadeSources(children, edges, sources)
+	if len(problems) != 0 {
+		t.Fatalf("complete direct edges: %v", problems)
+	}
+	if got := strings.Join(direct["artifacts"], ","); got != "comments,events" {
+		t.Errorf("artifact delete readers = %s, want only direct readers comments,events", got)
+	}
+	incomplete := map[string][]cascadeEdge{"artifacts": edges["artifacts"], "events": edges["events"]}
+	if _, _, problems := directCascadeSources(children, incomplete, sources); !strings.Contains(strings.Join(problems, "\n"), "comments -> comment_deliveries: canonical lookup dependent has no declared cascade path") {
+		t.Errorf("deleting the comments edge hid a canonical dependent: %v", problems)
+	}
+	unproven := map[string][]cascadeEdge{
+		"artifacts": append(append([]cascadeEdge{}, edges["artifacts"]...), cascadeEdge{Table: "unread", Predicate: "l.artifact_id = ($1->>'id')::uuid"}),
+		"comments":  edges["comments"],
+		"events":    edges["events"],
+	}
+	if _, _, problems := directCascadeSources(children, unproven, sources); !strings.Contains(strings.Join(problems, "\n"), "artifacts -> unread: declared cascade edge has no canonical lookup dependency") {
+		t.Errorf("a declared edge without a canonical lookup dependency was accepted: %v", problems)
+	}
+}
+
+func TestCascadeSourcesKeepLookupDependentsOfATableNoSourceTriggerRepairs(t *testing.T) {
+	t.Parallel()
+	children := map[string]map[string]bool{
+		"check_results": {"graph_nodes": true, "graph_tuples": true},
+		"graph_nodes":   {"graph_tuples": true},
+	}
+	edges := map[string][]cascadeEdge{
+		"check_results": {
+			{Table: "graph_nodes", Predicate: "l.kind='result' and public.dispatch_uuid_of(l.id) = ($1->>'id')::uuid"},
+			{Table: "graph_tuples", Predicate: "l.from_kind='result' and public.dispatch_uuid_of(l.from_id) = ($1->>'id')::uuid"},
+		},
+	}
+	direct, predicates, problems := directCascadeSources(children, edges, map[string]bool{"check_results": true})
+	if len(problems) != 0 {
+		t.Fatalf("complete edges: %v", problems)
+	}
+	if got := strings.Join(direct["graph_nodes"], ","); got != "graph_tuples" {
+		t.Errorf("graph_nodes dependents = %q: a dependent the lookups name was lost because no source trigger or edge row names it", got)
+	}
+	key := cascadeForeignKey{Child: []string{"from_kind", "from_id"}, Parent: []string{"kind", "id"}}
+	if foreignKeyProtects(key, predicates, "graph_nodes", "graph_tuples") {
+		t.Error("an FK protected a lookup-only edge whose ownership branches no predicate states")
+	}
+	if !foreignKeyProtects(key, nil, "graph_nodes", "graph_tuples") {
+		t.Error("before the lookups exist the plan table's FK no longer decides")
+	}
+	declared := cascadeForeignKey{Child: []string{"artifact_id"}, Parent: []string{"id"}}
+	protected := map[string]map[string][]string{"artifacts": {"comments": {"l.artifact_id = ($1->>'id')::uuid"}}}
+	if !foreignKeyProtects(declared, protected, "artifacts", "comments") {
+		t.Error("a direct FK branch no longer protects its declared edge")
+	}
+	protected["artifacts"]["comments"] = append(protected["artifacts"]["comments"], "public.dispatch_uuid_of(l.payload->>'artifact_id') = ($1->>'id')::uuid")
+	if foreignKeyProtects(declared, protected, "artifacts", "comments") {
+		t.Error("a second edge row's JSON branch was hidden by the first row's FK")
+	}
+	missing := map[string][]cascadeEdge{"check_results": edges["check_results"][:1]}
+	if _, _, problems := directCascadeSources(children, missing, map[string]bool{"check_results": true}); !strings.Contains(strings.Join(problems, "\n"), "check_results -> graph_tuples: canonical lookup dependent has no declared cascade path") {
+		t.Errorf("the lookup-only graph_nodes edge stood in for a missing runtime edge of a triggered source: %v", problems)
+	}
+}
+
+func TestCascadeForeignKeysProtectEveryOwnershipBranch(t *testing.T) {
+	t.Parallel()
+	key := cascadeForeignKey{Child: []string{"artifact_id"}, Parent: []string{"id"}}
+	for _, test := range []struct {
+		name, predicate string
+		protected       bool
+	}{
+		{"direct foreign key", "l.artifact_id = ($1->>'id')::uuid", true},
+		{"foreign key with conditions", "l.issue_key is null and l.artifact_id = ($1->>'id')::uuid", true},
+		{"both branches constrained", "(l.artifact_id = ($1->>'id')::uuid and l.state='live') or (l.artifact_id = ($1->>'id')::uuid and l.state='gone')", true},
+		{"JSON ownership bypass", "l.artifact_id = ($1->>'id')::uuid or (l.artifact_id is null and l.type='references.published' and public.dispatch_uuid_of(l.payload->>'artifact_id') = ($1->>'id')::uuid)", false},
+		{"different source key", "l.artifact_id = ($1->>'other_id')::uuid", false},
+		{"unresolved predicate", "l.artifact_id = ", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := key.protects(test.predicate); got != test.protected {
+				t.Errorf("foreign-key protection=%t, want %t for %s", got, test.protected, test.predicate)
+			}
+		})
+	}
+	composite := cascadeForeignKey{Child: []string{"repo", "number"}, Parent: []string{"repo", "number"}}
+	if composite.protects("l.repo = ($1->>'repo')") {
+		t.Error("one column proved a composite foreign key")
+	}
+	if !composite.protects("l.repo = ($1->>'repo') and l.number = ($1->>'number')::integer") {
+		t.Error("the complete composite foreign key was not recognized")
+	}
+}
