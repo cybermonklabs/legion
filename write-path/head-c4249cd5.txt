@@ -1,0 +1,11 @@
+top	Parse=true	ParseForWrite=outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)
+top-ordered-inner	Parse=true	ParseForWrite=outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)
+quote	Parse=true	ParseForWrite=<nil>
+bullet-item	Parse=true	ParseForWrite=outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)
+ordered-item	Parse=true	ParseForWrite=outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)
+ordered-item-quote	Parse=true	ParseForWrite=<nil>
+footnote	Parse=true	ParseForWrite=outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)
+typed	Parse=true	ParseForWrite=outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)
+typed-in-quote	Parse=true	ParseForWrite=the markdown the document would be stored as cannot be read back: outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not
+upstream-2	Parse=true	ParseForWrite=<nil>
+upstream-blank	Parse=true	ParseForWrite=<nil>

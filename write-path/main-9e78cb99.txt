@@ -1,0 +1,11 @@
+top	Parse=true	ParseForWrite=<nil>
+top-ordered-inner	Parse=true	ParseForWrite=<nil>
+quote	Parse=true	ParseForWrite=<nil>
+bullet-item	Parse=true	ParseForWrite=<nil>
+ordered-item	Parse=true	ParseForWrite=<nil>
+ordered-item-quote	Parse=true	ParseForWrite=<nil>
+footnote	Parse=true	ParseForWrite=<nil>
+typed	Parse=true	ParseForWrite=<nil>
+typed-in-quote	Parse=true	ParseForWrite=<nil>
+upstream-2	Parse=true	ParseForWrite=<nil>
+upstream-blank	Parse=true	ParseForWrite=<nil>
