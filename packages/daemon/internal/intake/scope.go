@@ -108,11 +108,12 @@ func typeScope(fact Fact) treelock.Scope {
 	case PullRequestLinkReadDone:
 		if f.State == record.PullRequestMerged {
 			// A read that shows the linked pull request merged applies the merge (workflow's
-			// linkReadOf), which tells the pull requests based on its branch: the merge's scope,
-			// beside the tree of the issue that links it.
-			scope := treelock.ForMergedPullRequest(f.Repo, f.Number, f.Base)
-			scope.Issues = []string{f.Issue}
-			return scope
+			// linkReadOf), which tells the pull requests based on its branch: the trees of the pull
+			// requests the merge reads, read before the take by the record's branch or, for a pull
+			// request the record does not hold yet, by the read's (treelock.MergedRef), beside the
+			// tree of the issue that links it. It names no pull request the take must find recorded.
+			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue},
+				Merged: &treelock.MergedRef{Repo: f.Repo, Number: f.Number, Base: f.Base, Branch: f.Branch}}
 		}
 		return treelock.ForIssues(f.Issue)
 	case PullRequestClosed:
@@ -242,10 +243,11 @@ func pullRequestIfRecorded(repo string, number int) treelock.Scope {
 // it, the tree of each claim of the issue, read before the take, and the issue's own key. A claim
 // fact writes its claim's rows, in the claim's tree, and an operator tree's root has claims and no
 // issue the record holds, whose own rows (its plan's) the write fence passes under that key
-// (INFRA-6726's architect's rule: the trees it writes). A fact that names no issue runs exclusive.
+// (INFRA-6726's architect's rule: the trees it writes). A fact that names no issue takes the issue
+// scope of "", which the take refuses (LGT03), so it runs exclusive.
 func claimScope(issue string) treelock.Scope {
 	if issue == "" {
-		return treelock.Exclusive()
+		return treelock.ForIssues(issue)
 	}
 	return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{issue}, ClaimsOfIssues: []string{issue}, IssueKeys: []string{issue}}
 }
