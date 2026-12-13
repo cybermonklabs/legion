@@ -52,6 +52,7 @@ go_test(
         "burst_test.go",
         "ci_observations_test.go",
         "cistore_test.go",
+        "claim_receipt_test.go",
         "claim_takeover_test.go",
         "e2e_test.go",
         "empty_suite_test.go",
@@ -123,8 +124,8 @@ go_test(
     ],
     embed = [":cistore"],
     deps = [
-        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
