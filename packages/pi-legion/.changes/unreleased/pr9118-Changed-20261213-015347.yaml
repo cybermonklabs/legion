@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Plan review and recovery guidance avoid unchanged rounds and needless phase returns.
+  Research instructions match the worker's available tools, and task-stop help explains admission slots.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

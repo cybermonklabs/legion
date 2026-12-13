@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The dispatch plan-approve result no longer requires repeat reviews for unchanged plans.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

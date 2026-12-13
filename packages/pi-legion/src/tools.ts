@@ -1095,6 +1095,8 @@ export function createLegionTool(deps: {
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
+        "The issue keeps its admission slot under the same phase's slot rule. A task stop does not park the issue. " +
+        "To pause work, have the project's controller move the issue to backlog under the deployment's status-write rules. " +
         "sign_off is the architect's acceptance of an issue in accepting, moving its task to its next step, or, where the " +
         "acceptance is the task's last step, to merging, starting the merger and the retro together. The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
@@ -1107,8 +1109,8 @@ export function createLegionTool(deps: {
         "(SIGNOFF_CHILD_IN_WORKFLOW, naming each one), since a parent is accepted only once no issue beneath it is still in the " +
         "workflow and not in verifying. Parent acceptance requires its own qualifying evidence, with a tested base commit " +
         "proven to contain every needed child's merge. Follow the architect prompt's acceptance procedure for insufficient " +
-        "parent evidence: it defines the tester, reviewer and integration-only implementation routes, and who independently " +
-        "decides the checks. It also covers a parent that already merged and each check's current placement rules. " +
+        "parent evidence and who independently decides each check. It also covers a parent that already merged and each check's " +
+        "current placement rules. Missing evidence alone needs no backward move. " +
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +

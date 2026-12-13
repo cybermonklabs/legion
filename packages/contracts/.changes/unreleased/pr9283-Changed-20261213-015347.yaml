@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The dispatch_plan_approve description no longer tells readers to repeat the review for every
-  later plan version. Approval still names the version that the review passed.
-time: 2026-12-13T01:53:47Z
-custom:
-  Issue: pr9283

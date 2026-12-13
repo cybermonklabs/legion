@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The dispatch_plan_approve description no longer requires repeat reviews for unchanged plans.
+  Approval still names the reviewed version.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

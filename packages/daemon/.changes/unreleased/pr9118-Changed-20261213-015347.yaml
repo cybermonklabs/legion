@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Role prompts use whole-file composition and task-thread decisions.
+  Review guidance avoids unchanged rounds, keeps delivery scope finite and preserves useful parallel work.
+  A new root architect's start task asks for the work divided into tasks or necessary independent children, and for each child's release once its work is ready.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

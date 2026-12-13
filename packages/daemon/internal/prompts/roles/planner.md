@@ -10,7 +10,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
   - **The layout:** cohesive files, layered as the Design says and easy to find. Find the files that many changes touch, such as a shared registry or a large mixed file. Arrange the work so that two tasks never collide there.
   - **The code-level interfaces** between the files and the types. One task owns both sides of an interface. A derived computation, such as a report or a metric, stays out of the component that makes decisions.
   - **The tests.** First research which kinds of test most robustly prove this class of thing. Consider example tests, property-based tests, mutation testing of the tests, a model checked with TLA+, or a formal policy model. Then choose the test that proves each requirement, its level, where it runs and its cost in CI. Reject checks that only read back authored prompt, skill or source wording, or assert fixed strings. Each test is written before the code that it proves. A fixture retains only fields the code uses. Extend an existing test where it fits.
-  - **The order.** Small tasks that each end in a passing state. Deliver the most value soonest with the least coordination. Retire the most risk first, in increments that each give something usable. Run them in parallel where nothing orders them. Use a sequence where parallel work would cost more in coordination and merges than it saves. A task needs another only when it uses that task's output or changes the same file.
+  - **The order.** Choose the next independently deployable change. Small tasks each end in a passing state. Count the merge-train trips a split adds: a task need not be a separate pull request. Deliver the most value soonest with the least coordination. Retire the most risk first. Run independent work in parallel unless coordination and merges cost more than it saves. A task needs another only when it uses that task's output or changes the same file.
   - **Change safety:** contracts that deployed clients can still read, migrations, and the way back.
 - **Reuse where a pattern repeats,** so that a class of defect has one place to be fixed. Add no helper that two calls do not need.
 - **A fast feedback loop for each task.** Each task names the smallest case that shows its change working in minutes. It also names the full check that confirms it once. Where the only proof takes longer than minutes, the plan says why and what would make it shorter.
@@ -31,10 +31,10 @@ You write the plan of one task of an issue. The implementer, the tester and the 
      - A table of states and events for UI state with timing.
      - Each reader and writer of a shared data shape.
    - A step that needs a whole suite at the pull request's head names the CI job that runs it.
-3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** A later version needs this step again only when it changes a task's steps or scope.
+3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** A later version needs this step again only when it changes a task's steps or scope. When a finding repeats, diagnose why the earlier repair failed. Change the method or root-cause approach before another round. Do not submit the same approach again or use an attempt cap to end owed work.
 4. **REQUIRED: complete** when step 3 approved a version. A plan waits on no merge of another pull request: write that need in the plan.
 
-After the third review round that sends work back, agree a revised plan with the tester on Envoy. The plan answers every finding. Write it as a new plan version, and review it as step 3 says. Tell the implementer, the tester and the reviewer.
+After about three testing or review returns, agree one root-cause plan with the tester, reviewer and implementer on Envoy. The plan answers every finding. Write and review a new plan version only when its steps or scope change. Then finish together instead of repeating the same round.
 
 ## Working with Legion
 

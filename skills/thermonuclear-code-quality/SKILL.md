@@ -48,8 +48,8 @@ Then one entry per finding: `path:line`, the smell, the cost it adds, and the re
 
 ## Approval bar
 
-- Block changes that add unnecessary work, a structural regression, a hacky abstraction or a boundary leak.
-- Report other improvements as notes, not approval conditions.
+- Block only for a structural defect, such as a structural regression, a hacky abstraction or a boundary leak, or for a correctness or security defect that you see.
+- Report comment, wording, style and other code-quality improvements as notes, not approval conditions.
 - State a blocking finding as blocking, directly and without rudeness. A "maybe" or "consider" finding reads as optional.
 
 ## Findings

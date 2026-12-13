@@ -1,7 +1,7 @@
 # Check results
 
 Read it before you decide, qualify, record or carry a check result.
-Also read it before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
+Also read it before a tester's, reviewer's or accepting architect's neutral cleanup, and before you mark or record a live check.
 
 1. **Decide from the ordinary read:** `dispatch results --issue <issue>`, without `--at`.
    Use `--json` for recording sessions and original controls.
@@ -33,6 +33,9 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    A CI-derived pass counts for both implementer and tester.
 
 3. **Record what the run observed.**
+   Bound each claim by the command, search scope or diff range that supports it.
+   Write reviewer evidence only after the results exist.
+   Re-read affected prose after later code changes or merge resolutions.
    Run checks from one fixed-path clone for your role under `$TMPDIR`.
    Check out each head there.
    If the check needs the workspace itself, run it there instead.
@@ -56,7 +59,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    A quick or sanity run is still a new run, not a carry.
    For a base merge, follow the impact procedure in `skill://legion-pr-state/references/merge-the-base.md`.
 
-5. **Use this neutral-cleanup procedure for tester and reviewer fixes.**
+5. **Use this neutral-cleanup procedure for tester, reviewer and accepting-architect fixes.**
    Any proven behaviour-neutral cleanup is eligible, including a misspelled code identifier, a comment, wording, formatting or a document.
    Put all cleanup of the round in one commit.
    The tester first runs its checks at the original head.
@@ -64,9 +67,12 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Ask whether behaviour changes and which checks the commit can affect.
    Read its report with `wait` before proceeding.
    A cleanup that can affect one of those checks is not neutral for this procedure.
-   If neutrality is uncertain or disputed, or behaviour changes, return the change to implementation.
-   The tester fails the round, and the reviewer requests changes.
-   Run no check on that rejected own commit as a substitute for returning it.
+   Keep each uncertain, disputed or behaviour-changing hunk out of the cleanup commit.
+   Uncertainty or disagreement alone returns no work and fails no round.
+   Return a demonstrated behaviour defect to implementation: the tester fails the round, and the reviewer requests changes.
+   Run no check on your own behaviour change as a substitute for returning it.
+   A comment, wording, style or other code-quality finding holds no approval unless it shows a correctness, security or structural defect.
+   The accepting architect fixes a wording defect by this procedure too. With no later deciding role, it decides the carries itself from the independent report.
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.
    Preserve each original negative control, and read CI at the new head.

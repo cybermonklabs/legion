@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The spec-writing, Dispatch and code-quality skills avoid unchanged approval rounds, keep later requests separate from finite deliveries, and hold approval only for correctness, security or structural defects.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

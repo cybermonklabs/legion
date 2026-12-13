@@ -14,11 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The lead of a tree nobody has architected, shared by every pinning of that shape.
-const freshLead = "LEGION-208 is yours and its tree is open at generation 2, holding an admission slot while nothing in it runs. " +
-	"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then"
-
-// The lead of a tree that ran at an earlier generation, shared the same way.
+// The lead of a tree that ran at an earlier generation, shared by every pinning of that shape.
 const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
 	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
 	"Take it up in this turn, as your role says: claim it in Dispatch, then"
@@ -140,16 +136,17 @@ func childDecision() record.KeptDecisions {
 		At: time.Unix(0, 0).UTC(), Issue: "LEGION-209", Decision: record.DecisionAskAnswered, Actor: "user:alice"}}}
 }
 
-// The whole text of each shape, pinned: this task is the one thing a fresh architect's first turn
-// has to go on, so what it says is the whole of what that turn knows. Each shape names the gate
-// the deployment arms, where its text speaks of the gate at all, so one gated step, two and none
-// are all pinned. Each ends in a closing of its own, and every clause of it holds of the root it
-// is sent to: no root but a fresh tree's is told that nothing else starts it and no message is
-// coming, since a carried root's phase worker, an open gate's first phase, a person's review of a
-// registered step and the re-admitted members of a tree that ran each start something or bring a
-// message. The closing of a root whose design gate is open is the one part not pinned: it is held
-// to its place after the instructions and its form alone, not to its words (assertArchitectTask,
-// openGateClosing).
+// The whole text of each shape but a fresh tree's, pinned: this task is the one thing a fresh
+// architect's first turn has to go on, so what it says is the whole of what that turn knows. Each
+// shape names the gate the deployment arms, where its text speaks of the gate at all, so one gated
+// step, two and none are all pinned. Each ends in a closing of its own, and every clause of it
+// holds of the root it is sent to: no root but a fresh tree's is told that nothing else starts it
+// and no message is coming, since a carried root's phase worker, an open gate's first phase, a
+// person's review of a registered step and the re-admitted members of a tree that ran each start
+// something or bring a message. A fresh tree's task is held to its labels and its closing alone
+// (TestTheArchitectTaskLabelsOfEachShape, TestTheArchitectTaskShapeRule), and the closing of a
+// root whose design gate is open to its place after the instructions and its form alone, not to
+// its words (assertArchitectTask, openGateClosing).
 func TestTheArchitectTaskOfEachShape(t *testing.T) {
 	t.Parallel()
 	two := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
@@ -159,29 +156,6 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 		want     string
 		gateOpen bool
 	}{
-		{
-			name:  "a tree nobody has architected, under a deployment that gates the spec",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}},
-			want:  freshLead + " request approval of its primary document and register that step of its design gate." + freshClosing,
-		},
-		{
-			name:  "a tree nobody has architected, under a deployment that gates two steps",
-			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}},
-			want: freshLead + " request approval of each document this deployment gates and register each of their steps of its design gate: " +
-				"its Verification document and its primary document." + freshClosing,
-		},
-		{
-			name:  "a tree nobody has architected, under a deployment that gates no step",
-			start: ArchitectStart{Root: admittedRoot()},
-			want:  freshLead + " register that spec at its current version, which opens the design gate with no approval." + freshClosing,
-		},
-		{
-			name:  "a tree nobody has architected at generation 1, a member of which runs",
-			start: ArchitectStart{Root: firstGenerationRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
-			want: "LEGION-208 is yours and its tree is open at generation 1, holding an admission slot. " +
-				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then" +
-				" request approval of its primary document and register that step of its design gate." + gateStandingClosing,
-		},
 		{
 			name: "a root a hand-over carried in",
 			start: ArchitectStart{Root: rootAt(phase.Implementing),
