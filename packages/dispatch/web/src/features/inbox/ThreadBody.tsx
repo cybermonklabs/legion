@@ -49,6 +49,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
   OpenAskOwner,
+  UserAgentStateInput,
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
@@ -94,6 +95,7 @@ import { LaterReplies, useStagedReplies } from "../threads/staged-replies";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+import { useWrites } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { DocumentThreadPlacementContext } from "./document-thread-placement";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
@@ -356,8 +358,32 @@ const NO_REPLIES: readonly MessageWithTrees[] = [];
  */
 function useAgentThreadRead(
   thread: MyReplyAgentRow,
-  replies: readonly MessageWithTrees[]
+  replies: readonly MessageWithTrees[],
+  onReadMark: () => void
 ): DwellRef {
+  const writes = useWrites();
+  const latest = useRef({ replies, onReadMark });
+  latest.current = { replies, onReadMark };
+  useEffect(
+    () =>
+      writes.onOutcome((outcome) => {
+        if (
+          outcome.kind !== "landed" ||
+          outcome.write.target !== `read:agent:${thread.session.id}`
+        ) {
+          return;
+        }
+        const body = outcome.request?.body as UserAgentStateInput | undefined;
+        const ids = body?.read_replies;
+        if (
+          Array.isArray(ids) &&
+          ids.some((id) => latest.current.replies.some((reply) => reply.id === id))
+        ) {
+          latest.current.onReadMark();
+        }
+      }),
+    [writes, thread.session.id]
+  );
   const unreadIds = thread.unread_reply_ids;
   // Which set of unread replies has dwelled, as `useMarkThreadRead` keeps which reply has: a
   // reply that arrives while the thread is on screen is read only once it has dwelled too.
@@ -757,12 +783,23 @@ function AgentThreadBody({
   const evicted = messages.isSuccess && listed === undefined;
   // The root can re-enter the window in an earlier-started request's late answer.
   const byRoot = evicted || Math.max(focusedOrder.answered, focusedOrder.refused) > listOrder;
+  const [readMark, setReadMark] = useState({ root: thread.thread_id, landed: false });
+  if (readMark.root !== thread.thread_id) {
+    setReadMark({ root: thread.thread_id, landed: false });
+  }
+  const marked = readMark.root === thread.thread_id && readMark.landed;
   const focused = useQuery({
     ...focusedOptions,
-    enabled: byRoot,
-    // An answer kept from an earlier eviction is older than the list that held the root since.
-    staleTime: 0,
+    enabled: byRoot || marked,
+    // The marked query joins the next refresh without a cold fetch shifting its throttle phase.
+    // An earlier eviction's answer still needs a fresh read when the list drops the root again.
+    staleTime: byRoot ? 0 : Number.POSITIVE_INFINITY,
   });
+  useEffect(() => {
+    if (marked && evicted && focusedOrder.started <= listOrder) {
+      void focused.refetch({ cancelRefetch: false });
+    }
+  }, [marked, evicted, focusedOrder.started, listOrder, focused.refetch]);
   // The last list answer that held the conversation stays drawn while the read by root is out.
   // Keep its identity too: the open can still be waiting for that answer's native paint.
   const held = useRef<
@@ -811,7 +848,12 @@ function AgentThreadBody({
     messages.isSuccess && read !== undefined ? drawn : undefined,
     thread.thread_id
   );
-  const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
+  const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES, () => {
+    if (!byRoot && listed !== undefined) {
+      client.setQueryData(focusedOptions.queryKey, [listed]);
+    }
+    setReadMark({ root: thread.thread_id, landed: true });
+  });
   if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) {
     return <LoadingSkeleton label="Opening the conversation" />;
   }

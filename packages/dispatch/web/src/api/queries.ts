@@ -439,7 +439,8 @@ export const agentConversationsKey = (sessionId: string) =>
 
 /** The conversation rooted at `rootId`, read as the session's list reads it for this reader
  *  (`?root=`), whether or not the list's newest-50-plus-unread window holds it: the Inbox's Agent
- *  thread keeps reading it while its answer is newer than the list answer holding that root. */
+ *  thread refreshes it after its reply read mark lands, and while its answer is newer than the
+ *  list answer holding that root. */
 export const agentConversationQuery = (sessionId: string, rootId: string) =>
   queryOptions({
     queryKey: [...agentConversationsKey(sessionId), rootId],

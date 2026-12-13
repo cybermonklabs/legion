@@ -2,16 +2,22 @@ import { afterEach, beforeAll, test as bunTest, expect, jest, spyOn } from "bun:
 import type { AgentConversationRead } from "@legion/contracts";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { onRealTurns } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
+import { answerAgentStates } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
@@ -19,8 +25,13 @@ import {
   agentMessagesQuery,
   inboxThreadsQuery,
   issueQuery,
+  userAgentStateQuery,
 } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  refreshQueries,
+  trackQueryFetches,
+} from "../../api/query-refresh";
 import type {
   Agent,
   Comment,
@@ -31,6 +42,7 @@ import type {
   MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
+  UserAgentState,
 } from "../../api/types";
 import {
   beginNamedPress,
@@ -446,6 +458,27 @@ const listedOnce = (body: string): MessageRead[] => [
   { message: message("message-1", body), replies: [] },
 ];
 
+const agentWithdrawalTargets = () =>
+  eventRefreshTargets(
+    {
+      actor: { id: "planner", kind: "session" },
+      created_at: "2026-10-12T01:00:06Z",
+      id: 1,
+      issue_key: null,
+      notify: false,
+      payload: {
+        attempt: 1,
+        message_id: "reply-1",
+        session_id: "planner",
+        target: "session:planner",
+        turn_id: "turn-1",
+      },
+      seq: 1,
+      type: "message.withdrawn",
+    } as DispatchEvent,
+    "alice"
+  );
+
 for (const outcome of ["paint", "refusal"] as const) {
   test(`an Agent conversation kept drawn during eviction keeps its open's paint watcher until ${outcome}`, async () => {
     listed([session]);
@@ -584,6 +617,293 @@ test("a selected Agent root the list holds draws from the list with no read by r
     ["planner", undefined],
     ["planner", undefined],
   ]);
+});
+
+test("a selected Agent root starts its refresh by root without waiting for the post-mark list answer", async () => {
+  listed([session]);
+  const intersections = installIntersectionObserver();
+  const markAnswer = Promise.withResolvers<UserAgentState>();
+  const listAnswer = Promise.withResolvers<MessageRead[]>();
+  const rootAnswer = Promise.withResolvers<MessageRead[]>();
+  const initial: MessageRead[] = [
+    {
+      message: message("message-1", "The question"),
+      replies: [
+        message("reply-1", "Before the read mark", {
+          author: { id: "planner", kind: "session" },
+          created_at: "2026-10-12T01:00:00Z",
+          in_reply_to: "message-1",
+        }),
+      ],
+    },
+    { message: message("other-root", "Another conversation"), replies: [] },
+  ];
+  let refreshing = false;
+  const starts: { root: string | undefined; at: number }[] = [];
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    starts.push({ root, at: Date.now() });
+    if (!refreshing) return initial;
+    return root === undefined ? listAnswer.promise : rootAnswer.promise;
+  });
+  const mark = answerAgentStates().mockReturnValue(markAnswer.promise);
+  restores.push(reads, mark);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(userAgentStateQuery().queryKey, { planner: { unread_replies: 1 } });
+  trackQueryFetches(client);
+  renderCard(plannerAgentRow(), client);
+  try {
+    await screen.findByText("Before the read mark");
+    const box = await screen.findByRole("textbox", { name: "Comment" });
+    const user = userEvent.setup();
+    await user.click(box);
+    await user.paste("Keep this draft");
+    const watched = intersections.observed()[0];
+    if (watched === undefined) throw new Error("The newest reply is not watched");
+    await onFakeClock(async () => {
+      await dwellOn(intersections, watched);
+      await onRealTurns(() => mark.mock.calls.length === 1, "the reply read mark to start", {
+        each: () => act(() => jest.advanceTimersByTime(1)),
+      });
+      expect(reads.mock.calls.map(([, , root]) => root)).toEqual([undefined]);
+      await act(async () => markAnswer.resolve({ unread_replies: 0 }));
+      await onRealTurns(
+        () => client.getQueryData(userAgentStateQuery().queryKey)?.planner?.unread_replies === 0,
+        "the reply read mark to land",
+        { each: () => act(() => jest.advanceTimersByTime(1)) }
+      );
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await jump(100);
+      expect(reads.mock.calls.map(([, , root]) => root)).toEqual([undefined]);
+      expect(
+        document.querySelector('[data-inbox-thread-turn="reply-1"]')?.parentElement === watched
+      ).toBe(true);
+      const rootOptions = agentConversationQuery("planner", "message-1");
+      expect(client.getQueryData(rootOptions.queryKey)?.map((row) => row.message.id)).toEqual([
+        "message-1",
+      ]);
+      expect(client.getQueryState(rootOptions.queryKey)?.fetchStatus).toBe("idle");
+      const before = starts.length;
+      refreshing = true;
+      const targets = agentWithdrawalTargets();
+      const firstAt = Date.now();
+      act(() => refreshQueries(client, targets));
+      expect(starts.slice(before)).toEqual([
+        { root: undefined, at: firstAt },
+        { root: "message-1", at: firstAt },
+      ]);
+      expect(screen.getByText("Before the read mark")).toBeInTheDocument();
+      await act(async () => rootAnswer.resolve(listedOnce("Updated without the list answer")));
+      await onRealTurns(
+        () => screen.queryByText("Updated without the list answer") !== null,
+        "the root answer to draw while the list is out",
+        { each: () => act(() => jest.advanceTimersByTime(1)) }
+      );
+      expect(screen.getByRole("textbox", { name: "Comment" })).toBe(box);
+      expect(box).toHaveValue("Keep this draft");
+      expect(box).toHaveFocus();
+      await act(async () => listAnswer.resolve([]));
+      await onRealTurns(
+        () => client.getQueryState(agentMessagesQuery("planner").queryKey)?.fetchStatus === "idle",
+        "the list answer to land",
+        { each: () => act(() => jest.advanceTimersByTime(1)) }
+      );
+      const second = starts.length;
+      act(() => refreshQueries(client, targets));
+      expect(starts).toHaveLength(second);
+      const remaining = firstAt + MIN_REFETCH_INTERVAL_MS - Date.now();
+      await jump(remaining - 2);
+      expect(starts).toHaveLength(second);
+      await jump(0);
+      expect(starts.slice(second)).toEqual([
+        { root: undefined, at: firstAt + MIN_REFETCH_INTERVAL_MS },
+        { root: "message-1", at: firstAt + MIN_REFETCH_INTERVAL_MS },
+      ]);
+      expect(screen.getByText("Updated without the list answer")).toBeInTheDocument();
+      expect(box).toHaveValue("Keep this draft");
+      expect(box).toHaveFocus();
+    });
+  } finally {
+    cleanup();
+    client.clear();
+    intersections.restore();
+    focusManager.setFocused(undefined);
+  }
+});
+
+test("a selected Agent root starts no read by root before or after a refused read mark", async () => {
+  listed([session]);
+  const intersections = installIntersectionObserver();
+  const pending = Promise.withResolvers<UserAgentState>();
+  const reads = spyOn(api, "listAgentMessages").mockResolvedValue([
+    {
+      message: message("message-1", "The question"),
+      replies: [
+        message("reply-1", "Unread reply", {
+          author: { id: "planner", kind: "session" },
+          in_reply_to: "message-1",
+        }),
+      ],
+    },
+  ]);
+  const mark = answerAgentStates().mockReturnValue(pending.promise);
+  restores.push(reads, mark);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(userAgentStateQuery().queryKey, { planner: { unread_replies: 1 } });
+  trackQueryFetches(client);
+  renderCard(plannerAgentRow(), client);
+  try {
+    await screen.findByText("Unread reply");
+    expect(mark).not.toHaveBeenCalled();
+    expect(reads.mock.calls.map(([, , root]) => root)).toEqual([undefined]);
+    const watched = intersections.observed()[0];
+    if (watched === undefined) throw new Error("The newest reply is not watched");
+    await onFakeClock(async () => {
+      await dwellOn(intersections, watched);
+      await onRealTurns(() => mark.mock.calls.length === 1, "the reply read mark to start", {
+        each: () => act(() => jest.advanceTimersByTime(1)),
+      });
+      expect(reads.mock.calls.map(([, , root]) => root)).toEqual([undefined]);
+      act(() => refreshQueries(client, agentWithdrawalTargets()));
+      await jump(0);
+      expect(reads.mock.calls.map(([, , root]) => root)).toEqual([undefined, undefined]);
+      await act(async () =>
+        pending.reject(new ApiError(403, { code: "MARK_FORBIDDEN", error: "Read mark refused" }))
+      );
+      await jump(MIN_REFETCH_INTERVAL_MS);
+      act(() => refreshQueries(client, agentWithdrawalTargets()));
+      await jump(0);
+      expect(reads.mock.calls.map(([, , root]) => root)).toEqual([undefined, undefined, undefined]);
+      expect(screen.getByText("Unread reply")).toBeInTheDocument();
+    });
+  } finally {
+    cleanup();
+    client.clear();
+    intersections.restore();
+  }
+});
+
+test("a selected Agent root whose mark landed still reads by root if a list-only refresh drops it", async () => {
+  listed([session]);
+  const intersections = installIntersectionObserver();
+  let dropped = false;
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    if (root === "message-1") return listedOnce("Fetched after list-only drop");
+    if (dropped) return [];
+    return [
+      {
+        message: message("message-1", "The question"),
+        replies: [
+          message("reply-1", "Before list-only drop", {
+            author: { id: "planner", kind: "session" },
+            in_reply_to: "message-1",
+          }),
+        ],
+      },
+    ];
+  });
+  const mark = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
+  restores.push(reads, mark);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(userAgentStateQuery().queryKey, { planner: { unread_replies: 1 } });
+  renderCard(plannerAgentRow(), client);
+  try {
+    await screen.findByText("Before list-only drop");
+    const watched = intersections.observed()[0];
+    if (watched === undefined) throw new Error("The newest reply is not watched");
+    await onFakeClock(async () => {
+      await dwellOn(intersections, watched);
+      await onRealTurns(
+        () => client.getQueryData(userAgentStateQuery().queryKey)?.planner?.unread_replies === 0,
+        "the reply read mark to land",
+        { each: () => act(() => jest.advanceTimersByTime(1)) }
+      );
+    });
+    dropped = true;
+    await act(() =>
+      client.refetchQueries({ exact: true, queryKey: agentMessagesQuery("planner").queryKey })
+    );
+    await screen.findByText("Fetched after list-only drop");
+    expect(screen.queryByText("Before list-only drop")).toBeNull();
+  } finally {
+    cleanup();
+    client.clear();
+    intersections.restore();
+  }
+});
+
+test("a selected Agent root's landed read mark is forgotten when another conversation is selected", async () => {
+  listed([session]);
+  const intersections = installIntersectionObserver();
+  const reads = spyOn(api, "listAgentMessages").mockResolvedValue([
+    {
+      message: message("message-1", "First question"),
+      replies: [
+        message("reply-1", "First reply", {
+          author: { id: "planner", kind: "session" },
+          in_reply_to: "message-1",
+        }),
+      ],
+    },
+    { message: message("message-2", "Second question"), replies: [] },
+  ]);
+  const mark = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
+  restores.push(reads, mark);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(userAgentStateQuery().queryKey, { planner: { unread_replies: 1 } });
+  trackQueryFetches(client);
+  const first = plannerAgentRow();
+  const second = agentRow("message-2", {
+    ...first,
+    thread_id: "message-2",
+    unread: false,
+    unread_count: 0,
+    unread_reply_ids: [],
+  });
+  const tree = (thread: MyReplyRow): ReactNode => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ThreadBody thread={thread} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(first));
+  try {
+    await screen.findByText("First reply");
+    const watched = intersections.observed()[0];
+    if (watched === undefined) throw new Error("The newest reply is not watched");
+    await onFakeClock(async () => {
+      await dwellOn(intersections, watched);
+      await onRealTurns(
+        () => client.getQueryData(userAgentStateQuery().queryKey)?.planner?.unread_replies === 0,
+        "the reply read mark to land",
+        { each: () => act(() => jest.advanceTimersByTime(1)) }
+      );
+      view.rerender(tree(second));
+      await jump(0);
+      view.rerender(tree({ ...first, unread: false, unread_count: 0, unread_reply_ids: [] }));
+      await jump(MIN_REFETCH_INTERVAL_MS);
+      act(() => refreshQueries(client, agentWithdrawalTargets()));
+      await jump(0);
+      expect(reads.mock.calls.map(([, , root]) => root)).toEqual([undefined, undefined]);
+      expect(screen.getByText("First reply")).toBeInTheDocument();
+    });
+  } finally {
+    view.unmount();
+    client.clear();
+    intersections.restore();
+  }
 });
 
 test("a selected Agent root keeps its newer focused answer when an earlier list request answers last", async () => {
