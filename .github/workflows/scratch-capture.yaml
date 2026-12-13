@@ -3,10 +3,11 @@ on:
   push:
     branches: [scratch/capture]
 env:
-  HEAD_SHA: 7b1370cb3375ef71345b1dd513ad3bd2209188b3
+  HEAD_SHA: abcad969e841731bb9cabbd6bc1f6fab7140fa75
   BODY: scripts/e2e/lib/shfmt/responses/82596eb42887ee8b701a1ae93cf5665f53119ad0f827c0eaeadba197502b1feb
   ROW_PATH: /lookup/github.com/google/renameio/v2@v2.0.2
   ROW_SHA256: 82596eb42887ee8b701a1ae93cf5665f53119ad0f827c0eaeadba197502b1feb
+  REMOVED_SKILL: asd-ste100
 jobs:
   shfmt-refusal:
     permissions:
@@ -67,7 +68,7 @@ jobs:
           grep -F "$changed" "$out/2-changed.log"
           grep -F "${BODY#scripts/e2e/lib/shfmt/}" "$out/2-changed.log"
           status=0
-          bazel test --nobuild //scripts/e2e/lib:bun_test > "$out/3-changed-test-analysis.log" 2>&1 || status=$?
+          bazel build --nobuild //scripts/e2e/lib:bun_test > "$out/3-changed-test-analysis.log" 2>&1 || status=$?
           echo "test analysis status: $status" | tee "$out/3-changed-test-analysis.status"
           test "$status" -ne 0
           grep -F "$changed" "$out/3-changed-test-analysis.log"
@@ -81,7 +82,7 @@ jobs:
           sha256sum "$BODY" | tee "$out/body-restored.sha256"
           test "$(cut -d' ' -f1 "$out/body-restored.sha256")" = "$ROW_SHA256"
           bazel build @shfmt_proxy//:tree @shfmt_sumdb//:tree 2>&1 | tee "$out/4-restored.log"
-          bazel test --nobuild //scripts/e2e/lib:bun_test 2>&1 | tee "$out/5-restored-test-analysis.log"
+          bazel build --nobuild //scripts/e2e/lib:bun_test 2>&1 | tee "$out/5-restored-test-analysis.log"
           bazel info output_base > "$out/output-base-after.txt"
           cmp "$out/output-base.txt" "$out/output-base-after.txt"
       - name: Keep the capture
@@ -89,6 +90,107 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: shfmt-refusal
+          path: ${{ runner.temp }}/capture
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
+
+  skill-links:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: ${{ env.HEAD_SHA }}
+          path: head
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: 'false'
+      - uses: ./.github/actions/setup-bun
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Read the image target's test action with every link, one removed, and restored
+        working-directory: head
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/capture"
+          mkdir -p "$out"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git ls-files -s | awk '$1 == "120000" { print $4 }' | tee "$out/committed-symlinks.txt"
+          for l in packages/claude-envoy/skills/*; do printf '%s -> %s\n' "$l" "$(readlink "$l")"; done | tee "$out/skill-links.txt"
+          action() {
+            bazel aquery --output=text 'mnemonic("TestRunner", //packages/daemon:worker_image)' > "$out/$1.aquery" 2> "$out/$1.aquery.stderr"
+            bazel cquery //packages/claude-envoy:skill_names --output=starlark \
+              --starlark:expr='providers(target)["TemplateVariableInfo"].variables' > "$out/$1.variables" 2> "$out/$1.cquery.stderr"
+            grep -m1 'ActionKey:' "$out/$1.aquery" | tee "$out/$1.key"
+            grep -o 'CLAUDE_ENVOY_SKILLS=[^ ]*' "$out/$1.aquery" | tee "$out/$1.arg"
+            cat "$out/$1.variables"
+          }
+          action before
+          test -s "$out/before.key"
+          expected=$(find packages/claude-envoy/skills -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | paste -sd , -)
+          grep -qx "CLAUDE_ENVOY_SKILLS=$expected'\?" "$out/before.arg"
+          git rm -q "packages/claude-envoy/skills/$REMOVED_SKILL"
+          action removed
+          if cmp -s "$out/before.key" "$out/removed.key"; then echo "::error::removing a link left the action key unchanged"; exit 1; fi
+          if grep -q "$REMOVED_SKILL" "$out/removed.arg"; then exit 1; fi
+          git reset -q HEAD -- "packages/claude-envoy/skills/$REMOVED_SKILL"
+          git checkout -- "packages/claude-envoy/skills/$REMOVED_SKILL"
+          action restored
+          cmp "$out/before.key" "$out/restored.key"
+      - name: Install the workspace
+        working-directory: head
+        run: bun install --frozen-lockfile
+      - name: Check image triggers against the image target's data
+        working-directory: head
+        run: .github/scripts/check-image-trigger-paths.sh 2>&1 | tee "$RUNNER_TEMP/capture/check-image-trigger-paths.log"
+      - name: Check each image stage copies every file its Bun builds read
+        working-directory: head
+        run: .github/scripts/check-image-build-inputs.sh 2>&1 | tee "$RUNNER_TEMP/capture/check-image-build-inputs.log"
+      - name: Build the plugin stage from the skill names
+        working-directory: head
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/capture"
+          names=$(find packages/claude-envoy/skills -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | paste -sd , -)
+          echo "$names" > "$out/names.txt"
+          docker buildx build --file packages/daemon/docker/worker.Dockerfile --platform linux/amd64 \
+            --provenance=false --target plugin --build-arg "CLAUDE_ENVOY_SKILLS=$names" --load -t scratch-plugin . \
+            2>&1 | tee "$out/plugin-build.log"
+          docker run --rm --entrypoint sh scratch-plugin -c \
+            'cd /repo/packages/claude-envoy/skills && for l in *; do printf "%s -> %s\n" "$l" "$(readlink "$l")"; done' \
+            | tee "$out/stage-links.txt"
+          diff "$out/skill-links.txt" <(sed 's|^|packages/claude-envoy/skills/|' "$out/stage-links.txt")
+          docker run --rm --entrypoint sh scratch-plugin -c \
+            'cd /out/claude-envoy/skills && find . -type l | wc -l && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k2' \
+            > "$out/stage-skill-files.txt"
+          test "$(head -1 "$out/stage-skill-files.txt")" = 0
+          (cd skills && for n in $(tr ',' ' ' < "$out/names.txt"); do find "$n" -type f -exec sha256sum {} +; done | sed 's|  |  ./|' | LC_ALL=C sort -k2) > "$out/checkout-skill-files.txt"
+          diff <(tail -n +2 "$out/stage-skill-files.txt") "$out/checkout-skill-files.txt"
+      - name: Refuse a skill name with no directory
+        working-directory: head
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/capture"
+          status=0
+          docker buildx build --file packages/daemon/docker/worker.Dockerfile --platform linux/amd64 \
+            --provenance=false --target plugin --build-arg "CLAUDE_ENVOY_SKILLS=envoy,no-such-skill" . \
+            > "$out/plugin-refusal.log" 2>&1 || status=$?
+          echo "status: $status" | tee "$out/plugin-refusal.status"
+          test "$status" -ne 0
+          grep -F 'CLAUDE_ENVOY_SKILLS names no-such-skill, which names no directory under /repo/skills' "$out/plugin-refusal.log"
+      - name: Keep the capture
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: skill-links
           path: ${{ runner.temp }}/capture
           if-no-files-found: error
           include-hidden-files: true
