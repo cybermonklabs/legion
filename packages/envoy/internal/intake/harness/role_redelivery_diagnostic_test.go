@@ -5,7 +5,9 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -37,6 +39,7 @@ type rolePulseConfig struct {
 	Recovery     time.Duration `json:"recovery_ns"`
 	Pace         time.Duration `json:"sentinel_interval_ns"`
 	Control      string        `json:"measurement_control"`
+	Scale        string        `json:"scale"`
 }
 
 type rolePulseWindow struct {
@@ -46,28 +49,30 @@ type rolePulseWindow struct {
 }
 
 type rolePulseSummary struct {
-	Schema         string                             `json:"schema"`
-	Cohort         string                             `json:"cohort"`
-	Status         string                             `json:"status"`
-	Interpretation string                             `json:"interpretation"`
-	Config         rolePulseConfig                    `json:"config"`
-	Identity       map[string]any                     `json:"identity"`
-	Windows        []rolePulseWindow                  `json:"windows"`
-	Populations    []rolePulsePopulation              `json:"populations"`
-	Sentinels      []rolePulseSentinel                `json:"sentinels"`
-	Registrations  []envoyload.RegistrationTranscript `json:"registrations"`
-	Frames         []envoyload.FrameTranscript        `json:"frames"`
-	ControlEvents  []listenertest.Event               `json:"control_events"`
-	Wire           rolePulseWireSummary               `json:"wire"`
-	Samples        []rolePulseSample                  `json:"samples"`
-	Release        []rolePulseRelease                 `json:"release"`
-	ReadsDrainedAt *time.Time                         `json:"reads_drained_at"`
-	GiveBackLines  []string                           `json:"claim_read_give_back_lines"`
-	TimeoutLines   []string                           `json:"claim_read_timeout_lines"`
-	LogErrors      []string                           `json:"claim_read_log_errors"`
-	TestFailed     bool                               `json:"test_failed"`
-	Errors         []string                           `json:"errors"`
-	Limitations    []string                           `json:"limitations"`
+	Schema               string                             `json:"schema"`
+	Cohort               string                             `json:"cohort"`
+	Status               string                             `json:"status"`
+	Interpretation       string                             `json:"interpretation"`
+	Config               rolePulseConfig                    `json:"config"`
+	Identity             map[string]any                     `json:"identity"`
+	Windows              []rolePulseWindow                  `json:"windows"`
+	Populations          []rolePulsePopulation              `json:"populations"`
+	Sentinels            []rolePulseSentinel                `json:"sentinels"`
+	Registrations        []envoyload.RegistrationTranscript `json:"registrations"`
+	Frames               []envoyload.FrameTranscript        `json:"frames"`
+	ControlEvents        []listenertest.Event               `json:"control_events"`
+	Wire                 rolePulseWireSummary               `json:"wire"`
+	Samples              []rolePulseSample                  `json:"samples"`
+	Release              []rolePulseRelease                 `json:"release"`
+	ReadsDrainedAt       *time.Time                         `json:"reads_drained_at"`
+	BacklogStoredThrough *time.Time                         `json:"backlog_latest_stored_at"`
+	AgedUntil            *time.Time                         `json:"backlog_aged_until"`
+	GiveBackLines        []string                           `json:"claim_read_give_back_lines"`
+	TimeoutLines         []string                           `json:"claim_read_timeout_lines"`
+	LogErrors            []string                           `json:"claim_read_log_errors"`
+	TestFailed           bool                               `json:"test_failed"`
+	Errors               []string                           `json:"errors"`
+	Limitations          []string                           `json:"limitations"`
 }
 
 type rolePulseRelease struct {
@@ -148,12 +153,20 @@ type rolePulseRig struct {
 	roles     map[string]string
 	frameCuts map[string]uint64
 	ctx       context.Context
+	out       string
+}
+
+type rolePulseArm struct {
+	dir     string
+	summary *rolePulseSummary
+	written bool
 }
 
 func TestRoleFrameRedeliveryDiagnostic(t *testing.T) {
-	cfg := rolePulseConfig{Sessions: 1024, Frames: 4, PayloadBytes: 4096, Age: 30 * time.Minute,
-		Baseline: 15 * time.Second, Pulse: 45 * time.Second, Recovery: 15 * time.Second, Pace: 100 * time.Millisecond,
-		Control: os.Getenv("ROLE_PULSE_CONTROL")}
+	defaults := rolePulseConfig{Sessions: 1024, Frames: 4, PayloadBytes: 4096, Age: 30 * time.Minute,
+		Baseline: 15 * time.Second, Pulse: 45 * time.Second, Recovery: 15 * time.Second, Pace: 100 * time.Millisecond}
+	cfg := defaults
+	cfg.Control = os.Getenv("ROLE_PULSE_CONTROL")
 	out := os.Getenv("RUN")
 	if out == "" {
 		t.Fatal("RUN must name the external diagnostic's output directory")
@@ -161,9 +174,17 @@ func TestRoleFrameRedeliveryDiagnostic(t *testing.T) {
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var summaries []*rolePulseSummary
+	comparison := filepath.Join(out, "role-redelivery-comparison.json")
+	if _, err := os.Lstat(comparison); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("RUN already holds %s, or it cannot be read (%v): each run writes into a RUN no earlier diagnostic wrote into", comparison, err)
+	}
+	var arms []*rolePulseArm
 	for _, name := range []string{"role", "non_role"} {
-		summaries = append(summaries, &rolePulseSummary{Schema: "envoy-role-redelivery-v1", Cohort: name,
+		dir := filepath.Join(out, "arm-"+name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatalf("each arm writes into a directory of its own that no earlier diagnostic wrote into: %v", err)
+		}
+		arms = append(arms, &rolePulseArm{dir: dir, summary: &rolePulseSummary{Schema: "envoy-role-redelivery-v1", Cohort: name,
 			Status: "not_started", Interpretation: "unqualified_development_evidence", Config: cfg,
 			Limitations: []string{
 				"This focused populated fixture is not the historical retained-data footprint or a native apart proof.",
@@ -174,44 +195,17 @@ func TestRoleFrameRedeliveryDiagnostic(t *testing.T) {
 				"Unobserved deliveries include transport, SDK prefetch and relay processing; a held cut requires their total to be zero.",
 				"Client elapsed and the listener's stored answer are retained separately; HTTP transport time is not the listener's route elapsed.",
 				"Relay in-hand counts reconcile received-only reply tokens with consumer deliveries and require no relay-run exit after seeding; they are not heap introspection.",
-				"The role pulse runs first. Its unacknowledged tokens remain held during the non-role arm; both active and background populations and each held baseline are retained.",
-			}})
+				"Each arm runs on its own fresh three-node NATS cluster, listener, client sessions and wire proxies, populated with both cohorts under identical frame, age, registration and hold policies; only the arm's own cohort is pulsed.",
+				"The arms run one after another, so their backlogs are built, aged and measured at different times on different processes; cross-arm differences include that fixture-to-fixture variation and are not a same-instant matched comparison.",
+			}}})
 	}
-	var rig *rolePulseRig
 	t.Cleanup(func() {
-		if rig != nil && rig.probe != nil {
-			writeJSON(t, filepath.Join(out, "role-redelivery-wire-all.json"), rig.probe.raw())
-		}
-		if rig != nil && rig.sessions != nil {
-			writeJSON(t, filepath.Join(out, "role-redelivery-session-records.json"), map[string]any{
-				"frames": rig.sessions.Transcripts(), "registrations": rig.sessions.Registrations()})
-		}
-		for _, summary := range summaries {
-			if summary.Status == "not_started" && t.Failed() {
-				summary.Errors = append(summary.Errors, "setup or an earlier phase failed; no samples are imputed for this pulse")
-			}
-			if summary.Status == "measuring" {
-				summary.Status = "measurement_interrupted"
-				summary.Errors = append(summary.Errors, "the pulse did not reach its closing cut; retained samples are partial")
-			}
-			summary.TestFailed = t.Failed()
-			if rig != nil && rig.listener != nil {
-				rolePulseClaimLogs(summary, rig.stack, rig.listener.Output.Lines("its role's claim could not be read"))
-			}
-			writeJSON(t, filepath.Join(out, "role-redelivery-"+summary.Cohort+".json"), summary)
-			data, err := json.Marshal(summary)
-			if err != nil {
-				t.Errorf("encode %s diagnostic: %v", summary.Cohort, err)
-				continue
-			}
-			fmt.Printf("ROLE_REDELIVERY_DIAGNOSTIC %s\n", data)
-		}
-		if rig != nil && rig.listener != nil {
-			if err := os.WriteFile(filepath.Join(out, "role-redelivery-listener.log"), []byte(rig.stack.clean(rig.listener.Output.String())), 0o600); err != nil {
-				t.Error(err)
+		for _, arm := range arms {
+			if !arm.written {
+				arm.finish(t, nil)
 			}
 		}
-		rolePulseCompare(t, summaries, out)
+		rolePulseCompare(t, arms, comparison)
 	})
 	for name, target := range map[string]*int{"ROLE_PULSE_SESSIONS": &cfg.Sessions, "ROLE_PULSE_FRAMES": &cfg.Frames, "ROLE_PULSE_PAYLOAD_BYTES": &cfg.PayloadBytes} {
 		if raw := os.Getenv(name); raw != "" {
@@ -232,21 +226,39 @@ func TestRoleFrameRedeliveryDiagnostic(t *testing.T) {
 	if cfg.Control != "" && cfg.Control != "omit_claim_observation" {
 		t.Fatal("ROLE_PULSE_CONTROL must be empty or omit_claim_observation")
 	}
-	for _, summary := range summaries {
-		summary.Config = cfg
+	cfg.Scale = "default_full"
+	if cfg.Sessions != defaults.Sessions || cfg.Frames != defaults.Frames || cfg.PayloadBytes != defaults.PayloadBytes || cfg.Age != defaults.Age {
+		cfg.Scale = "overridden_development_only"
+	}
+	for _, arm := range arms {
+		arm.summary.Config = cfg
 	}
 	identity := rolePulseReadIdentity(t)
-	for _, summary := range summaries {
-		summary.Identity = identity
+	for _, arm := range arms {
+		arm.summary.Identity = maps.Clone(identity)
+		arm.summary.Identity["arm"], arm.summary.Identity["arm_output_directory"], arm.summary.Identity["fixture"] = arm.summary.Cohort, arm.dir, "fresh_per_arm"
 	}
-	rig = &rolePulseRig{cfg: cfg}
+	// A pulse leaves its never-acknowledged redeliveries in hand for the rest of its fixture's
+	// life, so each arm gets a fixture of its own; one after another, so two fixtures never share
+	// the CPU envelope.
+	for _, arm := range arms {
+		t.Run(arm.summary.Cohort, func(t *testing.T) {
+			arm.run(t, cfg)
+		})
+	}
+}
+
+func (a *rolePulseArm) run(t *testing.T, cfg rolePulseConfig) {
+	identity := a.summary.Identity
+	rig := &rolePulseRig{cfg: cfg, out: a.dir}
+	t.Cleanup(func() { a.finish(t, rig) })
 	rig.start(t, identity)
 	rig.populate(t)
 	identity["topology"] = rig.topology(t)
 	for _, name := range []string{"role", "non_role"} {
 		rig.awaitHeld(t, rig.ids[name])
 	}
-	latest := time.Time{}
+	var latest time.Time
 	for _, frame := range rig.sessions.Transcripts() {
 		if frame.StoredAt.After(latest) {
 			latest = frame.StoredAt
@@ -255,12 +267,47 @@ func TestRoleFrameRedeliveryDiagnostic(t *testing.T) {
 	if latest.IsZero() {
 		t.Fatal("no server storage timestamps were observed for the backlog")
 	}
-	if err := apartUntil(rig.ctx, latest.Add(cfg.Age)); err != nil {
+	aged := latest.Add(cfg.Age)
+	a.summary.BacklogStoredThrough, a.summary.AgedUntil = &latest, &aged
+	if err := apartUntil(rig.ctx, aged); err != nil {
 		t.Fatal(err)
 	}
-	for _, summary := range summaries {
-		rig.measure(t, summary)
+	rig.measure(t, a.summary)
+}
+
+func (a *rolePulseArm) finish(t *testing.T, rig *rolePulseRig) {
+	summary := a.summary
+	if rig != nil && rig.probe != nil {
+		writeJSON(t, filepath.Join(a.dir, "role-redelivery-wire-all.json"), rig.probe.raw())
 	}
+	if rig != nil && rig.sessions != nil {
+		writeJSON(t, filepath.Join(a.dir, "role-redelivery-session-records.json"), map[string]any{
+			"frames": rig.sessions.Transcripts(), "registrations": rig.sessions.Registrations()})
+	}
+	switch {
+	case summary.Status == "not_started" && t.Failed():
+		summary.Errors = append(summary.Errors, "setup or an earlier phase failed; no samples are imputed for this pulse")
+	case summary.Status == "not_started":
+		summary.Errors = append(summary.Errors, "this arm did not run in this process, for example because -run did not select it; no samples are imputed")
+	case summary.Status == "measuring":
+		summary.Status = "measurement_interrupted"
+		summary.Errors = append(summary.Errors, "the pulse did not reach its closing cut; retained samples are partial")
+	}
+	summary.TestFailed = t.Failed()
+	if rig != nil && rig.listener != nil {
+		rolePulseClaimLogs(summary, rig.stack, rig.listener.Output.Lines("its role's claim could not be read"))
+		if err := os.WriteFile(filepath.Join(a.dir, "role-redelivery-listener.log"), []byte(rig.stack.clean(rig.listener.Output.String())), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	writeJSON(t, filepath.Join(a.dir, "role-redelivery-"+summary.Cohort+".json"), summary)
+	a.written = true
+	data, err := json.Marshal(summary)
+	if err != nil {
+		t.Errorf("encode %s diagnostic: %v", summary.Cohort, err)
+		return
+	}
+	fmt.Printf("ROLE_REDELIVERY_DIAGNOSTIC %s\n", data)
 }
 
 func (r *rolePulseRig) start(t *testing.T, identity map[string]any) {
@@ -289,7 +336,7 @@ func (r *rolePulseRig) start(t *testing.T, identity map[string]any) {
 	}
 	r.stack = stack
 	t.Cleanup(func() {
-		manifest, err := tenfoldArchiveStackLogs(filepath.Join(os.Getenv("RUN"), "role-redelivery-nats-logs.tar.gz"), stack)
+		manifest, err := tenfoldArchiveStackLogs(filepath.Join(r.out, "role-redelivery-nats-logs.tar.gz"), stack)
 		text := ""
 		if err != nil {
 			text = stack.clean(err.Error())
@@ -695,10 +742,18 @@ func (r *rolePulseRig) population(t *testing.T, phase string, ids []string) role
 	return result
 }
 
-func rolePulseCompare(t *testing.T, summaries []*rolePulseSummary, out string) {
+func rolePulseCompare(t *testing.T, arms []*rolePulseArm, path string) {
 	t.Helper()
+	var cohorts []*rolePulseSummary
+	directories := map[string]string{}
+	for _, arm := range arms {
+		cohorts = append(cohorts, arm.summary)
+		directories[arm.summary.Cohort] = arm.dir
+	}
 	comparison := map[string]any{"interpretation": "unqualified_development_evidence", "apart_proof": "open",
-		"reason":  "Latency patterns alone are not labelled causal. Inspect matched populations, registration exposure, held baselines, pulse overlap and recovery after claim reads drain.",
-		"cohorts": summaries}
-	writeJSON(t, filepath.Join(out, "role-redelivery-comparison.json"), comparison)
+		"fixtures":        "independent: each arm ran, one after another, on its own fresh three-node NATS cluster, listener, client sessions and wire proxies populated with both cohorts",
+		"arm_directories": directories,
+		"reason":          "Latency patterns alone are not labelled causal. Inspect matched populations, registration exposure, held baselines, pulse overlap, recovery after claim reads drain, and the separate build and aging times of the two fixtures.",
+		"cohorts":         cohorts}
+	writeJSON(t, path, comparison)
 }
