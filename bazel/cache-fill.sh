@@ -21,7 +21,9 @@
 #   repository <os> <arch>
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
 #       --config=ci --keep_going --nobuild //...` (every non-manual target, under the default
-#       configuration), then `--nobuild` over that platform's class population, which covers the
+#       configuration), then `bazel mod graph --output=json`, the module graph bazel-diff reads in
+#       ci.yaml's targets job, whose module archives the analysis does not fetch, then
+#       `--nobuild` over that platform's class population, which covers the
 #       manual targets the legs run. The population is `tests(//...)` except the tests tagged
 #       ci-inner (a wrapper's inner test, which only its wrapper runs), cut by the class tags to
 #       the classes whose test job runs on that platform: test-arm64 runs the arm64 class (no
@@ -143,6 +145,16 @@ case "${1:-}" in
       echo "::endgroup::"
     }
     fetch_batch graph //...
+    # The module graph bazel-diff reads in the `targets` job (`bazel mod graph --output=json`):
+    # it fetches module archives the analysis above never needs, such as rules_jvm_external's,
+    # so without them in the cache every pull request's selection downloads them from GitHub
+    # and fails while GitHub's release downloads do.
+    echo "::group::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json"
+    if ! "$bazel" mod graph --output=json > /dev/null; then
+      echo "::error::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json failed"
+      failed=1
+    fi
+    echo "::endgroup::"
     if [ "${#classes[@]}" -gt 0 ]; then
       # The class queries of the `targets` job: the tests a leg can run, less the inner tests
       # only their wrappers run, cut to each class this platform's test jobs run.

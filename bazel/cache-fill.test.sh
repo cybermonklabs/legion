@@ -55,6 +55,10 @@ set -euo pipefail
     esac
   done
 } >> "\$STUB_LOG"
+if [ "\$1" = mod ]; then
+  [ "\${STUB_MOD_FAIL:-0}" = 1 ] && exit 37
+  exit 0
+fi
 if [ "\$1" = query ]; then
   [ "\${STUB_QUERY_FAIL:-0}" = 1 ] && exit 7
   expression=\${!#}
@@ -139,6 +143,7 @@ repository_case() {
 echo "case: repository on ARM64 analyses //... and the arm64 class population"
 repository_case arm Linux ARM64
 check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "fetches the module graph bazel-diff reads" "$(contains "$calls" '^ARGS: mod graph --output=json$')"
 check "queries tests(//...) less the ci-inner tests" \
   "$(contains "$calls" 'let t = tests(//\.\.\.) except attr(tags, "\\bci-inner\\b", //\.\.\.) in ')"
 check "queries the arm64 class" "$(is "$(grep -cF "$ARM64_PART" <<<"$calls")" 1)"
@@ -167,7 +172,7 @@ root=$(make_fixture targets-only '  targets:
 repository_case targets-only Linux ARM64
 check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
 check "runs no class query" "$(is "$(contains "$calls" '^ARGS: query')" false)"
-check "makes one Bazel call" "$(is "$(grep -c '^ARGS:' <<<"$calls")" 1)"
+check "makes two Bazel calls, the analysis and the module graph" "$(is "$(grep -c '^ARGS:' <<<"$calls")" 2)"
 
 echo "case: repository fails on a platform with no jobs, when Bazel fails, and when the query fails"
 root=$(make_fixture failures "$FIXTURE_JOBS")
@@ -190,6 +195,12 @@ err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" STUB_QUERY_FAIL=1 R
   bazel/cache-fill.sh repository Linux X64 2>&1) || status=$?
 check "failing class query exits 1" "$(is "$status" 1)"
 check "names the query" "$(contains "$err" 'classes browser x86_64: bazel query .* failed')"
+
+status=0
+err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" STUB_MOD_FAIL=1 REPOSITORY_CACHE="$work/mod-fail-repo" \
+  bazel/cache-fill.sh repository Linux X64 2>&1) || status=$?
+check "failing module graph exits 1" "$(is "$status" 1)"
+check "names the module graph" "$(contains "$err" 'module graph: bazel mod graph --output=json failed')"
 
 echo "case: a restoring job on a runner label of unknown shape is refused"
 bad_root=$(make_fixture bad-runner '  test-arm64:
