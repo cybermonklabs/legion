@@ -427,8 +427,8 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 
 // The copy of a role's prompt file is a blank line, the words ReadRolePrompt answered and a
 // newline, at `role-prompts/<name>.md` under the state directory, and each write replaces it whole:
-// a launch joins it byte for byte to the end of mechanics/headless.md, so the blank line puts the
-// role's words in a paragraph of their own.
+// a launch joins it after the pod guidance, so the blank line puts the role's words in a
+// paragraph of their own.
 func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
 	stateDir := t.TempDir()
 	copied := RolePromptCopy(stateDir, "checker")

@@ -1,10 +1,11 @@
-// Command reviewclonereplay is the real-process harness of a reviewer's own clone
-// (workspace.ProvisionReviewClone) on a clone that lacks an ancestor of a ref it holds, and of the
-// teardown of a reviewer's role-init whose setup fails. scripts/e2e/review-clone-refs-job.sh builds
-// it from one commit of this repository and runs it in a Kubernetes Job under gVisor, and
-// scripts/e2e/docs/review-clone-refs-job.md says what that Job proves. It drives each legion binary
-// under test through that binary's own `legion launcher role-init`, so one harness drives a binary
-// built at another commit, or the one an image carries, the same way.
+// Command reviewclonereplay is a legacy cross-release reproducer for binaries that provisioned
+// private reviewer clones. It checks missing-ancestor repair and failed-setup process cleanup.
+// scripts/e2e/review-clone-refs-job.sh builds the harness at one commit and runs binaries from
+// other commits or old images through their own `legion launcher role-init` under gVisor.
+// scripts/e2e/docs/review-clone-refs-job.md describes its legacy launch and ref assertions.
+// A current harness does not make a shared-workspace binary a clone-era fixed candidate.
+// Current-workspace verification uses scripts/e2e/shared-review-kind.sh and
+// scripts/e2e/review-head-relaunch.sh instead. This harness adds no current launch protocol.
 //
 // `reviewclonereplay state -work <dir>` builds, with the image's plain git and jj, the state every
 // launch starts from, under <dir>/scenario. An origin and a shared clone replay the life of a
@@ -21,11 +22,11 @@
 // exit, whether the deadline ended it, how long it ran, the peak of the container's processes but
 // the harness's own while it ran and what it printed.
 //
-// After the deletion the step plants in the review clone, at every run, the state that refresh
-// fetch left in such a clone on this history, as the workspace tests plant it: git's pack of b3's
-// history above b1 (`pack-objects --revs` in the shared clone), indexed into the review clone
-// (`index-pack --stdin`), and the stale tracking ref set at b3, so that the clone holds b2 and b3,
-// lacks b1 and has no .git/shallow. The step does not run that fetch there: on this history the
+// After the deletion the step plants the legacy failure state in the review clone at every run:
+// git's pack of b3's history above b1 (`pack-objects --revs` in the shared clone), indexed into
+// the review clone (`index-pack --stdin`), and the stale tracking ref set at b3.
+// The clone therefore holds b2 and b3, lacks b1 and has no .git/shallow.
+// The step does not run that fetch there: on this history the
 // fetch fetches what it lacks again from inside its own fetch, process after process, and in a
 // gVisor Job that loop never leaves the state within a bound (it ran to its deadline at peaks
 // above 10,000 processes), while a replay of that release whose loop ended when its forks failed
@@ -36,8 +37,8 @@
 // `reviewclonereplay binary -work <dir> -name <name> -legion <path> -source <text> [-fixed]` runs
 // one legion binary over its own copy of that state (`cp -a` of <dir>/pristine back to
 // <dir>/scenario, whose paths every clone's configuration names): two launches of the
-// reviewer's role-init, and, for a binary expected to hold the fix (-fixed), two more whose
-// provision fails on purpose, the second with a process planted in role-init's user namespace.
+// reviewer's role-init. An explicitly designated clone-era fixed binary (-fixed) gets two more
+// launches whose provision fails, the second with a process planted in role-init's user namespace.
 // Each launch runs role-init as the launcher of a gVisor issue pod runs it: the argv
 // launcher.RoleInitArgv writes, its first word the binary under test, cloned into namespaces of
 // its own (launcher.RoleNamespaceAttr), over a layout launcher.LayOutRole makes, with the status

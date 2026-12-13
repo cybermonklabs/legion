@@ -18,7 +18,7 @@ import {
   stringArg,
 } from "./context";
 import { type ClosingNote, closeAccount, refusalWithCode, withAccount } from "./failures";
-import { notSubscribed } from "./results";
+import { notSubscribed, withWriteRecipients } from "./results";
 
 type IssueStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
 
@@ -134,14 +134,18 @@ export async function statusChangeCommand(
   );
   if (!changed.some((entry) => entry.key === before.key))
     lines.push(namedLine(answer.issue.status));
-  return {
-    text: lines.join("\n"),
-    details: {
-      issue: before.key,
-      status: answer.issue.status,
-      external_links: (answer.issue.external_links ?? []).map((link) => link.url),
-      changed: changed.map(({ key, status, parent }) => ({ key, status, parent })),
-      ...(closingNote === undefined ? {} : { message: closingNote.id }),
+  return withWriteRecipients(
+    {
+      text: lines.join("\n"),
+      details: {
+        issue: before.key,
+        status: answer.issue.status,
+        external_links: (answer.issue.external_links ?? []).map((link) => link.url),
+        changed: changed.map(({ key, status, parent }) => ({ key, status, parent })),
+        ...(closingNote === undefined ? {} : { message: closingNote.id }),
+      },
     },
-  };
+    answer,
+    { additional: closingNote === undefined ? [] : [closingNote.answer] }
+  );
 }

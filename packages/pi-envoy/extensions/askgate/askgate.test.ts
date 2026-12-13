@@ -28,13 +28,9 @@ import {
   UPLOAD_MATRIX_NAMES,
   UPLOAD_MATRIX_PATHS,
 } from "@legion/envoy-client/test/upload-type-matrix";
-import {
-  moduleBase,
-  moduleDirectory,
-  shellQuote,
-  wordDirectory,
-} from "@legion/pi-shared/test/test-paths";
+import { shellQuote, wordDirectory } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { processEnded } from "@legion/test-fixtures/process-end";
@@ -3349,8 +3345,10 @@ console.log(JSON.stringify(args, null, 2));
   // cost it its marker. Every row below is run through real bash with a stand-in `dispatch` that
   // prints the argv it got and its standard input.
   describe("the override comment, wherever the command's line ends", () => {
-    // The stand-in's shebang is bun, so its directory's path holds no '?' (test-paths.ts).
-    const argvBin = moduleDirectory(import.meta.dir, "argv-dispatch-");
+    // The stand-in's shebang is bun, so its path holds no '?' or '\' (`bunModuleRoot`).
+    const argvBin = temporaryDirectory("argv-dispatch", {
+      root: bunModuleRoot({ from: import.meta.dir }),
+    });
     /** Where a rebuttal that ran would leave its mark; no row may create one. Each rebuttal shape
      * writes the path as an unquoted word inside its own quotes, so it holds no blank, `'`, `?`
      * or `\` (test-paths.ts): quoting it would turn a rebuttal into another of the shapes below. */
@@ -4691,9 +4689,11 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
      * A stand-in `dispatch` of its own, which consumes the marker for the argv bash hands it, as
      * the CLI does: it parses its own flags into the arguments the marker binds, reads `-` from
      * standard input, and prints both the argv it got and what `consumeMarker` answered. Its
-     * shebang is bun, so its directory's path holds no '?' (test-paths.ts).
+     * shebang is bun, so its directory's path holds no '?' or '\' (`bunModuleRoot`).
      */
-    const consumingBin = moduleDirectory(import.meta.dir, "consuming-dispatch-");
+    const consumingBin = temporaryDirectory("consuming-dispatch", {
+      root: bunModuleRoot({ from: import.meta.dir }),
+    });
     beforeAll(() => {
       fs.writeFileSync(
         path.join(consumingBin, "dispatch"),
@@ -5759,8 +5759,10 @@ describe("the literal grammar, widened to forms with no expansion", () => {
   // the CLI would receive for each form. The directory's path is reserved here and the fixture is
   // staged in the `beforeAll` below, which Bun runs after the one the reservation registered: a
   // run that selects no row of this describe makes none of it.
-  // The stand-in's shebang is bun, so the directory's path holds no '?' (test-paths.ts).
-  const root = moduleDirectory(import.meta.dir, "askgate-argv-");
+  // The stand-in's shebang is bun, so its directory's path holds no '?' or '\' (`bunModuleRoot`).
+  const root = temporaryDirectory("askgate-argv", {
+    root: bunModuleRoot({ from: import.meta.dir }),
+  });
   const bin = path.join(root, "bin");
   // A home of the test's own: no child here reads the caller's.
   const home = path.join(root, "home");
@@ -6150,9 +6152,10 @@ describe("eval cells that run the dispatch CLI (A1)", () => {
 });
 
 describe("sessions", () => {
-  // A row below writes a stand-in whose shebang is bun, so the directories hold no '?'
-  // (test-paths.ts).
-  const makeDirectory = temporaryDirectories("askgate", { root: moduleBase(import.meta.dir) });
+  // A row below writes a stand-in whose shebang is bun, so the directories hold no '?' or '\'.
+  const makeDirectory = temporaryDirectories("askgate", {
+    root: bunModuleRoot({ from: import.meta.dir }),
+  });
 
   test("a halt in one session does not carry into the next", async () => {
     enterRow();

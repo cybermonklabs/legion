@@ -84,7 +84,7 @@ PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advis
 The holder keeps the class through every concurrent build and version record, then explicitly
 unlocks before resetting its dedicated connection.
 An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
-The eight deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
+The nine deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
 the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
 Serving also opens one Store-owned work pool, capped at four connections, alongside its request
@@ -318,6 +318,23 @@ unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/air
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
+
+`TestTheBinaryBoundsScalarValidity` extends the real token-revocation fixture with scalar validity:
+long-lived session, machine and personless tokens, a stored expiry and a not-held deadline that
+bound the duration, explicit zero validity, held people, a passed deadline, and the unchanged
+inactive and unavailable answers.
+`TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs a verifier built from an actual
+published release against this tree's compiled broker.
+It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
+`packages/envoy/scripts/build-released-scalar-client.sh` wrote.
+`TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
+strict-reader rollout check and also needs the script's `--with-broker` output.
+`packages/envoy/scripts/README.md` gives the build, the narrow test commands, the captures and the
+negative control of each check.
+Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
+These tests prove the broker's answer and the released readers' compatibility.
+They prove no reader's admission or cache bound: each reader that enforces `valid_for` holds its own
+tests.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in
 `concepts.md` says which names its constraints bind, and in which clients.

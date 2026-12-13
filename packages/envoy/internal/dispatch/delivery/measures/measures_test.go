@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -567,6 +568,46 @@ func TestQuantileRoundsEachStepOnEveryArchitecture(t *testing.T) {
 		cell := FoldTiming([]DayPart{SamplesPart(time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC), SeriesMinutes, c.sorted, nil)})
 		if cell.P90Minutes == nil || *cell.P90Minutes != c.cell {
 			t.Errorf("%s: FoldTiming's p90_minutes = %v, want %v", c.name, show(cell.P90Minutes), c.cell)
+		}
+	}
+}
+
+func TestDeployRunSuccessUsesTheConclusionTable(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)
+	conclusions := []*delivery.DeliveryRunConclusion{nil}
+	for _, conclusion := range delivery.DeliveryRunConclusions {
+		conclusions = append(conclusions, new(conclusion))
+	}
+	for _, conclusion := range conclusions {
+		name, class := "not completed", cievidence.ClassNotCompleted
+		if conclusion != nil {
+			name, class = string(*conclusion), cievidence.Conclusion(*conclusion).Class()
+		}
+		for _, reached := range []bool{false, true} {
+			t.Run(name+"/reached="+strconv.FormatBool(reached), func(t *testing.T) {
+				run := Run{ID: 1, StartedAt: day, Conclusion: conclusion, ReachedProduction: reached}
+				got := FoldDeployRunSuccess(DeployRunSuccessDay(day, []Run{run}))
+				wantConcluded, wantReached, wantCancelled := 0, 0, 0
+				if class == cievidence.ClassPass || class == cievidence.ClassFail {
+					wantConcluded = 1
+					if reached {
+						wantReached = 1
+					}
+				}
+				if class == cievidence.ClassCancelled {
+					wantCancelled = 1
+				}
+				if got == nil || got.Concluded != wantConcluded || got.ReachedProduction != wantReached || got.Cancelled != wantCancelled {
+					t.Fatalf("deploy-run success = %+v, want concluded=%d, reached=%d, cancelled=%d for class %s",
+						got, wantConcluded, wantReached, wantCancelled, class)
+				}
+				var wantRate *float64
+				if wantConcluded != 0 {
+					wantRate = new(float64(wantReached))
+				}
+				assertOptional(t, "deploy-run success rate", got.Rate, wantRate)
+			})
 		}
 	}
 }

@@ -7,7 +7,7 @@ body: |-
     Concurrent builds do not hold the serving boot's advisory key. Explicit migration
     commands serialize on the canonical `migration-runner` session class before any
     version write, retry idle without a PostgreSQL waiter, and discard a backend whose
-    acquisition or unlock answer is uncertain. All eight existing advisory classes,
+    acquisition or unlock answer is uncertain. All nine existing advisory classes,
     including storetest's template lock, retain their deployed keys and lock scopes.
     Grant-log reads use one Store-owned four-connection work pool, without borrowing
     request capacity. Both pools retain connection hooks and a 30-second

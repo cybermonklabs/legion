@@ -991,9 +991,10 @@ func markdownQuoteMatches(text flattenedText, quote string) []quoteMatch {
 // quote's own. A quote matches by its text, which a short table row's padded cells do not hold, so
 // its tables are read only while they need no padding (quoteBudget), and a quote each
 // operation of an edit batch resolves costs no padded cell. A quote that makes more elements than
-// a write may is refused before goldmark builds the rest of it, and reads as no markdown.
+// a write may is refused before goldmark builds the rest of it, and reads as no markdown. A quote
+// is a piece of the text it is found in, so a U+FEFF it starts with is text (keepLeadingMark).
 func renderedMarkdownQuote(quote string) (flattenedText, bool) {
-	parsed, err := parseStamped(quote, quoteBudget())
+	parsed, err := parseStamped(quote, keepLeadingMark, quoteBudget())
 	if err != nil {
 		return flattenedText{}, false
 	}
@@ -1822,7 +1823,7 @@ func markAttributeID(typ string, value any) string {
 // (renderedMarkTypes) - Proof and Dispatch anchors - and with adjacent text runs under equal
 // written marks merged into one that keeps the first run's attributes and children. That is what
 // the rendering reads (writtenTree), with lineBreaks false, so no line break is rewritten, and
-// before any U+0000 is written (nulsWrittenTree): the text and the attributes are node's own
+// before characters are rewritten (charactersWrittenTree): the text and the attributes are node's own
 // bytes. The copy is the caller's, which cloneNode gives whether or not the rendering writes
 // anything otherwise, since callers own and change what they get (docs.asUploaded, the paragraph
 // a docs edit builds, spreadDifferences).
