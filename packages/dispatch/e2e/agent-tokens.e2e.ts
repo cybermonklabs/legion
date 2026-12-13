@@ -1147,6 +1147,8 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
   // The first token made is the list's last row, below the window's first screen: the reader
   // scrolls to it.
   await row.scrollIntoViewIfNeeded();
+  // Native title tooltips need full-window capture, not a screenshot of page content.
+  await row.getByTitle(`${NAME_103} · dsp_${long.prefix}`, { exact: true }).hover();
   const shell = table.locator("xpath=..");
   const box = await shell.boundingBox();
   const rowBox = await row.boundingBox();
@@ -1188,6 +1190,9 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   minted.push(
     await mintAsAlice({ expires_at: new Date(now + 6 * DAY_MS).toISOString(), name: "laptop" })
   );
+  for (const name of [NAME_103, "nightly cost reader", "old build farm pod"]) {
+    minted.push(await mintAsAlice({ name }));
+  }
   for (const token of minted) {
     expect((await whoamiWithToken(token.token)).status, `a read with ${token.name}`).toBe(200);
   }
@@ -1223,8 +1228,7 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
 test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps Edit and Revoke on its first line, and a tap on its name shows the whole name @phone @phone-only", async ({
   page,
 }, testInfo) => {
-  await mintAsAlice({ name: NAME_103 });
-  await mintAsAlice({ name: NAME_40 });
+  await mintSevenNames();
   await page.goto("/settings");
   // What the page reads of its device, kept beside the run's other output.
   const device = await page.evaluate(() => ({
@@ -1293,6 +1297,7 @@ test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps
     }),
     "the dialog's title holds the whole name"
   ).toEqual({ cut: false, inside: true, lines: true });
+  await dialog.screenshot({ path: testInfo.outputPath("c-c-token-layout-3-390.png") });
 });
 
 /** After Create token made `made`: the panel with its one-time value stands in the viewport,
@@ -1333,12 +1338,11 @@ test("c-c-token-layout (4): at 1440 px, once Create token closes the dialog, the
   await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-1440.png") });
 });
 
-// The same at 390 px on the phone project, where three cards and the sign-in help already fill
-// more than the window's first screen.
+// The same seven-token setup at 390 px on the phone project, including both long names.
 test("c-c-token-layout (4): at 390 px, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus @phone @phone-only", async ({
   page,
 }, testInfo) => {
-  for (const name of [NAME_103, NAME_40, "laptop"]) await mintAsAlice({ name });
+  await mintSevenNames();
   await page.goto("/settings");
   await expect(tokenList(page)).toBeVisible();
   await openNewToken(page);
@@ -1346,6 +1350,23 @@ test("c-c-token-layout (4): at 390 px, once Create token closes the dialog, the 
   await expectShownFirst(page, made);
   await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-390.png") });
 });
+
+/** Starting at the made token panel's focused heading, copy with keys alone and authenticate
+ *  with the clipboard's value. */
+async function copyShownTokenByKeys(page: Page, made: CreatedAgentToken): Promise<Locator> {
+  const panel = page.getByRole("status").filter({ hasText: "Copy this token now." });
+  await page.keyboard.press("Tab");
+  await expect(
+    panel.getByRole("button", { name: "Copy token" }),
+    "one Tab after Create token"
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByText("Copied", { exact: true })).toBeVisible();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied, "the clipboard holds the made token's value").toBe(made.token);
+  expect((await whoamiWithToken(copied)).status, "a read with the copied value").toBe(200);
+  return panel;
+}
 
 // Once Create token has closed the dialog, with the keyboard alone, one Tab from the panel's
 // first line reaches Copy token and Enter presses it: the clipboard then holds the made token's
@@ -1362,18 +1383,24 @@ test("c-c-token-layout (5): after Create token, Tab and Enter alone copy the mad
   await expect(tokenList(page)).toBeVisible();
   await openNewToken(page);
   const made = await makeToken(page, "Copied by keys");
-  const panel = page.getByRole("status").filter({ hasText: "Copy this token now." });
-  await page.keyboard.press("Tab");
-  await expect(
-    panel.getByRole("button", { name: "Copy token" }),
-    "one Tab after Create token"
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(panel.getByText("Copied", { exact: true })).toBeVisible();
-  const copied = await page.evaluate(() => navigator.clipboard.readText());
-  expect(copied, "the clipboard holds the made token's value").toBe(made.token);
-  expect((await whoamiWithToken(copied)).status, "a read with the copied value").toBe(200);
+  const panel = await copyShownTokenByKeys(page, made);
   await panel.screenshot({ path: testInfo.outputPath("c-c-token-layout-5.png") });
+});
+
+test("c-c-token-layout (5): at 390 px, Tab and Enter alone copy the made token's value, and a read with the copied value answers 200 @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  await mintSevenNames();
+  await page.goto("/settings");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: new URL(page.url()).origin,
+  });
+  await expect(tokenList(page)).toBeVisible();
+  await openNewToken(page);
+  const made = await makeToken(page, "Copied by keys");
+  await expectShownFirst(page, made);
+  const panel = await copyShownTokenByKeys(page, made);
+  await panel.screenshot({ path: testInfo.outputPath("c-c-token-layout-5-390.png") });
 });
 
 // A card with the room writes the days left in full. At main's 896 px column a 6-day token's card
@@ -1387,6 +1414,15 @@ test("c-c-token-layout (6): at main's 896 px column a 6-day token's card writes 
     expires_at: new Date(Date.now() + 6 * DAY_MS).toISOString(),
     name: "Six days left",
   });
+  for (const name of [
+    NAME_103,
+    "release script on the build farm",
+    "nightly cost reader",
+    "laptop",
+    "old build farm pod",
+  ]) {
+    await mintAsAlice({ name });
+  }
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   const card = tokenCard(page, "Six days left");
@@ -1431,14 +1467,13 @@ test("the new token's one-time value stands in view once the New token dialog cl
   ).toBeInViewport();
 });
 
-// The same on a phone, where the cards of three tokens and the sign-in help below them already
-// fill more than the window's first screen.
+// The same seven-token setup on a phone, including the 40- and 103-character names.
 test("the new token's one-time value stands in view once the New token dialog closes, on a phone @phone @phone-only", async ({
   page,
 }) => {
-  for (const n of [1, 2, 3]) await mintAsAlice({ name: `Listed token ${n}` });
+  await mintSevenNames();
   await page.goto("/settings");
-  await expect(tokenCard(page, "Listed token 3")).toHaveCount(1);
+  await expect(tokenCard(page, NAME_40)).toHaveCount(1);
   await openNewToken(page);
   const made = await makeToken(page, "Shown once");
   await expect(shownOnce(page)).toHaveText(made.token);
