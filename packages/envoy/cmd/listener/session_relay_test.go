@@ -2367,16 +2367,17 @@ func relaySettling() bool {
 }
 
 // relayInTermPoll reports whether a goroutine of the process is in a relay's term poll: the wait of
-// a run whose pull is past its bound for the bound to come back or the term's end to cancel it
-// (relayNATS), which writes nothing while it waits. It is the one waitUnlessDone call relayNATS
-// makes itself. A trace names each call on one line and the call's file on the next, so the
-// caller's line is two below the callee's; both are matched without the package, as
-// relayMethodFrame matches.
+// a run whose pull or frame publish is past its bound for the bound to come back or the term's end
+// to cancel it (relayNATS), which writes nothing while it waits. It is the one waitUnlessDone call
+// relayNATS makes, inside its function literal pastTerm, which a trace names relayNATS.func<n>. A
+// trace names each call on one line and the call's file on the next, so the caller's line is two
+// below the callee's; both are matched without the package, as relayMethodFrame matches.
 func relayInTermPoll() bool {
+	caller := strings.TrimSuffix(relayMethodFrame("relayNATS"), "(") + ".func"
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
 		lines := strings.Split(trace, "\n")
 		for i := 0; i+2 < len(lines); i++ {
-			if strings.Contains(lines[i], ".waitUnlessDone(") && strings.Contains(lines[i+2], relayMethodFrame("relayNATS")) {
+			if strings.Contains(lines[i], ".waitUnlessDone(") && strings.Contains(lines[i+2], caller) {
 				return true
 			}
 		}
