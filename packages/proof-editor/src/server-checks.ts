@@ -33,6 +33,9 @@
  * - A typed block whose content breaks its content rule is kept as written, and a node Milkdown
  *   cannot build around its children is built without the content check (`closeUnchecked`), so the
  *   service holds the tree to its rules itself and refuses it in its own words.
+ *
+ * A read without these checks may take the inline bound alone (`remarkInlineNestingRefusal`):
+ * the engine host's display reads, which the service draws as literal text where they refuse.
  */
 
 import type { NodeType, Node as ProseMirrorNode } from "@milkdown/prose/model";
@@ -128,8 +131,9 @@ const INLINE_MARKS: Record<string, true> = {
   inlineCode: true,
 };
 
-/** The cap on nested marks the parse of a strict read sets (`capInlineNesting`): an emphasis, a
- *  strong or a strikethrough, by their token types, opened inside `depth` others builds no node. */
+/** The cap on nested marks the parse of a strict or display read sets (`capInlineNesting`): an
+ *  emphasis, a strong or a strikethrough, by their token types, opened inside `depth` others builds
+ *  no node. */
 const INLINE_NESTING_CAP: {
   readonly depth: number;
   readonly tokens: Readonly<Record<string, true>>;
@@ -166,8 +170,8 @@ function inlineDepth(node: BlockNode): number {
 /**
  * The document service's nesting bounds, which it refuses and the editor reads otherwise: an
  * opener the parse refused past `maxBlockNesting` (./block-nesting.ts), and then a textblock whose
- * inline marks nest past `MAX_INLINE_NESTING`. The refusal names the line of the opener or the
- * textblock.
+ * inline marks nest past `MAX_INLINE_NESTING` (`refuseInlineNesting`). The refusal names the line
+ * of the opener or the textblock.
  */
 function refuseNesting(
   tree: BlockNode,
@@ -182,6 +186,14 @@ function refuseNesting(
       "nesting"
     );
   }
+  refuseInlineNesting(tree, source, pastInlineBound);
+}
+
+function refuseInlineNesting(
+  tree: BlockNode,
+  source: string,
+  pastInlineBound: WeakSet<object>
+): void {
   const visit = (node: BlockNode): void => {
     for (const child of node.children ?? []) {
       const at = child.position?.start?.offset;
@@ -242,11 +254,11 @@ function refuseLabelMatches(tree: BlockNode): void {
 }
 
 /**
- * Measures a strict read's inline nesting before images flatten their labels, and caps how deep
- * it builds emphasis, strong and strikethrough nodes. The compiler counts links, images, code and
+ * Measures a read's inline nesting before images flatten their labels, and caps how deep it
+ * builds emphasis, strong and strikethrough nodes. The compiler counts links, images, code and
  * those marks before either handler runs, so an image inside a link counts two, including all
  * marks inside the image's label. It records each textblock that passes the bound by identity.
- * `refuseNesting` checks those blocks in document order, alongside its post-tree depth check.
+ * `refuseInlineNesting` checks those blocks in document order, alongside its post-tree depth check.
  *
  * The compiler cap keeps 101 emphasis, strong or strikethrough ancestors and leaves out deeper
  * wrappers. The attention resolver also builds at most 101 levels from one matched pair of runs:
@@ -255,18 +267,13 @@ function refuseLabelMatches(tree: BlockNode): void {
  * millions of events or making recursive transforms walk the full depth before the refusal. The
  * element budget is weighed by `ReadTrace.enterRoot` after the nesting refusal.
  */
-function capInlineNesting(processor: Processor): {
-  pastInlineBound: WeakSet<object>;
-  parses: WeakMap<object, ParseContext>;
-} {
+function capInlineNesting(processor: Processor): WeakSet<object> {
   const pastInlineBound = new WeakSet<object>();
-  const parses = new WeakMap<object, ParseContext>();
   const data = processor.data();
   // `attentionNestingCap` is a hook read by the patched attention resolver.
   const syntax = data as { micromarkExtensions?: unknown[] };
   syntax.micromarkExtensions ??= [];
   syntax.micromarkExtensions.push({ attentionNestingCap: { null: [INLINE_NESTING_CAP.depth] } });
-  syntax.micromarkExtensions.push(elementCountExtension);
   data.fromMarkdownExtensions ??= [];
   data.fromMarkdownExtensions.push({
     inlineNestingCap: INLINE_NESTING_CAP,
@@ -277,11 +284,21 @@ function capInlineNesting(processor: Processor): {
         pastInlineBound.add(node);
       },
     },
-    parseContext(tree: object, parser: ParseContext): undefined {
-      parses.set(tree, parser);
-    },
   });
-  return { pastInlineBound, parses };
+  return pastInlineBound;
+}
+
+/**
+ * remark transformer: refuses the first textblock, in document order, whose inline marks nest
+ * past the service's bound, under the caps of `capInlineNesting`, for a read that takes none of
+ * the service's other checks. A run nested far past the bound is refused in a strict read's time,
+ * rather than built and walked level by level.
+ */
+export function remarkInlineNestingRefusal(processor: Processor) {
+  const pastInlineBound = capInlineNesting(processor);
+  return (tree: BlockNode, file: { toString(): string }): void => {
+    refuseInlineNesting(tree, markdownSource(file), pastInlineBound);
+  };
 }
 
 /**
@@ -297,7 +314,19 @@ export function remarkServerRefusals(
   checks: ServerChecks,
   blockSchema: BlockSchema | undefined
 ) {
-  const { pastInlineBound, parses } = capInlineNesting(processor);
+  const pastInlineBound = capInlineNesting(processor);
+  const parses = new WeakMap<object, ParseContext>();
+  const data = processor.data();
+  // `elementCount` is a hook read by the patched tokenizers; the upstream extension type omits it.
+  const syntax = data as { micromarkExtensions?: unknown[] };
+  syntax.micromarkExtensions ??= [];
+  syntax.micromarkExtensions.push(elementCountExtension);
+  data.fromMarkdownExtensions ??= [];
+  data.fromMarkdownExtensions.push({
+    parseContext(tree: object, parser: ParseContext): undefined {
+      parses.set(tree, parser);
+    },
+  });
   const declared = new Set((blockSchema?.types ?? []).map((type) => type.name));
   return (tree: BlockNode, file: { toString(): string }): void => {
     const source = markdownSource(file);
