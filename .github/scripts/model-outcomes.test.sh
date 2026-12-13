@@ -217,6 +217,43 @@ for boundary in '0 0' '255 0' '256 256' '511 256'; do
     "$(is "$(cat "$root/spec-check.args")" "checks --dir $root/.dispatch/spec --job formal-models-deep / plan-workflow-shards-$first")"
 done
 
+echo "case: setups and family legs report through the real part helper and deep outcomes interface, one check each"
+probes='both-author ineligible review-by-implementer needs-added-part owner-and-implementation steps-and-owner
+no-attester merge-cycle early-merge-cycle plain-cycle refused-merge needs-part'
+setups_ids=(plan-workflow-setups-deep-hold-plan-approved)
+for n in $(seq -w 1 64); do setups_ids+=("plan-workflow-setups-deep-hold-group$n-approved"); done
+for probe in $probes; do setups_ids+=("plan-workflow-setups-refusal-$probe-approved"); done
+tlc_ids=(plan-workflow-setups-family-hold-approved plan-workflow-corpus-infra4681-normal-approved plan-workflow-simulator-hold-approved)
+# leg_steps <step id that ran>: every check step of the shared TLC steps, each skipped but the one that ran.
+leg_steps() {
+  { printf '%s\n' check-plan-workflow-setups-deep-hold check-plan-workflow-setups-family-hold check-plan-workflow-corpus \
+      check-plan-workflow-simulator-hold; printf 'check-plan-workflow-setups-refusal-%s\n' $probes; } |
+    jq -Rcn --arg ran "$1" '[inputs | {key: ., value: {outcome: (if . == $ran then "success" else "skipped" end),
+      conclusion: (if . == $ran then "success" else "skipped" end), outputs: {}}}] | from_entries'
+}
+for leg in '{"focus":"group02"}|check-plan-workflow-setups-deep-hold|plan-workflow-setups-deep-hold-group02-approved|setups' \
+  '{"focus":"plan"}|check-plan-workflow-setups-deep-hold|plan-workflow-setups-deep-hold-plan-approved|setups' \
+  '{"focus":"merge-cycle"}|check-plan-workflow-setups-refusal-merge-cycle|plan-workflow-setups-refusal-merge-cycle-approved|setups' \
+  '{"focus":"early-merge-cycle"}|check-plan-workflow-setups-refusal-early-merge-cycle|plan-workflow-setups-refusal-early-merge-cycle-approved|setups' \
+  '{"part":"plan-workflow-family-approved"}|check-plan-workflow-setups-family-hold|plan-workflow-setups-family-hold-approved|tlc'; do
+  IFS='|' read -r matrix ran id job <<< "$leg"
+  if [[ $job == setups ]]; then ids=("${setups_ids[@]}"); else ids=("${tlc_ids[@]}"); fi
+  root=$(fixture "setups-${id}" "$(list "$(models plan-workflow "${ids[@]}")")")
+  ln -s "$script_dir/formal-models-deep-outcomes.sh" "$root/.github/scripts/formal-models-deep-outcomes.sh"
+  (
+    export MATRIX=$matrix TOOLS=success HOLDS=attestedDone RUNNER_TEMP="$root" GITHUB_ENV="$root/part.env"
+    bash "$script_dir/plan-workflow-deep-part.sh"
+    while IFS='=' read -r name value; do export "$name=$value"; done < "$root/part.env"
+    STEPS=$(leg_steps "$ran") GITHUB_OUTPUT="$root/output" PATH="$root/bin:$PATH" \
+      bash "$root/.github/scripts/formal-models-deep-outcomes.sh" > "$root/out" 2>&1 || echo "exit $?" >> "$root/out"
+  )
+  output=$(cat "$root/output")
+  check "$matrix: reports its own check alone, none of another leg's" "$(is "$(outcomes)" "$id=success")"
+  check "$matrix: exits 0, passing over the skipped steps of the other legs" "$(is "$(contains "$(cat "$root/out")" '^exit ')" false)"
+  check "$matrix: selects the check-run name of its job" \
+    "$(is "$(cat "$root/spec-check.args")" "checks --dir $root/.dispatch/spec --job formal-models-deep / plan-workflow-$job")"
+done
+
 witness_checks=$(list "$(models plan-workflow pw-a pw-b pw-c pw-d)")
 
 echo "case: passing, with --checks: the listed checks' lines in the job's order, and each skipped check step outside the list passed over"

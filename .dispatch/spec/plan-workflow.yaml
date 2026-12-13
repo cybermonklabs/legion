@@ -202,6 +202,27 @@ failing_example:
   - A change of the workflow that keeps the start rule of needs in force when its planted fault removes it, so that the fault no longer breaks start order.
 ---
 type: check
+id: plan-workflow-checks-test-setup-groups
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-checks-test-setup-groups
+  job: model-plan-workflow / model-plan-workflow-tests
+claim: Every test of the setup groups test module passes, so the deep run's setup groups hold each setup that Legion admits in the deep module, and the corpus plan, exactly once, and each group selects its own setups alone.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the model's directory, run the shared Quint script with the kind test on the setup groups test module.
+  - Pass seed 0x6542 and 1 sample, as the step does.
+  - The module binds the deep module's setups and corpus plan with the drop the empty string, and compares the selection of the empty focus set with the selection of the union of the groups.
+  - It holds the groups to the admitted names, so that no name is missing, held twice, refused or in an empty group, with a control for each of those four.
+  - It selects one group of many setups, the group of the eight setups that share one initial state, and the corpus plan alone, and requires each to select its own names.
+  - The check passes only when every test of the module passes.
+failing_example:
+  - A setup group list that leaves out a setup that Legion admits, so that no leg of the deep run holds it.
+---
+type: check
 id: plan-workflow-checks-test-faults-deep
 serves: plan-workflow-model-is-whole
 subject: code
@@ -1037,33 +1058,1367 @@ failing_example:
   - A handover that starts a duplicate execution instead of retaining the child's selected plan and evidence.
 ---
 type: check
-id: plan-workflow-setups-deep-hold-approved
+id: plan-workflow-setups-deep-hold-plan-approved
 serves: plan-workflow-properties-are-reported-for-each-text
 subject: code
 procedure: program
 test:
   runner: models
-  selector: plan-workflow plan-workflow-setups-deep-hold-approved
-  job: formal-models-deep / plan-workflow-tlc
-claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text, from each of its setups, each disposition and composition fixture among them at its own bounds.
+  selector: plan-workflow plan-workflow-setups-deep-hold-plan-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from the corpus plan INFRA-1232 normal alone, at the deep run's bounds of one failed report for each step, one refused merge for each task and one defect.
 procedure_text:
   - Run this check only in CI or in a build Job, since TLC needs Java.
-  - Install the pinned Quint, Java and Apalache and the patched compile, as the install action for model tools does with Java and its patched compile input, since the stock compile of Quint cannot compile the model.
-  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
-  - Compile the deep module once in the setups part before its checks.
-  - Generate a data module that binds the fault and focus constants to empty strings.
-  - Run the shared Quint script in its data-binding mode with hold on that compiled module.
-  - Give it the compile's digest, the data module and a trace file.
-  - Keep every setup of the deep module, including all fifteen disposition and composition fixtures at their own bounds, so this one run checks each of them exhaustively.
-  - These fixtures are disposition-cancel, disposition-invalid, disposition-check, composition-needs, composition-cycle, composition-missing, composition-handover, composition-subset, composition-views, composition-default-child, composition-readiness and composition-legacy, plus external interruption, interruption scope and labelled child handover.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set that holds the corpus plan's name, INFRA-1232-normal, alone.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
   - No check before the merge waits for this result.
-  - Check attested done, last step pass, no own pass, one step per agent, start order, merge order, done stays and no lost work.
-  - Check one fix per head, fix alone, close only when done and restartable.
-  - Check completion on fixtures, only allowed starts on fixtures, one retro per merge on fixtures and attested merge on fixtures.
-  - Check measure decreases, return accounting, verification lifecycle, defect notice, version editable, version owned and version references.
-  - Check identity, composed waits, handover and claims, child waits and readiness, disposition retained and external interruption.
-  - Check attested merge, only allowed starts, one retro per merge, completion and no silent stuck.
-  - The check passes only when TLC exits 0 and counts at least one distinct state.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A merge rule that lets a task merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group01-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group01-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 1 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 1.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group02-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group02-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 2 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 2.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group03-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group03-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 3 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 3.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group04-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group04-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 4 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 4.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group05-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group05-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 5 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 5.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group06-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group06-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 6 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 6.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group07-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group07-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 7 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 7.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group08-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group08-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 8 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 8.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group09-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group09-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 9 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 9.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group10-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group10-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 10 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 10.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group11-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group11-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 11 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 11.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group12-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group12-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 12 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 12.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group13-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group13-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 13 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 13.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group14-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group14-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 14 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 14.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group15-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group15-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 15 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 15.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group16-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group16-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 16 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 16.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group17-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group17-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 17 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 17.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group18-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group18-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 18 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 18.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group19-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group19-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 19 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 19.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group20-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group20-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 20 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 20.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group21-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group21-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 21 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 21.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group22-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group22-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 22 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 22.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group23-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group23-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 23 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 23.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group24-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group24-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 24 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 24.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group25-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group25-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 25 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 25.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group26-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group26-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 26 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 26.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group27-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group27-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 27 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 27.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group28-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group28-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 28 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 28.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group29-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group29-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 29 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 29.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group30-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group30-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 30 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 30.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group31-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group31-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 31 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 31.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group32-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group32-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 32 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 32.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group33-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group33-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 33 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 33.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group34-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group34-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 34 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 34.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group35-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group35-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 35 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 35.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group36-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group36-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 36 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 36.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group37-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group37-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 37 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 37.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group38-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group38-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 38 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 38.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group39-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group39-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 39 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 39.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group40-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group40-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 40 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 40.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group41-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group41-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 41 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 41.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group42-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group42-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 42 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 42.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group43-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group43-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 43 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 43.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group44-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group44-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 44 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 44.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group45-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group45-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 45 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 45.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group46-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group46-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 46 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 46.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group47-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group47-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 47 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 47.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group48-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group48-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 48 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 48.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group49-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group49-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 49 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 49.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group50-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group50-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 50 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 50.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group51-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group51-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 51 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 51.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group52-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group52-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 52 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 52.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group53-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group53-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 53 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 53.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group54-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group54-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 54 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 54.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group55-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group55-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 55 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 55.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group56-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group56-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 56 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 56.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group57-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group57-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 57 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 57.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group58-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group58-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 58 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 58.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group59-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group59-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 59 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 59.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group60-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group60-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 60 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 60.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group61-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group61-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 61 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 61.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group62-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group62-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 62 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 62.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group63-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group63-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 63 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 63.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-hold-group64-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-group64-approved
+  job: formal-models-deep / plan-workflow-setups
+claim: TLC finds that every property that the family data module declares holds in every state that the deep module reaches in the approved text from each setup of group 64 of the deep run's setup groups, at its own bounds.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java, and Bun as the setup action for Bun does.
+  - Download the deep module that the run's deep compile job compiled once with the patched compile, and bind it to the SHA-256 that job gave.
+  - Generate a data module that binds the drop to the empty string and the focus to the set of the names of group 64.
+  - Run the shared Quint script in its data-binding mode with hold on that compiled module, with that data module, a trace file and every property that the family data module declares, in declaration order.
+  - The groups and the corpus plan's check together hold each setup that Legion admits in the deep module, and the corpus plan, once each, as the partition test checks.
+  - The check passes only when TLC exits 0 and counts at least one distinct state, and fails when the compiled module is missing or its SHA-256 differs.
 failing_example:
   - A done rule that lets a task become done while a fix of it runs or waits.
 ---
@@ -1075,10 +2430,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-both-author-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks completion on fixtures when the tester must use the implementation author's session, while the rule against an own-work pass stays enabled.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the plan whose tester is keyed to its implementer.
   - Disable only the keyed-attester refusal and substitution.
   - Keep the rule against attesting one's own work enabled.
@@ -1100,10 +2455,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-ineligible-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks completion when an ineligible keyed attester must use its written session, while the rule against an own-work pass stays enabled.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the ineligible keyed-attester plan.
   - Disable only the keyed-attester refusal and substitution.
   - Keep the rule against attesting one's own work enabled.
@@ -1125,10 +2480,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-review-by-implementer-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks completion when the reviewer must use the implementer's session, while the rule against an own-work pass stays enabled.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the plan whose reviewer is keyed to its implementer.
   - Disable only the keyed-attester refusal and substitution.
   - Keep the rule against attesting one's own work enabled.
@@ -1150,10 +2505,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-needs-added-part-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks at least one property that the family data module declares when a task needs an added part that no return adds.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the plan whose task needs an added part.
   - Disable only the refusal of a dependency on a part.
   - Preserve every runtime rule and the setup's bounds and reduction.
@@ -1170,10 +2525,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-owner-and-implementation-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks at least one property that the family data module declares when a task has both a sub-owner and an implementation step.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the plan with both a sub-owner and an implementation step.
   - Disable only the refusal of a task with both steps and an owner.
   - Preserve every runtime rule and the setup's bounds and reduction.
@@ -1190,10 +2545,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-steps-and-owner-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks last step pass when the sub-owner completes the unchanged task without running its declared tester.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the measured plan whose task has steps and an owner.
   - Disable only the refusal of a task with both steps and an owner.
   - Preserve every runtime rule and the setup's bounds and reduction.
@@ -1210,10 +2565,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-no-attester-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks at least one property that the family data module declares when an implementation task has no attester.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the plan with an unattested implementation task.
   - Disable only the unattested-task refusal.
   - Preserve every runtime rule and the setup's bounds and reduction.
@@ -1230,10 +2585,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-merge-cycle-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks at least one property that the family data module declares for the measured merge wait cycle.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the merge wait-cycle plan.
   - Disable only the refusal of cyclic waits.
   - Preserve every runtime rule and the setup's bounds and reduction.
@@ -1250,10 +2605,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-early-merge-cycle-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks at least one property that the family data module declares for the measured early merge wait cycle.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the early merge wait-cycle plan.
   - Disable only the refusal of cyclic waits.
   - Preserve every runtime rule and the setup's bounds and reduction.
@@ -1270,10 +2625,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-plain-cycle-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks at least one property that the family data module declares for the measured plain dependency cycle.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the plain dependency-cycle plan.
   - Bypass only the refusals for a dependency cycle and a cycle of waits.
   - Preserve every runtime rule and the setup's bounds and reduction.
@@ -1290,10 +2645,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-refused-merge-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks at least one property that the family data module declares for the measured plan with a refused merge.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the plan with a refused merge.
   - Bypass only the refusals for merge waits and a cycle of waits.
   - Preserve every runtime rule and the setup's bounds and reduction.
@@ -1310,10 +2665,10 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-setups-refusal-needs-part-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-setups
 claim: TLC breaks at least one property that the family data module declares for the measured dependency on a part with cyclic waits.
 procedure_text:
-  - Use the setups part's single compiled deep module and its digest.
+  - Download the deep module that the run's deep compile job compiled once, and bind it to the SHA-256 that job gave.
   - Generate data that selects the cyclic plan with a dependency on a part.
   - Bypass only the refusals for a dependency on a part and a cycle of waits.
   - Preserve every runtime rule and the setup's bounds and reduction.
