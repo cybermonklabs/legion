@@ -55,6 +55,30 @@ func judgeRun(jobs []RunJob) RunState {
 	return RunGreen
 }
 
+func judgeDispatchRun(jobs []RunJob) RunState {
+	found := false
+	for _, job := range jobs {
+		if job.Name != "ci-ok (dispatch)" {
+			continue
+		}
+		if found || job.Status != "completed" {
+			return RunIncomplete
+		}
+		found = true
+		switch cievidence.Conclusion(job.Conclusion).Class() {
+		case cievidence.ClassPass:
+		case cievidence.ClassFail:
+			return RunRed
+		default:
+			return RunIncomplete
+		}
+	}
+	if !found {
+		return RunIncomplete
+	}
+	return RunGreen
+}
+
 func retryPairs(ctx context.Context, f FlakyRecord, repo string, c Cause, retried []string, failure FailureContext) ([]RetryPair, error) {
 	if c.Unknown != "" || !c.Complete || f == nil || failure.Run <= 0 || failure.StartedAt.IsZero() {
 		return nil, nil

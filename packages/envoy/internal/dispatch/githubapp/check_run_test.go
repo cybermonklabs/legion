@@ -225,6 +225,38 @@ func TestDispatchWorkflowSendsTheIntentAndMigrationBase(t *testing.T) {
 		t.Fatalf("dispatch body=%v, want %v", body, want)
 	}
 }
+func TestDispatchStagingWorkflowReturnsStartedRun(t *testing.T) {
+	var body map[string]any
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, `{"workflow_run_id":123,"run_url":"https://example.test/run/123"}`)
+	})
+	run, err := client.DispatchStagingWorkflow(t.Context(), "actions-token", "acme", "web", "automation/merge-bot/unique/1", "base")
+	if err != nil || run != 123 {
+		t.Fatalf("started run = %d, %v", run, err)
+	}
+	want := map[string]any{"ref": "automation/merge-bot/unique/1", "inputs": map[string]any{"migration-base": "base", "merge-bot-staging": "true"}, "return_run_details": true}
+	if !reflect.DeepEqual(body, want) {
+		t.Fatalf("dispatch body=%v, want %v", body, want)
+	}
+}
+func TestDispatchStagingWorkflowRefusesUnidentifiedRun(t *testing.T) {
+	for _, body := range []string{`{}`, `{"workflow_run_id":0}`, `invalid`} {
+		t.Run(body, func(t *testing.T) {
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprint(w, body)
+			})
+			run, err := client.DispatchStagingWorkflow(t.Context(), "token", "acme", "web", "ref", "base")
+			if err == nil || run != 0 {
+				t.Fatalf("run=%d err=%v, want refusal", run, err)
+			}
+		})
+	}
+}
 
 func TestCheckRunsAtReadsLargeCheckOutputs(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {

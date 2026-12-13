@@ -385,6 +385,34 @@ func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error)
 	return r.client.CommitTree(ctx, token, owner, name, sha)
 }
 
+func (r Reads) DispatchRuns(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := delivery.ListDispatchRunsAt(ctx, r.clock, r.client, owner, name, sha)
+	if err != nil {
+		return nil, err
+	}
+	var out []mergebot.StagingRun
+	for _, run := range runs {
+		if run.HeadSHA != sha || run.Event == nil || *run.Event != "workflow_dispatch" {
+			continue
+		}
+		if run.RunAttempt != nil && *run.RunAttempt > 1 {
+			run, err = delivery.FetchMergeGroupAttempt(ctx, r.clock, r.client, owner, name, run.RunID, 1)
+			if err != nil {
+				return nil, err
+			}
+			if run.HeadSHA != sha {
+				return nil, fmt.Errorf("dispatch attempt answered another commit")
+			}
+		}
+		out = append(out, stagingRunOf(run))
+	}
+	return out, nil
+}
+
 // IntentRuns binds a dispatch to its exact commit and persisted intent identity.
 func (r Reads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)

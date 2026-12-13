@@ -27,6 +27,34 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+func TestMergeBotCISetting(t *testing.T) {
+	for _, tc := range []struct {
+		value, want string
+		valid       bool
+	}{
+		{"", "staging", true},
+		{"staging", "staging", true},
+		{"dispatch", "dispatch", true},
+		{"other", "", false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			boot, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_MERGE_BOT_CI": tc.value}))
+			if !tc.valid {
+				if err == nil || !strings.Contains(err.Error(), "DISPATCH_MERGE_BOT_CI") {
+					t.Fatalf("setting %q: error %v, want refusal naming setting", tc.value, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if boot.MergeBotCI != tc.want {
+				t.Fatalf("setting %q: CI mode %q, want %q", tc.value, boot.MergeBotCI, tc.want)
+			}
+		})
+	}
+}
+
 func TestMergeBotRetryRecordSetting(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"", "off", "on", "ON", "true", " on "} {

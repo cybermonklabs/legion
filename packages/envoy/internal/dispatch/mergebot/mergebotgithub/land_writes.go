@@ -9,16 +9,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LandWrites holds only the check writer and CI starter; the bot calls it only in land mode.
+// LandWrites supplies check writes and workflow dispatches.
 type LandWrites struct {
 	client *githubapp.Client
+	reads  Reads
 	pool   *store.Pool
 }
 
 var _ mergebot.LandWrites = LandWrites{}
+var _ mergebot.StagingDispatch = LandWrites{}
 
 func NewLandWrites(client *githubapp.Client, pool *store.Pool) LandWrites {
-	return LandWrites{client: client, pool: pool}
+	return LandWrites{client: client, pool: pool, reads: New(client)}
 }
 func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
 	ctx, owner, name, token, err := w.checksWrite(ctx, repo)
@@ -40,6 +42,17 @@ func (w LandWrites) StartCI(ctx context.Context, repo, ref, migrationBase, inten
 		return err
 	}
 	return w.client.DispatchWorkflow(ctx, token, owner, name, ref, migrationBase, intent)
+}
+func (w LandWrites) Start(ctx context.Context, repo, ref, migrationBase string) (int64, error) {
+	ctx, owner, name, token, err := w.actionsWrite(ctx, repo)
+	if err != nil {
+		return 0, err
+	}
+	return w.client.DispatchStagingWorkflow(ctx, token, owner, name, ref, migrationBase)
+}
+
+func (w LandWrites) Runs(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
+	return w.reads.DispatchRuns(ctx, repo, sha)
 }
 
 func (w LandWrites) CancelCI(ctx context.Context, repo string, run int64) error {

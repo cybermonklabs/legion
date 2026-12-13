@@ -1,0 +1,1 @@
+alter table merge_bot_staging_pushes add column dispatch_started_at timestamptz;

@@ -237,6 +237,21 @@ func (s *Store) MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n i
 		return tag.RowsAffected() == 1, err
 	})
 }
+func (s *Store) ClaimStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int) (bool, time.Time, error) {
+	var started time.Time
+	claimed, err := s.transition(ctx, repo, id, n, 0, func(tx pgx.Tx) (bool, error) {
+		err := tx.QueryRow(ctx, `update merge_bot_staging_pushes set dispatch_started_at=now() where repo=$1 and staging=$2 and n=$3 and sent_at is not null and dispatch_started_at is null returning dispatch_started_at`, repo, id, n).Scan(&started)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx, `select dispatch_started_at from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=$3 and dispatch_started_at is not null`, repo, id, n).Scan(&started)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
+			}
+			return false, err
+		}
+		return err == nil, err
+	})
+	return claimed, started, err
+}
 func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error) {
 	if run <= 0 {
 		return false, errors.New("staging run has no identity")

@@ -128,11 +128,43 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 	for _, sub := range []struct {
 		name string
 		run  func(*testing.T)
-	}{{"group", runtimeGroup}, {"staging", runtimeStaging}, {"red", runtimeRed}, {"tree", runtimeTree}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}} {
+	}{{"group", runtimeGroup}, {"staging", runtimeStaging}, {"red", runtimeRed}, {"tree", runtimeTree}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}, {"dispatch-ci", runtimeDispatchCI}} {
 		if *mergeBotRuntimeControl != "" && runtimeControls[*mergeBotRuntimeControl].Subtest != sub.name {
 			continue
 		}
 		t.Run(sub.name, sub.run)
+	}
+}
+
+func runtimeDispatchCI(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure string
+		verdict       mergebot.StagingVerdict
+	}{
+		{"success", "", mergebot.StagingPassed},
+		{"failure", "two", mergebot.StagingSplits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "dispatch-" + tc.name, Failure: tc.failure}, false)
+			s := h.awaitStaging("dispatch staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+			h.assert("dispatch-verdict", "c-staging-runtime", nil, s.Verdict == tc.verdict, s.Verdict)
+			h.assert("pushed-staging-ref", "c-staging-runtime", nil, h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref) == s.SHA, s.Pushes)
+			found := false
+			for _, request := range h.recorder.all() {
+				if request.Method != "POST" || !strings.HasSuffix(request.URL, "/actions/workflows/ci.yaml/dispatches") {
+					continue
+				}
+				var body struct {
+					Ref    string            `json:"ref"`
+					Inputs map[string]string `json:"inputs"`
+				}
+				if json.Unmarshal([]byte(request.Body), &body) == nil && body.Ref == s.Pushes[0].Ref &&
+					len(body.Inputs) == 2 && body.Inputs["migration-base"] == s.BaseSHA && body.Inputs["merge-bot-staging"] == "true" {
+					found = true
+				}
+			}
+			h.assert("staging-dispatch-payload", "c-staging-runtime", nil, found && s.Pushes[0].Run > 0, s.Pushes)
+		})
 	}
 }
 
