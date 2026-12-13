@@ -160,16 +160,79 @@ function roomsOf(decorations: readonly Decoration[]): string {
     .join(" ");
 }
 
-function idsUsedByStyles(root: Element): ReadonlySet<string> | undefined {
+interface StyleIdCache {
+  snapshot: readonly string[] | undefined;
+  ids: ReadonlySet<string> | undefined;
+  dirty: boolean;
+}
+
+const MAX_STYLE_SNAPSHOT_ENTRIES = 1024;
+const MAX_STYLE_SNAPSHOT_CHARACTERS = 1_048_576;
+
+function idsUsedByStyles(root: Element, cache: StyleIdCache): ReadonlySet<string> | undefined {
   const document = root.ownerDocument;
-  if (root.getRootNode() !== document) return undefined;
+  if (root.getRootNode() !== document) {
+    cache.snapshot = undefined;
+    cache.ids = undefined;
+    cache.dirty = true;
+    return undefined;
+  }
+  let sheets: CSSStyleSheet[];
+  const snapshot: string[] = [];
+  let cacheable = true;
+  try {
+    sheets = [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])];
+    let characters = 0;
+    for (const sheet of sheets) {
+      const context = JSON.stringify([sheet.href, sheet.disabled, sheet.media.mediaText]);
+      characters += context.length;
+      if (
+        snapshot.length === MAX_STYLE_SNAPSHOT_ENTRIES ||
+        characters > MAX_STYLE_SNAPSHOT_CHARACTERS
+      ) {
+        cacheable = false;
+        break;
+      }
+      snapshot.push(context);
+      for (const rule of sheet.cssRules) {
+        // A grouping rule's serialization includes its nested selectors and declarations.
+        // An import serializes only its URL, not the imported sheet's changing contents.
+        if (rule.type === 3) {
+          cacheable = false;
+          break;
+        }
+        const text = rule.cssText;
+        characters += text.length;
+        if (
+          snapshot.length === MAX_STYLE_SNAPSHOT_ENTRIES ||
+          characters > MAX_STYLE_SNAPSHOT_CHARACTERS
+        ) {
+          cacheable = false;
+          break;
+        }
+        snapshot.push(text);
+      }
+      if (!cacheable) break;
+    }
+    if (
+      cacheable &&
+      cache.snapshot !== undefined &&
+      snapshot.length === cache.snapshot.length &&
+      snapshot.every((text, index) => text === cache.snapshot?.[index])
+    ) {
+      return cache.ids;
+    }
+  } catch {
+    cache.snapshot = undefined;
+    cache.ids = undefined;
+    cache.dirty = true;
+    return undefined;
+  }
+  cache.snapshot = undefined;
+  cache.ids = undefined;
+  cache.dirty = true;
+  if (!cacheable) return undefined;
   const ids = new Set<string>();
-  const seen = new Set<CSSStyleSheet>();
-  const sheetIsSafe = (sheet: CSSStyleSheet): boolean => {
-    if (seen.has(sheet)) return true;
-    seen.add(sheet);
-    return rulesAreSafe(sheet.cssRules);
-  };
   const rulesAreSafe = (rules: CSSRuleList): boolean => {
     for (const rule of rules) {
       const styled = rule as CSSStyleRule;
@@ -183,10 +246,6 @@ function idsUsedByStyles(root: Element): ReadonlySet<string> | undefined {
             return "";
           });
         if (/[#\\]|\[\s*(?:[-\w*]*\|)?id\b|:target\b|\/\*/i.test(selector)) return false;
-      } else if (rule.type === 3) {
-        const imported = (rule as CSSImportRule).styleSheet;
-        if (imported === null || !sheetIsSafe(imported)) return false;
-        continue;
       } else if (
         ![4, 5, 7, 8, 10, 12].includes(rule.type) &&
         rule.constructor.name !== "CSSLayerBlockRule" &&
@@ -214,7 +273,9 @@ function idsUsedByStyles(root: Element): ReadonlySet<string> | undefined {
     return true;
   };
   try {
-    if ([...document.styleSheets, ...(document.adoptedStyleSheets ?? [])].every(sheetIsSafe)) {
+    if (sheets.every((sheet) => rulesAreSafe(sheet.cssRules))) {
+      cache.snapshot = snapshot;
+      cache.ids = ids;
       return ids;
     }
   } catch {
@@ -296,6 +357,7 @@ function replacedTextBlock(
 
 class NestingRoom implements PluginView {
   private readonly widths = new Map<string, number>();
+  private readonly styles: StyleIdCache = { snapshot: undefined, ids: undefined, dirty: true };
   private given = new WeakMap<Element, string>();
   private readonly scratch: CSSStyleDeclaration;
   private readonly mutations: MutationObserver | undefined;
@@ -337,6 +399,8 @@ class NestingRoom implements PluginView {
     this.mutations?.disconnect();
     this.sizes?.disconnect();
     this.faces?.removeEventListener("loadingdone", this.fontsLoaded);
+    this.styles.snapshot = undefined;
+    this.styles.ids = undefined;
   }
 
   private readonly fontsLoaded = (): void => {
@@ -349,10 +413,11 @@ class NestingRoom implements PluginView {
     let readIds = false;
     const unstyledId = (before: string | null, after: string | null): boolean => {
       if (!readIds) {
-        ids = idsUsedByStyles(this.view.dom);
+        ids = idsUsedByStyles(this.view.dom, this.styles);
         readIds = true;
       }
       return (
+        !this.styles.dirty &&
         ids !== undefined &&
         !ids.has((before ?? "").toLowerCase()) &&
         !ids.has((after ?? "").toLowerCase())
@@ -452,6 +517,8 @@ class NestingRoom implements PluginView {
       this.afterComposition();
       return;
     }
+    // A changed stylesheet invalidates rooms even when its new selectors no longer use the id.
+    idsUsedByStyles(view.dom, this.styles);
     const used = new Set<string>();
     const fontOf = (element: Element): string => {
       const style = win.getComputedStyle(element);
@@ -462,6 +529,7 @@ class NestingRoom implements PluginView {
       return font;
     };
     const levels = readLevels(view.dom, fontOf);
+    this.styles.dirty = false;
     const unread = [...used].filter((font) => !this.widths.has(font));
     if (unread.length > 0) {
       const widths = twentyZeros(view.dom.ownerDocument, unread);

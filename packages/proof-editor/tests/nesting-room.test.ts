@@ -298,6 +298,62 @@ test("a synchronized heading id refreshes its own font and fonts outside its sub
   }
 });
 
+test("CSSOM changes inside a kept group and sheet refresh contextual heading fonts", async () => {
+  await withMarksEditor(
+    "- item\n  - ## Heading\n\n> # Other\n",
+    async ({ view }) => {
+      await frames(view);
+      const document = view.dom.ownerDocument;
+      const element = document.createElement("style");
+      element.textContent =
+        "@media all { h2#unrelated { font-size: 40px; } " +
+        "body:has(h2#unrelated) blockquote h1 { font-size: 45px; } }";
+      document.head.append(element);
+      const sheet = element.sheet;
+      const group = sheet?.cssRules[0] as CSSMediaRule | undefined;
+      const heading = view.dom.querySelector("h2");
+      const remote = view.dom.querySelector("blockquote h1");
+      if (sheet === null || group === undefined || heading === null || remote === null) {
+        throw new Error("the headings or stylesheet are not drawn");
+      }
+      const end = view.posAtDOM(heading, 0) + heading.textContent.length;
+      view.dispatch(
+        view.state.tr.setSelection(TextSelection.create(view.state.doc, end)).insertText("a", end)
+      );
+      await frames(view);
+      expect(rooms(view, "li, blockquote")).toEqual([300, 300, 300]);
+      group.deleteRule(1);
+      group.deleteRule(0);
+      group.insertRule("h2#headingax { font-size: 40px; }", 0);
+      group.insertRule("body:has(h2#headingax) blockquote h1 { font-size: 45px; }", 1);
+      // happy-dom does not invalidate computed styles after CSSOM edits. Reassigning the same
+      // adopted sheets changes neither the editor DOM nor the dependency snapshot.
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets];
+      const read = new Set<Element>();
+      await workFor(
+        view,
+        nestingRoomPlugin.plugin(),
+        () => view.dispatch(view.state.tr.insertText("x", end + 1)),
+        read
+      );
+      expect(element.sheet).toBe(sheet);
+      expect(sheet.cssRules[0]).toBe(group);
+      expect(view.dom.querySelector("h2")?.id).toBe("headingax");
+      expect(rooms(view, "li, blockquote")).toEqual([400, 400, 450]);
+      expect(read.has(remote)).toBe(true);
+      group.deleteRule(1);
+      group.deleteRule(0);
+      group.insertRule("h2#unrelated { font-size: 40px; }", 0);
+      group.insertRule("body:has(h2#unrelated) blockquote h1 { font-size: 45px; }", 1);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets];
+      view.dispatch(view.state.tr.delete(end + 1, end + 2));
+      await frames(view);
+      expect(rooms(view, "li, blockquote")).toEqual([300, 300, 300]);
+    },
+    { access: "edit", beforeBuild: drawFonts }
+  );
+});
+
 test("a decoration's class refreshes the fonts under it with no change of document or props", async () => {
   await withRoomsView("> # Heading\n", async (view) => {
     const heading = view.dom.querySelector("h1");
