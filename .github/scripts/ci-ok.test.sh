@@ -617,7 +617,6 @@ check "keeps it a failure" \
 # The memory-guard case-proof consumer waits for its producer, but reads its artifacts through the
 # shared evaluator rather than running tests again or only forwarding a result; its gate on its
 # producer's plan, with its evaluator, proof and dependency identity, is checked below.
-# .github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller
 gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml
