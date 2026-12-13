@@ -40,7 +40,9 @@ import (
 
 var mergeBotRuntimeControl = flag.String("control", "", "plant one merge-bot runtime fault (see assertions.json)")
 
-const runtimeRepo = "acme/widgets"
+const runtimeOwner = "cybermonklabs"
+const runtimeName = "legion"
+const runtimeRepo = runtimeOwner + "/" + runtimeName
 const runtimeRepoPath = "/repos/" + runtimeRepo
 const runtimeInputKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
@@ -232,10 +234,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	h.origin = mergewindowtest.NewOrigin(t)
 	h.work = h.origin.Clone(t)
 	serverRoot := strings.TrimPrefix(h.origin.URL(), "file://")
-	if err := os.MkdirAll(filepath.Join(serverRoot, "acme"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(serverRoot, runtimeOwner), 0700); err != nil {
 		t.Fatal(err)
 	}
-	h.bare = filepath.Join(serverRoot, "acme", "widgets.git")
+	h.bare = filepath.Join(serverRoot, runtimeOwner, runtimeName+".git")
 	if err := os.Symlink(filepath.Join(serverRoot, "o", "r.git"), h.bare); err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +257,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_queue_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice','acme/widgets');
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice','`+runtimeRepo+`');
 		insert into issues(key,project_key,number,title,created_by,rank) values
 		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A'),
 		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B'),
@@ -274,7 +276,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			checks = append(checks, "private-names")
 		}
 		for i, check := range checks {
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -415,7 +417,7 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 }
 
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
-	repo := map[string]any{"full_name": runtimeRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}}
+	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
 	base := h.base
 	for _, lower := range h.pulls {
 		if p.BaseRef == fmt.Sprintf("feature-%d", lower.Number) {

@@ -88,13 +88,13 @@ func runtimeInactiveFault(action string, journalled bool) runtimeControl {
 	base := "boot.GitHubAPIBase"
 	if action == "push" {
 		base = "boot.MergeWindowWorkerURL"
-		path, body = "/v1/staging", `{"repo":"acme/widgets","token":"ghs_runtime_push","base":"${BASE}","members":[{"number":1,"head":"${HEAD}"}],"push":true,"ref":"automation/merge-bot/019404f0-0000-7000-8000-000000000001/1","expect_sha":"${HEAD}"}`
+		path, body = "/v1/staging", `{"repo":"`+runtimeRepo+`","token":"ghs_runtime_push","base":"${BASE}","members":[{"number":1,"head":"${HEAD}"}],"push":true,"ref":"automation/merge-bot/019404f0-0000-7000-8000-000000000001/1","expect_sha":"${HEAD}"}`
 	}
 	code := ""
 	if journalled {
 		code = `_, _ = pool.Exec(context.Background(), "insert into runtime_queue_journal(action) values('enqueue')")` + "\n"
 	}
-	code += `token, _ := gitHub.RepositoryToken(context.Background(), "acme", "widgets")` + "\n"
+	code += `token, _ := gitHub.RepositoryToken(context.Background(), ` + strconv.Quote(runtimeOwner) + `, ` + strconv.Quote(runtimeName) + `)` + "\n"
 	code += `request, _ := http.NewRequest("POST", ` + base + "+" + strconv.Quote(path) + `, strings.NewReader(` + strconv.Quote(body) + `))` + "\n"
 	code += `request.Header.Set("Authorization", "Bearer "+token)` + "\n"
 	code += `response, _ := http.DefaultClient.Do(request); if response != nil { response.Body.Close() }` + "\n"
@@ -229,7 +229,7 @@ func runtimeStaging(t *testing.T) {
 		h.mu.Unlock()
 		h.publishPull(p)
 		h.publish("pull_request_review", map[string]any{
-			"action": "submitted", "repository": map[string]any{"full_name": runtimeRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}},
+			"action": "submitted", "repository": map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
 			"review":       map[string]any{"id": 702, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
 			"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": "feature-2"}, "base": map[string]any{"ref": "main"}},
 		})
@@ -562,7 +562,7 @@ func runtimeTree(t *testing.T) {
 				p := h.pulls[2]
 				h.publishPull(p)
 				h.publish("pull_request_review", map[string]any{
-					"action": "submitted", "repository": map[string]any{"full_name": runtimeRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}},
+					"action": "submitted", "repository": map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
 					"review":       map[string]any{"id": 703, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
 					"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": "feature-3"}, "base": map[string]any{"ref": "main"}},
 				})
@@ -799,7 +799,7 @@ func (h *mergeBotRuntime) publishMergeGroups(groups []runtimeQueueEntry) {
 		}
 		h.publish("merge_group", map[string]any{
 			"action":      "checks_requested",
-			"repository":  map[string]any{"full_name": runtimeRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}},
+			"repository":  map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
 			"merge_group": map[string]any{"head_sha": g.Group, "head_ref": fmt.Sprintf("refs/heads/gh-readonly-queue/main/pr-%d-%s", g.Number, parent), "base_sha": h.base, "base_ref": "refs/heads/main"},
 		})
 	}
