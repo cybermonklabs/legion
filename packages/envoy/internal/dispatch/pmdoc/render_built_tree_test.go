@@ -2,7 +2,7 @@ package pmdoc
 
 import (
 	"errors"
-	"runtime"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -55,16 +55,33 @@ func TestRenderBuiltTreeRefusesATreeNestedPastTheReadersBound(t *testing.T) {
 	if _, err := RenderBuiltTree(past); !errors.Is(err, ErrSchema) || errors.Is(err, ErrRenderTooLarge) || !strings.Contains(err.Error(), blockBound) {
 		t.Fatalf("a tree nesting %d blocks: %v, want ErrSchema naming the bound", maxNesting+1, err)
 	}
+
+	callouts := func(depth int) *Node {
+		block := `{"type":"paragraph","content":[{"type":"text","text":"nested"}]}`
+		for i := range depth {
+			block = fmt.Sprintf(`{"type":"callout","attrs":{"blockId":"callout-%d"},"content":[%s]}`, i, block)
+		}
+		doc, err := FromJSON([]byte(`{"type":"doc","content":[` + block + `]}`))
+		if err != nil {
+			t.Fatalf("decode %d callouts: %v", depth, err)
+		}
+		return doc
+	}
+	written, err = RenderBuiltTree(callouts(maxTypedNesting))
+	if err != nil {
+		t.Fatalf("%d typed blocks: %v, want them written", maxTypedNesting, err)
+	}
+	if _, err := Parse(written); err != nil {
+		t.Fatalf("%d typed blocks do not read back: %v", maxTypedNesting, err)
+	}
+	if _, err := RenderBuiltTree(callouts(maxTypedNesting + 1)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), typedBlockBound) {
+		t.Fatalf("%d typed blocks: %v, want ErrSchema naming the typed-block bound", maxTypedNesting+1, err)
+	}
 }
 
 // A built tree whose markdown fits MaxDocumentBytes is written as Render writes it; one line more
-// and the render is refused with ErrRenderTooLarge. Render, which is unbounded, is the measure of
-// both. The rendering stops at builtTreeCeiling, so a tree whose markdown would be about thirty
-// times MaxDocumentBytes allocates a bounded multiple of that ceiling: the markdown's buffer
-// doubles as it grows to the ceiling, and the code's text is copied once. Measured, it allocates
-// 33,907,008 bytes, 2.9 times the ceiling; without the stop it allocates 67,473,464, 5.8 times.
-// It is held to 3.5 times the ceiling, 19% above the measure. The test is not parallel, so no
-// other test allocates beside it.
+// is ErrRenderTooLarge. Render, which is unbounded, measures both. The separate child-process cost
+// test holds the construction of a much larger tree to an isolated allocation bound.
 func TestRenderBuiltTreeStopsAtTheDocumentBound(t *testing.T) {
 	measure := func(lines int) int {
 		t.Helper()
@@ -95,21 +112,6 @@ func TestRenderBuiltTreeStopsAtTheDocumentBound(t *testing.T) {
 		t.Fatalf("a tree whose markdown passes the bound by one line: %v, want ErrRenderTooLarge", err)
 	}
 
-	far := quotedCode(30 * under)
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	_, err = RenderBuiltTree(far)
-	runtime.ReadMemStats(&after)
-	allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(builtTreeCeiling)*7/2
-	t.Logf("a tree whose markdown would be about %d MiB allocated %d bytes before the stop (%.1f times the bound)",
-		30*MaxDocumentBytes>>20, allocated, float64(allocated)/MaxDocumentBytes)
-	if !errors.Is(err, ErrRenderTooLarge) {
-		t.Fatalf("a tree whose markdown would be about %d MiB: %v, want ErrRenderTooLarge", 30*MaxDocumentBytes>>20, err)
-	}
-	if allocated > most {
-		t.Fatalf("a tree whose markdown would be about %d MiB allocated %d bytes, want at most %d", 30*MaxDocumentBytes>>20, allocated, most)
-	}
 }
 
 // A rendering whose markdown fits MaxDocumentBytes is never refused by the stop, though the

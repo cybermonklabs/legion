@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -114,14 +113,33 @@ type renderer struct {
 	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
 	// a spanless render (renderSpanless).
 	spanBudget int
-	// byteLimit, in a bounded render (RenderBuiltTree), is the byte limit past which the render
-	// stops (writeSyntax, writeText), and 0 in every other render.
+	// byteLimit is RenderBuiltTree's bound (pastByteLimit), and 0 in every other render.
 	byteLimit    int
 	err          error
 	blockOffsets []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
+}
+
+// writeSyntax and writeText write value to the markdown. Past a bounded render's limit they panic
+// with pastByteLimit. Each runs one counted statement on an unbounded render, so the counted
+// linearity tests (linear_test.go) see the same work they recorded.
+func (r *renderer) writeSyntax(value string) {
+	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len() > r.byteLimit {
+		panic(pastByteLimit)
+	}
+}
+
+func (r *renderer) writeText(value string) {
+	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len() > r.byteLimit {
+		panic(pastByteLimit)
+	}
+}
+
+func (r *renderer) endsWith(char byte) bool {
+	rendered := r.b.Bytes()
+	return len(rendered) > 0 && rendered[len(rendered)-1] == char
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -146,58 +164,6 @@ func Render(doc *Node) (string, error) {
 	}
 	return r.b.String(), nil
 }
-
-// RenderBuiltTree is Render of a tree a client built rather than one read from markdown, held to
-// what one document may hold. A tree whose markdown would nest more than maxNesting blocks inside
-// one another, which no reader reads back as written, is refused as ErrSchema before anything is
-// written. Markdown past MaxDocumentBytes is refused as ErrRenderTooLarge, and the rendering stops
-// at the write that takes it past builtTreeCeiling, having built no more than that write past it:
-// each line of a container's content repeats the container's prefix, so a small tree can write far
-// more markdown than it holds.
-func RenderBuiltTree(doc *Node) (string, error) {
-	if doc != nil {
-		if err := doc.Validate(); err != nil {
-			return "", err
-		}
-		if nesting := blockNesting(doc, false); nesting > maxNesting {
-			return "", fmt.Errorf("%w: the tree nests %d blocks inside one another; %s", ErrSchema, nesting, blockBound)
-		}
-	}
-	r, err := renderDocument(doc, maxSpanCells, false, false, builtTreeCeiling)
-	if err != nil {
-		return "", err
-	}
-	if written := r.b.Len(); written > MaxDocumentBytes {
-		return "", fmt.Errorf("%w: the tree writes %d bytes of markdown, and a document holds at most %d", ErrRenderTooLarge, written, MaxDocumentBytes)
-	}
-	return r.b.String(), nil
-}
-
-// builtTreeCeiling is where RenderBuiltTree's rendering stops, set where no rendering whose markdown
-// fits MaxDocumentBytes reaches, so the stop never refuses a tree the length check would take. The
-// renderer writes a run's first spelling and may write it again in other spellings (writeInlineRun,
-// inlineWithEscapes and the spellings it tries) at the run's start, truncating each before the
-// next, so the buffer holds at most the markdown before the run and one spelling of the run. A
-// spelling writes each character of the run's text at most as a decimal character reference
-// (`&#1114111;`, ten bytes, and `&#127;`, six, for a one-byte character), and each backslash at most
-// as two, so a spelling is at most ten times the bytes of the run's text, which its kept spelling
-// writes at least once. Before the run, and the run kept, are each within MaxDocumentBytes for a
-// rendering that fits, so the buffer stays under eleven times MaxDocumentBytes.
-const builtTreeCeiling = 11 * MaxDocumentBytes
-
-// ErrRenderTooLarge is a built tree (RenderBuiltTree) whose markdown passes MaxDocumentBytes: the
-// tree is well formed, and writes more markdown than one document may hold. It is not ErrSchema.
-var ErrRenderTooLarge = errors.New("rendered markdown too large")
-
-// pastByteLimit is what a bounded render panics with once its markdown passes limit (writeSyntax,
-// writeText); recoverPanic answers it as the render's error, not an ErrPanic.
-type pastByteLimit struct{ limit int }
-
-func (p pastByteLimit) Error() string {
-	return fmt.Sprintf("%v: the tree writes more than %d bytes of markdown, and a document holds at most %d", ErrRenderTooLarge, p.limit, MaxDocumentBytes)
-}
-
-func (pastByteLimit) Unwrap() error { return ErrRenderTooLarge }
 
 // renderSpanless is Render writing no cell for a table's spans: each cell once, and the header as
 // wide as the widest row as it holds cells (tableGrid). The read-back of one document-level block
