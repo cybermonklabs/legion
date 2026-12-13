@@ -34,6 +34,7 @@ body: |-
   `CHECK_RUN_TWO_JOBS` (two jobs of the file can make the name, or it reads two ways) and `CHECK_RUN_NO_JOB`, beside
   the route's own. The secrets broker's results token writes as before, and such a token is
   refused every other route with `RESULTS_ONLY_TOKEN`, as a results token is.
+  Actor clones own their GitHub Actions run metadata rather than sharing it with the source.
 
   `ci-report` takes `--commit <sha>`, the commit the results are for and whose spec files it plans
   from, read through git, in place of the checkout's `HEAD`, `--report` once for each go test
