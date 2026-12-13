@@ -219,6 +219,7 @@
           "patterns": [
             "//packages/daemon/...",
             "//scripts:stage1_skeleton_test",
+            "-//packages/daemon/cmd/legion:legion_test",
             "-//packages/daemon/internal/admit:admit_operation_race_test",
             "-//packages/daemon/internal/daemon:all",
             "-//packages/daemon/internal/intake:all",
@@ -280,6 +281,7 @@
             "//packages/daemon/internal/admit:admit_operation_race_test",
             "//packages/daemon/internal/intake:intake_test",
             "//packages/daemon/internal/launcher:launcher_test",
+            "//packages/daemon/internal/rolefile:rolefile_test",
             "//packages/daemon/internal/sessionproxy:sessionproxy_test",
             "//packages/daemon/internal/shimwire:shimwire_test"
           ]
@@ -296,7 +298,7 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-race-legs",
-        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
+        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }, { "leg": 4 }],
         "deadline_minutes": 75,
         "runner": "ubuntu-24.04"
       },
@@ -304,6 +306,7 @@
         {
           "from": "daemon-go/race-daemon",
           "patterns": [
+            "//packages/daemon/cmd/legion:legion_test",
             "//packages/daemon/internal/daemon:daemon_group1_test",
             "//packages/daemon/internal/daemon:daemon_group2_test",
             "//packages/daemon/internal/daemon:daemon_test"
@@ -1055,6 +1058,27 @@
             "//packages/envoy/natsgrant:natsgrant_test",
             "//packages/envoy/cmd/listener:listener_test"
           ]
+        }
+      ]
+    },
+    {
+      "name": "envoy-go-eventstore",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_timeout=600"],
+      "run_under": ".github/scripts/go-cpu-exec.py",
+      "executor": {
+        "workflow": ".github/workflows/ci-job-envoy-go.yaml",
+        "job": "envoy-go-eventstore",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "envoy-go/eventstore",
+          "patterns": ["//packages/envoy/cmd/event-store:event-store_test"]
         }
       ]
     },

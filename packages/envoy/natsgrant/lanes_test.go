@@ -101,9 +101,9 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // entries alone, so these are the deny's own assertions: the listener grant's deny in every grant
 // built on it, Edge's included, the lane of each lane's one publisher taken off its own, the
 // resume lane added to Dispatch's, and no deny in a session's, the daemon's, the measurement job's,
-// the JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's or the
-// grant of the Job that makes its durable. The webhook listener's grants differ from the
-// listener's in that deny alone.
+// the JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's, the
+// grant of the Job that makes its durable, the event store's writer's, the topology service's or
+// the hold probe's. The webhook listener's grants differ from the listener's in that deny alone.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
@@ -142,6 +142,9 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"EventStore()":        natsgrant.EventStore(),
+		"Topology()":          natsgrant.Topology(),
+		"HoldProbe()":         natsgrant.HoldProbe(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
 		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)

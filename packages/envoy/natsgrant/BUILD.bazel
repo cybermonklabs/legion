@@ -23,6 +23,7 @@ go_test(
     name = "natsgrant_test",
     srcs = [
         "edge_selection_test.go",
+        "event_store_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "lanes_test.go",

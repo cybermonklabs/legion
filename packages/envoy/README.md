@@ -105,7 +105,9 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
+- `cmd/event-store` — writes retained Legion, Dispatch and GitHub notifications to ClickHouse
+
+- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker, `agent-secrets` and event-store; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
 
@@ -142,6 +144,27 @@ Build tags hold the slow and live suites, which `go test ./...` does not build: 
 `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
 (`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
 the repository root show how CI runs each.
+
+The event-store command reads `NATS_URLS`, `CLICKHOUSE_URLS`, `CLICKHOUSE_USER` and
+`CLICKHOUSE_PASSWORD`.
+`CLICKHOUSE_URLS` lists the replicas, separated by commas: the writer uses one at a time and moves
+to the next, in order, after any failure, then reads its checkpoint from that replica.
+For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
+`ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
+The database schema must exist before the command starts.
+It stores every message under `notifications.legion.>`, `notifications.dispatch.>` and
+`notifications.github.>`.
+`events.bus` derives `message_key` from each message: the lower-case hex SHA-256 of the subject,
+the stream timestamp in Unix nanoseconds and the raw bytes, joined by newlines.
+Readers read with `FINAL`, so a message stored again after a retry, a replay or a restore is one
+row.
+The writer sends every insert with `deduplicate_insert=disable`, which on ClickHouse 26.8
+supersedes `insert_deduplicate`: each table's key collapses a repeat, and a block Keeper keeps
+through a restore would drop an insert the writer must make again.
+The checkpoint, keyed by the stream's persistent id, serves gap accounting only.
+Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
+Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
+Each run prints a new directory, where it keeps one log file per case and the whole `go test` output.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they

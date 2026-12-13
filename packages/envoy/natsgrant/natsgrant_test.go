@@ -804,8 +804,10 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// connects with, outside the root. The Job only sends requests, and a request's reply comes
 		// back through the service import's response mapping, which needs no export (ReplyRoot).
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
-		// The topology service's prefix is under the root from its start.
+		// The topology service's and the event store's writer's prefixes are under the root from
+		// their start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
+		{"event-store", natsgrant.EventStore(), natsgrant.EventStoreInbox, nil},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -1197,6 +1199,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"EventStore()":        natsgrant.EventStore(),
 		"Topology()":          natsgrant.Topology(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
