@@ -1,0 +1,18 @@
+Control apply-over-loss-mark of fanout-v-eligibility, case (m9): a head key carrying a loss mark
+lets the registration apply at its own position, instead of applying nothing to the lost context,
+regardless of the mark's registration id and stored pair, so the context receives a registration
+marker.
+It must fail TestARefusedConfirmationOverALossMarkAppliesNothing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARefusedConfirmationOverALossMarkAppliesNothing$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -69,6 +69,7 @@
+ 	case err != nil:
+ 		return nil, fmt.Errorf("store: read %s at its leader before a confirmation: %w", subject, err)
+ 	case o.lost(msg, subject, rec.Head.Registration.ID):
+-		return nil, nil
++		// Control apply-over-loss-mark: the registration applies at its own position over the mark.
++		return &atOwn, nil
+ 	}
+ 	for range maxAttempts {

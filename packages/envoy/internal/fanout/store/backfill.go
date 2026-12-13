@@ -123,7 +123,7 @@ func (b *Backfill) Store(ctx context.Context, w *CopyWriter) ([]uint64, error) {
 // before pending.Before on each of pending.Subjects, in stored order, each once, and the stream's
 // first sequence.
 func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	state, err := streamState(ctx, b.owner.h.js, bus.Stream)
+	status, err := b.owner.h.client.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return protocol.Read{}, err
 	}
@@ -132,7 +132,7 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 			return protocol.Read{}, err
 		}
 	}
-	return protocol.Read{Sources: b.inOrder(), FirstSeq: state.FirstSeq}, nil
+	return protocol.Read{Sources: b.inOrder(), FirstSeq: status.FirstSequence}, nil
 }
 
 // readAuthority is the backfill's read of the authority its repository events need: the pass
@@ -140,13 +140,13 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 // records stored at or after pending.Since up to that pass record, in stored order, and the stored
 // time of the stream's first sequence.
 func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	state, err := streamState(ctx, b.owner.h.js, bus.Stream)
+	status, err := b.owner.h.client.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return protocol.Read{}, err
 	}
-	read := protocol.Read{FirstSeq: state.FirstSeq}
-	if state.FirstSeq > 0 {
-		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", state.FirstSeq)
+	read := protocol.Read{FirstSeq: status.FirstSequence}
+	if status.FirstSequence > 0 {
+		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", status.FirstSequence)
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
 		case err != nil:

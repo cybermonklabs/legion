@@ -1,0 +1,20 @@
+Control router-holds-replaced-delivery of fanout-v-engine: after a notifications restore changes
+the stream identity, the router keeps the replaced stream's uncommitted delivery and its next
+CommitStep holds it under the new identity, first, so the recreated durable's acknowledgement
+floor never reaches the restored stream's last source.
+It must fail TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 90s -run '^TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -248,9 +248,7 @@ func (r *Router) readAfterHold(ctx context.Context) error {
+ 			r.last[p] = mapPosition(seq)
+ 		}
+ 		r.once = false
+-		// The deliveries since the last CommitStep are the replaced stream's, which the owner
+-		// drops unacknowledged (store.Owner.ObserveNotifications).
+-		r.deliveries = nil
++		// Control router-holds-replaced-delivery: the replaced stream's deliveries are kept.
+ 	}
+ 	r.identity, r.mailboxes = chain.Identity, mailboxes.Identity
+ 	r.reconnects, r.violation = reconnects, violation

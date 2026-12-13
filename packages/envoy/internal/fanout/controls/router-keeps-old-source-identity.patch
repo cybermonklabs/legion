@@ -1,0 +1,18 @@
+Control router-keeps-old-source-identity: the live router reads its source identity only at
+activation, so after a notifications restore the recovered owner refuses its routes, or reused
+source sequences are skipped under the old routing position.
+It must fail TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -212,7 +212,8 @@
+ 	if !errors.Is(violation, nats.ErrPermissionViolation) {
+ 		violation = nil
+ 	}
+-	if r.identity != "" && reconnects == r.reconnects && violation == r.violation {
++	// Control router-keeps-old-source-identity: only activation reads the recovery chain.
++	if r.identity != "" {
+ 		return nil
+ 	}
+ 	records := r.cfg.Records

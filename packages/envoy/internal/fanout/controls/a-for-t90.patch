@@ -5,22 +5,22 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its rows of a source at t=90
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -105,7 +105,9 @@
+@@ -112,7 +112,9 @@
  		p.state.Applied = src.Position()
  		return result, nil
  	}
--	if p.state.LastPass == nil || !within(p.state.LastPass.At, src.StoredAt) {
+-	if p.state.LastPass == nil || !p.within(p.state.LastPass.At, src.StoredAt) {
 +	// Control a-for-t90: no source waits for the first pass after it; each takes the authority in
 +	// force before it, whatever the age of its last pass.
 +	if p.state.LastPass == nil {
  		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq}
  		p.held = &held{pending: pending, source: src, cls: cls, followers: followers}
  		result.Pending = &pending
-@@ -113,7 +115,7 @@
+@@ -120,7 +122,7 @@
  	}
  	fresh := func(project string) bool {
  		state, ok := p.state.Authority[project]
--		return ok && state.PassSeq != nil && within(state.PassAt, src.StoredAt)
+-		return ok && state.PassSeq != nil && p.within(state.PassAt, src.StoredAt)
 +		return ok && state.PassSeq != nil
  	}
  	if err := p.decideGitHub(src, followers, p.setInForce(cls.Key), fresh, &result); err != nil {

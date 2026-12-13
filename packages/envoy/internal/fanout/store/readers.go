@@ -88,7 +88,7 @@ func (o *Owner) consumeTail(ctx context.Context, bucket string, take func(tailMe
 	if err != nil {
 		return nil, false, fmt.Errorf("store: read %s from the newest value of each key: %w", bucket, err)
 	}
-	state, err := streamState(ctx, o.h.js, stream)
+	status, err := o.h.client.StreamStatus(ctx, stream, "")
 	if err != nil {
 		return nil, false, err
 	}
@@ -105,8 +105,8 @@ func (o *Owner) consumeTail(ctx context.Context, bucket string, take func(tailMe
 			removes:     msg.Headers().Get(kvOperationHeader) != "",
 			seq:         meta.Sequence.Stream,
 			storedAt:    meta.Timestamp,
-			inTail:      meta.Sequence.Stream <= state.LastSeq,
-			reachesTail: meta.Sequence.Stream >= state.LastSeq || meta.NumPending == 0,
+			inTail:      meta.Sequence.Stream <= status.LastSequence,
+			reachesTail: meta.Sequence.Stream >= status.LastSequence || meta.NumPending == 0,
 		})
 	}, jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
 		o.log.Warn("a tail reader's consumer reported an error; it reads on from its last value", "bucket", bucket, "error", err)

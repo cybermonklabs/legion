@@ -51,8 +51,9 @@ const (
 	notificationsSoftLimitSetting = "ENVOY_FANOUT_NOTIFICATIONS_SOFT_LIMIT"
 	// readingAgeSetting is τ, the oldest stream reading a write is admitted under.
 	readingAgeSetting = "ENVOY_FANOUT_READING_AGE"
-	// writerBytesSetting is B_w, the most unreflected bytes each writer holds.
-	writerBytesSetting = "ENVOY_FANOUT_WRITER_BYTES"
+	// Each stream declares its own unreflected-byte allowance B_w.
+	mailboxesWriterBytesSetting     = "ENVOY_FANOUT_MAILBOXES_WRITER_BYTES"
+	notificationsWriterBytesSetting = "ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES"
 	// drainLimitSetting is how long a stop may take.
 	drainLimitSetting = "ENVOY_FANOUT_DRAIN_LIMIT"
 )
@@ -88,26 +89,27 @@ func settings() []serviceboot.Setting {
 		{Name: mailboxesSoftLimitSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "S of ENVOY_MAILBOXES"},
 		{Name: notificationsSoftLimitSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "S of ENVOY_NOTIFICATIONS"},
 		{Name: readingAgeSetting, Type: "duration", Default: "none", RuleText: "Go duration such as 2s, above 0", Required: "always", Description: "τ, the oldest stream reading a write is admitted under"},
-		{Name: writerBytesSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "B_w, the most unreflected bytes each partition owner's writer holds"},
+		{Name: mailboxesWriterBytesSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "B_w of each partition owner's ENVOY_MAILBOXES writer"},
+		{Name: notificationsWriterBytesSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "B_w of each ENVOY_NOTIFICATIONS writer"},
 		{Name: drainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 30s, at least %s", minDrainLimit), Description: "how long a stop may take"},
 	}
 }
 
 // values are the program's settings as readSettings took them.
 type values struct {
-	layout                                     string
-	natsURLs                                   []string
-	credentialsFile                            string
-	holder                                     string
-	partitions                                 uint32
-	contextCap                                 int
-	projects                                   []string
-	cipherURL, cipherTokenFile                 string
-	agentInputAfter                            *protocol.Position
-	mailboxesSoftLimit, notificationsSoftLimit uint64
-	readingAge                                 time.Duration
-	writerBytes                                uint64
-	drainLimit                                 time.Duration
+	layout                                         string
+	natsURLs                                       []string
+	credentialsFile                                string
+	holder                                         string
+	partitions                                     uint32
+	contextCap                                     int
+	projects                                       []string
+	cipherURL, cipherTokenFile                     string
+	agentInputAfter                                *protocol.Position
+	mailboxesSoftLimit, notificationsSoftLimit     uint64
+	readingAge                                     time.Duration
+	mailboxesWriterBytes, notificationsWriterBytes uint64
+	drainLimit                                     time.Duration
 }
 
 // readSettings takes the program's settings from environ, the process environment as os.Environ
@@ -199,7 +201,8 @@ func readSettings(environ []string) (values, error) {
 	}{
 		{mailboxesSoftLimitSetting, "S of ENVOY_MAILBOXES in bytes", &v.mailboxesSoftLimit},
 		{notificationsSoftLimitSetting, "S of ENVOY_NOTIFICATIONS in bytes", &v.notificationsSoftLimit},
-		{writerBytesSetting, "B_w in bytes", &v.writerBytes},
+		{mailboxesWriterBytesSetting, "B_w of ENVOY_MAILBOXES in bytes", &v.mailboxesWriterBytes},
+		{notificationsWriterBytesSetting, "B_w of ENVOY_NOTIFICATIONS in bytes", &v.notificationsWriterBytes},
 	} {
 		raw, err := required(b.name, b.what)
 		if err != nil {

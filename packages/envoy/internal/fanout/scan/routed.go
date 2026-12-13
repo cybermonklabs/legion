@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A routed owner is a partition's owner as the read-once router arm (internal/fanout/router) runs
@@ -26,6 +27,12 @@ import (
 // but take what the router hands them (store.Owner.FeedPresence, store.Owner.FeedPositions).
 func ActivateRouted(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Partition, error) {
 	return activate(ctx, conn, cfg, partition, true)
+}
+
+// ContendRouted begins an acquisition of partition of cfg on conn as Contend does, for an owner
+// the router hands its sources: the owner it makes starts as ActivateRouted's does.
+func ContendRouted(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Acquisition, error) {
+	return contend(ctx, conn, cfg, partition, true)
 }
 
 // Identity is ENVOY_NOTIFICATIONS' identity as the owner's recovery read it: every source it takes
@@ -86,12 +93,19 @@ func (p *Partition) Skip(seq uint64) bool {
 	return true
 }
 
-// Turn is the owner's work but a pull: partition 0's pass where it is due; a read again for the
-// source the core holds; each handed source in turn while the core holds none, each decided as
-// CopyStep decides the source it takes; and the stores the queue owes, as drain says. It neither
-// moves the checkpoint nor acknowledges anything.
+// Turn is the owner's work but a pull: a recovery in place, with every step of its rebuild, where
+// a writer hold came with a restore (RecoverAfterHold); partition 0's pass where it is due; a read
+// again for the source the core holds; each handed source in turn while the core holds none, each
+// decided as CopyStep decides the source it takes; and the stores the queue owes, as drain says.
+// It neither moves the checkpoint nor acknowledges anything.
 func (p *Partition) Turn(ctx context.Context) error {
+	if !p.started {
+		return errNotStarted
+	}
 	if err := p.stopped(ctx); err != nil {
+		return err
+	}
+	if err := p.recoverAfterHold(ctx); err != nil {
 		return err
 	}
 	if err := p.passIfDue(ctx); err != nil {
@@ -113,29 +127,57 @@ func (p *Partition) Turn(ctx context.Context) error {
 }
 
 // CommitThrough is CommitStep at the router's commit step, which asks for a checkpoint through
-// through. Where the owner holds no source undecided, held or unsettled, every source it was
-// handed is settled, and since the router hands an owner each source of its partition, none
-// between the last it handed and through is the partition's: Seen and Settled move to through,
-// where through is above them, so a partition no source concerned keeps its checkpoint beside the
-// router's. Otherwise the checkpoint goes where CommitStep puts it.
+// through. Where the owner holds no source undecided, held or unsettled and runs no rebuild, every
+// source it was handed is settled, and since the router hands an owner each source of its
+// partition, none between the last it handed and through is the partition's: Seen and Settled
+// move to through, where through is above them, so a partition no source concerned keeps its
+// checkpoint beside the router's. Otherwise the checkpoint goes where CommitStep puts it, and
+// stays where it is while a rebuild in place runs.
 func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
-	if p.held == nil && len(p.incoming) == 0 && len(p.queue) == 0 {
+	if p.rebuild == nil && p.held == nil && len(p.incoming) == 0 && len(p.queue) == 0 {
 		p.seen = max(p.seen, through)
 		p.settled = max(p.settled, p.seen)
 	}
 	return p.CommitStep(ctx)
 }
 
-// CheckAbsence applies the presence the owner's fed reader took and checks absence at now, as Run
-// does once each checkpoint interval, once that reader has read envoy_presence to its tail; before
-// then it checks nothing, so a routed owner never waits for a tail the router has not handed it
-// yet. The retirement requests an absence owes are the core's decision alone.
+// CheckAbsence is the owner's check of absence at now on its stream-time clock, which Run makes
+// once each checkpoint interval: it applies the presence its reader read and has the core weigh
+// each context's absence (store.PresenceReader.CheckAbsence), then requests the retirement of
+// each context absent for protocol.AbsenceLimit, naming the revision of the head the core applied
+// for it (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits
+// one while the head key still holds that revision. A request the owner could not store, its
+// admission refused among them, is requested again at the next check while the core still holds
+// that context registered at that revision. A routed owner checks nothing before the router has
+// handed it envoy_presence's tail, so it never waits for a tail the router has not handed it yet.
 func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
-	if !p.presence.Tailed() {
+	if !p.started {
+		return errNotStarted
+	}
+	if p.routed && !p.presence.Tailed() {
 		return nil
 	}
-	_, err := p.presence.CheckAbsence(ctx, p.core, now)
-	return err
+	owed, err := p.presence.CheckAbsence(ctx, p.core, now)
+	if err != nil {
+		return err
+	}
+	requests := append(p.retirements, owed...)
+	p.retirements = nil
+	for _, w := range requests {
+		st, ok := p.core.Context(protocol.ContextKey{Session: w.Session, Context: w.Context})
+		if !ok || st.Status != listenerwire.FanoutContextStatusRegistered || st.Revision != w.Revision {
+			continue
+		}
+		if _, err := p.owner.RequestRetirement(ctx, w.Session, w.Context, w.Revision); err != nil {
+			if stop := p.stopped(ctx); stop != nil {
+				return stop
+			}
+			p.log.Warn("the owner could not store a retirement request; it requests it again at its next check",
+				"session", w.Session, "context", w.Context, "revision", w.Revision, "error", err)
+			p.retirements = append(p.retirements, w)
+		}
+	}
+	return nil
 }
 
 // TakePresence hands the owner's fed presence reader v, a value of envoy_presence of a key of its

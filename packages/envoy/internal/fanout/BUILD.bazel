@@ -18,6 +18,7 @@ filegroup(
         "//packages/envoy/internal/fanout/fanouttest:all_files",
         "//packages/envoy/internal/fanout/fenceproof:all_files",
         "//packages/envoy/internal/fanout/protocol:all_files",
+        "//packages/envoy/internal/fanout/replay:all_files",
         "//packages/envoy/internal/fanout/router:all_files",
         "//packages/envoy/internal/fanout/scan:all_files",
         "//packages/envoy/internal/fanout/store:all_files",

@@ -1,8 +1,10 @@
 // Command webhook-corpus makes the load corpus of webhook deliveries that the intake's load runs
-// replay, and the mix file it is made at (README.md beside this file).
+// replay, and the mix file it is made at, and scans one JSON body as it scans its inputs (README.md
+// beside this file).
 //
 //	webhook-corpus -mix <file> -seed <n> -out <dir> [-payloads <dir>] [-slack <dir>] [-schemas <dir>]
 //	webhook-corpus mix -read <file> -reading <text> -out <file>
+//	webhook-corpus scan [<body.json> | -]
 //
 // The first form writes 10,000 mixed deliveries, two minute templates (2 MiB and 25 MiB),
 // and 289 CI-lane bodies totaling 604,604,194 bytes. All supplemental bodies are check_run
@@ -19,8 +21,14 @@
 // schema-less GitHub pairs and Slack kinds without a generator body with their original-read
 // shares. Retained shares normalize separately; route-only histograms include excluded deliveries.
 //
-// Each exits 0 when it wrote what it says, 1 on a refusal or a failure, having written no
-// manifest or mix file, and 2 on a usage error.
+// The first two exit 0 when they wrote what they say, 1 on a refusal or a failure, having written
+// no manifest or mix file, and 2 on a usage error.
+//
+// The scan command runs the scan the generator runs on its inputs (scan.go) on one JSON body, the
+// file's or standard input's, and prints each finding as <field>: <what>, the field a jq path. It
+// exits 0 when it found nothing, 1 when it found something, and 2 on a usage error, a file it
+// cannot read or a body that is not one JSON value. scripts/scrub-github-fixture runs it on each
+// body it would write.
 package main
 
 import (
@@ -36,8 +44,13 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "mix" {
-		return runMix(args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "mix":
+			return runMix(args[1:], stdout, stderr)
+		case "scan":
+			return runScan(args[1:], stdout, stderr)
+		}
 	}
 	return runGenerate(args, stdout, stderr)
 }
@@ -81,7 +94,7 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	seeded := false
 	flags.Visit(func(f *flag.Flag) { seeded = seeded || f.Name == "seed" })
 	if flags.NArg() > 0 || cfg.mixPath == "" || cfg.out == "" || !seeded {
-		fmt.Fprintf(stderr, "%s: usage: %s -mix <file> -seed <n> -out <dir> [-payloads <dir>] [-slack <dir>] [-schemas <dir>], or %s mix -read <file> -reading <text> -out <file>\n", me, me, me)
+		fmt.Fprintf(stderr, "%s: usage: %s -mix <file> -seed <n> -out <dir> [-payloads <dir>] [-slack <dir>] [-schemas <dir>], %s mix -read <file> -reading <text> -out <file>, or %s scan [<body.json> | -]\n", me, me, me, me)
 		return 2
 	}
 	report, err := writeCorpus(cfg)
@@ -139,5 +152,51 @@ func runMix(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, me, err)
 	}
 	fmt.Fprintf(stdout, "%s: wrote %s: %d pairs on %d routes\n", me, *out, len(mix.Pairs), len(mix.Routes))
+	return 0
+}
+
+func runScan(args []string, stdout, stderr io.Writer) int {
+	const me = "webhook-corpus scan"
+	flags := flag.NewFlagSet(me, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: webhook-corpus scan [<body.json> | -]")
+		fmt.Fprintln(stderr, "Scans one JSON body, the file's or standard input's, as the generator scans its inputs.")
+		fmt.Fprintln(stderr, "Prints each finding as <field>: <what>; exits 0 with none, 1 with some, 2 on a usage error, a file it cannot read or a body that is not one JSON value.")
+		flags.PrintDefaults()
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if flags.NArg() > 1 {
+		fmt.Fprintf(stderr, "%s: usage: %s [<body.json> | -]\n", me, me)
+		return 2
+	}
+	var b []byte
+	var err error
+	if flags.NArg() == 0 || flags.Arg(0) == "-" {
+		b, err = io.ReadAll(os.Stdin)
+	} else {
+		b, err = os.ReadFile(flags.Arg(0))
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", me, err)
+		return 2
+	}
+	doc, err := decodeJSON(b)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: the body is not one JSON value: %v\n", me, err)
+		return 2
+	}
+	findings := scanFields(doc)
+	for _, f := range findings {
+		fmt.Fprintln(stdout, f)
+	}
+	if len(findings) > 0 {
+		return 1
+	}
 	return 0
 }

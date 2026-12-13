@@ -5,9 +5,9 @@ It must fail TestTheAgentInputCutDecidesEachCase, its row of an unlinked identit
 
 --- a/packages/envoy/internal/fanout/protocol/agentinput.go
 +++ b/packages/envoy/internal/fanout/protocol/agentinput.go
-@@ -51,8 +51,10 @@
+@@ -31,8 +31,10 @@
  	}
- 	cut, ok := MapCut(*p.cfg.AgentInputAfter, src.StreamID, p.cfg.Recovery)
+ 	cut, ok := mapCut(*p.cfg.AgentInputAfter, src.StreamID, p.cfg.Recovery)
  	if !ok {
 +		// Control route-unlinked: a family source under an identity no chain links to the cut's is
 +		// routed.

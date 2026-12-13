@@ -5,8 +5,9 @@
 // session's context operation, the publication and gap digests, the copy header a mailbox copy
 // carries and its bound, the service-frame builder and decoder, inherited-read and ordered role
 // catch-up codecs with mailbox frame acceptance, the restored_through tail-answer field, the
-// role-receipt answer, the token answer's fields and the scope predicate a context's copies pass
-// (ScopePermits), and the encoded maxima, the least source limit and the stage budgets the
+// role-receipt answer, dead-letter forms, the generated format-first envelope decoder and stated
+// sender reader, message-id fallback, the token answer's fields and the scope predicate a context's
+// copies pass (ScopePermits), and the encoded maxima, least source limit and stage budgets the
 // provisioning sizes stores by.
 //
 // Each word, prefix and bound these share with TypeScript has its one source in

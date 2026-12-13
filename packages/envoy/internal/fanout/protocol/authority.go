@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"time"
@@ -83,15 +84,21 @@ func (p *Partition) setInForce(key string) []string {
 	return set
 }
 
-// within reports whether a record stored at stored is at most FreshnessWindow before a source
-// stored at source. Stored times are the server's and may run backwards against sequences, so a
-// record stored after the source counts as within.
-func within(stored, source time.Time) bool {
-	return source.Sub(stored) <= FreshnessWindow
+// within reports whether a record stored at stored is at most the partition's freshness window
+// before a source stored at source. Stored times are the server's and may run backwards against
+// sequences, so a record stored after the source counts as within.
+func (p *Partition) within(stored, source time.Time) bool {
+	return source.Sub(stored) <= p.freshnessWindow()
+}
+
+// freshnessWindow is the configuration's freshness window, or the spec's FreshnessWindow where it
+// names none.
+func (p *Partition) freshnessWindow() time.Duration {
+	return cmp.Or(p.cfg.FreshnessWindow, FreshnessWindow)
 }
 
 // github decides a GitHub source by the authority rule. A project is fresh when a pass naming it
-// read was stored at most FreshnessWindow before the source; when no pass record at all was
+// read was stored within the freshness window before the source; when no pass record at all was
 // stored in that window, the writer was not running, and the source is held until the first pass
 // after it, which decides it with the set in force there.
 func (p *Partition) github(src Source, cls Classification, result Result) (Result, error) {
@@ -105,7 +112,7 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 		p.state.Applied = src.Position()
 		return result, nil
 	}
-	if p.state.LastPass == nil || !within(p.state.LastPass.At, src.StoredAt) {
+	if p.state.LastPass == nil || !p.within(p.state.LastPass.At, src.StoredAt) {
 		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq}
 		p.held = &held{pending: pending, source: src, cls: cls, followers: followers}
 		result.Pending = &pending
@@ -113,7 +120,7 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 	}
 	fresh := func(project string) bool {
 		state, ok := p.state.Authority[project]
-		return ok && state.PassSeq != nil && within(state.PassAt, src.StoredAt)
+		return ok && state.PassSeq != nil && p.within(state.PassAt, src.StoredAt)
 	}
 	if err := p.decideGitHub(src, followers, p.setInForce(cls.Key), fresh, &result); err != nil {
 		return Result{}, err

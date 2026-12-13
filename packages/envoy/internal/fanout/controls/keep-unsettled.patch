@@ -1,0 +1,19 @@
+Control keep-unsettled of fanout-v-eligibility: after a refused confirmation, a newer
+registration or the normal end of the key keeps the earlier registration unsettled, although
+its own sourced record settles its position.
+It must fail TestARegistrationALaterRegistrationReplacedAppliesOnceAtItsOwnPosition and
+TestARegistrationWhoseKeyEndedAppliesOnceAtItsOwnPosition:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^(TestARegistrationALaterRegistrationReplacedAppliesOnceAtItsOwnPosition|TestARegistrationWhoseKeyEndedAppliesOnceAtItsOwnPosition)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -107,7 +107,8 @@
+ 	superseded := func(over string) (*protocol.ContextRecord, bool, error) {
+ 		o.log.Info("a later write replaced an unconfirmed registration; the owner applies it once at its own sourced record's position",
+ 			"partition", o.cfg.Partition, "subject", subject, "registration", id, "head_registration", over, "seq", *atOwn.Head.Registration.Seq)
+-		return &atOwn, false, nil
++		// Control keep-unsettled: a superseded registration stays unsettled.
++		return nil, false, fmt.Errorf("%w: %s holds %q over registration %s", ErrUnconfirmed, subject, over, id)
+ 	}
+ 	ended := func() (*protocol.ContextRecord, bool, error) {
+ 		if rec.Epoch != epoch {

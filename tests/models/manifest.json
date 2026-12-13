@@ -277,7 +277,10 @@
         { "name": "repositoryWithheldGapSeen", "kind": "witness" },
         { "name": "quietFollowAfterTakeoverSeen", "kind": "witness" },
         { "name": "mergedViewSeen", "kind": "witness" },
-        { "name": "tracesDecode", "kind": "hold", "go_test": "traces" }
+        { "name": "tracesDecode", "kind": "hold", "go_test": "traces" },
+        { "name": "fanoutScanAgrees", "kind": "hold", "go_test": "fanout-scan-replay" },
+        { "name": "fanoutRouterAgrees", "kind": "hold", "go_test": "fanout-router-replay" },
+        { "name": "fanoutReplayActions", "kind": "hold", "go_test": "fanout-replay-actions" }
       ],
       "go_tests": [
         {
@@ -285,6 +288,27 @@
           "module": "packages/envoy",
           "package": "./modelreplay/deliverypromise",
           "run": "^TestEachOutcomeTraceDecodes$"
+        },
+        {
+          "name": "fanout-scan-replay",
+          "module": "packages/envoy",
+          "package": "./internal/fanout/replay",
+          "run": "^TestTheScanArmAgreesWithTheDeliveryPromiseModel$",
+          "tags": ["natslive"]
+        },
+        {
+          "name": "fanout-router-replay",
+          "module": "packages/envoy",
+          "package": "./internal/fanout/replay",
+          "run": "^TestTheRouterArmAgreesWithTheDeliveryPromiseModel$",
+          "tags": ["natslive"]
+        },
+        {
+          "name": "fanout-replay-actions",
+          "module": "packages/envoy",
+          "package": "./internal/fanout/replay",
+          "run": "^TestEveryModelActionHasAReplayRow$",
+          "tags": ["natslive"]
         }
       ],
       "faults": [
@@ -346,6 +370,11 @@
         {
           "name": "activation-at-kept-marker",
           "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "restart-keeps-pre-restart-position",
+          "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
           "violates": "deliveredOrGap"
         }
       ],

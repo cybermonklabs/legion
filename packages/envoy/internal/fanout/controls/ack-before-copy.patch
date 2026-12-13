@@ -1,0 +1,18 @@
+Control ack-before-copy of fanout-v-bench-replay: the scan arm acknowledges each delivery of its
+durable as it takes the delivery, before any copy of its source is stored.
+It must fail TestTheScanArmAgreesWithTheDeliveryPromiseModel:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheScanArmAgreesWithTheDeliveryPromiseModel$' ./internal/fanout/replay/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -983,7 +983,9 @@ func (p *Partition) take(ctx context.Context, msg jetstream.Msg, taking bool) (bool, error) {
+ 		return taking, nil
+ 	}
+ 	seq := meta.Sequence.Stream
+-	p.deliveries = append(p.deliveries, delivery{seq: seq, delivery: store.Delivery{Ack: msg.Ack, Nak: msg.Nak}})
++	// Control ack-before-copy: the delivery is acknowledged as it is taken, before any copy of its
++	// source is stored.
++	_ = msg.Ack()
+ 	if !taking || seq <= p.seen {
+ 		return taking, nil
+ 	}

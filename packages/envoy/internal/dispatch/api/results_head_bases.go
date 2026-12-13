@@ -26,9 +26,9 @@ import (
 // marks the comparison unordered, and each merged head stays a basis. An issue with no pull
 // request compares with nothing, and nothingReason says which of the three kinds of nothing it is.
 //
-// scope is the scope of the repository a check CI proves names in `ci_repo` (ciRepoScope), and ""
-// for every other check. Where it names one, the heads are the issue's pull requests in that
-// repository alone (repositoryHeads, R3), and each decision above is made within them: whether a
+// scope is the repository an ordinary or CI-derived check names in `ci_repo` (ciRepoScope),
+// and "" where it names none. Scoped heads are the issue's pull requests in that
+// repository alone (repositoryHeads), and each decision above is made within them: whether a
 // pull request is open there, whether the merged ones there can be ordered, and which of them
 // merged last there. A head of another repository is then neither a basis nor a subject of the
 // check, and where the issue has no pull request in that repository, the check compares with

@@ -96,9 +96,10 @@ func (w *world) publishMsg(t *testing.T, msg *natsgo.Msg) uint64 {
 	return ack.Sequence
 }
 
-// envelope is an envelope body whose sender is sender, the stated sender a digest reads.
+// envelope is a supported envelope body, the shared stated-sender vectors' base body, whose sender
+// is sender: the shared rule reads a stated sender only from a supported envelope.
 func envelope(sender string) []byte {
-	return fmt.Appendf(nil, `{"event_id":"evt-1","source":"test","topic":"test","sender":{"session_id":%q}}`, sender)
+	return fmt.Appendf(nil, `{"event_id":"event","source":"agent","source_event_id":"source","topic":"notifications.agent.INFRA.ses_b","dedupe_key":"dedupe","issued_at":1,"payload_summary":"message","trace_id":"trace","sender":{"session_id":%q}}`, sender)
 }
 
 // storedSource is the source at seq of ENVOY_NOTIFICATIONS as an owner's arm hands it to the core
@@ -491,21 +492,26 @@ func (w *world) restoreWithIdentity(t *testing.T, stream, identity string) {
 }
 
 // acquireReconnecting is cfg's owner, acquired in all its steps through member on a connection of
-// its own that reconnects after a drop, as a deployment's storage connection does, a tenth of a
-// second apart, with the admission admitted gives it, and that connection and its proxy. A test
-// connection reconnects by no default.
+// its own that reconnects after a drop (reconnecting), with the admission admitted gives it, and
+// that connection and its proxy.
 func (w *world) acquireReconnecting(t *testing.T, member int, cfg store.Config) (*store.Owner, *natsgo.Conn, *testnats.Proxy) {
 	t.Helper()
-	allowReconnect := func(o *natsgo.Options) error {
-		o.AllowReconnect = true
-		return nil
-	}
-	conn, proxy := w.rig.ConnectFanout(t, member, allowReconnect, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
+	conn, proxy := w.rig.ConnectFanout(t, member, reconnecting()...)
 	owner, err := store.Acquire(testnats.Context(t), conn, admitted(t, jetStream(t, conn), cfg))
 	if err != nil {
 		t.Fatalf("acquire partition %d as %s: %v", cfg.Partition, cfg.Holder, err)
 	}
 	return owner, conn, proxy
+}
+
+// reconnecting are the options of a connection that reconnects after a drop, as a deployment's
+// storage connection does, a tenth of a second apart. A test connection reconnects by no default.
+func reconnecting() []natsgo.Option {
+	allowReconnect := func(o *natsgo.Options) error {
+		o.AllowReconnect = true
+		return nil
+	}
+	return []natsgo.Option{allowReconnect, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100 * time.Millisecond)}
 }
 
 // holdWriter cuts every connection through proxy and lets them back, as a writer hold does, and

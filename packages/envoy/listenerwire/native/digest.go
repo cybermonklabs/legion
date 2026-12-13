@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -123,6 +124,38 @@ func PositionPublicationID(sourceStreamID string, sourceSeq uint64) PublicationI
 		Kind: PublicationIDKindPosition,
 		Text: sourceStreamID + PublicationPositionSeparator + strconv.FormatUint(sourceSeq, 10),
 	}
+}
+
+// SourcePublicationID selects the message id, or its source position when absent or not UTF-8.
+// The boolean marks a refused message id for the caller's msg_id_refused counter.
+func SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint64) (PublicationID, bool) {
+	if msgID == "" {
+		return PositionPublicationID(sourceStreamID, sourceSeq), false
+	}
+	if !utf8.ValidString(msgID) {
+		return PositionPublicationID(sourceStreamID, sourceSeq), true
+	}
+	return MsgIDPublicationID(msgID), false
+}
+
+// StatedSender is the stated sender PublicationDigest takes: sender.session_id, unchanged, of a
+// body that is a supported envelope as the TypeScript EnvelopeSchema reads it
+// (statedEnvelopeFields), the same rule as the TypeScript twin statedSender, and the empty sender
+// for any other body or an envelope that names no sender. A sender with no UTF-8 encoding is
+// empty too: encoding/json reads an escaped lone surrogate as U+FFFD, a text the sender never
+// stated, so the raw token is checked before it is decoded.
+func StatedSender(body []byte) string {
+	raw, present := statedEnvelopeFields(body)["sender"]
+	if !present {
+		return ""
+	}
+	var sender map[string]json.RawMessage
+	var sessionID string
+	if json.Unmarshal(raw, &sender) != nil || checkJSONText(sender["session_id"]) != nil ||
+		json.Unmarshal(sender["session_id"], &sessionID) != nil {
+		return ""
+	}
+	return sessionID
 }
 
 // PublicationDigest names one logical publish: SHA-256 over PublicationDigestTag, the stated

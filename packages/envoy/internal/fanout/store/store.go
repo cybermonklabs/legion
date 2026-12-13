@@ -82,6 +82,8 @@
 //
 // A context's state reaches the protocol core only through the head-record adapter (HeadRecords),
 // from the heads of envoy_context_records that the bucket's source stores in ENVOY_NOTIFICATIONS.
+// Before the core applies a registration whose head names no position, the owner confirms it on the
+// registration's revision (Owner.ConfirmRegistration), the one write it makes to the bucket.
 // A message on a head subject is a record only when its Nats-Stream-Source names the bucket's
 // stream through an epoch's consumer and the head key it came from; a delete or purge marker is
 // none. The epoch a head belongs to is the one whose consumer its header names, and the owner
@@ -133,18 +135,25 @@ var (
 	// not store, an older one it could not delete before storing, or the owner revision it could not
 	// confirm before the write or record after it.
 	ErrFenceWriteFailed = errors.New("store: a fence write failed")
-	// ErrFenceRefused is the stop at a retirement request the stream refused because the owner's
-	// copy-fence sequence is no longer current.
-	ErrFenceRefused = errors.New("store: the copy fence refused a retirement request")
+	// ErrFenceRefused is the stop at a control record the stream refused because the owner's
+	// copy-fence sequence is no longer current: a retirement request, or an authority change or pass
+	// record.
+	ErrFenceRefused = errors.New("store: the copy fence refused a control record")
 	// ErrActivationRefused is the stop at a contender's activation: the owner key is no longer at
 	// the revision the contender wrote, or the contender has not installed both fences.
 	ErrActivationRefused = errors.New("store: the activation was refused")
-	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold: a
+	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold, a
 	// recovery record of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout it had not read at its
-	// owner's activation. The owner stops before any later copy, and the replica that acquires the
-	// partition next recovers from the restore at its activation.
+	// owner's activation, where either fence no longer holds the owner's own version
+	// (CopyWriter.RecoverInPlace): the replica that acquires the partition next recovers from the
+	// restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 )
+
+// ErrRecoverInPlace is wrapped by the error of each store of a copy writer that read a restore
+// after a writer hold and has not recovered from it in place yet (CopyWriter.Restored,
+// CopyWriter.RecoverInPlace). The owner does not stop: its source stays unsettled.
+var ErrRecoverInPlace = errors.New("store: a stream was restored since the copy writer's last read; its owner recovers in place first")
 
 // ErrSuperseded is wrapped by an error where a higher term holds the partition: the owner key moved
 // past the revision a write named, or a fence holds a version of a higher term.

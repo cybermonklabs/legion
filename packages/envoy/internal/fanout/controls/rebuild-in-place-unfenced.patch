@@ -1,0 +1,20 @@
+Control rebuild-in-place-unfenced of fanout-v-engine: a live owner recovers in place from a restore
+it read after a writer hold without reading both fences again, so a paused former holder whose
+mailbox fence a restore put back writes after a takeover.
+It must fail TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -198,9 +198,8 @@
+ 	if err := w.owner.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	if err := w.owner.checkFences(ctx); err != nil {
+-		return nil, err
+-	}
++	// Control rebuild-in-place-unfenced: the owner recovers in place without reading its fences.
++	_ = w.owner.checkFences
+ 	w.mu.Lock()
+ 	err := w.acceptRestore(ctx)
+ 	streams := w.streams

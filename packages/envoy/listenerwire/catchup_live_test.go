@@ -135,6 +135,8 @@ var catchupCodecs = map[string]func([]byte) ([]byte, error){
 	"CatchupContextHead":               catchupRoundTrip[listenerwire.CatchupContextHead],
 	"CatchupContextCreation":           catchupRoundTrip[listenerwire.CatchupContextCreation],
 	"CatchupContextSync":               catchupRoundTrip[listenerwire.CatchupContextSync],
+	"CatchupRecoveryRecord":            catchupRoundTrip[listenerwire.CatchupRecoveryRecord],
+	"CatchupBucketRecoveryRecord":      catchupRoundTrip[listenerwire.CatchupBucketRecoveryRecord],
 	"CatchupOwnerRetirementRequest":    catchupRoundTrip[listenerwire.CatchupOwnerRetirementRequest],
 }
 

@@ -29,7 +29,7 @@ It must fail TestTheBackfillTakesNoStartFromTheClient:
  		if err := b.readSubject(ctx, pending, subject, pending.After+1, pending.Before); err != nil {
  			return protocol.Read{}, err
 @@ -135,6 +143,30 @@
- 	return protocol.Read{Sources: b.inOrder(), FirstSeq: state.FirstSeq}, nil
+ 	return protocol.Read{Sources: b.inOrder(), FirstSeq: status.FirstSequence}, nil
  }
  
 +// clientStart is the source the moved client's legacy position names, read through an ordered

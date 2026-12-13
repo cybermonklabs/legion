@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -142,6 +143,25 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 	for _, fence := range fenceKinds {
 		others[fence.name] = w.requireVersions(t, fence.stream, fence.subject(1), 1)
 	}
+	role := w.roleService(t, 1)
+	roleCopy := w.roleCopy(t, role, "role-copy:fence-cleanup")
+	// These stored gap headers are the role-gap contract's expired fixture; fan-out does not
+	// own the role mailbox's copies or gap evidence.
+	roleGap, err := role.PublishMsg(testnats.Context(t), &natsgo.Msg{
+		Subject: roleMailbox(t),
+		Header: natsgo.Header{
+			native.HeaderNatsTTL:                         {native.RoleCopyTTL},
+			native.HeaderMailboxStreamID:                 {w.streamID(t, native.MailboxStream)},
+			native.HeaderRolePredecessor:                 {native.FormatSequence(roleCopy)},
+			native.HeaderNatsExpectedLastSubjectSequence: {native.FormatSequence(roleCopy)},
+			native.HeaderMarker:                          {native.MarkerGap},
+			native.HeaderGapKind:                         {native.GapKindExpired},
+			native.HeaderGapSeq:                          {native.FormatSequence(roleCopy)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("store the role gap marker: %v", err)
+	}
 
 	below := map[string]uint64{}
 	for _, fence := range fenceKinds {
@@ -160,6 +180,8 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 			t.Fatalf("partition 1's %s holds %+v, want its one version at %d untouched", fence.name, got, others[fence.name][0].seq)
 		}
 	}
+	w.requireStored(t, native.MailboxStream, "the role copy", roleCopy)
+	w.requireStored(t, native.MailboxStream, "the role gap marker", roleGap.Sequence)
 
 	stale := a.MailboxFence().Seq
 	w.recreate(t, native.MailboxStream)
@@ -171,7 +193,7 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 	if data[len(data)-1] != stale {
 		t.Fatalf("the writer's messages reached %d, want one at the stale fence sequence %d", data[len(data)-1], stale)
 	}
-	_, err := w.copyUnder(t, aJS, 0, w.source(t, 0), stale)
+	_, err = w.copyUnder(t, aJS, 0, w.source(t, 0), stale)
 	requireRefusedByFence(t, "A's copy under its fence's sequence from before the restart", err)
 
 	if err := a.RefreshFences(testnats.Context(t)); err != nil {

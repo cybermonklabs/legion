@@ -38,7 +38,7 @@ func (p *Partition) backfillPending(src Source, key ContextKey, transfer listene
 		after = 0
 	}
 	if p.cfg.AgentInputAfter != nil {
-		if cut, ok := MapCut(*p.cfg.AgentInputAfter, src.StreamID, p.cfg.Recovery); ok {
+		if cut, ok := mapCut(*p.cfg.AgentInputAfter, src.StreamID, p.cfg.Recovery); ok {
 			after = min(after, cut.Seq)
 		}
 	}
@@ -151,8 +151,8 @@ type githubDecision struct {
 }
 
 // resumeBackfillAuthority decides the held backfill's repository events with the authority records
-// read for them, then finishes the backfill. A source with no pass in the FreshnessWindow before it
-// whose first pass after it the read does not hold leaves the backfill held.
+// read for them, then finishes the backfill. A source with no pass in the freshness window before
+// it whose first pass after it the read does not hold leaves the backfill held.
 func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 	h := p.held
 	if err := inStoredOrder(read.Sources); err != nil {
@@ -198,7 +198,7 @@ func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 
 // authorityAt decides a backfilled repository's event by the authority at its own position, from
 // records: the set its key's newest record at or before it names, and the passes stored in the
-// FreshnessWindow before it, or, with none there, the first pass after it and the set in force
+// freshness window before it, or, with none there, the first pass after it and the set in force
 // there. A record the decision needs that the stream may no longer keep, since its first sequence
 // was stored at firstStoredAt, withholds the source with a marker. It is false while the read holds
 // no first pass after a source that needs one.
@@ -222,7 +222,7 @@ func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, fi
 	}
 	var window []authorityRecord
 	for _, rec := range records {
-		if rec.pass && rec.src.Seq < src.Seq && within(rec.src.StoredAt, src.StoredAt) {
+		if rec.pass && rec.src.Seq < src.Seq && p.within(rec.src.StoredAt, src.StoredAt) {
 			window = append(window, rec)
 		}
 	}
@@ -230,7 +230,7 @@ func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, fi
 		return slices.ContainsFunc(window, func(rec authorityRecord) bool { return rec.read[project] })
 	}
 	if len(window) == 0 {
-		if !retained(FreshnessWindow) {
+		if !retained(p.freshnessWindow()) {
 			return notRetained, true
 		}
 		at := slices.IndexFunc(records, func(rec authorityRecord) bool { return rec.pass && rec.src.Seq > src.Seq })

@@ -8,7 +8,6 @@ name: CI jobs merge-window-image and intake-images
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run its own result
 # decides, so it posts a failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -51,11 +50,9 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: merge-window-image
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
       # The image target is the build of packages/envoy/docker/merge-window.Dockerfile from the
       # checkout (its command is `docker buildx build --load --provenance=false`, tagged
       # MERGE_WINDOW_IMAGE), with every file it copies in its data; the job publishes nothing.
@@ -90,7 +87,9 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: intake-images
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # why: .github/ci-notes/ci.md#the-intake-receivers-image
       # The target checks the normal image before adding the canonical Bazel listener to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.
@@ -124,7 +123,9 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: intake-images
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # why: .github/ci-notes/ci.md#the-intake-receivers-image
       # The target checks the normal image before adding the canonical Bazel listener to a
       # disposable image. bazel-test keeps both checker logs, the altered file list and exits.

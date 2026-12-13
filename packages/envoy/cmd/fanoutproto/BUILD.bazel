@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "fanoutproto_lib",
@@ -30,4 +30,11 @@ go_binary(
     name = "fanoutproto",
     embed = [":fanoutproto_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "fanoutproto_test",
+    srcs = ["settings_live_test.go"],
+    embed = [":fanoutproto_lib"],
+    deps = ["@com_github_nats_io_nkeys//:nkeys"],
 )

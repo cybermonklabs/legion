@@ -6,12 +6,16 @@ import "testing"
 
 // Both arms recover after a holder pauses with unacknowledged deliveries and contenders crash
 // at every acquisition boundary. Each stale operation reaches its production store writer:
-// copy, authority, retirement request, state batch and acknowledgement above the checkpoint.
+// copy, authority, retirement request, state batch and acknowledgement above the checkpoint. A
+// refused authority record or retirement request stops its owner.
 func TestAPausedOldHolderIsRefusedEveryWrite(t *testing.T) {
 	for _, arm := range []string{"scan", "router"} {
 		t.Run(arm, func(t *testing.T) {
 			t.Run("retirement request", func(t *testing.T) {
 				newWorld(t, arm, false).proveStaleRetirement(false)
+			})
+			t.Run("authority pass", func(t *testing.T) {
+				newWorld(t, arm, false).proveStaleAuthority(false)
 			})
 			t.Run("copy state and acknowledgements", func(t *testing.T) {
 				newWorld(t, arm, false).provePausedHolder(false)
@@ -28,6 +32,9 @@ func TestTheProofHoldsWhileTheStreamLeaderMoves(t *testing.T) {
 			t.Run("retirement request", func(t *testing.T) {
 				newWorld(t, arm, false).proveStaleRetirement(true)
 			})
+			t.Run("authority pass", func(t *testing.T) {
+				newWorld(t, arm, false).proveStaleAuthority(true)
+			})
 			t.Run("copy state and acknowledgements", func(t *testing.T) {
 				newWorld(t, arm, false).provePausedHolder(true)
 			})
@@ -35,8 +42,9 @@ func TestTheProofHoldsWhileTheStreamLeaderMoves(t *testing.T) {
 	}
 }
 
-// Stream age removes the copy fence. Both guarded control writers are refused until takeover
-// installs a new fence, after which the real arm resumes delivery.
+// Stream age removes the copy fence. The first guarded control write it refuses, an authority
+// record, stops its owner, which then writes no retirement request; a takeover installs a new
+// fence, after which guarded writes store and the real arm resumes delivery.
 func TestAnExpiredCopyFenceRefusesTheWritesItGuardsUntilANewFence(t *testing.T) {
 	for _, arm := range []string{"scan", "router"} {
 		t.Run(arm, func(t *testing.T) {

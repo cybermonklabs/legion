@@ -102,14 +102,15 @@ const AckWait = 30 * time.Second
 const MaxAckPending = 10000
 
 // ConsumerConfig is the router's durable on ENVOY_NOTIFICATIONS as provisioning declares it: named
-// Durable(), from the stream's first source, with explicit acknowledgements, and with no filter, so
-// it delivers every subject the stream captures.
+// Durable(), from the stream's first source, with cumulative acknowledgements, which the router
+// gives in the order it holds its deliveries and never past its checkpoint (store.Owner.Hold), and
+// with no filter, so it delivers every subject the stream captures.
 func ConsumerConfig() jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
 		Durable:       Durable(),
 		Description:   "fan-out's read-once router",
 		DeliverPolicy: jetstream.DeliverAllPolicy,
-		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckPolicy:     jetstream.AckAllPolicy,
 		AckWait:       AckWait,
 		MaxAckPending: MaxAckPending,
 	}

@@ -42,10 +42,15 @@ import (
 // partial one of every name. An unfiltered read scans searchBM25Index for candidate scores and
 // scores names against searchBM25NameIndex. Each kind's ordered candidate scan reads its partial
 // index, and the title list uses a Boolean scan of searchBM25NameIndex for few matching names.
-// store.searchIndexes holds each index's statement; store.BuildSearchIndexes builds them at boot.
+// searchBM25CountIndex is the GIN index the count reads (searchBM25Totals), and
+// searchBM25NewestIndex the btree index read by the body list of conditions alone
+// (searchBM25NewestSQL). store.searchIndexes holds the statements; store.BuildSearchIndexes builds
+// them after the migrations, before serving or in the background.
 const (
-	searchBM25Index     = "search_items_bm25"
-	searchBM25NameIndex = "search_items_name_bm25"
+	searchBM25Index       = "search_items_bm25"
+	searchBM25NameIndex   = "search_items_name_bm25"
+	searchBM25CountIndex  = "search_items_search"
+	searchBM25NewestIndex = "search_items_kind_written_at"
 )
 
 // searchBM25KindIndex is the partial bm25 index of the text of one kind's items, which the body list
@@ -92,12 +97,14 @@ func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
 	return p
 }
 
+// searchBM25ReadParams numbers the read's parameters: words, project, conditions, filters,
+// optional window end, credential, viewer, and optionally the name query.
 func searchBM25ReadParams(window searchWindow) searchBM25Params {
 	p := searchBM25Params{words: 1, must: 3, status: 4, author: 5, since: 6, seen: 7}
 	if window == searchUntil {
 		p.until, p.seen = 7, 8
 	}
-	p.viewer = p.seen + 2
+	p.viewer = p.seen + 1
 	return p
 }
 
@@ -216,9 +223,8 @@ func searchBM25KindFilter(kinds searchKinds) string {
 	return "\n     and s.kind in (" + strings.Join(asked, ", ") + ")"
 }
 
-// searchBM25NameQuery is the parameter of the bm25 read that binds the query as a name reads it
-// (searchBM25ReadArguments, store.SearchNameWords): the one after the acting credential.
-func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.seen+1) }
+// searchBM25NameQuery is the optional name query after the viewer.
+func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.viewer+1) }
 
 // searchBM25ReadSQL is the bm25 read: the best matches of the words, after every narrowing the
 // search names and the reader's visibility, in two lists, the body list and the title list, each
@@ -229,13 +235,14 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // for, and a title scan for each of those that has a name (searchBM25RankedTitleScan). Beside
 // them one scan reads the few names of those kinds that hold every word, through the name index
 // over every kind (searchBM25FewTitlesScan). Each kind's index scores on its own kind's
-// statistics, so the read scores every candidate the scans found on the indexes over every kind
-// (searchBM25Index, searchBM25NameIndex), and orders both lists on those scores.
+// statistics, so the read uses scores over every kind when the all-kind indexes are built.
 //
 // The read gets a candidate's text score from an ordered scan of searchBM25Index
 // (bm25_get_current_score), or scores the text when the scan is skipped by the scoreDepth logic
-// below or does not reach it. Scoring from text reads and parses the whole text, about 108 ns a character:
-// it took 485 ms of a 500 ms read of `outbox latency` on the load test's seed.
+// below or does not reach it. Scoring from text reads and parses the whole text, about 108 ns a
+// character: it took 485 ms of a 500 ms read of `outbox latency` on the load test's seed. While
+// the all-kind index is missing, each body scan supplies its own kind's score; a title-only
+// candidate is scored from text if its kind's text index exists, and has no text score otherwise.
 //
 // The index uses float4 scores. Unspilled rows also use exact document lengths, while spilled rows
 // and text rescoring use fieldnorm-rounded lengths, exact only through 40 tokens. Scores can
@@ -279,75 +286,149 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // (searchBM25Top). The query text is a constant in the read's text, since the read runs over pgx's
 // simple protocol (searchBM25ReadArguments): bound as a parameter, the same read took 515 ms on
 // each run. The scan of searchBM25Index is a subquery in its FROM too.
-func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
+//
+// missing is the set of search indexes that are not built. A scan naming a missing bm25 index
+// fails, and a list without its index may scan the whole table (store/README.md gives the measured
+// cost). The read uses only valid indexes: each kind's body scan needs its own index, so its body
+// list holds no item of a kind whose index is missing; the title list needs all three name indexes,
+// and the newest list needs the btree index. While the all-kind text index is missing, candidates
+// are scored on their own kind's index, so scores across kinds compare less well. A read the built
+// indexes answer nothing of is "", and readBM25 runs no query. names says whether read uses the
+// optional name-query argument; it depends only on kinds and missing, not project scope or window,
+// so all four reads use the same flag.
+func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) (read string, names bool) {
+	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
 	filters := searchBM25Filters(projects, kinds, p)
 	anyWord := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
-	// Skip the scan when kind, status, author, since or until narrows the candidates: they can
-	// stand deep in the all-kinds index. Kinds and until are fixed in this read's SQL; the CASE
-	// checks status, author and since. The CASE must fold to an integer constant: pg_textsearch
-	// 1.5.1 attaches its top-k seed hint only to an int8 Const limit. The simple protocol writes
-	// these values as literals (searchBM25ReadArguments), allowing Postgres to fold it.
-	scoreDepth := "0"
-	if kinds == 0 && p.until == 0 {
-		narrowed := fmt.Sprintf("%s <> '' or %s <> '' or %s::timestamptz is not null",
-			searchParam(p.status), searchParam(p.author), searchParam(p.since))
-		scoreDepth = fmt.Sprintf("case when %s then 0 else %d end", narrowed, searchBM25ScoreDepth)
+	allKindMissing := missing.Has(searchBM25Index)
+	bodyScore, titleScore, scoreArray, groupScore, unnestScore, scoreField := "", "", "", "", "", ""
+	if allKindMissing {
+		bodyScore, titleScore = ", bm25_get_current_score() as score", ", null::float8 as score"
+		scoreArray, groupScore = ", array_agg(score) as scores", ", min(score) as score"
+		unnestScore, scoreField = ", found.scores", ", score"
 	}
-	var scans, named []string
+	var scans, named, scored []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		scans = append(scans, fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body
+		if !missing.Has(searchBM25KindIndex(kind)) {
+			if allKindMissing {
+				scored = append(scored, kind)
+			}
+			scans = append(scans, fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body%[6]s
    from search_items s
   where s.kind = %[1]s and %[2]s%[3]s
   order by s.text <@> to_bm25query($1, %[4]s)
-  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindIndex(kind)), contracts.SearchKindDepth))
-		if searchBM25Named(kind) {
+  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindIndex(kind)), contracts.SearchKindDepth, bodyScore))
+		}
+		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
-			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked))
+			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked, titleScore))
 		}
 	}
 	if len(named) > 0 {
-		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, searchBM25Filters(projects, 0, p), nameQuery, few))
+		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, searchBM25Filters(projects, 0, p), nameQuery, few, titleScore))
 	}
-	return fmt.Sprintf(`select list, kind, id, written_at
-  from (select v.list, c.kind, c.id, c.written_at, v.first, v.second
-          from (select array_agg(kind) as kinds, array_agg(id) as ids, array_agg(written_at) as written,
-                       array_agg(name) as names, array_agg(body) as bodies, array_agg(item) as items
-                  from (select kind, id, any_value(written_at) as written_at, any_value(name) as name, bool_or(body) as body,
-                               any_value(item) as item
-                          from (%[1]s) candidates
-                         group by kind, id) grouped) found
+	var lists []string
+	if len(scans) > 0 {
+		// When the all-kind text index is missing, kind scans supply body scores. Title scans
+		// supply null, which min skips, so a hit found by both keeps its body score. A title-only
+		// candidate falls back to text scoring if its kind's text index exists.
+		scoreScan, score := "", ""
+		if allKindMissing {
+			score = "coalesce(c.score, " + searchBM25KindScore(scored) + ")"
+		} else {
+			// Skip the scan when kind, status, author, since or until narrows the candidates: they can
+			// stand deep in the all-kinds index. Kinds and until are fixed in this read's SQL; the CASE
+			// checks status, author and since. The CASE must fold to an integer constant: pg_textsearch
+			// 1.5.1 attaches its top-k seed hint only to an int8 Const limit. The simple protocol writes
+			// these values as literals (searchBM25ReadArguments), allowing Postgres to fold it.
+			scoreDepth := "0"
+			if kinds == 0 && p.until == 0 {
+				narrowed := fmt.Sprintf("%s <> '' or %s <> '' or %s::timestamptz is not null",
+					searchParam(p.status), searchParam(p.author), searchParam(p.since))
+				scoreDepth = fmt.Sprintf("case when %s then 0 else %d end", narrowed, searchBM25ScoreDepth)
+			}
+			scoreScan = fmt.Sprintf(`
          cross join lateral (select array_agg(g.item) as items, array_agg(g.score) as scores
                                from (select top.item, top.score
                                        from (select s.ctid as item, bm25_get_current_score() as score
                                                from search_items s
-                                              order by (s.text || '') <@> to_bm25query($1, %[2]s)
-                                              limit %[8]s) top
+                                              order by (s.text || '') <@> to_bm25query($1, %[1]s)
+                                              limit %[2]s) top
                                       where top.item = any(found.items)
-                                      limit coalesce(cardinality(found.items), 0)) g) scored
-         cross join lateral unnest(found.kinds, found.ids, found.written, found.names, found.bodies, found.items)
-                         as c(kind, id, written_at, name, body, item)
-         cross join lateral (select coalesce(scored.scores[array_position(scored.items, c.item)],
-                                             bm25_text_bm25query_score((select candidate_text.text from search_items candidate_text
-                                                                         where candidate_text.ctid = c.item),
-                                                                       to_bm25query($1, %[2]s))) as score
-                              offset 0) cs
-         cross join lateral (select %[4]s as list, cs.score as first, null::float8 as second
-                              where c.body
+                                      limit coalesce(cardinality(found.items), 0)) g) scored`, store.QuoteLiteral(searchBM25Index), scoreDepth)
+			score = `coalesce(scored.scores[array_position(scored.items, c.item)],
+                       ` + searchBM25TextScore(searchBM25Index) + `)`
+		}
+		title := ""
+		if titles {
+			title = fmt.Sprintf(`
                              union all
-                             select %[5]s, bm25_text_bm25query_score(c.name, to_bm25query(%[7]s, %[3]s)), cs.score
-                              where c.name <> '' and to_tsvector('english', c.name) @@ plainto_tsquery('english', %[7]s)) v
-        union all
-        %[6]s) lists
- order by list, first, second, written_at desc, kind, id`,
-		strings.Join(scans, "\nunion all\n"), store.QuoteLiteral(searchBM25Index), store.QuoteLiteral(searchBM25NameIndex),
-		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), searchBM25NewestSQL(kinds, filters), searchBM25NameQuery(p),
-		scoreDepth)
+                             select %[1]s, bm25_text_bm25query_score(c.name, to_bm25query(%[2]s, %[3]s)), cs.score
+                              where c.name <> '' and to_tsvector('english', c.name) @@ plainto_tsquery('english', %[2]s)`,
+				store.QuoteLiteral(searchListTitle), nameQuery, store.QuoteLiteral(searchBM25NameIndex))
+		}
+		lists = append(lists, fmt.Sprintf(`select v.list, c.kind, c.id, c.written_at, v.first, v.second
+          from (select array_agg(kind) as kinds, array_agg(id) as ids, array_agg(written_at) as written,
+                       array_agg(name) as names, array_agg(body) as bodies, array_agg(item) as items%[6]s
+                  from (select kind, id, any_value(written_at) as written_at, any_value(name) as name, bool_or(body) as body,
+                               any_value(item) as item%[7]s
+                          from (%[1]s) candidates
+                         group by kind, id) grouped) found%[2]s
+         cross join lateral unnest(found.kinds, found.ids, found.written, found.names, found.bodies, found.items%[8]s)
+                         as c(kind, id, written_at, name, body, item%[9]s)
+         cross join lateral (select %[3]s as score offset 0) cs
+         cross join lateral (select %[4]s as list, cs.score as first, null::float8 as second
+                              where c.body%[5]s) v`,
+			strings.Join(scans, "\nunion all\n"), scoreScan, score, store.QuoteLiteral(searchListKeyword), title,
+			scoreArray, groupScore, unnestScore, scoreField))
+	}
+	if !missing.Has(searchBM25NewestIndex) {
+		lists = append(lists, searchBM25NewestSQL(kinds, filters))
+	}
+	if len(lists) == 0 {
+		return "", false
+	}
+	return `select list, kind, id, written_at
+  from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
+ order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
+}
+
+// searchBM25ReadsTitles requires all three name indexes for the title list: the scans read each
+// kind's index, while scores and the few-name scan read the index over every name.
+func searchBM25ReadsTitles(missing store.SearchIndexSet) bool {
+	return !missing.Has(searchBM25NameIndex) && !missing.Has(searchBM25KindNameIndex("issue")) && !missing.Has(searchBM25KindNameIndex("document"))
+}
+
+// searchBM25KindScore scores a title-only candidate on its own built kind index when the all-kind
+// index is missing. If its kind's body index is absent, it has no text score, and the title list
+// orders it after candidates with the same name score and a text score. Each kind's index has its
+// own corpus statistics, so scores across kinds compare less well than on the all-kind index.
+func searchBM25KindScore(scored []string) string {
+	if len(scored) == 0 {
+		return `null::float8`
+	}
+	var score strings.Builder
+	score.WriteString("case c.kind")
+	for _, kind := range scored {
+		fmt.Fprintf(&score, " when %s then %s",
+			store.QuoteLiteral(kind), searchBM25TextScore(searchBM25KindIndex(kind)))
+	}
+	score.WriteString(" end")
+	return score.String()
+}
+
+// searchBM25TextScore computes a score from text and index statistics. It reads c.item and $1
+// from its caller, and names the text lookup candidate_text for the read's plan tests.
+func searchBM25TextScore(index string) string {
+	return `bm25_text_bm25query_score((select candidate_text.text from search_items candidate_text
+                                                   where candidate_text.ctid = c.item),
+                                                 to_bm25query($1, ` + store.QuoteLiteral(index) + `))`
 }
 
 // searchBM25RankedTitleScan is the ordered title scan of kind. The title scans of a read
@@ -367,15 +448,15 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 // where the query's name holds more lexemes than a Boolean scan answers.
 // pg_textsearch 1.5.1 refuses a scan that both filters by a Boolean query and orders by the score,
 // and so the few names come from a Boolean scan of their own.
-func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked string) string {
-	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid, s.name, false
+func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked, scoreColumn string) string {
+	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body%[8]s
    from search_items s
   where s.kind = %[1]s and %[2]s and s.name <> ''
     and %[3]s
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[4]s
   order by s.name <@> to_bm25query(%[5]s, %[6]s)
   limit %[7]d)`, store.QuoteLiteral(kind), anyWord, ranked, filters, nameQuery,
-		store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth)
+		store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth, scoreColumn)
 }
 
 // searchBM25FewTitlesScan is the title scan of the kinds named, the kinds with a name the search
@@ -397,7 +478,7 @@ func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked string)
 // only those kinds' items have a name (store.searchItemSources), and the read of a search that
 // names no kind carries no kind filter, as every statement of such a search carries none
 // (TestSearchKindFilterIsLiteralSQLThatBindsNothing).
-func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few string) string {
+func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few, scoreColumn string) string {
 	kinds := ""
 	if len(named) < searchBM25NamedKinds {
 		quoted := make([]string, len(named))
@@ -406,13 +487,13 @@ func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few st
 		}
 		kinds = "(s.kind in (" + strings.Join(quoted, ", ") + ")) is true and "
 	}
-	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid, s.name, false
+	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body%[7]s
    from search_items s
   where s.ctid = any(array(%[1]s))
     and %[2]s
     and %[3]s%[4]s and s.name <> ''
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[6]s)`,
-		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, anyWord, nameQuery, filters)
+		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, anyWord, nameQuery, filters, scoreColumn)
 }
 
 // searchBM25ScoreDepth is how many rows of searchBM25Index the read's scan visits at most.
@@ -493,7 +574,7 @@ func searchBM25NewestSQL(kinds searchKinds, filters string) string {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		reads = append(reads, fmt.Sprintf(`(select %[1]s, s.kind, s.id, s.written_at, null::float8, null::float8
+		reads = append(reads, fmt.Sprintf(`(select %[1]s as list, s.kind, s.id, s.written_at, null::float8 as first, null::float8 as second
    from search_items s
   where s.kind = %[2]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s%[5]s
   order by s.written_at desc, s.id
@@ -643,16 +724,23 @@ const searchIssueAboveItsDocument = 1e-9
 
 // searchBM25Totals is the totals CTE of a search of the present (displaymodel.SearchResponse.Total): the
 // matching items counted to searchTotalCap, capped past it, plus the fused hits that count omits.
-func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+// While the GIN index the count reads is missing (missing holds searchBM25CountIndex, as while it
+// builds after a deploy), the count reads the fused hits alone, by key, rather than scan search_items
+// for every match, so the total is the number of hits the search found.
+func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	words, must := searchParam(p.words), searchParam(p.must)
 	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
+	meets := matches + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	count := `(select count(*) from (select 1 from search_items s
    where ` + matches + searchBM25Filters(projects, kinds, p) + searchBM25PostStands(kinds) + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
+	if missing.Has(searchBM25CountIndex) {
+		count = `(select count(*) from fused f
+    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+	}
 	unmatched := `(select count(*) from fused f
-    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `
-                        and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)))`
+    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
@@ -665,8 +753,9 @@ totals as (
 // searchBM25QueryBody is a keyword statement of the present after its q: keyword_top, the bm25
 // read's answer, kinds over the BM25 legs, each kind's best $7 of each list, fused by rank
 // (searchBM25FusedSQL), one row a hit (legs_unique: a hit the body and title lists both hold has a
-// row in each), the capped count and the page.
-func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params) string {
+// row in each), the capped count and the page, with the search indexes missing not built
+// (searchBM25Totals).
+func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
 	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
@@ -674,7 +763,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 // searchBM25LegsUnique is one row of legs for each hit, whatever lists hold it: the row that names
@@ -693,14 +782,15 @@ const searchBM25LegsUnique = `legs_unique as (
 // keyword_top, kinds over the BM25 legs and the meaning arms, each kind's best $7 of each list
 // with the own-window rows of its keyword candidates of the kinds the present leaves out of its
 // meaning arms (searchOwnWindowLegs), fused by rank, one row a hit (legs_unique, the meaning
-// hit's window where one list found it at its window), the capped count and the page.
+// hit's window where one list found it at its window), the capped count and the page, with the
+// search indexes missing not built (searchBM25Totals).
 //
 // A meaning hit meets the conditions the query writes, as a keyword hit does (searchBM25Filters):
 // its item matches the query's own websearch_to_tsquery (searchEngine.conditions), tested on the
 // item's vector in search_items before the hit takes a place in its list, so a hit the conditions
 // leave out takes no place a hit that meets them would have had. The test reads one search_items
 // row by its key for each meaning candidate, and only for a query that writes an operator.
-func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params) string {
+func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
@@ -718,7 +808,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
@@ -834,16 +924,14 @@ type searchBM25Read struct {
 	engine            searchEngine
 }
 
-// searchBM25ReadArguments is the bm25 read's arguments, in searchBM25ReadParams' order, with the
-// ranked words and the conditions of engine, then the ranked words as a name writes them
-// (store.SearchNameWords), and finally the viewer. One normalisation of a name and of the
-// query, in Go, makes `SRCH-1042`, `node.js` and a word apart from the next at an em space read alike
-// on both sides. They go over pgx's simple protocol, which writes each into the read's text as a
-// quoted literal, so the query pg_textsearch ranks by is a constant there (searchBM25ReadSQL says
-// why). The server runs with standard_conforming_strings on, which that quoting needs. The simple
-// protocol writes a []byte as a bytea literal. Both the acting credential and viewer are JSON,
-// so they go as text.
-func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) []any {
+// searchBM25ReadArguments binds the read's arguments: words and filters, then the credential,
+// viewer, and, when names is true, the name query. Name words use store.SearchNameWords so
+// SRCH-1042, node.js and words split by an em space are normalized alike on both sides.
+// pgx's simple protocol writes the words into the SQL text, making the query constant for
+// pg_textsearch's ranked scan, and rejects an unused argument, so the name is bound only when the
+// read uses it. Its quoting requires standard_conforming_strings on. It writes []byte as a bytea
+// literal, so the credential and viewer JSON are passed as strings.
+func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
 	arguments := []any{pgx.QueryExecModeSimpleProtocol, engine.ranked, parameters.projectArgument(),
 		engine.conditions, parameters.status, parameters.author, parameters.since}
 	if parameters.until != nil {
@@ -853,7 +941,11 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) [
 	if encoded, ok := credential.([]byte); ok {
 		credential = string(encoded)
 	}
-	return append(arguments, credential, store.SearchNameWords(engine.ranked), string(access.VisibilityArgument(parameters.viewer)))
+	arguments = append(arguments, credential, string(access.VisibilityArgument(parameters.viewer)))
+	if names {
+		arguments = append(arguments, store.SearchNameWords(engine.ranked))
+	}
+	return arguments
 }
 
 // readBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so
@@ -861,14 +953,15 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) [
 // once the read has answered, readBM25 bounds the rest of tx to what the read left of it, so the
 // read and the statement after it together run within the one bound a search has, as a single
 // statement did. A read that used all of it leaves the statement 1 ms (store.StatementTimeout),
-// which Postgres ends as it ends any statement past its bound (searchStatementEnded).
-// The caller makes searchBM25ReadPlanSettings before this read; the reset and remaining timeout
-// go together in one message after it.
-// A nil engine occurs when a test calls a runner or readBM25 directly; production searches read
-// it in searchAnswer or runSearch before opening this transaction.
+// which Postgres ends as it ends any statement past its bound (searchStatementEnded). The caller
+// applies searchBM25ReadPlanSettings when it opens the transaction. The reset and remaining
+// timeout go together in one message afterward, even when no built index answers any list and the
+// read runs no query (TestEmptyBM25ReadRestoresPlanSettings). A nil engine occurs when a test calls
+// a runner or readBM25 directly; production reads it in searchAnswer or runSearch before opening
+// this transaction.
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	started := time.Now()
-	statements := parameters.kinds.statements()
+	statements := parameters.statements()
 	statement := statements.bm25Read
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
 	case several && until:
@@ -888,13 +981,15 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		}
 		engine = read
 	}
-	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine)...)
-	if err != nil {
-		return searchBM25Read{}, err
-	}
-	read, err := scanBM25Read(rows, engine)
-	if err != nil {
-		return searchBM25Read{}, err
+	read := searchBM25Read{engine: engine}
+	if statement != "" {
+		rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames)...)
+		if err != nil {
+			return searchBM25Read{}, err
+		}
+		if read, err = scanBM25Read(rows, engine); err != nil {
+			return searchBM25Read{}, err
+		}
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-time.Since(started))); err != nil {
 		return searchBM25Read{}, err
@@ -968,51 +1063,45 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 }
 
 // searchItemsNotFilledRefusal is the refusal of a search of the present asked while the fill of
-// search_items has not finished (searchItemsReady), or while its indexes are still being built
-// (searchIndexesReady).
+// search_items has not finished (searchItemsReady).
 var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
 
 // prepareSearchOfThePresent makes search_items ready for a search of the present to read: it
-// refuses the search until the table's fill has finished (searchItemsReady) and its indexes are
-// built (searchIndexesReady), and then drains search_items_queue where no search items worker
-// runs (drainSearchItemsBeforeSearch).
-func (s *server) prepareSearchOfThePresent(ctx context.Context) error {
+// refuses the search until the table's fill has finished (searchItemsReady), drains
+// search_items_queue where no search items worker runs (drainSearchItemsBeforeSearch), and answers
+// which of the search indexes are not built (searchIndexesMissing), which the search reads around.
+func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchIndexSet, error) {
 	if err := s.searchItemsReady(ctx); err != nil {
-		return err
+		return 0, err
 	}
-	if err := s.searchIndexesReady(ctx); err != nil {
-		return err
+	missing, err := s.searchIndexesMissing(ctx)
+	if err != nil {
+		return 0, err
 	}
-	return s.drainSearchItemsBeforeSearch(ctx)
+	return missing, s.drainSearchItemsBeforeSearch(ctx)
 }
 
-// searchIndexesReady refuses a search of the present while any of the indexes it reads on
-// search_items is missing or not yet valid (store.SearchIndexesReady): a bm25 read that names a
-// kind's index answers an error where that index is not there, a count without the GIN index
-// scans the whole table, and the body list of a query of conditions alone reads and sorts every
-// match of a kind without the btree index of its newest items (searchBM25NewestSQL). On a large
-// table the boot leaves the build to a background task of the serving process (cmd/dispatch's
-// startup_search_indexes.go): at production's size the ten builds of the bm25 and GIN indexes
-// took 18 min 22 s and 19 min 20 s, so the refusal tells the reader to expect up to about 30
-// minutes after a first rollout. The refusal is 503 SEARCH_ITEMS_NOT_FILLED, the code a search
-// refuses with while the table is not ready to read, and the build goes on meanwhile. A search at
-// a past time reads none of these indexes and is never refused here. Nothing drops an index at run
-// time, so the server reads the catalog only until it reads every index built
+// searchIndexesMissing answers which of the indexes a search of the present reads on search_items
+// are missing or not yet valid (store.MissingSearchIndexes), as while a deploy that adds or changes
+// one builds them in the background (cmd/dispatch's startup_search_indexes.go), and the zero set
+// once every one is built. The search reads around them (searchBM25ReadSQL): under load a
+// background build can take over an hour. Its answer says it read around them
+// (contracts.SearchDegradedIndexesBuilding, runSearch). A search
+// at a past time reads none of these indexes and reads no catalog here. Nothing drops an index at
+// run time, so the server reads the catalog only until it reads every index built
 // (server.searchIndexesBuilt).
-func (s *server) searchIndexesReady(ctx context.Context) error {
+func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet, error) {
 	if s.searchIndexesBuilt.Load() {
-		return nil
+		return 0, nil
 	}
-	ready, err := s.deps.Store.SearchIndexesReady(ctx)
+	missing, err := s.deps.Store.MissingSearchIndexes(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if !ready {
-		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search indexes are still being built, which took 18 to 20 minutes at production's size; after a first rollout, expect up to about 30 minutes, then try again")
+	if missing == 0 {
+		s.searchIndexesBuilt.Store(true)
 	}
-	s.searchIndexesBuilt.Store(true)
-	return nil
+	return missing, nil
 }
 
 // searchItemsReady refuses a search of the present while the fill of search_items has not

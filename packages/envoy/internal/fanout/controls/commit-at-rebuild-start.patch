@@ -1,0 +1,19 @@
+Control commit-at-rebuild-start of fanout-v-engine: a commit step while a rebuild in place runs
+commits as at any other time, so it asks for a checkpoint at the rebuild's start, behind the one
+the owner committed, where the delivery-promise model's commitStep during a rebuild sets the
+checkpoint to the position the owner reached.
+It must fail TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -645,7 +645,8 @@
+ func (p *Partition) commitProgress(ctx context.Context) error {
+ 	through, state := p.checkpointState()
+ 	identity, mailboxes := p.identity, ""
+-	if k := p.kept; k != nil {
++	// Control commit-at-rebuild-start: a commit during a rebuild in place commits as at any other time.
++	if k := p.kept; k != nil && false {
+ 		through, state, identity, mailboxes = k.through, k.state, k.source, k.mailboxes
+ 	}
+ 	changed, next, err := p.changes(state)

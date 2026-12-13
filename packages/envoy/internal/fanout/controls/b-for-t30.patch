@@ -5,11 +5,11 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its row of a source at t=30:
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -105,7 +105,9 @@
+@@ -112,7 +112,9 @@
  		p.state.Applied = src.Position()
  		return result, nil
  	}
--	if p.state.LastPass == nil || !within(p.state.LastPass.At, src.StoredAt) {
+-	if p.state.LastPass == nil || !p.within(p.state.LastPass.At, src.StoredAt) {
 +	// Control b-for-t30: every GitHub source waits for the first pass after it, a source with a pass
 +	// in the 60 s before it included.
 +	if true {

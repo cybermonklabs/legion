@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Fan-out reads each stream's recovery records through the shared declaration: `store.StreamRecords`
+  takes the stream's identity and configuration metadata from one leader answer
+  (`bus.Client.StreamStatus`) and decodes them with `listenerwire.DecodeRecoveryChain`, and the
+  recovery, the rebuild, the copy writer and the protocol core's agent-input cut use
+  `listenerwire.RecoveryChain` and `listenerwire.RecoveryLink` (`Path`, `Links`, `Map`,
+  `FirstStored`). `store.Chain`, its walk, `store.RecoveryMetadataPrefix` and
+  `protocol.RecoveryLink` with its chain interface are gone. Each soft-limit writer of a fan-out
+  owner, of the router and of the tests reads the stream's stored bytes from
+  `StreamStatus(...).Bytes`; `store.LeaderBytes` is gone. A copy's stated sender and publication id
+  come from `native.StatedSender` and `native.SourcePublicationID`, so a body that is no supported
+  envelope states no sender, and a Nats-Msg-Id that is not UTF-8 takes the source's first-stored
+  position and counts once in `msg_id_refused`.
+time: 2026-12-13T11:00:00Z
+custom:
+    Issue: INFRA-8633

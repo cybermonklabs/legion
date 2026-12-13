@@ -52,6 +52,8 @@ type Router struct {
 	// identity is ENVOY_NOTIFICATIONS' identity, every source's StreamID; mailboxes is
 	// ENVOY_MAILBOXES', which the router's checkpoint names as every checkpoint does.
 	identity, mailboxes string
+	reconnects          uint64
+	violation           error
 
 	// running ends the router's intervals, its writer's readings, its tail readers and its answers
 	// to tail requests; halted is closed once they have ended.
@@ -89,10 +91,11 @@ type Router struct {
 	stored, routes atomic.Uint64
 }
 
-// delivery is one delivery of the router's durable: its source's sequence and its acknowledgement.
+// delivery is one delivery of the router's durable: its source's sequence and how it is
+// acknowledged or handed back.
 type delivery struct {
-	seq uint64
-	ack func() error
+	seq      uint64
+	delivery store.Delivery
 }
 
 // routedSource is a source the router routed, and the partitions it concerns.
@@ -136,7 +139,10 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 			r.Close()
 		}
 	}()
-	writer, err := softlimit.New(bus.Stream, cfg.Notifications, store.LeaderBytes(js, bus.Stream))
+	writer, err := softlimit.New(bus.Stream, cfg.Notifications, func(ctx context.Context) (uint64, error) {
+		status, err := r.client.StreamStatus(ctx, bus.Stream, "")
+		return status.Bytes, err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -165,10 +171,7 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 			r.log.Warn("the router's slot owner stopped", "error", err)
 		}
 	}()
-	if r.identity, err = streamIdentity(ctx, js, bus.Stream); err != nil {
-		return nil, err
-	}
-	if r.mailboxes, err = streamIdentity(ctx, js, native.MailboxStream); err != nil {
+	if err := r.readAfterHold(ctx); err != nil {
 		return nil, err
 	}
 	if r.committed, err = r.readCheckpoint(ctx); err != nil {
@@ -202,17 +205,57 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 	return r, nil
 }
 
-// streamIdentity is stream's identity, from its configuration's metadata.
-func streamIdentity(ctx context.Context, js jetstream.JetStream, stream string) (string, error) {
-	s, err := js.Stream(ctx, stream)
+// readAfterHold refreshes the source identity and recovery chain after a writer hold. Positions
+// above a restored tail name lost sources, not the new sources that reuse their sequences.
+func (r *Router) readAfterHold(ctx context.Context) error {
+	reconnects, violation := r.conn.Stats().Reconnects, r.conn.LastError()
+	if !errors.Is(violation, nats.ErrPermissionViolation) {
+		violation = nil
+	}
+	if r.identity != "" && reconnects == r.reconnects && violation == r.violation {
+		return nil
+	}
+	records := r.cfg.Records
+	if records == nil {
+		records = store.StreamRecords(r.client)
+	}
+	chain, err := records.Read(ctx, bus.Stream)
 	if err != nil {
-		return "", fmt.Errorf("router: read %s: %w", stream, err)
+		return err
 	}
-	identity := s.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
-	if identity == "" {
-		return "", fmt.Errorf("router: %s names no stream identity", stream)
+	mailboxes, err := records.Read(ctx, native.MailboxStream)
+	if err != nil {
+		return err
 	}
-	return identity, nil
+	if r.identity != "" && chain.Identity != r.identity {
+		mapPosition := func(seq uint64) uint64 {
+			mapped, _ := chain.Map(r.identity, seq)
+			return mapped
+		}
+		r.committed, r.copied = mapPosition(r.committed), mapPosition(r.copied)
+		r.incoming = slices.DeleteFunc(r.incoming, func(src protocol.Source) bool {
+			return mapPosition(src.Seq) != src.Seq
+		})
+		for i := range r.incoming {
+			r.incoming[i].StreamID = chain.Identity
+		}
+		r.seen = r.copied
+		if n := len(r.incoming); n > 0 {
+			r.seen = r.incoming[n-1].Seq
+		}
+		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return mapPosition(w.seq) != w.seq })
+		for p, seq := range r.last {
+			r.last[p] = mapPosition(seq)
+		}
+		r.once = false
+		// The deliveries since the last CommitStep are the replaced stream's, which the owner
+		// drops unacknowledged (store.Owner.ObserveNotifications).
+		r.deliveries = nil
+	}
+	r.identity, r.mailboxes = chain.Identity, mailboxes.Identity
+	r.reconnects, r.violation = reconnects, violation
+	r.owner.ObserveNotifications(chain)
+	return nil
 }
 
 // readCheckpoint is the router's checkpoint, read at envoy_fanout's leader: its source sequence, or
@@ -296,6 +339,9 @@ func (r *Router) CopyStep(ctx context.Context) error {
 		if err := r.stopped(ctx); err != nil {
 			return err
 		}
+		if err := r.readAfterHold(ctx); err != nil {
+			return err
+		}
 		if len(r.incoming) > 0 {
 			src := r.incoming[0]
 			r.incoming = r.incoming[1:]
@@ -320,6 +366,9 @@ func (r *Router) CopyStep(ctx context.Context) error {
 // the last commits nothing, and still holds the deliveries.
 func (r *Router) CommitStep(ctx context.Context) error {
 	if err := r.stopped(ctx); err != nil {
+		return err
+	}
+	if err := r.readAfterHold(ctx); err != nil {
 		return err
 	}
 	through := r.copied
@@ -361,13 +410,16 @@ func (r *Router) CommitStep(ctx context.Context) error {
 		}
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return w.seq <= through })
 	}
-	deliveries := r.deliveries
-	r.deliveries = nil
-	for _, d := range deliveries {
-		if err := r.owner.Hold(d.seq, d.ack); err != nil {
+	for len(r.deliveries) > 0 {
+		d := r.deliveries[0]
+		if err := r.owner.Hold(d.seq, d.delivery); err != nil {
+			r.release()
 			return err
 		}
+		r.deliveries[0] = delivery{}
+		r.deliveries = r.deliveries[1:]
 	}
+	r.deliveries = nil
 	return nil
 }
 
@@ -405,6 +457,9 @@ func (r *Router) Run(ctx context.Context) error {
 		if err := r.stopped(ctx); err != nil {
 			return err
 		}
+		if err := r.readAfterHold(ctx); err != nil {
+			return err
+		}
 		if len(r.incoming) == 0 {
 			if err := r.receive(ctx, r.cfg.batch(), max(commitAt.Sub(r.clock.Now()), 10*time.Millisecond)); err != nil {
 				return err
@@ -430,13 +485,17 @@ func (r *Router) Run(ctx context.Context) error {
 }
 
 // Drain ends the router's term in order: it stops its intervals, its writer's readings, its tail
-// readers and its answers to tail requests, and takes its liveness key out where it still names
-// this term, so another replica takes the router over at once. It commits nothing more: the owners
-// a commit step asks may be draining beside it, and the next router routes again each source
-// routed since this one's last checkpoint, which every owner past it answers at once.
+// readers and its answers to tail requests, hands back every delivery it has not acknowledged
+// (release, store.Owner.Release), so the next router receives each at once, and takes its liveness
+// key out where it still names this term, so another replica takes the router over at once. It
+// commits nothing more: the owners a commit step asks may be draining beside it, and the next
+// router routes again each source routed since this one's last checkpoint, which every owner past
+// it answers at once.
 func (r *Router) Drain(ctx context.Context) error {
 	r.Close()
 	<-r.halted
+	r.release()
+	r.owner.Release()
 	liveness, err := r.js.KeyValue(ctx, topology.FanoutLivenessBucket)
 	if err != nil {
 		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
@@ -473,14 +532,29 @@ func (r *Router) Close() {
 	})
 }
 
-// stopped is the slot owner's stop, or ctx's error once ctx ended.
+// stopped is the slot owner's stop, or ctx's error once ctx ended. At the owner's stop it hands
+// back the deliveries since the last CommitStep (release); the owner's own stop hands back those
+// it holds.
 func (r *Router) stopped(ctx context.Context) error {
 	if r.owner != nil {
 		if err := r.owner.Err(); err != nil {
+			r.release()
 			return err
 		}
 	}
 	return ctx.Err()
+}
+
+// release hands back each delivery since the last CommitStep, with no acknowledgement
+// (store.Delivery.Nak), so the next router receives it at once rather than after the durable's
+// acknowledgement wait.
+func (r *Router) release() {
+	for _, d := range r.deliveries {
+		if err := d.delivery.Nak(); err != nil {
+			r.log.Warn("a delivery could not be handed back; the durable delivers it again after its acknowledgement wait", "seq", d.seq, "error", err)
+		}
+	}
+	r.deliveries = nil
 }
 
 // receive pulls up to batch deliveries of the router's durable, waiting at most wait for the first
@@ -538,7 +612,7 @@ func (r *Router) take(ctx context.Context, msg jetstream.Msg, taking bool) (bool
 		return taking, nil
 	}
 	seq := meta.Sequence.Stream
-	r.deliveries = append(r.deliveries, delivery{seq: seq, ack: msg.Ack})
+	r.deliveries = append(r.deliveries, delivery{seq: seq, delivery: store.Delivery{Ack: msg.Ack, Nak: msg.Nak}})
 	if !taking || seq <= r.seen {
 		return taking, nil
 	}

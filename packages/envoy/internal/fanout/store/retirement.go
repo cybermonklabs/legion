@@ -63,25 +63,11 @@ func (o *Owner) RequestRetirement(ctx context.Context, sid, cid string, revision
 			}
 			delete(o.retirements, key)
 		}
-		// Take the fence and publish while holding the same lock as fence refreshes and
-		// checkpoints. Our own interval must not replace the fence between these two steps.
-		o.mu.Lock()
-		if o.stopped != nil {
-			err := o.stopped
-			o.mu.Unlock()
-			return 0, err
-		}
-		fence := copyFenceOf(o.cfg.Partition)
-		fence.Seq = o.record.CopyFenceSeq
 		// Bound each publication independently so an unanswered send leaves time for leader
 		// reads and fence renewal within the caller's deadline.
 		attempt, cancel := context.WithTimeout(ctx, o.h.js.Options().DefaultTimeout)
-		admitted, seq, err := o.controlAttempt(attempt, fence, subject, body)
+		fence, admitted, seq, err := o.fencedControl(attempt, subject, body)
 		cancel()
-		if errors.Is(err, bus.ErrWrongLastSequence) {
-			err = o.stopLocked(ErrFenceRefused, err)
-		}
-		o.mu.Unlock()
 		switch {
 		case err == nil:
 			return seq, nil

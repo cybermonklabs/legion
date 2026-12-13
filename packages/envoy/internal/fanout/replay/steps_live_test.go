@@ -1,0 +1,634 @@
+//go:build natslive
+
+package replay_test
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// newRecord is the record a step appended to the model's stream, false where it appended none.
+func newRecord(before, after modelState) (modelSrc, bool) {
+	if len(after.stream) != len(before.stream)+1 {
+		return modelSrc{}, false
+	}
+	return after.stream[len(after.stream)-1], true
+}
+
+// publish stores the environment's record: a message as the test writer, or a follow as catch-up
+// commits it.
+func (r *replay) publish(before, after modelState) error {
+	e, ok := newRecord(before, after)
+	if !ok {
+		return errors.New("publish appended no record to the model's stream")
+	}
+	switch e.kind {
+	case "msg":
+		r.addRecord(r.w.publish(e.topic))
+	case "follow":
+		r.addRecord(r.w.headsOf(e.ctx).Follow(topicOf(e.topic)))
+	default:
+		return fmt.Errorf("the model publishes a record of kind %q, which the replay stores no way", e.kind)
+	}
+	return nil
+}
+
+// registerN commits N's registration of A and B, as catch-up commits a registration, and the
+// owner confirms it (store.Owner.ConfirmRegistration) when it decides it.
+func (r *replay) registerN(before, after modelState) error {
+	e, ok := newRecord(before, after)
+	if !ok || e.kind != "register" || e.ctx != "N" {
+		return fmt.Errorf("registerN appended %+v, not N's registration", e)
+	}
+	r.addRecord(r.w.register("N", e.topics))
+	return nil
+}
+
+// retireO commits O's retirement, as catch-up commits the library's retirement of O.
+func (r *replay) retireO(before, after modelState) error {
+	e, ok := newRecord(before, after)
+	if !ok || e.kind != "retire" || e.ctx != "O" {
+		return fmt.Errorf("retireO appended %+v, not O's retirement", e)
+	}
+	r.addRecord(r.w.headsOf("O").Retire())
+	return nil
+}
+
+// reregister commits, as catch-up does, the registration a heartbeat or a connection makes again of
+// a context whose record in force is a retirement; a heartbeat or connection that registers
+// nothing changes nothing of fan-out.
+func (r *replay) reregister(before, after modelState) error {
+	e, ok := newRecord(before, after)
+	if !ok {
+		return nil
+	}
+	if e.kind != "register" {
+		return fmt.Errorf("%s appended %+v, not a registration", after.action, e)
+	}
+	r.addRecord(r.w.register(e.ctx, e.topics))
+	return nil
+}
+
+// inForce is the position of the record in force on context c's subject before position before,
+// by the model's rule (promise's inForce): 0 for a registration at the start. An owner's retirement
+// takes no effect unless it names the record just before it.
+func inForce(s modelState, c string, before int) int {
+	at, last := 0, 0
+	for j := 1; j < before; j++ {
+		e := s.stream[j-1]
+		if e.ctx != c || (e.kind != "register" && e.kind != "follow" && e.kind != "retire") {
+			continue
+		}
+		if e.kind == "retire" && e.term > 0 && e.named != last {
+			last = j
+			continue
+		}
+		at, last = j, j
+	}
+	return at
+}
+
+// absenceRetire has the owner of the model's term check absence, past the limit since the tick
+// moved its clock: its retirement request under its copy fence stands for the model's retirement
+// record, and catch-up commits the retirement while the head key still holds the revision the
+// request names. A request the copy fence refuses stops the owner, as the model's process stops.
+func (r *replay) absenceRetire(before, after modelState) error {
+	term := before.fanout.ownerTerm
+	named, err := after.pickInt("named")
+	if err != nil {
+		return err
+	}
+	last := r.w.streamLast(bus.Stream)
+	if err := r.arm.checkAbsence(term); err != nil && r.arm.stopped(term) == nil {
+		return err
+	}
+	e, ok := newRecord(before, after)
+	if !ok {
+		return nil
+	}
+	request := r.w.awaitStored("the owner's retirement request", bus.Stream, native.RetirementRequestSubject(0), last)
+	r.addRecord(request.Sequence)
+	if inForce(before, e.ctx, len(after.stream)) != named {
+		return fmt.Errorf("the model's owner names record %d of %s, which is not the record in force; the arm's owner names only the revision of the head it applied", named, e.ctx)
+	}
+	if _, committed := r.w.commitRetirement(request.Sequence, e.ctx); !committed {
+		return fmt.Errorf("catch-up's stand-in found %s's head key moved past the revision the owner's request names", e.ctx)
+	}
+	return nil
+}
+
+// takeover has model term 2's replica take the owner key, the acquisition's first step.
+func (r *replay) takeover(before, after modelState) error {
+	if err := r.arm.contend(2); err != nil {
+		return err
+	}
+	r.terms[r.arm.armTerm(2)] = 2
+	r.orev[2] = r.ownerRevision()
+	return nil
+}
+
+// restartOwner restarts the owner's process by the restart mapping: it stops the owner of the
+// model's term, which commits nothing more, and activates its holder again in every step of an
+// acquisition, whose recovery starts it again from the checkpoint. The arm's term must rise by
+// exactly one, and stands for the same model term from then on.
+func (r *replay) restartOwner(before, after modelState) error {
+	term := before.fanout.ownerTerm
+	old := r.arm.armTerm(term)
+	r.arm.stop(term)
+	if err := r.acquire(term); err != nil {
+		return err
+	}
+	if now := r.arm.armTerm(term); now != old+1 {
+		return fmt.Errorf("the restarted owner of model term %d took the arm's term %d after its term %d, want exactly one above it", term, now, old)
+	}
+	through, err := r.arm.resumedThrough(term)
+	if err != nil {
+		return err
+	}
+	if got, want := r.modelAt(through.identity, through.seq), after.fanout.procs[term].cur-1; got != want {
+		return fmt.Errorf("the restarted owner of model term %d resumed through model source %d, want %d (arm source %s:%d)", term, got, want, through.identity, through.seq)
+	}
+	return nil
+}
+
+func (r *replay) installCopyFence(before, after modelState) error {
+	term, err := after.pickInt("t")
+	if err != nil {
+		return err
+	}
+	return r.arm.installCopyFence(term)
+}
+
+func (r *replay) installMailboxFence(before, after modelState) error {
+	term, err := after.pickInt("t")
+	if err != nil {
+		return err
+	}
+	return r.arm.installMailboxFence(term)
+}
+
+func (r *replay) activate(before, after modelState) error {
+	term, err := after.pickInt("t")
+	if err != nil {
+		return err
+	}
+	return r.activateOwner(term)
+}
+
+// tick moves the model's clock: in the authority profile its freshness epoch, a wait on the wall
+// clock past the freshness window since the epoch's newest record; in the absence profile the fake
+// clock the owners weigh absence by, past the absence limit.
+func (r *replay) tick(before, after modelState) error {
+	switch r.profile {
+	case "authority":
+		if n := len(r.records); n > 0 {
+			waitPast(r.w.storedAt(r.records[n-1].seq), freshnessWindow+time.Second)
+		}
+		r.epoch = time.Time{}
+	case "absence":
+		r.arm.tick(tickJump)
+	default:
+		return fmt.Errorf("the %s profile takes no tick", r.profile)
+	}
+	return nil
+}
+
+// expire deletes the arm's mailbox message that stands for the model's message the action expired,
+// as its Nats-TTL does.
+func (r *replay) expire(before, after modelState) error {
+	q, err := after.pickInt("k")
+	if err != nil {
+		return err
+	}
+	if q < 1 || q > len(before.items) {
+		return fmt.Errorf("expire names mailbox message %d of %d", q, len(before.items))
+	}
+	seq, err := r.armItemOf(before, q)
+	if err != nil {
+		return err
+	}
+	r.w.expire(seq)
+	r.expired[seq] = true
+	return nil
+}
+
+// armItemOf is the arm's mailbox message that stands for model mailbox message q: the same
+// occurrence of its context, kind and source in its mailbox.
+func (r *replay) armItemOf(s modelState, q int) (uint64, error) {
+	item := s.items[q-1]
+	occurrence := 0
+	for _, it := range s.items[:q-1] {
+		if it.ctx == item.ctx && it.kind == item.kind && it.src == item.src {
+			occurrence++
+		}
+	}
+	for _, m := range r.w.mailbox(item.ctx) {
+		if r.baseline[m.seq] {
+			continue
+		}
+		if e := r.entryOf(item.ctx, m); e.kind == item.kind && e.src == item.src {
+			if occurrence == 0 {
+				return m.seq, nil
+			}
+			occurrence--
+		}
+	}
+	return 0, fmt.Errorf("the arm's mailbox of %s holds no message for model mailbox message %d (%+v)", item.ctx, q, item)
+}
+
+// activeTerm is the model's term whose process a restore keeps (promise's restore).
+func activeTerm(s modelState) int {
+	if s.fanout.procs[1].role == "active" {
+		return 1
+	}
+	return 2
+}
+
+// restore restores ENVOY_MAILBOXES to its first k model messages under a new identity and, where
+// the restore loses model records past j, ENVOY_NOTIFICATIONS to its first j, each with its
+// recovery record, while the arm's storage connections are held, as a restore holds its writers.
+// The live owner reads the restore after the hold and recovers in place (RecoverAfterHold), which
+// stores the gap markers the model's restore stores.
+func (r *replay) restore(before, after modelState) error {
+	k, err := after.pickInt("k")
+	if err != nil {
+		return err
+	}
+	j, err := after.pickInt("j")
+	if err != nil {
+		return err
+	}
+	snap, deletes, err := r.mailboxSnapshot(k)
+	if err != nil {
+		return err
+	}
+	r.arm.hold()
+	r.w.restoreMailboxes(snap, deletes, "restore-mailboxes")
+	if j < len(before.stream) {
+		notifications, ok := r.notificationSnaps[j]
+		if !ok {
+			return fmt.Errorf("the replay took no snapshot of ENVOY_NOTIFICATIONS at the model's %d records", j)
+		}
+		r.links = append(r.links, r.w.restore(bus.Stream, notifications, "restore-notifications"))
+	}
+	r.arm.heal()
+	return r.recover(activeTerm(before), after)
+}
+
+// restoreFanout restores envoy_fanout's stream to the snapshot taken at the model's checkpoint s,
+// while the arm's storage connections are held; the live owner reads the restore after the hold
+// and recovers in place.
+func (r *replay) restoreFanout(before, after modelState) error {
+	s, err := after.pickInt("s")
+	if err != nil {
+		return err
+	}
+	snap, ok := r.stateSnaps[s]
+	if !ok {
+		return fmt.Errorf("the replay took no snapshot of envoy_fanout at the model's checkpoint %d", s)
+	}
+	r.arm.hold()
+	r.w.restore(stateStream, snap, "restore-fanout")
+	r.arm.heal()
+	return r.recover(activeTerm(before), after)
+}
+
+// recover has the live owner of term read the restore after the hold. The scan arm's owner
+// begins the rebuild, whose steps the model's rebuild steps take; the router arm's owner runs it
+// whole within its own run's next turn, which a move of its clock past its retry interval starts,
+// and the comparison waits for the model's rebuild to end. An owner the restore stopped because it
+// put back an older version of its fence is activated again (reactivate).
+func (r *replay) recover(term int, after modelState) error {
+	if ra, ok := r.arm.(*routerArm); ok {
+		r.absorbed = true
+		if err := ra.awaitRecovery(term, r.rebuildCompletes(after)); err != nil {
+			return err
+		}
+		if stop := r.arm.stopped(term); stop != nil && r.restoredOldFence(term, stop) {
+			return r.reactivate(term)
+		}
+		return nil
+	}
+	began, err := r.arm.(*scanArm).recoverAfterHold(term)
+	if err != nil {
+		if r.restoredOldFence(term, err) {
+			return r.reactivate(term)
+		}
+		return err
+	}
+	if !began {
+		return errors.New("the live owner read no restore after the hold")
+	}
+	r.rebuilding[term] = true
+	return nil
+}
+
+// restoredOldFence reports whether stop is the arm's restore stop (store.ErrRestored) at a restore
+// that put back an older version of term's fence: a fence holds the version of an earlier arm term
+// that stands for the same model term, which only a restart can have made.
+func (r *replay) restoredOldFence(term int, stop error) bool {
+	if !errors.Is(stop, store.ErrRestored) {
+		return false
+	}
+	now := r.arm.armTerm(term)
+	for _, f := range []struct{ stream, subject string }{
+		{bus.Stream, native.CopyFenceSubject(0)},
+		{native.MailboxStream, native.MailboxFenceSubject(0)},
+	} {
+		msg, ok := r.w.last(f.stream, f.subject)
+		if !ok {
+			continue
+		}
+		version, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](msg.Data)
+		if err == nil && version.Term < now && r.modelTerm(version.Term) == term {
+			return true
+		}
+	}
+	return false
+}
+
+// reactivate activates term's holder again, by the restart mapping, after the restore stopped its
+// owner by putting back an older version of its fence: the arm's term must rise by exactly one,
+// and stands for the same model term. Its activation recovers from the restore, storing the gap
+// markers, and its rebuild ends at its checkpoint: the scan arm's steps are the model's rebuild
+// steps, and the owner starts once the rebuild ends; the router arm's owner rebuilds whole and
+// starts at once, and the comparison waits for the model's rebuild to end.
+func (r *replay) reactivate(term int) error {
+	old := r.arm.armTerm(term)
+	r.arm.stop(term)
+	if err := r.arm.contend(term); err != nil {
+		return err
+	}
+	now := r.arm.armTerm(term)
+	if now != old+1 {
+		return fmt.Errorf("the owner of model term %d activated again after the restore took the arm's term %d after its term %d, want exactly one above it", term, now, old)
+	}
+	r.terms[now] = term
+	for _, step := range []func(int) error{r.arm.installCopyFence, r.arm.installMailboxFence, r.arm.activate} {
+		if err := step(term); err != nil {
+			return err
+		}
+	}
+	r.orev[term] = r.ownerRevision()
+	if _, ok := r.arm.(*routerArm); ok {
+		for {
+			done, err := r.arm.rebuildStep(term)
+			if err != nil {
+				return err
+			}
+			if done {
+				break
+			}
+		}
+		if err := r.arm.start(term); err != nil {
+			return err
+		}
+		r.orev[term] = r.ownerRevision()
+		return nil
+	}
+	r.rebuilding[term], r.starting[term] = true, true
+	return nil
+}
+
+// rebuildCompletes are the contexts whose mailbox the model's rebuild ends with a rebuild_complete
+// marker in, read from the trace's state where the rebuild that after began has ended.
+func (r *replay) rebuildCompletes(after modelState) []string {
+	for _, s := range r.trace[after.index:] {
+		if s.fanout.rebuildTo == 0 {
+			var out []string
+			for i := len(after.items); i < len(s.items); i++ {
+				if s.items[i].kind == "rebuild_complete" && !slices.Contains(out, s.items[i].ctx) {
+					out = append(out, s.items[i].ctx)
+				}
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+// rebuildStep takes the live owner's rebuild through the model's rebuild step: each arm record
+// through the arm's record of the model's record at rebuildAt, or, once rebuildAt reaches the
+// restore boundary, every arm record left and the rebuild_complete markers. A record a restore lost
+// is no source of the arm's rebuild. Where the arm's rebuild has ended before the model's, the step
+// takes nothing, and the comparison reports it. The router arm's owner ran its rebuild whole within
+// its run.
+func (r *replay) rebuildStep(before, after modelState) error {
+	term, err := after.pickInt("t")
+	if err != nil {
+		return err
+	}
+	if r.absorbed {
+		if after.fanout.rebuildTo == 0 {
+			r.absorbed = false
+		}
+		return nil
+	}
+	if !r.rebuilding[term] {
+		return nil
+	}
+	through := uint64(math.MaxUint64)
+	if at := before.fanout.rebuildAt; at < before.fanout.rebuildTo {
+		p := live(before, at)
+		if p == 0 {
+			return nil
+		}
+		seq, ok := r.seqIn(p, r.identity())
+		if !ok {
+			return fmt.Errorf("the model's record %d has no record in ENVOY_NOTIFICATIONS now", p)
+		}
+		through = seq
+	}
+	done, err := r.arm.(*scanArm).rebuildThrough(term, through)
+	if err != nil {
+		if r.arm.stopped(term) != nil {
+			return nil
+		}
+		return err
+	}
+	if done {
+		delete(r.rebuilding, term)
+		if r.starting[term] {
+			delete(r.starting, term)
+			if err := r.arm.start(term); err != nil {
+				return err
+			}
+			r.orev[term] = r.ownerRevision()
+		}
+	}
+	return nil
+}
+
+// copyStep has term's owner decide the model's record its process handles, after every arm record
+// before it; a record a restore lost is no source of the arm's. A write the mailbox fence refuses
+// stops the owner, as the model's process stops.
+func (r *replay) copyStep(before, after modelState) error {
+	term, err := after.pickInt("t")
+	if err != nil {
+		return err
+	}
+	cur := before.fanout.procs[term].cur
+	if cur < 1 || cur > len(before.stream) {
+		return fmt.Errorf("term %d's process handles record %d of %d", term, cur, len(before.stream))
+	}
+	if before.stream[cur-1].lost {
+		return nil
+	}
+	seq, ok := r.seqIn(cur, r.identity())
+	if !ok {
+		return fmt.Errorf("the model's record %d has no record in ENVOY_NOTIFICATIONS now", cur)
+	}
+	if err := r.arm.copyThrough(term, seq); err != nil && r.arm.stopped(term) == nil {
+		return err
+	}
+	return nil
+}
+
+// commitStep takes term's commit step; a state batch the owner key's revision refuses stops the
+// owner, as the model's process stops.
+func (r *replay) commitStep(before, after modelState) error {
+	term, err := after.pickInt("t")
+	if err != nil {
+		return err
+	}
+	if err := r.arm.commit(term); err != nil && r.arm.stopped(term) == nil {
+		return err
+	}
+	return nil
+}
+
+// writerPass has term's authority writer pass with Cipher answering the model's ok: P read, or
+// P failed; its pass record stands for the model's.
+func (r *replay) writerPass(before, after modelState) error {
+	term, err := after.pickInt("t")
+	if err != nil {
+		return err
+	}
+	ok, err := after.pickBool("ok")
+	if err != nil {
+		return err
+	}
+	r.w.cipher.answer(ok)
+	last := r.w.streamLast(bus.Stream)
+	if err := r.arm.pass(term); err != nil && r.arm.stopped(term) == nil {
+		return err
+	}
+	if _, appended := newRecord(before, after); !appended {
+		return nil
+	}
+	pass, found := r.w.storedAfter(bus.Stream, native.AuthorityPassSubject, last)
+	if !found {
+		return errors.New("the writer stored no pass record")
+	}
+	r.addRecord(pass.Sequence)
+	return nil
+}
+
+// awaitRecovery moves term's owner's clock past its retry interval, so its run's next turn reads
+// the restore and runs its rebuild, and waits until each of contexts' mailboxes holds a
+// rebuild_complete marker past those it held, or the owner stops.
+func (a *routerArm) awaitRecovery(term int, contexts []string) error {
+	o, err := a.owner(term)
+	if err != nil {
+		return err
+	}
+	counts := map[string]int{}
+	for _, c := range contexts {
+		counts[c] = a.completes(c)
+	}
+	a.advance(term, time.Second)
+	testwait.Until(a.w.t, "the router arm's owner's rebuild after the restore", func() (bool, bool) {
+		if o.Err() != nil {
+			return true, true
+		}
+		for _, c := range contexts {
+			if a.completes(c) <= counts[c] {
+				return false, false
+			}
+		}
+		return true, true
+	})
+	return nil
+}
+
+// completes is how many rebuild_complete markers context c's mailbox holds.
+func (a *routerArm) completes(c string) int {
+	n := 0
+	for _, m := range a.w.mailbox(c) {
+		if m.kind == "rebuild_complete" {
+			n++
+		}
+	}
+	return n
+}
+
+// mailboxSnapshot is the snapshot of ENVOY_MAILBOXES taken at the fewest model messages at or
+// above k, and the arm messages past the model's k-th in it, which a restore to k deletes: one
+// step can store several model messages, and the replay snapshots between steps.
+func (r *replay) mailboxSnapshot(k int) (testnats.StreamSnapshot, []uint64, error) {
+	best := -1
+	for n := range r.mailboxSnaps {
+		if n >= k && (best < 0 || n < best) {
+			best = n
+		}
+	}
+	if best < 0 {
+		return testnats.StreamSnapshot{}, nil, fmt.Errorf("the replay took no snapshot of ENVOY_MAILBOXES at or past the model's %d messages", k)
+	}
+	seqs := r.mailboxSeqs[best]
+	if len(seqs) < best {
+		return testnats.StreamSnapshot{}, nil, fmt.Errorf("the snapshot at the model's %d messages holds %d of the arm's", best, len(seqs))
+	}
+	return r.mailboxSnaps[best], seqs[k:best], nil
+}
+
+// restoreMailboxes restores ENVOY_MAILBOXES from snap with deletes deleted before any writer
+// resumes, so the restored stream holds the model's first messages alone, and writes its recovery
+// record.
+func (w *world) restoreMailboxes(snap testnats.StreamSnapshot, deletes []uint64, recoveryID string) {
+	w.t.Helper()
+	w.restoreWith(native.MailboxStream, snap, recoveryID, func() {
+		s, err := w.operator.Stream(testnats.Context(w.t), native.MailboxStream)
+		if err != nil {
+			w.t.Fatalf("read the restored %s: %v", native.MailboxStream, err)
+		}
+		for _, seq := range deletes {
+			if err := s.DeleteMsg(testnats.Context(w.t), seq); err != nil {
+				w.t.Fatalf("delete the restored %s's message at %d, past the model's restored messages: %v", native.MailboxStream, seq, err)
+			}
+		}
+	})
+}
+
+// storedAfter is the first message stream holds on subject past after, false with none.
+func (w *world) storedAfter(stream, subject string, after uint64) (bus.SubjectMessage, bool) {
+	for _, msg := range w.messagesOn(stream, subject) {
+		if msg.Sequence > after {
+			return msg, true
+		}
+	}
+	return bus.SubjectMessage{}, false
+}
+
+// pickBool is the boolean the state's action picked for name.
+func (s modelState) pickBool(name string) (bool, error) {
+	v, err := s.pick(name)
+	if err != nil {
+		return false, err
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, fmt.Errorf("the action %s picked %v for %s, not a boolean", s.action, v, name)
+	}
+	return b, nil
+}

@@ -5,7 +5,7 @@ It must fail TestTheAgentInputCutDecidesEachCase, its row whose stored times run
 
 --- a/packages/envoy/internal/fanout/protocol/agentinput.go
 +++ b/packages/envoy/internal/fanout/protocol/agentinput.go
-@@ -55,5 +55,13 @@
+@@ -35,5 +35,13 @@
  		return false
  	}
  	p.state.Cut = &cut
@@ -22,7 +22,7 @@ It must fail TestTheAgentInputCutDecidesEachCase, its row whose stored times run
  }
 --- a/packages/envoy/internal/fanout/protocol/protocol.go
 +++ b/packages/envoy/internal/fanout/protocol/protocol.go
-@@ -314,6 +314,9 @@
+@@ -324,6 +324,9 @@
  	owed map[ContextKey]uint64
  	// order is every context key in ascending order, rebuilt after a context is added.
  	order []ContextKey

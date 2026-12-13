@@ -133,10 +133,10 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		if err := testwait.Receive(t, "A's outstanding pull to end with its stop", pulled); !errors.Is(err, context.Canceled) {
 			t.Fatalf("A's outstanding pull ended with %v, want its context's end", err)
 		}
-		requireStop(t, "A's hold of a source after its stop", a.Hold(s1, func() error {
+		requireStop(t, "A's hold of a source after its stop", a.Hold(s1, store.Delivery{Ack: func() error {
 			t.Errorf("A acknowledged a source after its stop")
 			return nil
-		}), store.ErrStateWriteRefused)
+		}}), store.ErrStateWriteRefused)
 		requireStop(t, "A's progress after its stop", a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil), store.ErrStateWriteRefused)
 
 		if checkpoint, ok := w.checkpoint(t, p); ok {

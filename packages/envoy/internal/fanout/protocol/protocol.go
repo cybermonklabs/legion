@@ -77,9 +77,9 @@ type Config struct {
 	// AgentInputAfter is the program's agent_input_after setting, the cut above which an
 	// agent-input family source is routed; nil routes none.
 	AgentInputAfter *Position
-	// Recovery is the source stream's chain of recovery records, read before writers resumed; nil
-	// is a chain with no link.
-	Recovery RecoveryChain
+	// Recovery is the source stream's chain of recovery records, read before writers resumed; the
+	// zero chain records no restore.
+	Recovery listenerwire.RecoveryChain
 	// ScopePermits is the contracts' predicate of what a context's scope permits, which decides
 	// each copy of an agent input, direct mail, a project-less direct message and a topic, and the
 	// projects of a GitHub source's set in force a context sees; required.
@@ -87,6 +87,10 @@ type Config struct {
 	// Visibility reads each origin project's visibility, which the core passes to ScopePermits;
 	// required.
 	Visibility VisibilityReader
+	// FreshnessWindow is how long before a GitHub source a pass record decides its authority, zero
+	// for the spec's FreshnessWindow. A model replay sets a shorter one, so the gaps between its
+	// server's stored times stand for the model's epochs of the clock.
+	FreshnessWindow time.Duration
 }
 
 // WriteKind is what a write is.
@@ -349,6 +353,9 @@ func New(cfg Config, state State) (*Partition, error) {
 	}
 	if cfg.ScopePermits == nil || cfg.Visibility == nil {
 		return nil, errors.New("protocol: a core takes the contracts' ScopePermits predicate and a project visibility reader, and one was not given")
+	}
+	if cfg.FreshnessWindow < 0 {
+		return nil, fmt.Errorf("protocol: a freshness window of %s is negative", cfg.FreshnessWindow)
 	}
 	p := &Partition{
 		cfg:   cfg,
