@@ -52,9 +52,9 @@ type slotRuleReader struct {
 // daemon's own chain of handlers (Handlers) — once under record.MainRule and once under a rule
 // that changes that row's choice alone, given to the engine (workflow.Config.SlotRule), whose rule
 // the admission pass reads — and reads back the outcome the choice decides: a slot held or given
-// back, a start written or owed, a place in the line, a start the cap lets through, a phase moved
-// or kept. A reader that read the daemon's rule in place of its pass's would give the main
-// outcome under both rules, and its row fails.
+// back, a start written or owed, a pass run or owed, a place in the line, a start the cap lets
+// through, a phase moved or kept. A reader that read the daemon's rule in place of its pass's
+// would give the main outcome under both rules, and its row fails.
 //
 // The choice of which phases keep a slot is read once for each phase of phase.All, taken as data,
 // each row under a rule that flips the phase's membership in KeepsSlotIn alone. Its outcome is
@@ -339,6 +339,39 @@ func slotRuleReaders() []slotRuleReader {
 			why:     "a started issue that waits on an unfinished blocked_by link gives its slot back for the wait only under a rule whose link wait does",
 		},
 		slotRuleReader{
+			reader:  "admit.passForEndedWait: the own-pass lookup",
+			changes: []string{"KeepsSlotIn"},
+			rule:    keepingNoSlotIn(phase.Implementing),
+			outcome: func(t *testing.T, rule record.SlotRule) string {
+				t.Helper()
+				pool := migratedPool(t)
+				admission := ruledAdmission(t, 2, rule, silent())
+				const waiter, prerequisite = "ACME-90", "ACME-91"
+				acmeRoot(t, pool, waiter, phase.Implementing, "in_progress", "a", []string{prerequisite}, nil)
+				takeSlot(t, pool, waiter)
+				seedMirrorIn(t, pool, acmeProject, prerequisite, "in_progress")
+				tickThrough(t, pool, admission, "the wait begins")
+				if got := issue(t, pool, waiter); !record.Continues(got) || holdsSlot(t, pool, waiter) {
+					t.Fatalf("%s = permit %+v, holding a row %t; want a permitted run waiting with no row",
+						waiter, got.RunPermit, holdsSlot(t, pool, waiter))
+				}
+
+				// Settling the owed pass would hide which work the close committed itself.
+				applyUnsettled(t, pool, "dispatch", "the prerequisite closes", intake.DispatchIssue{
+					Key: prerequisite, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+					Status: "done", Title: prerequisite, Rank: "z",
+				}, Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
+				pass := "the fact owes no pass"
+				if owed, paid := owedCounts(admission); owed > paid {
+					pass = "the fact owes its pass"
+				}
+				return slotWord(t, pool, waiter) + "; " + pass
+			},
+			main:    "ACME-90 holds a slot; the fact owes no pass",
+			changed: "ACME-90 holds no slot; the fact owes its pass",
+			why:     "the ended-wait lookup uses its pass's slot-keeping phases to choose between an own pass and an owed pass",
+		},
+		slotRuleReader{
 			reader:  "record.Waiting's order of the line: returned work by rank",
 			changes: []string{"Order"},
 			rule:    ruleWith("main with returned work by rank", func(rule *record.SlotRule) { rule.Order = record.LineReturnedByRank }),
@@ -387,7 +420,8 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 }
 
 // applyThrough seeds the decision for the current line, then runs one pass through the daemon's
-// mirror, workflow and admission handlers. No separate rank-reader pass runs.
+// mirror, workflow and admission handlers: the fact's own, or the one it owes
+// (settleOwedPasses). No separate rank-reader pass runs.
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
@@ -396,6 +430,7 @@ func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
 	}
+	settleOwedPasses(t, pool, admission)
 }
 
 // tickThrough is one controller tick through the daemon's own chain of handlers, which is one

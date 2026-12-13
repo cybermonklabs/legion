@@ -4,6 +4,7 @@ import { render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
@@ -21,7 +22,12 @@ const OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };
 const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 
 /** The Details drawer, which the new issue page's shell hands the margin and no other page does. */
-const drawer: MarginDrawer = { open: true, setOpen: () => {}, setPage: () => {} };
+const drawer: MarginDrawer = {
+  closedByReader: () => false,
+  open: true,
+  setOpen: () => {},
+  setPage: () => {},
+};
 
 let restore = () => {};
 
@@ -31,21 +37,20 @@ afterEach(() => {
   restoreWindowFocus();
 });
 
-/** Every read the margin of an issue sends on its Comments tab with no pin: the inbox, the
- *  reader's state, the issue's comments and its asks (`useAnsweredAsks`). */
+/** Every read the margin of an issue sends on its Comments tab with no pin: the reader's state,
+ *  the issue's comments and its asks (`useAnsweredAsks`), whose open ones it shows. It reads no
+ *  Inbox: a read of `/api/v1/inbox` reaches the network, which fails the row. */
 interface MarginReads {
-  readonly getInbox: Mock<typeof api.getInbox>;
   readonly getMyState: Mock<typeof api.getMyState>;
-  readonly listComments: Mock<typeof api.listComments>;
+  readonly listComments: Mock<typeof api.listCommentThreads>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
 }
 
 /** Each of the margin's reads, answered empty. */
 function stubMarginReads(): MarginReads {
   const reads: MarginReads = {
-    getInbox: spyOn(api, "getInbox").mockResolvedValue([]),
     getMyState: spyOn(api, "getMyState").mockResolvedValue({}),
-    listComments: spyOn(api, "listComments").mockResolvedValue([]),
+    listComments: spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
   };
   restore = () => {
@@ -112,13 +117,10 @@ const BESIDE = [
   ["the shown spec", specArtifact],
 ] as const;
 
-// On the new issue page the outline reads the issue's asks and comments under the margin's keys
-// and keeps them fresh by events (`useIssueTree.ts`), so the margin in the Details drawer holds
-// them the same way: a window focus past the app's 30 s staleness reads neither again. Beside the
-// shown spec it reads the decisions too, which the outline also reads under this key and keeps
-// fresh by events, and the same focus reads them again no more than it reads the asks and the
-// comments. The inbox and the reader's state keep the app's defaults there too, so their second
-// read shows the focus was handled.
+// The issue margin shares Conversation's activity pages, but keeps its own observer freshness:
+// events keep the Details observer fresh, while a margin outside Details keeps the app defaults.
+// The decisions beside the shown spec follow the same rule. The reader's state keeps the app's
+// defaults in Details too, so its second read shows that the focus was handled.
 test.each(BESIDE)(
   "in Details beside %s, a focus past 30 s sends no read of the margin's asks, comments or decisions",
   async (_beside, spec) => {
@@ -129,10 +131,7 @@ test.each(BESIDE)(
     try {
       await firstAnswers(client, reads, decisions);
       await focusPastStaleness(client);
-      await waitFor(() => {
-        expect(reads.getInbox).toHaveBeenCalledTimes(2);
-        expect(reads.getMyState).toHaveBeenCalledTimes(2);
-      });
+      await waitFor(() => expect(reads.getMyState).toHaveBeenCalledTimes(2));
       expect(reads.listIssueAsks).toHaveBeenCalledTimes(1);
       expect(reads.listComments).toHaveBeenCalledTimes(1);
       if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(1);
@@ -155,7 +154,6 @@ test.each(BESIDE)(
       await firstAnswers(client, reads, decisions);
       await focusPastStaleness(client);
       await waitFor(() => {
-        expect(reads.getInbox).toHaveBeenCalledTimes(2);
         expect(reads.getMyState).toHaveBeenCalledTimes(2);
         expect(reads.listIssueAsks).toHaveBeenCalledTimes(2);
         expect(reads.listComments).toHaveBeenCalledTimes(2);

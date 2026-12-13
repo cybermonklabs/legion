@@ -46,6 +46,13 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
   label: "Set P0",
 };
 
+export const ISSUE_CREATE: DispatchScopeChoice<"issue-create"> = {
+  allows:
+    "Creates Dispatch issues within your existing project access, without acting as you on other routes.",
+  id: "issue-create",
+  label: "Create issues",
+};
+
 export const FORCE_START: DispatchScopeChoice<"force-start"> = {
   allows:
     "Overrides the admission ceiling and capacity signals for one eligible run. Needs neither Act as you nor Set P0.",
@@ -60,7 +67,7 @@ export const whoAmIScopesQueryKey = ["whoami-scopes"] as const;
  *  contracts adds to `DISPATCH_SIGN_IN_SCOPES` fails the build until it has its words here. */
 const SIGN_IN_SCOPE_CHOICES: Readonly<
   Record<DispatchSignInScope, DispatchScopeChoice<DispatchSignInScope>>
-> = { "force-start": FORCE_START, p0: SET_P0, person: ACT_AS_YOU };
+> = { "force-start": FORCE_START, "issue-create": ISSUE_CREATE, p0: SET_P0, person: ACT_AS_YOU };
 
 /** The scopes a Dispatch sign-in may ask a person to approve, in contracts' order
  *  (`DISPATCH_SIGN_IN_SCOPES`, the list the broker and the clients read too), as the consent page

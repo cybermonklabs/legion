@@ -68,7 +68,7 @@ func (s *Postgres) GrantRunPermit(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return false, fmt.Errorf("grant run permission for %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return tag.RowsAffected() != 0, nil
 }
 
@@ -84,20 +84,24 @@ func (s *Postgres) ClearRunPermit(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return fmt.Errorf("clear run permission for %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
 // clearRunPermits ends the permissions a generation clear leaves behind. A whole
 // tree's rerun ends its members' permissions even where their own generation stays.
 func (s *Postgres) clearRunPermits(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
-	tag, err := tx.Exec(ctx, `update issues set run_permit_generation = null, run_permit_granted_at = null,
+	rows, err := tx.Query(ctx, `update issues set run_permit_generation = null, run_permit_granted_at = null,
 		run_permit_source = null, run_permit_owner = null, run_permit_session = null
-		where `+string(by)+` = $1 and run_permit_generation is not null`, key)
+		where `+string(by)+` = $1 and run_permit_generation is not null returning key`, key)
 	if err != nil {
 		return fmt.Errorf("clear run permissions for %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
+	cleared, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("clear run permissions for %s: %w", key, err)
+	}
+	noteIssueRecordWrite(ctx, cleared...)
 	return nil
 }
 
@@ -163,8 +167,6 @@ func (s *Postgres) CutOverRunPermits(ctx context.Context, tx pgx.Tx, project str
 	if err != nil {
 		return nil, false, fmt.Errorf("grant the run permits of %s's runs in flight: %w", project, err)
 	}
-	if len(granted) > 0 {
-		noteRecordWrite(ctx)
-	}
+	noteIssueRecordWrite(ctx, granted...)
 	return granted, true, nil
 }

@@ -176,3 +176,60 @@ func TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers(t *testing.T) {
 	}
 	assertEnd(t, end, "merge", 0, 3, "stopped", nil)
 }
+
+// slotOwedAtSettle is a settler that runs after the engine's in one fact and keeps whether the
+// fact owed a slot once the engine had settled (SlotOwedInFact), as admission's settlement reads it.
+type slotOwedAtSettle struct{ owed *bool }
+
+func (slotOwedAtSettle) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+func (slotOwedAtSettle) OpenFact(ctx context.Context) context.Context { return ctx }
+
+func (s slotOwedAtSettle) SettleFact(ctx context.Context, _ pgx.Tx) error {
+	*s.owed = SlotOwedInFact(ctx)
+	return nil
+}
+
+// A child's leave whose settle releases its parent held before its retro (releaseHeldParents)
+// starts the retro, whose phase keeps a slot, and marks the fact as owing that slot
+// (SlotOwedInFact): no admission pass of the fact runs after the settle, so admission's settlement
+// reads the project for the row then. The same leave of one of two children leaves the parent
+// held, and its fact owes no slot.
+func TestASettleThatStartsAHeldRetroOwesItsSlot(t *testing.T) {
+	t.Parallel()
+	for _, children := range []int{1, 2} {
+		t.Run(fmt.Sprintf("children=%d", children), func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+			if children == 2 {
+				stepChild(t, pool, "LEGION-210", phase.Implementing, nil)
+			}
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			walksTodaysLine(t, pool, root.Key, root.Generation)
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			approveReview(t, pool, engine)
+			if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+				t.Fatalf("%s after the approval stands in %s with hold %+v, want it held before its retro", root.Key, held.Phase, held.Hold)
+			}
+			bootBefore(t, pool, engine)
+			var owed bool
+			if _, err := intake.ApplyFact(t.Context(), pool, "api", "child-done", intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion",
+				Seq: 2, Type: "issue.updated", Status: "done", Title: heldParentChild, Parent: root.Key, Rank: "V"},
+				engine, admissionStub{}, slotOwedAtSettle{owed: &owed}); err != nil {
+				t.Fatal(err)
+			}
+			released := children == 1
+			if got := issueOf(t, pool, engine, root.Key); (got.Phase == phase.Retro) != released {
+				t.Fatalf("%s after the leave of one of %d children stands in %s with hold %+v; released %t", root.Key, children, got.Phase, got.Hold, released)
+			}
+			if owed != released {
+				t.Fatalf("the leave's fact owes a slot %t at its settle, want %t: only the start of the released retro owes one", owed, released)
+			}
+		})
+	}
+}

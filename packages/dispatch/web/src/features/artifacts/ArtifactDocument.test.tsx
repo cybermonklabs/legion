@@ -20,10 +20,16 @@ import {
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, Ask, AskRead, Comment, InboxRow, IssueAskRow } from "../../api/types";
+import { conversationCommentsQuery } from "../conversation/conversation-comments";
 import { DocumentRuntime } from "../doc/runtime";
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
-import { issue, SelectedItemLabel, specArtifact } from "../margin/margin-fixture";
+import {
+  issue,
+  marginCommentPages,
+  SelectedItemLabel,
+  specArtifact,
+} from "../margin/margin-fixture";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ArtifactDocument } from "./ArtifactDocument";
@@ -309,6 +315,10 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
   const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
   const queryClient = documentClient(specArtifact);
   queryClient.setQueryData(["comments", issue.key], [comment]);
+  queryClient.setQueryData(
+    conversationCommentsQuery(issue.key).queryKey,
+    marginCommentPages([comment])
+  );
   const { view } = renderDocument({
     margin: true,
     path: `/issues/CORE-1/spec?comment=${SHORT_COMMENT}`,

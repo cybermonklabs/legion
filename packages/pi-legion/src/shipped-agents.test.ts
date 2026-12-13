@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 // The agents the plugin ships (package.json `files`), each dispatched by a Legion prompt or skill.
-const agentsDir = join(import.meta.dir, "..", "agents");
-const agents = readdirSync(agentsDir).filter((name) => name.endsWith(".md"));
+const agentsDir = join(import.meta.dir, "..");
+const agents = readdirSync(join(agentsDir, "agents"))
+  .filter((name) => name.endsWith(".md"))
+  .map((name) => join("agents", name));
 
 function definition(file: string): { fields: Record<string, unknown>; body: string } {
   const text = readFileSync(join(agentsDir, file), "utf8");
@@ -16,10 +18,17 @@ function definition(file: string): { fields: Record<string, unknown>; body: stri
   };
 }
 
+// The tools that an agent's frontmatter lists, in its order.
+function toolsOf(fields: Record<string, unknown>): string[] {
+  return String(fields.tools)
+    .split(",")
+    .map((tool) => tool.trim());
+}
+
 // A prompt dispatches an agent by the name its frontmatter declares, and Oh My Pi finds it by that
 // name, not by its file's.
 test.each(agents)("%s declares the name of its file", (file) => {
-  expect(definition(file).fields.name).toBe(file.replace(/\.md$/, ""));
+  expect(definition(file).fields.name).toBe(basename(file).replace(/\.md$/, ""));
 });
 
 // A shipped agent names no model, provider, or route: an agent's model is a role alias, which the operator's
@@ -75,9 +84,9 @@ test.each(agents)("%s declares no blocking field", (file) => {
 // deployment's model role for its job. They change no file: no edit or write tool. They carry
 // bash to check live state themselves.
 test.each([
-  ["plan-gap-analyst.md", "@oracle"],
-  ["plan-reviewer.md", "@review"],
-  ["goal-red-team.md", "@review"],
+  ["agents/spec-reviewer.md", "@oracle"],
+  ["agents/plan-reviewer.md", "@review"],
+  ["agents/goal-red-team.md", "@review"],
 ])("%s checks on %s and edits no file, with bash among its tools", (file, model) => {
   const { fields } = definition(file);
   expect(fields.model).toEqual([model]);
@@ -91,12 +100,18 @@ test.each([
     todo: true,
     bash: true,
   };
-  const tools = String(fields.tools)
-    .split(",")
-    .map((tool) => tool.trim());
+  const tools = toolsOf(fields);
   expect(
     tools.filter((tool) => allowed[tool] !== true),
     `${file} lists a mutation tool`
   ).toEqual([]);
   expect(tools).toContain("bash");
+});
+
+// The fresh reader a role starts for a cross-check runs on the deployment's review model role. It
+// answers from its brief and the files that the brief names, so it holds only tools that read files.
+test("agents/fresh-reader.md reads on @review with file tools alone", () => {
+  const { fields } = definition("agents/fresh-reader.md");
+  expect(fields.model).toEqual(["@review"]);
+  expect(toolsOf(fields)).toEqual(["read", "glob", "grep"]);
 });

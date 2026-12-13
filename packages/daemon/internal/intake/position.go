@@ -37,6 +37,17 @@ func withStreamPosition(ctx context.Context, position *streamPosition) context.C
 	return context.WithValue(ctx, streamPositionKey{}, *position)
 }
 
+type dispatchMarkKey struct{}
+
+// WithDispatchMark is ctx carrying the event_id of id, an event in Dispatch's feed, as its live
+// delivery names it (DispatchEventID), for ApplyFact to mark processed under source dispatch in
+// the fact's own transaction, after the fact's own mark (record.Postgres.MarkProcessed), so a
+// later live delivery of that event is a duplicate. It is for the boot's catch-up, which applies a
+// fact under a mark of its own, and only for a fact the live path applies with no preparation.
+func WithDispatchMark(ctx context.Context, id int64) context.Context {
+	return context.WithValue(ctx, dispatchMarkKey{}, DispatchEventID(id))
+}
+
 // recordStreamPosition records the stream position ctx carries (withStreamPosition), in tx, so it
 // commits with the fact or not at all. A context with no position (a fact from the API or
 // supervision) records nothing.
@@ -67,6 +78,21 @@ func (p streamPosition) record(ctx context.Context, tx pgx.Tx) error {
 	}
 	_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.seq, p.time)
 	return err
+}
+
+// clearFailure deletes, in a transaction of its own, the open failure of p's message where it may
+// have one, the statement record runs in a fact's transaction. It is for a message acknowledged
+// with no fact's transaction whose open failure must be gone before the acknowledgement: a
+// Dispatch fact Dispatch does not store (dropNotStored). No position (a replay, or a delivery
+// whose metadata did not parse) deletes nothing.
+func (p *streamPosition) clearFailure(ctx context.Context, pool store.TxPool) error {
+	if p == nil || !p.openFailure {
+		return nil
+	}
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.seq, p.time)
+		return err
+	})
 }
 
 // storedStreamTime is the stream time of the last message consumer applied, and false when it

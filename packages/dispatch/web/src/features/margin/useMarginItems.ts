@@ -1,9 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { api } from "../../api/client";
-import { inboxQuery, userStateQuery } from "../../api/queries";
+import { ApiError, api } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
+import { userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
@@ -18,11 +19,18 @@ import type {
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ComposerOwner } from "../conversation/composer-model";
+import {
+  type ConversationCommentPages,
+  conversationCommentsQuery,
+  useCommentRows,
+  useConversationComments,
+} from "../conversation/conversation-comments";
 import { rootOf } from "../conversation/conversation-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { isDecisionEntry } from "../issue/decision-entries";
 import {
   type ConversationPinKind,
@@ -33,7 +41,7 @@ import {
 import { useIssuePageChoice } from "../issue-page/choice";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { useNewIssuePageFreshness } from "../refs/reference-target";
+import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
 import { useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
@@ -143,6 +151,13 @@ export interface PinnedConversationCard {
   readonly recordId: string;
   /** The issue that record is on. */
   readonly issue: string | null;
+}
+
+export interface PinnedCommentRead {
+  readonly error: unknown;
+  readonly pending: boolean;
+  readonly retrying: boolean;
+  retry(): void;
 }
 
 const NO_PINS: string[] = [];
@@ -326,6 +341,38 @@ function byPlacementThenNewest(left: Placed, right: Placed): number {
   return compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id);
 }
 
+/** An ask of an owner's own list, which on an issue's list carries its thread's newest reply. */
+type OwnerAsk = Ask & { readonly last_reply?: { readonly created_at: string } | null };
+
+/** One owner's open asks in the Inbox's order (`listInbox`'s `order by`, the server's
+ *  `api/inbox.go`): the priority their issue resolves to, which every ask of one owner shares and
+ *  so orders nothing here; then the person's turn before the agent's; then the newest activity
+ *  first, its thread's newest reply or else when it was asked; then the greater id. An issue's
+ *  list carries each ask's newest reply (`last_reply`); a document's carries none, so it is taken
+ *  from `comments`, the owner's whole comment list, which holds the replies to its asks (each
+ *  naming its ask in `ask_id`): the newest by `created_at` and then by id, as the server picks
+ *  `last_reply` (`newestReply`, the server's `api/ask_rows.go`). */
+function inInboxOrder(asks: readonly OwnerAsk[], comments: readonly Comment[]): OwnerAsk[] {
+  const newest = new Map<string, Comment>();
+  for (const comment of comments) {
+    if (comment.ask_id === null) continue;
+    const held = newest.get(comment.ask_id);
+    const later = held === undefined ? 1 : compareTimestamps(comment.created_at, held.created_at);
+    if (later > 0 || (later === 0 && held !== undefined && comment.id > held.id)) {
+      newest.set(comment.ask_id, comment);
+    }
+  }
+  const activity = (ask: OwnerAsk) =>
+    ask.last_reply?.created_at ?? newest.get(ask.id)?.created_at ?? ask.created_at;
+  return [...asks].sort((left, right) => {
+    const turn = Number(left.waiting_on !== "human") - Number(right.waiting_on !== "human");
+    if (turn !== 0) return turn;
+    const moved = compareTimestamps(activity(right), activity(left));
+    if (moved !== 0) return moved;
+    return left.id === right.id ? 0 : left.id < right.id ? 1 : -1;
+  });
+}
+
 const NO_THREADS: ReadonlySet<string> = new Set();
 const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 
@@ -340,6 +387,7 @@ export function useMarginItems(
     documentShown = false,
     held = NO_THREADS,
     issue,
+    issueClosed,
   }: {
     /** Whether the document whose margin this is has reported its layout: the issue page keeps
      *  its Spec editor mounted while the Conversation covers it, so without this the decisions
@@ -354,6 +402,10 @@ export function useMarginItems(
      *  answers one; undefined until the read answers. */
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
+    /** Whether the margin's issue is closed, from the issue read the margin already holds:
+     *  undefined for a document, and while that read has not answered, when only the open asks
+     *  anchored to the visible document are the issue's for certain. */
+    readonly issueClosed?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -364,34 +416,26 @@ export function useMarginItems(
       : owner?.kind === "document"
         ? ["artifact", owner.artifactId, "comments"]
         : ["comments", undefined];
-  const asks = useQuery(inboxQuery());
-  const inboxOpenAsks = useMemo(
-    () =>
-      (asks.data ?? []).filter(
-        (ask) =>
-          ask.state === "open" &&
-          (owner?.kind === "issue"
-            ? ask.issue_key === owner.key
-            : owner?.kind === "document"
-              ? ask.artifact_id === owner.artifactId
-              : false)
-      ),
-    [asks.data, owner]
-  );
   const freshness = useNewIssuePageFreshness();
-  const comments = useQuery({
-    enabled: owner !== undefined,
-    queryKey: commentsQueryKey,
+  const issueComments = useConversationComments(issueKey, freshness !== undefined);
+  const issueCommentRows = useCommentRows(issueComments.data);
+  const documentComments = useQuery({
+    enabled: owner?.kind === "document",
+    queryKey: ["artifact", owner?.kind === "document" ? owner.artifactId : undefined, "comments"],
     queryFn: () => {
-      if (owner === undefined) {
-        throw new Error("Margin comments require an owner.");
+      if (owner?.kind !== "document") {
+        throw new Error("Document margin comments require a document owner.");
       }
-      return owner.kind === "document"
-        ? api.listArtifactComments(owner.artifactId)
-        : api.listComments(owner.key);
+      return api.listArtifactComments(owner.artifactId);
     },
     ...freshness,
   });
+  const comments = owner?.kind === "issue" ? issueComments : documentComments;
+  const commentRecords = owner?.kind === "issue" ? issueCommentRows : (documentComments.data ?? []);
+  const commentsComplete =
+    owner?.kind === "issue"
+      ? issueComments.data?.pages.at(-1)?.before === null && !issueComments.isError
+      : documentComments.isSuccess;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -407,9 +451,7 @@ export function useMarginItems(
     },
   });
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
-  // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
-  // resolves it from the lists this margin already reads: the issue's asks and its comments.
-  // Only a pinned message needs a read of its own, and only while the tab is open.
+  // Stored pins can name ask replies, which the non-ask page walk deliberately never owns.
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
   const pinnedMessageIds = useMemo(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
@@ -425,9 +467,53 @@ export function useMarginItems(
       return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
     },
   });
+  const missingPinnedCommentIds = useMemo(() => {
+    const present = new Set(commentRecords.map((comment) => comment.id));
+    return pinnedMarkers
+      .filter((marker) => marker.kind === "comment" && !present.has(marker.id))
+      .map((marker) => marker.id);
+  }, [commentRecords, pinnedMarkers]);
+  const pinnedComments = useQueries({
+    queries: missingPinnedCommentIds.map((id) => ({
+      ...commentQuery(id),
+      enabled: owner?.kind === "issue" && tab === "pinned" && commentsComplete,
+    })),
+    combine: (reads) => {
+      const failed = reads.filter(
+        (read) => read.isError && !(read.error instanceof ApiError && read.error.status === 404)
+      );
+      return {
+        comments: reads.flatMap((read) => {
+          const comment = read.data?.comment;
+          return comment !== undefined && comment.issue_key === issueKey ? [comment] : [];
+        }),
+        error: failed[0]?.error ?? null,
+        pending: reads.some((read) => read.isPending),
+        fetching: reads.some((read) => read.isFetching),
+        retry: failed.map((read) => read.refetch),
+      };
+    },
+  });
+  const pinnedCommentError = issueComments.error ?? pinnedComments.error;
+  const pinnedCommentRead: PinnedCommentRead | undefined =
+    owner?.kind === "issue" && missingPinnedCommentIds.length > 0
+      ? {
+          error: pinnedCommentError,
+          pending: pinnedCommentError === null && (!commentsComplete || pinnedComments.pending),
+          retrying: issueComments.isFetching || pinnedComments.fetching,
+          retry: () => {
+            if (issueComments.isError) {
+              void issueComments.refetch();
+            } else {
+              for (const refetch of pinnedComments.retry) void refetch();
+            }
+          },
+        }
+      : undefined;
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
-    const roots = new Map((comments.data ?? []).map((comment) => [comment.id, comment]));
+    const roots = new Map(commentRecords.map((comment) => [comment.id, comment]));
+    for (const comment of pinnedComments.comments) roots.set(comment.id, comment);
     const messages = new Map((pinnedMessages.data ?? []).map((read) => [read.message.id, read]));
     return pinnedMarkers.flatMap(({ id, kind }) => {
       const record =
@@ -452,16 +538,41 @@ export function useMarginItems(
         },
       ];
     });
-  }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
-  const needsYou = useMemo(() => {
-    const openAsks = new Map<string, Ask>(inboxOpenAsks.map((ask) => [ask.id, ask]));
-    for (const ask of answeredAsks.asks) {
-      if (ask.state === "open") {
-        openAsks.set(ask.id, ask);
-      }
-    }
-    return [...openAsks.values()].filter((ask) => isInBlock(ask.anchor, blockFilterId));
-  }, [answeredAsks.asks, blockFilterId, inboxOpenAsks]);
+  }, [
+    answeredAsks.all,
+    commentRecords,
+    pinnedComments.comments,
+    pinnedMarkers,
+    pinnedMessages.data,
+  ]);
+  // Needs-you cards use Inbox order, not anchor order. Closed issues have no Inbox entries,
+  // so their margin retains the visible document's order instead. An ask the reader's answer or
+  // decline has taken out of the Inbox leaves Needs you as it leaves the Inbox: while that press
+  // is out, and after it lands until the owner's list answers again. One of the visible
+  // document's asks stays where the reader is, and moves to the decided asks in place once its
+  // list holds it answered.
+  const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
+  const takenOut = useAsksTakenOut();
+  const listedAt = answeredAsks.updatedAt;
+  const needsYou = useMemo<Ask[]>(() => {
+    const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
+    if (!everyOpenAsk) return answeredAsks.asks.filter(shown);
+    const visible = new Set(answeredAsks.asks.map((ask) => ask.id));
+    return inInboxOrder(
+      answeredAsks.all.filter(
+        (ask) => shown(ask) && (visible.has(ask.id) || !takenOut(ask.id, listedAt))
+      ),
+      commentRecords
+    );
+  }, [
+    answeredAsks.all,
+    answeredAsks.asks,
+    blockFilterId,
+    commentRecords,
+    everyOpenAsk,
+    listedAt,
+    takenOut,
+  ]);
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
     () =>
@@ -478,12 +589,12 @@ export function useMarginItems(
   const allThreads = useMemo(() => {
     const visibleComments =
       ownerKind === "document"
-        ? (comments.data ?? [])
-        : anchoredThreadComments(comments.data ?? [], visibleArtifact?.id);
+        ? commentRecords
+        : anchoredThreadComments(commentRecords, visibleArtifact?.id);
     return commentThreads(withoutAskThreadReplies(visibleComments)).filter((thread) =>
       isInBlock(thread.anchor, blockFilterId)
     );
-  }, [blockFilterId, comments.data, ownerKind, visibleArtifact?.id]);
+  }, [blockFilterId, commentRecords, ownerKind, visibleArtifact?.id]);
   const compareThreads = useCallback(
     (left: Thread, right: Thread) =>
       byPlacementThenNewest(
@@ -597,42 +708,66 @@ export function useMarginItems(
     [items, needsYou]
   );
   const { actionFailure, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
-    previous: Comment[] | undefined;
+    previous: Comment[] | ConversationCommentPages | undefined;
   }>({
     // A read of the comments asked while an action is out waits until Dispatch has taken it - its
     // answer, or the comment's own event (`comment.resolved`, `comment.reopened`,
     // `suggestion.accepted`, `suggestion.rejected`) - for at most `SEND_DEADLINE_MS`: Dispatch can
     // answer it before, with the comment as it was. The owner's comments are everyone's, so the
     // hold ends on the event rather than wait out an answer that is late.
-    holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
+    holds: ({ id, kind }) => ({
+      endsOn: commentWritten(id, kind),
+      keys:
+        issueKey === undefined
+          ? [commentsQueryKey]
+          : [commentsQueryKey, conversationCommentsQuery(issueKey).queryKey],
+    }),
     issue: issueKey,
     onError: (_error, _input, context) => {
-      queryClient.setQueryData(commentsQueryKey, context?.previous);
+      const key =
+        issueKey === undefined ? commentsQueryKey : conversationCommentsQuery(issueKey).queryKey;
+      queryClient.setQueryData(key, context?.previous);
       void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
     },
     onMutate: async ({ id, kind }) => {
       await queryClient.cancelQueries({ queryKey: commentsQueryKey });
-      const previous = queryClient.getQueryData<Comment[]>(commentsQueryKey);
-      queryClient.setQueryData<Comment[]>(commentsQueryKey, (current) =>
-        current?.map((comment) => {
-          if (comment.id !== id) {
-            return comment;
-          }
-          if (kind === "reopen") {
-            return { ...comment, resolved: false, resolved_at: null, resolved_by: null };
-          }
-          if (kind === "resolve") {
-            return { ...comment, resolved: true };
-          }
-          return comment.suggestion === null
-            ? comment
+      const update = (comment: CommentWithTrees): CommentWithTrees => {
+        if (comment.id !== id) return comment;
+        if (kind === "reopen") {
+          return { ...comment, resolved: false, resolved_at: null, resolved_by: null };
+        }
+        if (kind === "resolve") return { ...comment, resolved: true };
+        return comment.suggestion === null
+          ? comment
+          : {
+              ...comment,
+              resolved: true,
+              suggestion: { ...comment.suggestion, accepted: kind === "accept" },
+            };
+      };
+      if (issueKey !== undefined) {
+        const key = conversationCommentsQuery(issueKey).queryKey;
+        const previous = queryClient.getQueryData(key);
+        queryClient.setQueryData<ConversationCommentPages>(key, (current) =>
+          current === undefined
+            ? undefined
             : {
-                ...comment,
-                resolved: true,
-                suggestion: { ...comment.suggestion, accepted: kind === "accept" },
-              };
-        })
-      );
+                ...current,
+                pages: current.pages.map((page) => ({
+                  ...page,
+                  threads:
+                    page.threads?.map((thread) => ({
+                      ...thread,
+                      comment: update(thread.comment),
+                      replies: thread.replies?.map(update) ?? null,
+                    })) ?? null,
+                })),
+              }
+        );
+        return { previous };
+      }
+      const previous = queryClient.getQueryData<Comment[]>(commentsQueryKey);
+      queryClient.setQueryData<Comment[]>(commentsQueryKey, (current) => current?.map(update));
       return { previous };
     },
     onSuccess: () => {
@@ -652,17 +787,17 @@ export function useMarginItems(
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
-    asksPending: asks.isPending,
+    commentsComplete,
     commentsError: comments.isError,
-    commentsPending: comments.isPending,
-    commentRecords: comments.data ?? [],
+    commentsPending: !commentsComplete && !comments.isError,
+    commentRecords,
     /** The decisions beside the spec's blocks, in the spec's order. */
     decisions,
     /** One attempt of an edit's save, as the composer's press made it (`SaveCommentEdit`): what
-     *  it saved is read again once it lands. */
-    editComment: (async (_id, save) => {
+     *  it saved is read again once it lands (`readAfterOwnEdit`). */
+    editComment: (async (id, save) => {
       const saved = await save();
-      void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
+      void readAfterOwnEdit(queryClient, commentsQueryKey, id);
       return saved;
     }) satisfies SaveCommentEdit,
     items,
@@ -672,6 +807,7 @@ export function useMarginItems(
     openAskCount,
     pendingActionIds,
     pinned: pinnedIds.length === 0 ? [] : (pinned.data ?? []),
+    pinnedCommentRead,
     pinnedConversations: pinnedCards,
     pinnedIds,
     resolvedThreads,

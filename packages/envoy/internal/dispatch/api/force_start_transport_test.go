@@ -45,7 +45,7 @@ func newForceStartAPIRig(t *testing.T, configured bool, options testServerOption
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { fake.Advance(keyedHandlerLimit) })
+	t.Cleanup(func() { fake.Advance(base.served.keyedRunLimit()) })
 	return &forceStartAPIRig{controllerAPIRig: base, clock: fake, issue: issue}
 }
 
@@ -136,7 +136,7 @@ func (rig *forceStartAPIRig) keyRows(t *testing.T, key string) int {
 
 func TestForceStartTransportRequiresExplicitScopeAndConfiguredDaemon(t *testing.T) {
 	t.Parallel()
-	rig := newForceStartAPIRig(t, false, testServerOptions{legionStatusScope: true})
+	rig := newForceStartAPIRig(t, false, testServerOptions{})
 	for _, row := range []struct {
 		name    string
 		request *http.Request
@@ -263,7 +263,7 @@ func TestForceStartRecordsResolvedCredentialAttribution(t *testing.T) {
 
 func TestForceStartWaitReadsCrossProcessDecisionAndSurvivesRelayEnd(t *testing.T) {
 	t.Parallel()
-	rig := newForceStartAPIRig(t, true, testServerOptions{legionStatusScope: true})
+	rig := newForceStartAPIRig(t, true, testServerOptions{})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	answers := startForceStartRequest(rig, rig.request(t, "", nil).WithContext(ctx))
@@ -286,7 +286,7 @@ func TestForceStartWaitReadsCrossProcessDecisionAndSurvivesRelayEnd(t *testing.T
 	}
 	// Another registered server has another in-process broker. Only the database
 	// event notification can wake the original server's pending HTTP call.
-	other := newBrokerTokenRigOn(t, testServerOptions{store: rig.database, legionStatusScope: true})
+	other := newBrokerTokenRigOn(t, testServerOptions{store: rig.database})
 	caller := newBrokerCaller(t)
 	other.broker.Says("own-daemon", liveDaemonToken(caller.jkt))
 	publication := other.serve(caller.presenting(t, http.MethodPut,
@@ -375,9 +375,9 @@ func TestForceStartPendingReplayReadsTheSameRequestAndLateDecision(t *testing.T)
 
 func TestForceStartDecisionIsOwnProjectDaemonOnlyAndWriteOnce(t *testing.T) {
 	t.Parallel()
-	for _, strict := range []bool{false, true} {
-		t.Run(map[bool]string{false: "compatibility setting off", true: "compatibility setting on"}[strict], func(t *testing.T) {
-			rig := newForceStartAPIRig(t, true, testServerOptions{legionStatusScope: strict})
+	for _, enforceIssueCreate := range []bool{false, true} {
+		t.Run(map[bool]string{false: "issue-create enforcement off", true: "issue-create enforcement on"}[enforceIssueCreate], func(t *testing.T) {
+			rig := newForceStartAPIRig(t, true, testServerOptions{issueCreateScope: enforceIssueCreate})
 			state := rig.pendingAndDisconnect(t)
 			path := forceStartRequestPath(rig.issue, state.Request.RequestID) + "/state"
 			decision := map[string]any{"state": "started", "generation": 4}
@@ -407,18 +407,36 @@ func TestForceStartDecisionIsOwnProjectDaemonOnlyAndWriteOnce(t *testing.T) {
 			firstRequest.Header.Set(contracts.IdempotencyKeyHeader, "daemon-decision")
 			first := rig.serve(firstRequest)
 			requireTaken(t, "own-project daemon decision", first, http.StatusOK)
+			valueOf := func(answer *httptest.ResponseRecorder) (map[string]json.RawMessage, model.WriteRecipients) {
+				value := decodeBody[map[string]json.RawMessage](t, answer)
+				var audience *model.WriteRecipients
+				if err := json.Unmarshal(value["write_recipients"], &audience); err != nil || audience == nil {
+					t.Fatalf("decision response has no valid recipients: %s (%v)", answer.Body.String(), err)
+				}
+				delete(value, "write_recipients")
+				return value, *audience
+			}
+			firstValue, firstAudience := valueOf(first)
 			for range 2 {
 				again := rig.send(t, "daemon-"+brokerTestProject, http.MethodPut, path, decision)
 				requireTaken(t, "same decision unchanged", again, http.StatusOK)
-				if again.Body.String() != first.Body.String() {
+				againValue, audience := valueOf(again)
+				if !reflect.DeepEqual(againValue, firstValue) {
 					t.Fatalf("same decision changed: %s vs %s", again.Body.String(), first.Body.String())
+				}
+				if !audience.Known || len(audience.Items) != 0 || len(audience.EventIDs) != 0 {
+					t.Fatalf("unchanged publication produced recipients or events: %+v", audience)
 				}
 			}
 			keyed := rig.caller.presenting(t, http.MethodPut, path, "daemon-"+brokerTestProject, decision)
 			keyed.Header.Set(contracts.IdempotencyKeyHeader, "daemon-decision")
 			keyedReply := rig.serve(keyed)
-			if keyedReply.Code != http.StatusOK || !replayed(keyedReply) || keyedReply.Body.String() != first.Body.String() {
+			keyedValue, keyedAudience := valueOf(keyedReply)
+			if keyedReply.Code != http.StatusOK || !replayed(keyedReply) || !reflect.DeepEqual(keyedValue, firstValue) {
 				t.Fatalf("keyed decision replay: %d %s", keyedReply.Code, keyedReply.Body.String())
+			}
+			if !slices.Equal(keyedAudience.EventIDs, firstAudience.EventIDs) {
+				t.Fatalf("keyed decision replay changed its event identities: %+v vs %+v", keyedAudience, firstAudience)
 			}
 			conflict := map[string]any{"state": "refused", "generation": 4, "code": "PAUSED", "message": "project pause prevents the run"}
 			requireRefused(t, rig.send(t, "daemon-"+brokerTestProject, http.MethodPut, path, conflict), http.StatusConflict, apicode.ForceStartDecisionConflict.Name())
@@ -426,8 +444,8 @@ func TestForceStartDecisionIsOwnProjectDaemonOnlyAndWriteOnce(t *testing.T) {
 				t.Fatalf("same/conflicting publication appended another decision: %v", counts)
 			}
 			stored := rig.read(t, rig.handler, rig.issue, state.Request.RequestID)
-			if stored.Result == nil || stored.Result.State != "started" {
-				t.Fatalf("conflicting refusal replaced started: %+v", stored)
+			if stored.Result == nil || stored.Result.State != "started" || !reflect.DeepEqual(*stored.Result, decodeBody[model.ForceStartResult](t, first)) {
+				t.Fatalf("conflicting refusal changed the stored decision: %+v", stored)
 			}
 		})
 	}

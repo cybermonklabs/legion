@@ -19,6 +19,10 @@ body: |-
   returns 503 EVENT_HEAD_READ_FAILED rather than an authorization answer. The shared issue control
   observes the existing auth query without another HTTP read, and hides after a failed refresh or
   when an older server omits the field. Token scope reads and POST authorization stay unchanged.
+  Conversation and the issue review margin share one paged non-ask comment read rather than
+  fetching a second whole issue list on first load. The margin retains later-page anchored
+  threads, explicit incomplete/error state, issue ask activity, stored reply pins and
+  correction-safe optimistic actions. Standalone-document comments keep their flat read.
 time: 2026-12-08T11:03:00Z
 custom:
     Issue: pr8049

@@ -21,24 +21,15 @@ const outboxKindsRelease = "the release that keeps the outbox's kinds in a table
 // place of outbox_kind_check.
 const outboxKindKey = "outbox_kind_fkey"
 
+// outboxConstraintCount counts the constraints of the outbox named $1, as text.
+const outboxConstraintCount = `select count(*)::text from pg_constraint where conrelid = 'outbox'::regclass and conname = $1`
+
 // refusedForItsKind says whether err is the outbox's refusal of a row whose kind outbox_kinds does
-// not hold: the foreign key's, SQLSTATE 23503 (outboxKindKey). A database migrated through the
-// whole set refuses such a row so, where one below migrations.OutboxKinds refused it by the check
-// (23514 on outbox_kind_check).
+// not hold: the foreign key's, SQLSTATE 23503 (outboxKindKey). A database migrated through
+// migrations.OutboxKinds and below 20261207062440_drop_outbox_kinds refuses such a row so, where one
+// below migrations.OutboxKinds refused it by the check (23514 on outbox_kind_check).
 func refusedForItsKind(err error) bool {
 	return refusedBy(err, "23503", outboxKindKey)
-}
-
-// runTheOutboxKindsWayBack runs the way back of the outbox kinds' release on conn, as a rollback to
-// a release below a migration that writes outbox_kind_check runs it first: migrations.OutboxKinds
-// stands above each of them, and the ways back of a rollback run newest first, so the way back of
-// the task copies (runTheTaskCopiesWayBack) runs after this one, over the check this one writes
-// again from the table's rows.
-func runTheOutboxKindsWayBack(t *testing.T, conn *wayBackConn) {
-	t.Helper()
-	if _, err := conn.run(t, wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before the way back of every migration below it: %v", outboxKindsRelease, err)
-	}
 }
 
 // withoutTheKindCheck is shape without its line of outbox_kind_check, whose list the way back
@@ -55,34 +46,22 @@ func withoutTheKindCheck(shape []string) []string {
 // foreign key, in place of the check outbox_kind_check. The database is one the release before
 // wrote, migrated through every version below this one, with a pending row of each kind its check
 // admits, each read off the check (admittedOutboxKinds) and each on an issue of its own with a
-// payload, an attempt count, a due time and an error of its own. Migrated through this one and no
-// later migration, it keeps every row whole, the table holds exactly the kinds the check named,
-// forty-one, and the check is gone. After every embedded migration (Migrate) the table holds each
-// of the forty-one beside any kind a later migration inserted, the foreign key refuses a row of a
-// kind the table does not hold (23503), and a row inserted into the table, as a later migration
-// that adds a kind inserts one, admits its kind.
+// payload, an attempt count, a due time and an error of its own. Migrated through this one, it
+// keeps every row whole, the table holds exactly the kinds the check named, forty-one, the check is
+// gone, and the foreign key refuses a row of a kind the table does not hold (23503).
 //
 // The negative controls are the migration with a kind cut from its rows, which fails the upgrade
-// on the pending row of that kind, the migration without the foreign key, where the row of no
-// kind is taken, and the migration that keeps the check, which refuses the kind the inserted row
-// adds.
+// on the pending row of that kind, and the migration without the foreign key, where the row of no
+// kind is taken.
 func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, migrations.OutboxKinds-1)
 	named := admittedOutboxKinds(t, store)
 	if len(named) != 41 {
 		t.Fatalf("the check below the migration names %d kinds, want the 41 of 20261202072600: %v", len(named), named)
 	}
-	for i, kind := range named {
-		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, $2, jsonb_build_object('pending', $1::text), $3, now() + make_interval(mins => $3), $4)`,
-			kind, fmt.Sprintf("LEGION-%d", 300+i), i, fmt.Sprintf("attempt %d failed", i)); err != nil {
-			t.Fatalf("queue a pending %s row under the release before: %v", kind, err)
-		}
-	}
-	const pendingRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
+	queueOnIssues(t, store, 300, named)
 	before := rowsAsText(t, store, pendingRows)
 
 	migrateThrough(t, store, migrations.OutboxKinds)
@@ -98,27 +77,8 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 	if got := rowsAsText(t, store, check); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("outbox_kind_check after the migration = %v constraints, want none: the foreign key stands in its place", got)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through every embedded migration: %v", err)
-	}
-	held = rowsAsText(t, store, `select kind from outbox_kinds`)
-	for _, kind := range named {
-		if !slices.Contains(held, kind) {
-			t.Fatalf("outbox_kinds after every embedded migration lacks %s, want each kind the check named among its rows: %v", kind, held)
-		}
-	}
 	if err := queueRowOfKind(store, "nope"); !refusedForItsKind(err) {
 		t.Fatalf("queueing a row of a kind that is none = %v, want the foreign key to refuse it (23503)", err)
-	}
-	const later = "a_later_releases_kind"
-	if err := queueRowOfKind(store, later); !refusedForItsKind(err) {
-		t.Fatalf("queueing a %s row before the table holds it = %v, want the foreign key to refuse it (23503)", later, err)
-	}
-	if _, err := store.Pool().Exec(ctx, `insert into outbox_kinds (kind) values ($1) on conflict do nothing`, later); err != nil {
-		t.Fatalf("insert the kind %s, as a later migration that adds a kind does: %v", later, err)
-	}
-	if err := queueRowOfKind(store, later); err != nil {
-		t.Fatalf("queue a %s row once the table holds its kind: %v", later, err)
 	}
 }
 
@@ -165,13 +125,12 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 	if !slices.Equal(admitted, held) {
 		t.Fatalf("the check after the way back admits %v, want exactly the kinds the table held: %v", admitted, held)
 	}
-	const key = `select count(*)::text from pg_constraint where conrelid = 'outbox'::regclass and conname = $1`
 	for _, gone := range []struct {
 		what   string
 		stands bool
 	}{
 		{what: "the table outbox_kinds", stands: tableExists(t, store, "outbox_kinds")},
-		{what: "the foreign key " + outboxKindKey, stands: !slices.Equal(rowsAsText(t, store, key, outboxKindKey), []string{"0"})},
+		{what: "the foreign key " + outboxKindKey, stands: !slices.Equal(rowsAsText(t, store, outboxConstraintCount, outboxKindKey), []string{"0"})},
 		{what: "the version row", stands: timesRecorded(t, store, migrations.OutboxKinds) != 0},
 	} {
 		if gone.stands {
@@ -190,8 +149,8 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 
-	// This later kind has no retained migration to restore it. Its release's way back must
-	// remove its pending rows before outbox_kinds is recreated.
+	// No installed migration can restore this synthetic kind on reapplication. Its pending row
+	// stands in for a later release's row, which that release's way back must remove first.
 	execAll(t, store, `delete from outbox where kind = '`+later+`'`)
 	migrateThrough(t, store, migrations.OutboxKinds)
 	if got := timesRecorded(t, store, migrations.OutboxKinds); got != 1 {
@@ -215,9 +174,17 @@ func TestTheOutboxKindsReapplicationKeepsForceStartPublications(t *testing.T) {
 		forceStartVersion = 20261208121431
 		requestID         = "b812db76-195c-432d-a076-389a9ce25b14"
 		decisions         = `select row(request_id, project, issue, decision)::text from force_start_decisions order by request_id`
-		queued            = `select row(o.*)::text from outbox o order by id`
-		forceStartRecord  = `select row(v.*)::text from schema_version v where version = $1`
+		// The way back drops the generated project column, so it cannot be compared across schemas.
+		queued           = `select (to_jsonb(o) - 'project')::text from outbox o order by id`
+		forceStartRecord = `select row(v.*)::text from schema_version v where version = $1`
 	)
+	historical, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	historical = slices.DeleteFunc(historical, func(migration migrations.Migration) bool {
+		return migration.Version > migrations.OutboxKinds
+	})
 	for _, tc := range []struct {
 		name    string
 		pending bool
@@ -253,40 +220,11 @@ func TestTheOutboxKindsReapplicationKeepsForceStartPublications(t *testing.T) {
 			}
 			beforeOutbox := rowsAsText(t, store, queued)
 
-			conn := openWayBackConn(t, store)
-			runTheWaysBackInOrder(t, conn, releaseWayBack{stepCommitsVersion, stepCommitsRelease})
-			for _, wayBack := range []releaseWayBack{
-				{runPermitVersion, "run permits"},
-				{statusWriteIDsVersion, statusWriteIDsRelease},
-			} {
-				if _, err := conn.run(t, wayBackOf(t, wayBack.version, wayBack.release), "LEGION"); err != nil {
-					t.Fatalf("run the way back of %s: %v", wayBack.release, err)
-				}
-			}
-			runTheWaysBackInOrder(t, conn, releaseWayBack{signOffWakeVersion, "sign-off wake"})
-			runTheClaimTokenWaysBack(t, conn)
-			runTheWaysBackInOrder(t, conn,
-				releaseWayBack{checkOfEachMergeVersion, "production check of each merge"},
-				releaseWayBack{claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease},
-			)
-			runTheReleaseHoldsWayBack(t, conn)
-			runTheWaysBackInOrder(t, conn,
-				releaseWayBack{claimStartingSinceVersion, claimStartingSinceRelease},
-				releaseWayBack{capPromptVersion, capPromptRelease},
-				releaseWayBack{stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease},
-				releaseWayBack{treeRunVersion, treeRunRelease},
-				releaseWayBack{deliveryBranchVersion, deliveryBranchRelease},
-				releaseWayBack{waitedStartsVersion, waitedStartsRelease},
-				releaseWayBack{stepWaitVersion, stepWaitRelease},
-				releaseWayBack{taskHeldVersion, taskHeldRelease},
-				releaseWayBack{claimSessionAgentVersion, claimSessionAgentRelease},
-				releaseWayBack{phaseStepKeyVersion, phaseStepKeyRelease},
-			)
-			runTheOutboxKindsWayBack(t, conn)
+			runTheWaysBack(t, openWayBackConn(t, store), migrations.OutboxKinds-1, 0, "LEGION", "OTHER")
 			if tableExists(t, store, "outbox_kinds") || timesRecorded(t, store, migrations.OutboxKinds) != 0 {
 				t.Fatal("the outbox kinds way back did not remove its table and version")
 			}
-			checkRetained := func(when string) {
+			checkRetained := func(when string, wantOutbox []string) {
 				t.Helper()
 				if got := rowsAsText(t, store, decisions); !slices.Equal(got, beforeDecisions) {
 					t.Fatalf("immutable decisions %s = %v, want them intact: %v", when, got, beforeDecisions)
@@ -297,22 +235,31 @@ func TestTheOutboxKindsReapplicationKeepsForceStartPublications(t *testing.T) {
 				if got := rowsAsText(t, store, forceStartRecord, forceStartVersion); !slices.Equal(got, beforeForceStart) {
 					t.Fatalf("Force start migration record %s = %v, want the original record: %v", when, got, beforeForceStart)
 				}
-				if got := rowsAsText(t, store, queued); !slices.Equal(got, beforeOutbox) {
-					t.Fatalf("pending publications %s = %v, want them intact: %v", when, got, beforeOutbox)
+				if got := rowsAsText(t, store, queued); !slices.Equal(got, wantOutbox) {
+					t.Fatalf("pending publications %s = %v, want them intact: %v", when, got, wantOutbox)
 				}
 			}
-			checkRetained("after rollback")
+			checkRetained("after rollback", beforeOutbox)
 
-			if _, err := store.Migrate(t.Context()); err != nil {
+			if _, err := store.migrate(t.Context(), historical); err != nil {
 				t.Fatalf("reapply outbox kinds while Force start remains installed: %v", err)
 			}
-			checkRetained("after reapplication")
+			if got := timesRecorded(t, store, migrations.OutboxKinds); got != 1 {
+				t.Fatalf("outbox kinds version rows after historical reapplication = %d, want it recorded again", got)
+			}
+			checkRetained("after historical reapplication", beforeOutbox)
 			if !tc.pending {
 				publicationID = queue(0)
+				beforeOutbox = rowsAsText(t, store, queued)
 			}
 			if err := queueRowOfKind(store, "nope"); !refusedForItsKind(err) {
-				t.Fatalf("queue an unknown kind after reapplication: %v, want the foreign key's refusal", err)
+				t.Fatalf("queue an unknown kind after historical reapplication: %v, want the foreign key's refusal", err)
 			}
+
+			if _, err := store.Migrate(t.Context()); err != nil {
+				t.Fatalf("migrate to the current schema after historical reapplication: %v", err)
+			}
+			checkRetained("after migration to the current schema", beforeOutbox)
 
 			records := record.NewStore()
 			if err := Transact(t.Context(), store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -325,7 +272,7 @@ func TestTheOutboxKindsReapplicationKeepsForceStartPublications(t *testing.T) {
 					return err
 				}
 				if !claimed {
-					return fmt.Errorf("publication %d is not claimable after reapplication", publicationID)
+					return fmt.Errorf("publication %d is not claimable at the current schema", publicationID)
 				}
 				payload, err := record.DecodeOutboxPayload(row)
 				if err != nil {
@@ -344,14 +291,9 @@ func TestTheOutboxKindsReapplicationKeepsForceStartPublications(t *testing.T) {
 				}
 				return records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
 			}); err != nil {
-				t.Fatalf("consume the Force start publication after reapplication: %v", err)
+				t.Fatalf("consume the Force start publication at the current schema: %v", err)
 			}
-			if got := rowsAsText(t, store, queued); len(got) != 0 {
-				t.Fatalf("publications after consumption = %v, want the consumed row removed", got)
-			}
-			if got := rowsAsText(t, store, decisions); !slices.Equal(got, beforeDecisions) {
-				t.Fatalf("consuming publication changed immutable decisions: got %v, want %v", got, beforeDecisions)
-			}
+			checkRetained("after consumption", nil)
 		})
 	}
 }

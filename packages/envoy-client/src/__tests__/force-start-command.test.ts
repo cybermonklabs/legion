@@ -175,6 +175,29 @@ for (const outcome of outcomes) {
     expect(result.refused).toBe(outcome.state !== "started");
   });
 
+  test(`a ${outcome.state} create retains its audience without changing its outcome`, async () => {
+    for (const known of [true, false]) {
+      const recipients = { known, items: [], event_ids: [] };
+      const dispatch = fakeDispatchFetch({
+        handler: (call) =>
+          Response.json(
+            { ...outcome, write_recipients: recipients },
+            {
+              status: 201,
+              headers: {
+                [IDEMPOTENCY_KEY_HEADER]: call.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "",
+              },
+            }
+          ),
+      });
+      const result = await execute(dispatch.fetchImpl);
+      expect(result.details).toEqual({ ...outcome, write_recipients: recipients });
+      expect(result.refused).toBe(outcome.state !== "started");
+      expect(result.text).toContain(`Force start CORE-1: ${outcome.state}`);
+      expect(result.text).toContain(known ? "Recipients: nobody." : "Recipients: unknown");
+    }
+  });
+
   test(`recovery preserves the request and act while normalizing its ${outcome.state} result`, async () => {
     const authorized: ForceStartRequest = {
       ...request,
@@ -277,7 +300,7 @@ test("the command waits through the server window without an early silence retry
   const dispatch = fakeDispatchFetch({ handler: () => answer.promise });
   try {
     const pending = execute(dispatch.fetchImpl);
-    await turnsUntil(() => dispatch.calls.length > 0, "Force start request");
+    await turnsUntil("Force start request", () => dispatch.calls.length > 0);
     jest.advanceTimersByTime(FORCE_START_REQUEST_WINDOW_MS + 1);
     expect(dispatch.calls).toHaveLength(1);
     expect(dispatch.calls[0]?.signal?.aborted).toBe(false);

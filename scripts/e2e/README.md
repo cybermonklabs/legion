@@ -19,13 +19,27 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [In CI](docs/stage1-skeleton.md#in-ci)
 
+## [pane-environment-tmux.sh](docs/pane-environment-tmux.md)
+
+## [pane-user-sudo.sh](docs/pane-user-sudo.md)
+
+## [pane-user-hostile.sh](docs/pane-user-hostile.md)
+
 ## [leak-guard-image-job.sh](docs/leak-guard-image-job.md)
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
 
+## [daemon-go-job.sh](docs/daemon-go-job.md)
+
+## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
+
+## [dispatch-spec-job.sh](docs/dispatch-spec-job.md)
+
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
+
+## [role-profile-tmux.sh](docs/role-profile-tmux.md)
 
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
 
@@ -47,11 +61,17 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
 
+## [shared-review-kind.sh](docs/shared-review-kind.md)
+
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
 ## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
 
 ### [issue-pod-start-small-kind.sh](docs/issue-pod-start-small-kind.md#issue-pod-start-small-kindsh)
+
+## [role-profile-kind.sh](docs/role-profile-kind.md)
+
+## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)
 
@@ -59,13 +79,27 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-served-addresses.sh](docs/dispatch-served-addresses.md)
 
+## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
+
+## [markdown-writers-keep-lists.sh](docs/markdown-writers-keep-lists.md)
+
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
+
+## [leading-mark-reads.sh](docs/leading-mark-reads.md)
+
+## [dispatch-browser-timing/drive.sh](docs/dispatch-browser-timing.md)
+
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
 
+## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
+
 ## [verification-results.sh](docs/verification-results.md)
+
+## [typed-block-parity.sh](docs/typed-block-parity.md)
 
 ## [child-adoption.sh](docs/child-adoption.md)
 
@@ -103,7 +137,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [message-refused-rig.sh](docs/message-refused-rig.md)
+
+## [mode-switch.sh](docs/mode-switch.md)
+
+## [stalled-work.sh](docs/stalled-work.md)
+
 ## [handoff-records.sh](docs/handoff-records.md)
+
+## [issue-branch-after-merge.sh](docs/issue-branch-after-merge.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
 
@@ -112,6 +154,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [register-gate-basis-across-projects.sh](docs/register-gate-basis-across-projects.md)
 
 ## [parent-waits.sh](docs/parent-waits.md)
+
+## [held-merge-close.sh](docs/held-merge-close.md)
 
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
@@ -127,7 +171,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [force-start.sh](docs/force-start.md)
 
+## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
+
+## [issue-create-receiver.sh](docs/issue-create-receiver.md)
+
+## [issue-create-clients.sh](docs/issue-create-clients.md)
+
 ## [step-records.sh](docs/step-records.md)
+
+## [plan-roles.sh](docs/plan-roles.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
 
@@ -145,11 +197,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [review-range.sh](docs/review-range.md)
 
+## [review-head-relaunch.sh](docs/review-head-relaunch.md)
+
 ## [owner-steps.sh](docs/owner-steps.md)
 
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
 
 ## [production-check-look-id.sh](docs/production-check-look-id.md)
+
+## [c-server-production-route-p90.py](docs/c-server-production-route-p90.md)
 
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
@@ -161,7 +217,11 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Scratch-only negative controls](docs/admission-continuation.md#scratch-only-negative-controls)
 
+## [admission-pass-load.sh](docs/admission-pass-load.md)
+
 ## [experiment.sh](docs/experiment.md)
+
+## [roles.sh](docs/roles.md)
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
@@ -175,6 +235,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
+## [Forward-only scored runs](docs/forward-only-scored-runs.md)
+
+## [forward-count-control.sh](docs/forward-count-control.md)
+
 ## [forward-count.sh](docs/forward-count.md)
 
 ## [lib/loopback-dsn.py](docs/lib/loopback-dsn.md)
@@ -184,6 +248,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/held-port.py](docs/lib/held-port.md)
 
 ## [lib/port-file.sh](docs/lib/port-file.md)
+
+## [lib/report-port.sh](docs/lib/report-port.md)
+
+## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
 
@@ -211,13 +279,19 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
 
+## [lib/print-log.sh](docs/lib/print-log.md)
+
+## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
+
+## [lib/merge-base.sh](docs/lib/merge-base.md)
+
 ## [lib/rig.sh](docs/lib/rig.md)
+
+## [lib/source-scan.ts](docs/lib/source-scan.md)
 
 ## [lib/own-group.ts](docs/lib/own-group.md)
 
 ## [lib/row-waits.ts](docs/lib/row-waits.md)
-
-## [lib/arg-max-force.sh](docs/lib/arg-max-force.md)
 
 ## [lib/proc-root.ts](docs/lib/proc-root.md)
 
@@ -241,9 +315,23 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
 
+## [lib/repository-head.sh](docs/lib/repository-head.md)
+
+## [lib/role-profile-controls.sh](docs/lib/role-profile-controls.md)
+
 ## [lib/live-daemon-proof.sh](docs/lib/live-daemon-proof.md)
 
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
+
+## [lib/pane-rig.sh](docs/lib/pane-rig.md)
+
+## [lib/pane-stub.py](docs/lib/pane-stub.md)
+
+## [lib/pane-user-box.sh](docs/lib/pane-user-box.md)
+
+## [lib/pane-user-hostile-reads.py](docs/lib/pane-user-hostile-reads.md)
+
+## [lib/controller-rig.sh](docs/lib/controller-rig.md)
 
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 

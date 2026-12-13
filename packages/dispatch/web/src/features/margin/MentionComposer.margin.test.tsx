@@ -6,6 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
@@ -14,6 +15,7 @@ import {
   type ComposerKind,
   hasUnsavedInput,
 } from "../conversation/composer-model";
+import { conversationCommentsQuery } from "../conversation/conversation-comments";
 import { canSubmitComposer, MentionComposer } from "../conversation/MentionComposer";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { RecordMarkPlacement } from "../doc/editor";
@@ -27,7 +29,7 @@ import {
   REANCHOR_IN_PROGRESS,
   useMargin,
 } from "./margin-context";
-import { issue, specArtifact, stubDocumentBridge } from "./margin-fixture";
+import { issue, marginCommentPages, specArtifact, stubDocumentBridge } from "./margin-fixture";
 import type { MarginOwner } from "./useMarginItems";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -554,12 +556,12 @@ function renderMarginCompose(
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], []);
+  queryClient.setQueryData(conversationCommentsQuery(issue.key).queryKey, marginCommentPages([]));
   // Each send re-reads the issue, its comments and the inbox; the answers are the ones the
   // cache above was seeded with, so a refetch leaves the margin showing what the test set up.
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
   const view = render(

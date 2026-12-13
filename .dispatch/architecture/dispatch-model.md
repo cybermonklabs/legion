@@ -2,7 +2,7 @@
 title: Shared domain model
 parent: dispatch-server
 depends_on: [contracts, envoy-listener, dispatch-lib]
-paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch/modeltest]
+paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch/modeltest, packages/envoy/internal/dispatch/displaymodel, packages/envoy/internal/dispatch/specsource]
 ---
 
 Force start's request and result models preserve the existing runtime wire shape.

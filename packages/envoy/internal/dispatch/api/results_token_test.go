@@ -1,11 +1,5 @@
-// results_token_test.go holds Dispatch to its results list: a results token - one the secrets
-// broker minted from a result entry for one CI run, the scope results alone beside the project
-// scope results, a person, one project and the run - reaches its ResultsScope routes
-// and the authenticated Force start grant inventory. Every other row of the table,
-// and GET /ws/live, answers it 403 RESULTS_ONLY_TOKEN before the route's handler,
-// before the sign-in check and before its Idempotency-Key is read (refuseLimitedToken).
-// The walks send readOnlyWalkToken.probe with this token and explicit list.
-// The read-only token is held to the read class instead (read_only_token_test.go).
+// Limited-token walks keep an explicit expected answer for each permitted route so a growing
+// result, audit or caller-introspection set cannot silently open another handler.
 package api
 
 import (
@@ -53,10 +47,10 @@ type limitedAnswer struct {
 }
 
 // limitedToken is a broker token Dispatch serves on a list of its own, the routes whose
-// declarations state its mark, and answers 403 on every other row of both versions and on GET
-// /ws/live, before the row's handler: a results token (apiRoute.ResultsScope, a route file's
-// routeDecl.ResultsScope), which refuseLimitedToken holds to its list. The two walks below take
-// one.
+// declarations state its mark, and on caller-introspection routes. Every other row of both
+// versions and GET /ws/live answer 403 before the handler runs. The two walks take a results
+// token (apiRoute.ResultsScope, a route file's routeDecl.ResultsScope), which refuseLimitedToken
+// holds to its list and the caller-introspection routes.
 type limitedToken struct {
 	// kind names the token in a failure: "a results token".
 	kind string
@@ -82,19 +76,22 @@ func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token strin
 
 // resultsLimitedToken is the results token as the walks take it: one of project TEST, the
 // project a probe's {key} names, which the seed creates, so the listed row's project check
-// (withinProjectScope) finds the project the token names. Its listed row answers the mounted
-// walk's probe body, which names actor, 400 RESULT_INPUT: the handler's own answer.
+// (withinProjectScope) finds the project the token names. The results write answers the mounted
+// walk's probe body, which names actor, 400 RESULT_INPUT: the handler's own answer. The OpenAPI
+// document answers 200.
 func resultsLimitedToken() limitedToken {
 	return limitedToken{
 		kind:   "a results token",
 		answer: func(jkt string) ciphertoken.Introspection { return resultsOnlyToken(jkt, resultsTokenProject) },
 		listed: func(route apiRoute) bool {
-			return route.ResultsScope || (route.Method == http.MethodGet && route.Pattern == "/api/v2/force-start-grants")
+			return route.ResultsScope || route.CallerIntrospection ||
+				(route.Method == http.MethodGet && route.Pattern == "/api/v2/force-start-grants")
 		},
 		refusal: apicode.ResultsOnlyToken.Name(),
 		listAnswers: map[string]limitedAnswer{
 			"POST /api/v1/projects/{key}/results": {http.StatusBadRequest, "RESULT_INPUT"},
 			"GET /api/v2/force-start-grants":      {http.StatusOK, ""},
+			"GET /api/v2/openapi":                 {http.StatusOK, ""},
 		},
 		seed: func(t *testing.T, rig *brokerTokenRig) {
 			t.Helper()
@@ -107,10 +104,11 @@ func resultsLimitedToken() limitedToken {
 
 // walkEveryChainWith builds every row's own chain as register does (routeHandler), with the row's
 // handler replaced by a recorder, and sends each the token with a body and a valid
-// Idempotency-Key. Every row whose declaration does not state the token's mark answers 403 with
-// its refusal and never runs its handler; each row that states it runs it once, and is a row the
-// walk names an answer for (listAnswers), so a list that grows fails the walk until the walk names
-// the row too, and a row the walk names that no longer states the mark fails it as well.
+// Idempotency-Key. Each caller-introspection route and each route on the token's list runs its
+// handler once and is a row the walk names an answer for (listAnswers). Other routes answer 403
+// with the token's refusal and never run their handlers. The list or caller-introspection class
+// growing fails the walk until it names the row too, and a row the walk names that no longer
+// states either mark fails it as well.
 // GET /ws/live is walked the same way through its own chain (liveSocketHandler), with the socket
 // replaced. A row is counted once its assertions have run, and the count is held to the rows the
 // registered server mounts in both versions (its two route indexes, one entry a row), so a walk
@@ -125,9 +123,12 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 	const presented = "a-limited-token-walking-every-chain"
 	rig.broker.Says(presented, token.answer(caller.jkt))
 
-	walked, listed, listedV2, refusedV2 := 0, 0, 0, 0
+	walked, listed, listedV2, refusedV2, markedV2 := 0, 0, 0, 0, 0
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
+		if route.Version == apiV2 && route.CallerIntrospection {
+			markedV2++
+		}
 		ran := 0
 		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -179,6 +180,9 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts in both versions", walked, mounted)
 	}
+	if listedV2 != markedV2+1 {
+		t.Fatalf("%d /api/v2 rows served %s, want %d caller-introspection rows and the grant inventory", listedV2, token.kind, markedV2)
+	}
 	if v2 := len(rig.served.routeIndexV2); refusedV2 != v2-listedV2 {
 		t.Fatalf("%d /api/v2 rows refused %s, want %d outside the explicit list of %d", refusedV2, token.kind, v2-listedV2, listedV2)
 	}
@@ -189,12 +193,7 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 		walked, liveSocketPattern, token.kind, listed, walked-listed+1, refusedV2, token.refusal)
 }
 
-// walkTheMountedServerWith walks the server register mounted, test hooks in, with the token:
-// every row the list does not name, and GET /ws/live, answer 403 with its refusal;
-// GET /ws/doc/{room}, which reads no broker token at all, answers 401; and each
-// listed row answers its handler's own answer (listAnswers). A row is counted once its assertions
-// have run, and the count is held to the rows the registered server mounts in both versions, as
-// the chain walk's is.
+// The mounted walk also catches a handler that refuses a route its declaration permits.
 func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 	t.Helper()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -215,7 +214,7 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 			}
 		} else if want, known := token.listAnswers[name]; !known {
 			t.Errorf("%s is on the list of %s and the walk says nothing of what it answers", name, token.kind)
-		} else if refusal := decodeBody[refusalAnswer](t, response); response.Code != want.status || refusal.Code != want.code {
+		} else if response.Code != want.status || (want.code != "" && gateRefusalOf(response).Code != want.code) {
 			t.Errorf("%s answered %s %d %s, want its handler's %d %s", name, token.kind, response.Code, response.Body.String(), want.status, want.code)
 		}
 		walked++
@@ -236,15 +235,11 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, liveSocketPattern, token.kind)
 }
 
-// TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler:
-// a results token reaches only its result writes and the authenticated grant inventory.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, resultsLimitedToken())
 }
 
-// TestTheMountedServerServesAResultsTokenOnTheResultsListAlone holds every refusal
-// outside the explicit result-write and grant-inventory list.
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, resultsLimitedToken())

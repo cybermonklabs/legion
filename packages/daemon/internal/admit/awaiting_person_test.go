@@ -356,9 +356,8 @@ func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 	}
 }
 
-// A root whose architect has not taken the work it was given keeps its slot. The confirmation of
-// the task is itself a fact, so the wait starts there rather than at the next tick.
-func TestAWaitHeldByUntakenWorkStartsAtTheTaskConfirmation(t *testing.T) {
+// A task confirmation owes the pass that moves a root whose architect handed a question back.
+func TestAWaitHeldByUntakenWorkStartsOnTheOwedPass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedSlotted(t, pool, "LEGION-208", "U")
@@ -375,8 +374,15 @@ func TestAWaitHeldByUntakenWorkStartsAtTheTaskConfirmation(t *testing.T) {
 		t.Fatalf("confirm the architect's task: %v", err)
 	}
 	fact := intake.TaskConfirmed{Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1}
-	if _, err := applyRankedFact(t, context.Background(), pool, "supervise", "task-confirmed-1", fact, admission); err != nil {
-		t.Fatalf("apply the task's confirmation: %v", err)
+	applyUnsettled(t, pool, "supervise", "task-confirmed-1", fact, admission)
+	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
+		t.Fatalf("phase = %s, want no pass in the task confirmation", got)
+	}
+	if owed, paid := owedCounts(admission); owed != paid+1 {
+		t.Fatalf("owed = %d, paid = %d, want one pass owed by the confirmation", owed, paid)
+	}
+	if got := settleOwedPasses(t, pool, admission); got != 1 {
+		t.Fatalf("settled %d passes, want one owed by the confirmation", got)
 	}
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
 		t.Fatalf("phase = %s, want the wait to start once the task was taken", got)

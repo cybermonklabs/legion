@@ -4,14 +4,15 @@
 // exits too, rather than living on with its socket bound for a session nobody runs.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, realpathSync } from "node:fs"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
-import { resolveModSocketPath } from "../hooks/mod-protocol"
 import { fakeHost } from "./fake-nats-server"
+import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { ROW_GUARD_MS } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -26,40 +27,6 @@ const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
 // 20 s and 30 s stood here before, and each row overran its own with its file on one CPU that 200
 // busy loops share, where the rows take what they take.
 setDefaultTimeout(ROW_GUARD_MS)
-/** Each session's home, which is also its `XDG_RUNTIME_DIR`; `mkdtemp` adds six characters. */
-const HOME_PREFIX = "claude-envoy-fatal-"
-
-let chosenRoot: string | undefined
-
-/**
- * The root each session's home is made in: `tmpdir()`, as for any other scratch directory, when
- * the session's mod socket, `<home>/claude-envoy/ce-<hash>.sock`, fits the 100 bytes
- * `resolveModSocketPath` allows (`MOD_SOCKET_PATH_MAX_BYTES`) under a home made there, and `/tmp`
- * otherwise, which it says once on stderr. The product's own resolver measures the path, so the
- * bound is the one the server keeps. A `TMPDIR` over 36 bytes, such as a dev box's data disk or a
- * Legion pod's, leaves the socket no room and takes `/tmp`.
- */
-function homeRoot(): string {
-  if (chosenRoot !== undefined) return chosenRoot
-  const refusals: string[] = []
-  for (const root of new Set([tmpdir(), "/tmp"])) {
-    const { refusal } = resolveModSocketPath("ses_fatal", {
-      XDG_RUNTIME_DIR: join(root, `${HOME_PREFIX}XXXXXX`),
-    })
-    if (refusal !== undefined) {
-      refusals.push(refusal)
-      continue
-    }
-    if (refusals.length > 0) {
-      console.error(
-        `channel-fatal-exit.test.ts: ${refusals.join("; ")}; the homes go under ${root}`,
-      )
-    }
-    chosenRoot = root
-    return root
-  }
-  throw new Error(`no root leaves a session's mod socket room: ${refusals.join("; ")}`)
-}
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
@@ -67,6 +34,7 @@ const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
+const moduleDirectory = temporaryDirectories("claude-envoy-dial-hold", { root: bunModuleRoot() })
 
 /** A NATS server that refuses every client: the INFO asking for a credential, then nats-server's
  * own refusal of the CONNECT, which is what a hub's auth service answers a token it does not admit. */
@@ -182,13 +150,10 @@ async function natsDialTimeoutMs(): Promise<number> {
  * `held` (a held timer was still waiting and none was cleared: the dial never ended), `cleared` (a
  * held timer was cleared: the dial ended), or `none held`.
  */
-async function dialHoldPreload(
-  home: string,
-): Promise<{ readonly preload: string; readonly record: string }> {
-  const directory = join(home, "dial-hold")
+async function dialHoldPreload(): Promise<{ readonly preload: string; readonly record: string }> {
+  const directory = moduleDirectory()
   const preload = join(directory, "preload.js")
   const record = join(directory, "record")
-  await mkdir(directory)
   await writeFile(
     preload,
     [
@@ -226,6 +191,7 @@ async function dialHoldPreload(
 }
 
 interface Started {
+  readonly configFile: string
   /** Where the server's dial-hold record goes, when the row asked for the hold (`holdDial`). */
   readonly dialHoldRecord: string | undefined
   readonly server: Subprocess<"pipe", "ignore", "pipe">
@@ -241,12 +207,13 @@ async function startServer(
   natsUrls: readonly string[],
   options: { readonly holdDial?: boolean } = {},
 ): Promise<Started> {
-  const home = await mkdtemp(join(homeRoot(), HOME_PREFIX))
+  const home = await modSocketScratch("claude-envoy-fatal-")
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const configDirectory = join(home, "claude-config")
   await mkdir(configDirectory)
+  const configFile = join(configDirectory, "envoy.json")
   await writeFile(
-    join(configDirectory, "envoy.json"),
+    configFile,
     JSON.stringify({
       envoy: {
         enabled: true,
@@ -257,7 +224,7 @@ async function startServer(
     }),
   )
   const sessionID = `ses_fatal_${crypto.randomUUID().replaceAll("-", "")}`
-  const dialHold = options.holdDial === true ? await dialHoldPreload(home) : undefined
+  const dialHold = options.holdDial === true ? await dialHoldPreload() : undefined
   // This process's own Bun, by its path: a `bun` looked up on PATH can be a version manager's
   // shim, which under this session's HOME finds no configuration and exits before the server runs.
   const server = Bun.spawn(
@@ -308,11 +275,14 @@ async function startServer(
   )
   server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`)
   server.stdin.flush()
-  const socket = resolveModSocketPath(sessionID, { XDG_RUNTIME_DIR: home })
-  if (socket.path === undefined)
-    throw new Error(`the session names no mod socket: ${socket.refusal}`)
-  const socketPath = socket.path
-  return { server, socketPath, dialHoldRecord: dialHold?.record, stderr: () => stderr }
+  const socketPath = sessionModSocket(sessionID, { XDG_RUNTIME_DIR: home })
+  return {
+    configFile,
+    server,
+    socketPath,
+    dialHoldRecord: dialHold?.record,
+    stderr: () => stderr,
+  }
 }
 
 /** The server's exit code once it exits, or undefined when it is still running after `ms`. */
@@ -354,8 +324,8 @@ test("a start the hub refuses closes the mod socket and exits non-zero, naming t
   const code = await started.server.exited
   // The failure says which setting named the hub, which credential it refused, and why; it names
   // no part of the hub's address, which the setting holds.
-  expect(started.stderr()).toMatch(
-    /could not connect to NATS at the server envoy\.natsUrls in \S+envoy\.json names presenting no credential: Authorization Violation/,
+  expect(started.stderr()).toContain(
+    `could not connect to NATS at the server envoy.natsUrls in ${started.configFile} names presenting no credential: Authorization Violation`,
   )
   expect(started.stderr()).not.toContain(hub)
   expect(code).not.toBe(0)

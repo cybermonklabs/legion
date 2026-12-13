@@ -5,18 +5,20 @@
 // its own domain, shows them no request (DecidesSecrets) and asks the deciding person's member kind
 // too (ApplyDecision); and the routes Dispatch relays for its signed-in people show them no secret
 // request or grant as its approver, and let them end or dismiss none, whichever arm would make them
-// its approver: the record's or the grant's own login (a secret they own, or a grant the model
-// judge approved in their stead), record.AnyoneApprover (a shared secret), or a Google group the
-// group reader lists them in. Those routes are the pending list (PendingForApprover), the grant
-// list (GrantsForApprover), the revoke (RevokeByApprover) and the dismissal (Dismiss). Nor are they
-// an approver of a service's machine login, which is no person's own, whoever it waits on: a
-// legacy one, waiting on record.AnyoneApprover or on a person an older broker named, is on no list
-// of theirs and theirs to dismiss nowhere, and the machine package holds its deny to the same rule
-// (machine.Service.ApplyDecision). What is theirs as a person stays theirs, and asks Dispatch
-// nothing here: their own machine logins, which a person decides alone, and the grants of the
-// sessions that act for them now, which they end as the session's operator. Nothing else a list
-// holds is theirs: not a service pod's grant, and not a grant of a pod BROKER_POD_OPERATORS no
-// longer maps to them.
+// its approver. The pending list (PendingForApprover), the revoke (RevokeByApprover) and the
+// dismissal (Dismiss) have three such arms: the record's or the grant's own login (a secret they
+// own, or a grant the model judge approved in their stead), record.AnyoneApprover (a shared
+// secret), or a Google group the group reader lists them in. The grant list (GrantsForApprover)
+// selects by the person's own login and by a group alone, never by record.AnyoneApprover, and for
+// such a person by neither. Nor are they an approver of a service's machine login, which is no
+// person's own, whoever it waits on: a legacy one, waiting on record.AnyoneApprover or on a person
+// an older broker named, is on no list of theirs and theirs to dismiss nowhere, and the machine
+// package holds its deny to the same rule (machine.Service.ApplyDecision). What is theirs as a
+// person stays theirs, and asks Dispatch nothing here: their own machine logins, which a person
+// decides alone, and the grants of the sessions that act for them now, which they end as the
+// session's operator and which are all their grant list holds. No other grant is theirs: not a
+// grant that names them or their group as its approver, and not a grant of a pod
+// BROKER_POD_OPERATORS no longer maps to them.
 //
 // The member kind is asked through m.Projects (projectaccess.Restricted) on no transaction, and
 // only where an approver arm would admit the person, so a route that admits or refuses them on

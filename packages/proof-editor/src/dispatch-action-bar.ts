@@ -37,6 +37,11 @@
  * host reads the selected words and their place on screen from the selection
  * itself. The bar then steps aside until the selection changes, so the
  * host's answer beside the words is the one thing drawn over the text.
+ * Define reads the page's selection first, which ProseMirror may not have
+ * read yet when the reader presses it (`selectionToDefine`).
+ * On a view only read, a press inside the words Define stands over is taken
+ * as a press on words, so it places a caret or starts a selection rather than
+ * clearing or dragging those words (`pressOnDefinedWords`).
  */
 
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
@@ -44,8 +49,11 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { comment, deleteMark, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
+import { pressOnDefinedWords, selectionToDefine } from "./define-press";
 import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, removeAskMark } from "./dispatch-marks";
+import { createFrameRead } from "./frame-read";
+import { coordsOutsideFolds } from "./outliner-folds";
 import { placementOf } from "./record-mark-retype";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
@@ -77,8 +85,9 @@ function isRangeValid(view: EditorView, range: MarkRange | null): range is MarkR
 }
 
 function getAnchorBox(view: EditorView, range: MarkRange) {
-  const from = view.coordsAtPos(range.from);
-  const to = view.coordsAtPos(range.to);
+  // An end a fold hides is measured at its fold.
+  const from = coordsOutsideFolds(view, range.from);
+  const to = coordsOutsideFolds(view, range.to);
   return {
     top: Math.min(from.top, to.top),
     bottom: Math.max(from.bottom, to.bottom),
@@ -187,6 +196,17 @@ class ActionBarController {
   /** The selection the reader last pressed Define on, over which the bar stays hidden: the host's
    *  answer is drawn beside those words. */
   private definedRange: MarkRange | null = null;
+  private readonly positionRead = createFrameRead(() => {
+    if (
+      this.destroyed ||
+      this.bar.style.display === "none" ||
+      this.isTouchSelection() ||
+      !isRangeValid(this.view, this.lastRange)
+    ) {
+      return;
+    }
+    positionBar(this.bar, this.view, this.lastRange);
+  });
 
   private readonly handleSelectionChange = () => {
     const range = getSelectionRange(this.view);
@@ -211,6 +231,11 @@ class ActionBarController {
     this.lastPointerType = event.pointerType;
     this.pointerDown = true;
     if (this.isTouchSelection()) this.hideBar();
+  };
+
+  private readonly handleMouseDown = (event: MouseEvent) => {
+    if (this.definedRange && this.lastPointerType !== "touch")
+      pressOnDefinedWords(this.view, this.definedRange, event);
   };
 
   private readonly handleTouchStart = () => {
@@ -264,6 +289,7 @@ class ActionBarController {
     document.addEventListener("touchend", this.handlePointerUp);
     document.addEventListener("touchcancel", this.handlePointerUp);
     view.dom.addEventListener("pointerdown", this.handlePointerDown);
+    view.dom.addEventListener("mousedown", this.handleMouseDown);
     view.dom.addEventListener("touchstart", this.handleTouchStart);
     view.dom.addEventListener("focusin", this.handleEditorFocusIn);
     view.dom.addEventListener("focusout", this.handleEditorFocusOut);
@@ -272,6 +298,7 @@ class ActionBarController {
   }
 
   destroy(): void {
+    this.positionRead.cancel();
     this.destroyed = true;
     if (controllers.get(this.view) === this) controllers.delete(this.view);
     document.removeEventListener("selectionchange", this.handleSelectionChange);
@@ -279,6 +306,7 @@ class ActionBarController {
     document.removeEventListener("touchend", this.handlePointerUp);
     document.removeEventListener("touchcancel", this.handlePointerUp);
     this.view.dom.removeEventListener("pointerdown", this.handlePointerDown);
+    this.view.dom.removeEventListener("mousedown", this.handleMouseDown);
     this.view.dom.removeEventListener("touchstart", this.handleTouchStart);
     this.view.dom.removeEventListener("focusin", this.handleEditorFocusIn);
     this.view.dom.removeEventListener("focusout", this.handleEditorFocusOut);
@@ -319,7 +347,7 @@ class ActionBarController {
     this.clearSelectionSettleTimer();
     delete this.bar.dataset.touch;
     this.bar.style.display = "flex";
-    positionBar(this.bar, view, range);
+    this.positionRead.schedule();
   }
 
   private isTouchSelection(): boolean {
@@ -376,6 +404,7 @@ class ActionBarController {
   }
 
   private hideBar(): void {
+    this.positionRead.cancel();
     this.clearSelectionSettleTimer();
     this.bar.style.display = "none";
   }
@@ -500,7 +529,7 @@ export function commentOnSelection(view: EditorView): boolean {
  *  stepping aside - and answers whether it did: not for a selection that holds no text, nor on a
  *  view whose host offers no Define. */
 export function defineSelection(view: EditorView): boolean {
-  return controllers.get(view)?.act("define", getSelectionRange(view)) ?? false;
+  return controllers.get(view)?.act("define", selectionToDefine(view)) ?? false;
 }
 
 /** Sets what the bar offers on `view` while the view is read-only: Comment with `'comment'`

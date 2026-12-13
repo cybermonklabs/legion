@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { z } from "zod";
 
 import {
   ActorActSchema,
@@ -94,6 +95,25 @@ test("Force start attribution keeps its grant outside historical act scopes", ()
       actor: { ...request.actor, act },
     }).actor
   ).toMatchObject({ act });
+});
+
+test("Force start authorization retains issue-create while the historical act excludes the grant", () => {
+  const act = { token_id: request.request_id, scopes: ["issue-create"] } satisfies z.input<
+    typeof ActorActSchema
+  >;
+  const authorized = {
+    ...request,
+    scopes: ["issue-create", "force-start"],
+    credential_kind: "personal_token",
+    actor: { ...request.actor, act },
+  } satisfies z.input<typeof ForceStartRequestSchema>;
+  expect(ForceStartRequestSchema.parse(authorized)).toEqual(authorized);
+  expect(
+    ForceStartRequestSchema.safeParse({
+      ...authorized,
+      actor: { ...authorized.actor, act: { ...act, scopes: ["issue-create", "force-start"] } },
+    }).success
+  ).toBe(false);
 });
 
 test("Force start events are registered and older tolerant frame readers accept them", () => {

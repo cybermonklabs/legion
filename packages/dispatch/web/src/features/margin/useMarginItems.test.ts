@@ -1,34 +1,47 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AcceptSuggestionResponse } from "@legion/contracts";
+import type { AcceptSuggestionResponse, CommentThreadPage } from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { markCorrectedPost } from "../../api/corrected-post";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   Artifact,
+  AskWithTrees,
   Comment,
   CommentWithTrees,
   DecisionEntry,
   DecisionLink,
   DispatchEvent,
+  IssueAskRow,
   IssueDecisions,
 } from "../../api/types";
+import {
+  type ConversationCommentPages,
+  conversationCommentsQuery,
+} from "../conversation/conversation-comments";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
 import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { marginCommentPages } from "./margin-fixture";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
+  type MarginOwner,
   marginItemId,
   useMarginItems,
 } from "./useMarginItems";
@@ -203,7 +216,6 @@ test("useMarginItems orders found and missing document anchors", () => {
       comment("C", "m-c", "2026-09-09T00:02:00Z", true),
     ]
   );
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
 
   const view = render(
@@ -258,7 +270,6 @@ test("useMarginItems groups replies flat under their root and separates resolved
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(
     ["artifact", artifact.id, "comments"],
@@ -289,7 +300,6 @@ function renderDocumentMargin(comments: Comment[]) {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["artifact", artifact.id, "comments"], comments);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   return renderHook(
     () =>
@@ -445,7 +455,6 @@ test("a document owner loads asks and comments from the artifact routes, hides p
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([
     documentComment,
   ]);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -469,11 +478,601 @@ test("a document owner loads asks and comments from the artifact routes, hides p
     expect(getMyState).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    getInbox.mockRestore();
     getMyState.mockRestore();
     listArtifactAsks.mockRestore();
     listArtifactComments.mockRestore();
   }
+});
+
+function documentAsk(id: string, fields: Partial<AskWithTrees> = {}): AskWithTrees {
+  return {
+    anchor: null,
+    answer: null,
+    artifact_id: "artifact-1",
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: { id: "session-1", kind: "session" },
+    block_id: null,
+    created_at: "2026-09-09T09:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: null,
+    kind: "question",
+    multiple: false,
+    opened_event_id: 1,
+    options: [],
+    question: `Question ${id}?`,
+    state: "open",
+    urgency: "med",
+    waiting_on: "human",
+    ...fields,
+  };
+}
+
+function issueAskRow(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow {
+  return {
+    ...documentAsk(id),
+    artifact_id: null,
+    issue_key: "CORE-1",
+    last_reply: null,
+    ...fields,
+  };
+}
+
+const ISSUE_OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };
+const DOCUMENT_OWNER: MarginOwner = {
+  artifactId: "artifact-1",
+  kind: "document",
+  project: "CORE",
+  slug: "design-notes",
+};
+
+function renderMarginRead(
+  client: QueryClient,
+  {
+    owner = ISSUE_OWNER,
+    tab = "comments",
+  }: { owner?: MarginOwner; tab?: "comments" | "pinned" } = {}
+) {
+  client.setQueryDefaults(["asks", "CORE-1"], { staleTime: Number.POSITIVE_INFINITY });
+  client.setQueryDefaults(["artifact", artifact.id, "asks"], {
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  client.setQueryDefaults(["user-state"], { staleTime: Number.POSITIVE_INFINITY });
+  client.setQueryData(["asks", "CORE-1"], []);
+  client.setQueryData(["artifact", artifact.id, "asks"], []);
+  if (client.getQueryData(["user-state"]) === undefined) client.setQueryData(["user-state"], {});
+  return renderHook(
+    ({ tab }: { tab: "comments" | "pinned" }) =>
+      useMarginItems(owner, tab, artifact, new Map(), new Map(), undefined),
+    {
+      initialProps: { tab },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(MemoryRouter, null, createElement(QueryClientProvider, { client }, children)),
+    }
+  );
+}
+
+test("the issue margin progressively retains later-page anchored roots and their complete replies", async () => {
+  const root: CommentWithTrees = {
+    ...comment("later-root", "later-mark", "2026-09-09T00:00:00Z"),
+    body: "The complete suggested change",
+    body_tree: displayTree("The complete suggested change"),
+    edited_at: EDITED_AT,
+    suggestion: { accepted: null, replace_with: "Replacement text" },
+  };
+  const reply = {
+    ...comment("later-reply", null, "2026-09-09T00:01:00Z"),
+    reply_to: root.id,
+    ...DELETION,
+    body: "",
+  };
+  const loose = comment("loose", null, "2026-09-09T00:02:00Z");
+  const first = Promise.withResolvers<CommentThreadPage>();
+  const later = Promise.withResolvers<CommentThreadPage>();
+  const requests: (string | undefined)[] = [];
+  const read = spyOn(api, "listCommentThreads").mockImplementation((_key, options) => {
+    requests.push(options?.before);
+    return options?.before === undefined ? first.promise : later.promise;
+  });
+  const flat = spyOn(api, "listComments");
+  const client = new QueryClient();
+  const view = renderMarginRead(client);
+  try {
+    expect(view.result.current.commentsComplete).toBe(false);
+    expect(view.result.current.commentsPending).toBe(true);
+    await act(async () => {
+      first.resolve({ ...commentThreadPage([loose]), before: "anchored-older", remaining: 1 });
+    });
+    await waitFor(() => expect(requests).toEqual([undefined, "anchored-older"]));
+    expect(view.result.current.commentRecords).toEqual([loose]);
+    expect(view.result.current.threads).toEqual([]);
+    expect(view.result.current.commentsComplete).toBe(false);
+    expect(view.result.current.commentsPending).toBe(true);
+    await act(async () => {
+      later.resolve(commentThreadPage([root, reply]));
+    });
+    await waitFor(() => expect(view.result.current.commentsComplete).toBe(true));
+    expect(view.result.current.commentsPending).toBe(false);
+    expect(view.result.current.commentsError).toBe(false);
+    expect(view.result.current.threads).toHaveLength(1);
+    expect(view.result.current.threads[0]?.root.comment).toEqual(root);
+    expect(view.result.current.threads[0]?.replies).toEqual([reply]);
+    expect(client.getQueryData(["comments", "CORE-1"])).toBeUndefined();
+    expect(flat).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+    flat.mockRestore();
+  }
+});
+
+test("a failed terminal-page refresh keeps margin records but revokes completeness", async () => {
+  const root = comment("kept-root", "mark", "2026-09-09T00:00:00Z");
+  const read = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([root]));
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderMarginRead(client);
+  try {
+    await waitFor(() => expect(view.result.current.commentsComplete).toBe(true));
+    read.mockRejectedValue(new ApiError(400, { error: "The refresh was refused" }));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["comments", "CORE-1"] });
+    });
+    await waitFor(() => expect(view.result.current.commentsError).toBe(true));
+    expect(view.result.current.commentsComplete).toBe(false);
+    expect(view.result.current.commentsPending).toBe(false);
+    expect(view.result.current.commentRecords).toEqual([root]);
+    expect(view.result.current.threads[0]?.root.comment).toEqual(root);
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+  }
+});
+
+test("a failed later margin page is incomplete rather than empty success and retries explicitly", async () => {
+  const older = Promise.withResolvers<CommentThreadPage>();
+  const requests: (string | undefined)[] = [];
+  const read = spyOn(api, "listCommentThreads").mockImplementation(async (_key, options) => {
+    requests.push(options?.before);
+    return options?.before === undefined
+      ? { ...commentThreadPage([]), before: "older", remaining: 1 }
+      : older.promise;
+  });
+  const detail = spyOn(api, "getComment");
+  const client = new QueryClient();
+  client.setQueryData(["user-state"], {
+    "CORE-1": {
+      dismissed: ["pinned_items:comment:missing"],
+      last_read_seq: 0,
+      pinned: false,
+      seq: 0,
+    },
+  });
+  const view = renderMarginRead(client, { tab: "pinned" });
+  try {
+    await waitFor(() => expect(requests).toEqual([undefined, "older"]));
+    expect(view.result.current.commentsPending).toBe(true);
+    expect(view.result.current.commentsComplete).toBe(false);
+    expect(detail).not.toHaveBeenCalled();
+    await act(async () => {
+      older.reject(new ApiError(400, { error: "The older page was refused" }));
+    });
+    await waitFor(() => expect(view.result.current.commentsError).toBe(true));
+    expect(view.result.current.commentsComplete).toBe(false);
+    expect(view.result.current.commentsPending).toBe(false);
+    // The page policy retries twice; an automatic cursor advance would add another attempt.
+    expect(requests).toEqual([undefined, "older", "older", "older"]);
+    expect(detail).not.toHaveBeenCalled();
+    read.mockResolvedValue(commentThreadPage([]));
+    await act(async () => {
+      client.setQueryData(["user-state"], {});
+      view.result.current.retryComments();
+    });
+    await waitFor(() => expect(view.result.current.commentsComplete).toBe(true));
+    expect(view.result.current.commentsError).toBe(false);
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+    detail.mockRestore();
+  }
+});
+
+for (const oldPage of ["first", "later"] as const) {
+  test(`the margin completes an older server's whole-list answer on the ${oldPage} page`, async () => {
+    const root = comment("old-root", "old-mark", "2026-09-09T00:00:00Z");
+    const reply = { ...comment("old-reply", null, "2026-09-09T00:01:00Z"), reply_to: root.id };
+    const newest = comment("newest", null, "2026-09-09T00:02:00Z");
+    const askReply = { ...comment("ask-reply", null, "2026-09-09T00:03:00Z"), ask_id: "ask-1" };
+    const requests: string[] = [];
+    answerRequests(
+      http.get("/api/v1/issues/CORE-1/comments", ({ request }) => {
+        const query = new URL(request.url).searchParams;
+        requests.push(`${query.get("order")}:${query.get("before") ?? "first"}`);
+        return Response.json(
+          oldPage === "later" && !query.has("before")
+            ? { ...commentThreadPage([newest]), before: "older", remaining: 1 }
+            : [root, reply, newest, askReply]
+        );
+      })
+    );
+    const client = new QueryClient();
+    client.setQueryData(["comments", "CORE-1"], [askReply]);
+    const view = renderMarginRead(client);
+    try {
+      await waitFor(() => expect(view.result.current.commentsComplete).toBe(true));
+      expect(view.result.current.commentRecords.map(({ id }) => id)).toEqual([
+        "newest",
+        "old-root",
+        "old-reply",
+      ]);
+      expect(view.result.current.threads[0]?.root.comment).toEqual(root);
+      expect(view.result.current.threads[0]?.replies).toEqual([reply]);
+      expect(client.getQueryData<Comment[]>(["comments", "CORE-1"])).toEqual([askReply]);
+      expect(requests).toEqual(
+        oldPage === "first" ? ["activity:first"] : ["activity:first", "activity:older"]
+      );
+      expect(client.getQueryData(conversationCommentsQuery("CORE-1").queryKey)?.pages).toHaveLength(
+        1
+      );
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+}
+
+test("Pinned reads only missing comment details after completion and rejects foreign or refused pins", async () => {
+  const root = comment("root", "mark", "2026-09-09T00:00:00Z");
+  const reply = { ...comment("reply", null, "2026-09-09T00:01:00Z"), reply_to: root.id };
+  const askReply = { ...comment("ask-reply", null, "2026-09-09T00:02:00Z"), ask_id: "ask-1" };
+  const foreign = { ...comment("foreign", null, "2026-09-09T00:03:00Z"), issue_key: "CORE-2" };
+  const requested: string[] = [];
+  const detail = spyOn(api, "getComment").mockImplementation(async (id) => {
+    requested.push(id);
+    if (id === askReply.id) return { comment: askReply, replies: [] };
+    if (id === foreign.id) return { comment: foreign, replies: [] };
+    throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: "Comment not found" });
+  });
+  const read = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([root, reply]));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["user-state"], {
+    "CORE-1": {
+      dismissed: ["root", "reply", "ask-reply", "foreign", "missing"].map(
+        (id) => `pinned_items:comment:${id}`
+      ),
+      last_read_seq: 0,
+      pinned: false,
+      seq: 0,
+    },
+  });
+  const view = renderMarginRead(client);
+  try {
+    await waitFor(() => expect(view.result.current.commentsComplete).toBe(true));
+    expect(requested).toEqual([]);
+    view.rerender({ tab: "pinned" });
+    await waitFor(() => expect([...requested].sort()).toEqual(["ask-reply", "foreign", "missing"]));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await waitFor(() =>
+      expect(view.result.current.pinnedConversations.map(({ recordId }) => recordId)).toEqual([
+        "root",
+        "reply",
+        "ask-reply",
+      ])
+    );
+    expect(view.result.current.commentRecords.map(({ id }) => id)).toEqual(["root", "reply"]);
+    const query = conversationCommentsQuery("CORE-1");
+    expect(client.getQueryData(query.queryKey)?.pages[0]?.threads).toHaveLength(1);
+    act(() => markCorrectedPost(client, correction("comment", askReply.id, false)));
+    await waitFor(() =>
+      expect(
+        view.result.current.pinnedConversations.find(({ recordId }) => recordId === askReply.id)
+          ?.body
+      ).toBe("")
+    );
+    expect(
+      view.result.current.pinnedConversations.find(({ recordId }) => recordId === askReply.id)
+        ?.deleted?.at
+    ).toBe(DELETION.deleted_at);
+    detail.mockRejectedValue(new ApiError(400, { error: "The pinned detail refresh was refused" }));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["comment", askReply.id] });
+    });
+    expect(client.getQueryState(["comment", askReply.id])?.status).toBe("error");
+    expect(
+      view.result.current.pinnedConversations.find(({ recordId }) => recordId === askReply.id)?.body
+    ).toBe("");
+  } finally {
+    view.unmount();
+    client.clear();
+    detail.mockRestore();
+    read.mockRestore();
+  }
+});
+
+for (const kind of ["resolve", "reopen", "accept", "reject"] as const) {
+  test(`an issue margin ${kind} rolls back paged state without losing carried corrections`, async () => {
+    const root = {
+      ...comment("action-root", "mark", "2026-09-09T00:00:00Z"),
+      resolved: kind === "reopen",
+      suggestion: { accepted: null, replace_with: "Replacement" },
+    };
+    const reply = { ...comment("action-reply", null, "2026-09-09T00:01:00Z"), reply_to: root.id };
+    const pages: ConversationCommentPages = {
+      pageParams: [null, "older"],
+      pages: [
+        { before: "older", remaining: 1, threads: [] },
+        {
+          ...commentThreadPage([root, reply]),
+          threads: [
+            { comment: root, replies: [reply], last_activity_at: reply.created_at, carried: true },
+          ],
+        },
+      ],
+    };
+    const query = conversationCommentsQuery("CORE-1");
+    const client = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { staleTime: Number.POSITIVE_INFINITY },
+      },
+    });
+    client.setQueryData(query.queryKey, pages);
+    const save = Promise.withResolvers<never>();
+    const action = spyOn(api, `${kind}Comment`).mockReturnValue(save.promise);
+    const read = spyOn(api, "listCommentThreads").mockRejectedValue(
+      new ApiError(400, { error: "Refresh refused" })
+    );
+    const view = renderMarginRead(client);
+    try {
+      act(() => view.result.current.mutateItem({ id: root.id, kind }));
+      await waitFor(() => expect(action).toHaveBeenCalledTimes(1));
+      const optimistic = () => client.getQueryData(query.queryKey)?.pages[1]?.threads?.[0];
+      await waitFor(() => expect(optimistic()?.comment.resolved).toBe(kind !== "reopen"));
+      expect(optimistic()?.comment.suggestion?.accepted).toBe(
+        kind === "accept" ? true : kind === "reject" ? false : null
+      );
+      expect(client.getQueryData(query.queryKey)?.pageParams).toEqual([null, "older"]);
+      expect(client.getQueryData(query.queryKey)?.pages[0]?.before).toBe("older");
+      expect(client.getQueryData(query.queryKey)?.pages[0]?.remaining).toBe(1);
+      expect(optimistic()?.carried).toBe(true);
+      act(() => {
+        markCorrectedPost(client, correction("comment", root.id, true));
+        markCorrectedPost(client, correction("comment", reply.id, false));
+      });
+      await act(async () => {
+        save.reject(new ApiError(409, { code: "POST_DELETED", error: "Comment was deleted" }));
+      });
+      await waitFor(() => expect(view.result.current.actionFailure?.id).toBe(root.id));
+      await waitFor(() => expect(view.result.current.commentsError).toBe(true));
+      expect(optimistic()?.comment.resolved).toBe(kind === "reopen");
+      expect(optimistic()?.comment.suggestion?.accepted).toBeNull();
+      expect(optimistic()?.comment.edited_at).toBe(EDITED_AT);
+      expect(optimistic()?.replies?.[0]?.body).toBe("");
+      expect(optimistic()?.replies?.[0]?.deleted_at).toBe(DELETION.deleted_at);
+      expect(optimistic()?.carried).toBe(true);
+      expect(client.getQueryData(query.queryKey)?.pageParams).toEqual([null, "older"]);
+      expect(client.getQueryData(query.queryKey)?.pages[0]?.remaining).toBe(1);
+      expect(client.getQueryData(["comments", "CORE-1"])).toBeUndefined();
+      expect(
+        view.result.current.threads.concat(view.result.current.resolvedThreads)[0]?.replies[0]?.body
+      ).toBe("");
+    } finally {
+      view.unmount();
+      client.clear();
+      action.mockRestore();
+      read.mockRestore();
+    }
+  });
+}
+
+for (const kind of ["resolve", "reopen", "accept", "reject"] as const) {
+  test(`a document margin ${kind} keeps its flat optimistic state and rollback`, async () => {
+    const root = {
+      ...comment("document-action", "mark", "2026-09-09T00:00:00Z"),
+      artifact_id: artifact.id,
+      issue_key: null,
+      resolved: kind === "reopen",
+      suggestion: { accepted: null, replace_with: "Replacement" },
+    };
+    const key = ["artifact", artifact.id, "comments"];
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(key, [root]);
+    const save = Promise.withResolvers<never>();
+    const action = spyOn(api, `${kind}Comment`).mockReturnValue(save.promise);
+    const read = spyOn(api, "listArtifactComments").mockRejectedValue(
+      new ApiError(400, { error: "Refresh refused" })
+    );
+    const pages = spyOn(api, "listCommentThreads");
+    const view = renderMarginRead(client, { owner: DOCUMENT_OWNER });
+    try {
+      act(() => view.result.current.mutateItem({ id: root.id, kind }));
+      await waitFor(() => expect(action).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(view.result.current.commentRecords[0]?.resolved).toBe(kind !== "reopen")
+      );
+      expect(view.result.current.commentRecords[0]?.suggestion?.accepted).toBe(
+        kind === "accept" ? true : kind === "reject" ? false : null
+      );
+      await act(async () => {
+        save.reject(new ApiError(409, { error: "Action refused" }));
+      });
+      await waitFor(() => expect(view.result.current.actionFailure?.id).toBe(root.id));
+      await waitFor(() => expect(view.result.current.commentsError).toBe(true));
+      expect(client.getQueryData<Comment[]>(key)).toEqual([root]);
+      expect(view.result.current.commentRecords).toEqual([root]);
+      expect(pages).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      client.clear();
+      action.mockRestore();
+      read.mockRestore();
+      pages.mockRestore();
+    }
+  });
+}
+
+function OpenAsks({ closed, owner }: { closed?: boolean; owner: MarginOwner }): ReactNode {
+  const { answeredAsksPending, needsYou } = useMarginItems(
+    owner,
+    "comments",
+    owner.kind === "issue" ? artifact : { ...artifact, issue_key: null, slug: "design-notes" },
+    new Map(),
+    new Map(),
+    undefined,
+    { issueClosed: closed }
+  );
+  return createElement(
+    "output",
+    { "aria-label": "Open asks" },
+    answeredAsksPending ? "pending" : needsYou.map((ask) => ask.id).join(" ")
+  );
+}
+
+/**
+ * The margin's open asks, by id in the order its "Needs you" cards are drawn, for `owner` whose own
+ * ask list answers `asks` and whose comment list answers `comments`. The Inbox read is spied
+ * through, so a call to it reaches the network, which fails the row, and is counted besides.
+ */
+async function openAsksOf(
+  owner: MarginOwner,
+  asks: readonly (AskWithTrees | IssueAskRow)[],
+  { closed, comments = [] }: { closed?: boolean; comments?: Comment[] } = {}
+): Promise<string> {
+  const getInbox = spyOn(api, "getInbox");
+  const spies = [
+    getInbox,
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    owner.kind === "issue"
+      ? spyOn(api, "listIssueAsks").mockResolvedValue(asks as IssueAskRow[])
+      : spyOn(api, "listArtifactAsks").mockResolvedValue([...asks]),
+    owner.kind === "issue"
+      ? spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(comments))
+      : spyOn(api, "listArtifactComments").mockResolvedValue(comments),
+  ];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(OpenAsks, { closed, owner })
+      )
+    )
+  );
+  try {
+    const output = () => screen.getByLabelText("Open asks").textContent ?? "";
+    await waitFor(() => expect(output()).not.toBe("pending"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(getInbox).not.toHaveBeenCalled();
+    return output();
+  } finally {
+    view.unmount();
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+test("an open issue's margin lists its unanchored open ask and one anchored to another document, from its own list", async () => {
+  const asks = [
+    issueAskRow("ask-unanchored", { created_at: "2026-09-09T09:00:00Z" }),
+    issueAskRow("ask-elsewhere", {
+      anchor: anchorOn("artifact-2"),
+      created_at: "2026-09-09T08:00:00Z",
+    }),
+    issueAskRow("ask-answered", { anchor: anchorOn(artifact.id), state: "answered" }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: false })).toBe(
+    "ask-unanchored ask-elsewhere"
+  );
+});
+
+test("a closed issue's margin lists only the open ask anchored to the visible document", async () => {
+  const asks = [
+    issueAskRow("ask-unanchored"),
+    issueAskRow("ask-elsewhere", { anchor: anchorOn("artifact-2") }),
+    issueAskRow("ask-here", { anchor: anchorOn(artifact.id) }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: true })).toBe("ask-here");
+});
+
+test("a document's margin lists its open asks from the document's own list", async () => {
+  const asks = [
+    documentAsk("ask-open", { anchor: anchorOn("artifact-1"), created_at: "2026-09-09T10:00:00Z" }),
+    documentAsk("ask-whole-document", { created_at: "2026-09-09T09:00:00Z" }),
+    documentAsk("ask-answered", { state: "answered" }),
+  ];
+  expect(await openAsksOf(DOCUMENT_OWNER, asks)).toBe("ask-open ask-whole-document");
+});
+
+// The Inbox's order within one issue, whose resolved priority all three share: the person's turn
+// first, then the newest activity, the thread's newest reply or else the asking. The issue's own
+// list is in the order they were asked, which is not it.
+test("three open asks of one issue keep the Inbox's order, not the order they were asked in", async () => {
+  const asks = [
+    issueAskRow("ask-oldest", { created_at: "2026-09-09T07:00:00Z" }),
+    issueAskRow("ask-replied", {
+      created_at: "2026-09-09T08:00:00Z",
+      last_reply: {
+        author: { id: "session-1", kind: "session" },
+        created_at: "2026-09-09T10:30:00Z",
+      },
+    }),
+    issueAskRow("ask-agent-turn", {
+      created_at: "2026-09-09T10:00:00Z",
+      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-09T11:00:00Z" },
+      waiting_on: "agent",
+    }),
+  ];
+  expect(await openAsksOf(ISSUE_OWNER, asks, { closed: false })).toBe(
+    "ask-replied ask-oldest ask-agent-turn"
+  );
+});
+
+test("an issue's older ask uses last_reply activity without reading raw ask-reply comments", async () => {
+  const asks = [
+    issueAskRow("ask-older", {
+      created_at: "2026-09-09T08:00:00Z",
+      last_reply: {
+        author: { id: "session-1", kind: "session" },
+        created_at: "2026-09-09T10:00:00Z",
+      },
+    }),
+    issueAskRow("ask-later", { created_at: "2026-09-09T09:00:00Z" }),
+  ];
+  const flat = spyOn(api, "listComments");
+  try {
+    expect(await openAsksOf(ISSUE_OWNER, asks, { closed: false })).toBe("ask-older ask-later");
+    expect(flat).not.toHaveBeenCalled();
+  } finally {
+    flat.mockRestore();
+  }
+});
+
+// A document's own ask list carries no newest reply, but its comment list holds the replies to its
+// asks, from which the margin takes each ask's newest reply, as the Inbox's order reads it.
+test("a document's older open ask with a reply newer than a later ask's asking stays first", async () => {
+  const asks = [
+    documentAsk("ask-older", { created_at: "2026-09-09T08:00:00Z" }),
+    documentAsk("ask-later", { created_at: "2026-09-09T09:00:00Z" }),
+  ];
+  const reply = {
+    ...comment("reply-1", null, "2026-09-09T10:00:00Z"),
+    ask_id: "ask-older",
+    issue_key: null,
+  };
+  expect(await openAsksOf(DOCUMENT_OWNER, asks, { comments: [reply] })).toBe("ask-older ask-later");
+  expect(await openAsksOf(DOCUMENT_OWNER, asks)).toBe("ask-later ask-older");
 });
 
 function ActionButtons() {
@@ -524,12 +1123,11 @@ function renderActionButtons() {
     primary_artifact_id: artifact.id,
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
-  queryClient.setQueryData(["comments", "CORE-1"], []);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(conversationCommentsQuery("CORE-1").queryKey, marginCommentPages([]));
   queryClient.setQueryData(["user-state"], {});
   // Each write refetches the issue's comments, which the seeded cache holds none of: the
   // refetch answers the same empty set, so no optimistic update is dropped.
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
   const view = render(
     createElement(
       MemoryRouter,
@@ -795,15 +1393,14 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  const commentsKey = ["comments", "CORE-1"];
+  const commentsKey = conversationCommentsQuery("CORE-1").queryKey;
   const open = comment("A", "m-a", "2026-09-09T00:00:00Z");
   queryClient.setQueryData(["issue", "CORE-1"], {
     artifacts: [artifact],
     primary_artifact_id: artifact.id,
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
-  queryClient.setQueryData(commentsKey, [open]);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(commentsKey, marginCommentPages([open]));
   queryClient.setQueryData(["user-state"], {});
   // Each read of the comments, listed as it calls its function: a read the resolve holds is
   // listed before it waits, and one that is not held has asked by then.
@@ -811,9 +1408,9 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
   const stopListening = queryClient.onAttempt((queryHash) => {
     if (queryHash === hashKey(commentsKey)) asked.push(queryHash);
   });
-  const reads: ReturnType<typeof Promise.withResolvers<Comment[]>>[] = [];
-  const listComments = spyOn(api, "listComments").mockImplementation(() => {
-    const read = Promise.withResolvers<Comment[]>();
+  const reads: ReturnType<typeof Promise.withResolvers<CommentThreadPage>>[] = [];
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(() => {
+    const read = Promise.withResolvers<CommentThreadPage>();
     reads.push(read);
     return read.promise;
   });
@@ -851,12 +1448,14 @@ test("a read of the comments asked while a resolve is out waits for its answer, 
       save.resolve(resolved);
     });
     await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
-    listComments.mockResolvedValue([resolved]);
+    listComments.mockResolvedValue(commentThreadPage([resolved]));
     await act(async () => {
-      reads[0]?.resolve([resolved]);
+      reads[0]?.resolve(commentThreadPage([resolved]));
     });
     await waitFor(() =>
-      expect(queryClient.getQueryData<Comment[]>(commentsKey)).toEqual([resolved])
+      expect(queryClient.getQueryData<ConversationCommentPages>(commentsKey)).toEqual(
+        marginCommentPages([resolved])
+      )
     );
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(threadLists()).toEqual({ open: [], resolved: ["A"] });
@@ -899,15 +1498,14 @@ test("a comment somebody else writes while a resolve is out shows once the resol
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  const commentsKey = ["comments", "CORE-1"];
+  const commentsKey = conversationCommentsQuery("CORE-1").queryKey;
   const open = comment("A", "m-a", "2026-09-09T00:00:00Z");
   queryClient.setQueryData(["issue", "CORE-1"], {
     artifacts: [artifact],
     primary_artifact_id: artifact.id,
   });
   queryClient.setQueryData(["asks", "CORE-1"], []);
-  queryClient.setQueryData(commentsKey, [open]);
-  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(commentsKey, marginCommentPages([open]));
   queryClient.setQueryData(["user-state"], {});
   // Each read of the comments, listed as it calls its function: a read the resolve holds is
   // listed before it waits, and one that is not held has asked by then.
@@ -916,9 +1514,9 @@ test("a comment somebody else writes while a resolve is out shows once the resol
     if (queryHash === hashKey(commentsKey)) asked.push(queryHash);
   });
   // Each read's answer, given as the row says.
-  const answers: ((comments: Comment[]) => void)[] = [];
-  const listComments = spyOn(api, "listComments").mockImplementation(() => {
-    const read = Promise.withResolvers<Comment[]>();
+  const answers: ((page: CommentThreadPage) => void)[] = [];
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(() => {
+    const read = Promise.withResolvers<CommentThreadPage>();
     answers.push(read.resolve);
     return read.promise;
   });
@@ -965,12 +1563,14 @@ test("a comment somebody else writes while a resolve is out shows once the resol
     });
     // The resolve's answer is still out, and the refresh reads what Dispatch holds.
     await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
-    listComments.mockResolvedValue([resolved, bobs]);
+    listComments.mockResolvedValue(commentThreadPage([resolved, bobs]));
     await act(async () => {
-      answers[0]?.([resolved, bobs]);
+      answers[0]?.(commentThreadPage([resolved, bobs]));
     });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(queryClient.getQueryData<Comment[]>(commentsKey)).toEqual([resolved, bobs]);
+    expect(queryClient.getQueryData<ConversationCommentPages>(commentsKey)).toEqual(
+      marginCommentPages([resolved, bobs])
+    );
     expect(threadLists()).toEqual({ open: ["B"], resolved: ["A"] });
     expect(queryClient.isMutating()).toBe(1);
 
@@ -1173,9 +1773,8 @@ function renderDecisionItems(document: Artifact, issue?: DecisionDocuments) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["comments", "CORE-1"], []);
+  queryClient.setQueryData(conversationCommentsQuery("CORE-1").queryKey, marginCommentPages([]));
   queryClient.setQueryData(["asks", "CORE-1"], []);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["user-state"], {});
   return render(
     createElement(

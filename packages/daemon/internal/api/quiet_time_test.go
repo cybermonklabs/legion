@@ -2,6 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,5 +109,63 @@ func TestQuietTimeContractIsTheContractThatAddedTheFields(t *testing.T) {
 	if quietTimeContract > DaemonAPIVersion() {
 		t.Fatalf("quietTimeContract = %d, above DaemonAPIVersion %d: no caller could be served the fields",
 			quietTimeContract, DaemonAPIVersion())
+	}
+}
+
+// Shipped quiet-time descriptions must name quietTimeContract. Windows exclude neighbouring
+// fields with other boundaries. The comments above the Go and TypeScript declarations are read
+// whole as well, since their contract mentions can fall outside any field-name window.
+// Each number in those comments is then changed independently in memory and must be rejected
+// with windows disabled, proving that the declaration-comment reading covers every mention.
+func TestTheShippedTextsNameTheQuietTimesOwnContract(t *testing.T) {
+	scan := contractScan{
+		fields:   []string{TreeMovedAtField, QuietHoursField},
+		without:  []string{WaitingLineField, "memoryGroup", "gatedSteps", "assignments", "experiment"},
+		contract: quietTimeContract,
+		files: []string{
+			"packages/daemon/internal/api/shaping.go",
+			"packages/daemon/internal/api/state.go",
+			"packages/daemon/internal/projection/project.go",
+			"packages/daemon/internal/projection/project_test.go",
+			"packages/contracts/src/legion-api.ts",
+		},
+		// Each pair is documented above its first field, found by that declaring line's prefix.
+		declarations: []contractDeclaration{
+			{"packages/daemon/internal/api/state.go", "TreeMovedAt "},
+			{"packages/contracts/src/legion-api.ts", TreeMovedAtField + ":"},
+		},
+	}
+	texts := readContractTexts(t, scan)
+	checked, comments := scanContractTextsIn(t, scan, texts, func(name, said, near string, want int) {
+		t.Errorf("%s says `%s` of the tree quiet time, want the number %d, the contract that added it: %q",
+			name, said, want, near)
+	})
+	if checked == 0 {
+		t.Fatalf("no shipped text names a contract beside %s or %s, or above their declarations; this test proves nothing",
+			TreeMovedAtField, QuietHoursField)
+	}
+
+	// A stale boundary differs from this contract without depending on the current version.
+	const stale = quietTimeContract - 2
+	for i, place := range scan.declarations {
+		// No window can reject the mutation in place of the declaration-comment reading.
+		alone := scan
+		alone.files, alone.declarations = nil, []contractDeclaration{place}
+		text, start, end := texts[place.file], comments[i][0], comments[i][1]
+		for _, at := range contractNumbers.FindAllStringSubmatchIndex(text[start:end], -1) {
+			said := text[start+at[0]:start+at[2]] + strconv.Itoa(stale)
+			renumbered := text[:start+at[2]] + strconv.Itoa(stale) + text[start+at[3]:]
+			line := strings.Count(text[:start+at[0]], "\n") + 1
+			t.Run(fmt.Sprintf("%s saying %s on line %d", filepath.Base(place.file), said, line), func(t *testing.T) {
+				var refused []string
+				scanContractTextsIn(t, alone, map[string]string{place.file: renumbered}, func(_, phrase, _ string, _ int) {
+					refused = append(refused, phrase)
+				})
+				if !slices.Contains(refused, said) {
+					t.Errorf("%s with `%s` in its comment on the tree quiet time has %v refused, want that phrase among them",
+						place.file, said, refused)
+				}
+			})
+		}
 	}
 }

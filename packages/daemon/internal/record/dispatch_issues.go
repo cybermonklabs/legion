@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
@@ -81,6 +83,7 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	}
 	// A reading the fences refuse whole writes no row, so it changes nothing a pass reads.
 	noteRowsWritten(ctx, tag)
+	noteMirrorWrite(ctx, tag, reading.Key)
 	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
 }
 
@@ -223,6 +226,95 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 		return false, fmt.Errorf("read whether %s has a Dispatch child: %w", parent, err)
 	}
 	return has, nil
+}
+
+// WaitsEndedBy is each recorded run of project whose wait one of keys can have ended, ordered by
+// key, where keys are the issues one fact wrote or mirrored (IssuesWritten, IssuesMirrored), and
+// keepsSlotIn the phases where the pass's rule keeps a slot (SlotRule.KeepsSlotIn of the rule the
+// pass runs). It is the one statement of when a wait ends: the pass rule runs the fact's pass in
+// its own transaction where this finds a run, so the run takes its row back in the transaction
+// that ended its wait, and every other fact owes its pass (admit's Admission.Apply). It finds two
+// kinds:
+//
+//   - a run the pass gives its row back to (admit's restoreContinuations, after childrenWaits has
+//     taken a parent back): an issue of project with permission for its current generation
+//     (Continues) that holds no row and either stands in a phase of keepsSlotIn (read at StandsAt,
+//     so a parent held before its retro stands at the retro it goes back to) or waits in
+//     awaiting_children for the step it goes back to; whose blocked-by links, as its row of the
+//     copy holds them, are all done (blockers.Unfinished), save in accepting, retro and merging,
+//     where a link is no wait (PastReviewSlotPhase); and none of whose children by the copy is
+//     open, each judged by the daemon's record of it as the pass judges it (closedByRecord, then
+//     ChildOpen). A key of keys is the run itself, a child of it by the copy or a link of it the
+//     copy shows done: the close of its last unfinished link, the removal of that link from its
+//     own row, the close or the merge (verifying) of its last open child. A key whose close leaves
+//     another link or child of the run open ends no wait;
+//   - a key of keys that waits on a person (awaiting_person) with its wait answered, as
+//     Issue.Answered reads it: a person's answer of the ask it waits on, their approval of the
+//     design document its gate waits on, or any other act that answers the wait, which the fact
+//     that applies the act writes on the root's own record (workflow's answerWait), so the root is
+//     a key of that fact's.
+//
+// It is one statement and makes no read of the project's live records (LiveIssues): the keys' own
+// rows of the copy and their records are read by primary key and a run's children by the copy's
+// parent column, and the project's unfinished records are searched for the runs whose links name
+// a key only where the copy shows that key done, so a fact that closes nothing costs the read of
+// its own keys' rows. No keys read nothing.
+//
+// This filters candidates without the reads the pass needs to judge them. A tree no longer live,
+// a root's linger (NeedsSlot), a catch-up hold held only in memory, or a held parent's unfinished
+// work or resting roots can leave a candidate waiting: one project read in that fact ends nothing.
+// It can miss a child held under an accepted ancestor (withoutHeldUnderAccepted), an open child
+// of a run at retro or merging that is not held, or an admitted run whose design gate is closed.
+// Such a run takes its row back without a free slot at the next owed pass, one rest later.
+func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string, keepsSlotIn []phase.Phase) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `with done as (
+			select key from dispatch_issues where key = any($2) and status = 'done'
+		), named as (
+			select unnest($2::text[]) as key
+			union select parent from dispatch_issues where key = any($2) and parent is not null
+			union select linked.key from issues linked join dispatch_issues links on links.key = linked.key
+			where exists (select 1 from done) and linked.project = $1 and linked.phase <> 'done'
+				and links.blockers && array(select key from done)
+		)
+		select run.key from issues run
+			left join dispatch_issues links on links.key = run.key
+			cross join lateral (select case when run.phase = 'held' and run.held_from is not null
+				then case when run.hold_reason = $4 then 'retro' else run.held_from end
+				else run.phase end as at) stands
+		where run.key in (select key from named) and run.project = $1 and run.run_permit_generation = run.generation
+			and run.phase <> 'done' and run.status <> all($3)
+			and (stands.at = any($5) or run.phase = 'awaiting_children')
+			and not exists (select 1 from slots where slots.issue = run.key)
+			and (stands.at = any($6) or not exists (select 1 from unnest(links.blockers) as link (key)
+				left join dispatch_issues blocker on blocker.key = link.key where blocker.status is distinct from 'done'))
+			and not exists (select 1 from dispatch_issues child left join issues kept on kept.key = child.key and kept.project = $1
+				where child.parent = run.key and child.status not in ('done', 'icebox') and kept.phase is distinct from 'verifying'
+					and not (kept.key is not null and kept.status = any($3)
+						and not (child.status = 'todo' and kept.status = 'done' and kept.handed_over_from = '' and kept.key <> kept.tree
+							and child.dispatch_seq > kept.last_dispatch_seq)
+						and not (child.dispatch_seq > kept.last_dispatch_seq and child.status <> kept.dispatch_status))
+					and case when kept.key is null then true
+						when kept.handed_over_from <> '' or kept.key = kept.tree then kept.phase <> 'done' and kept.status <> all($3)
+						when kept.status = 'done' and child.dispatch_seq > 0 then child.dispatch_seq > kept.last_dispatch_seq
+							and (child.status = 'todo' or kept.dispatch_status = 'done' and child.status <> all($3))
+						when child.status in ('backlog', 'triage') then kept.phase <> 'done' and kept.status <> all($3)
+						else true end)
+		union
+		select answered.key from issues answered
+		where answered.key = any($2) and answered.project = $1 and answered.run_permit_generation = answered.generation
+			and answered.phase = 'awaiting_person' and answered.awaiting_answered_at is not null and answered.status <> all($3)
+		order by 1`, project, keys, OutOfWorkflowStatuses, string(HoldForChildren), keepsSlotIn, pastReviewSlotPhases[:])
+	if err != nil {
+		return nil, fmt.Errorf("read the runs of %s whose wait %v ended: %w", project, keys, err)
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the runs of %s whose wait %v ended: %w", project, keys, err)
+	}
+	return runs, nil
 }
 
 // queryDispatchIssues is every row of the copy query selects with args, in its order; an empty

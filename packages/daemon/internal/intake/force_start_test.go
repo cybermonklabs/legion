@@ -106,6 +106,8 @@ func TestForceStartDurableIntakeRetriesPreparationBeforeApplying(t *testing.T) {
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
 	var calls atomic.Int32
 	spec.PrepareForceStart = func(_ context.Context, fact ForceStart) (ForceStart, error) {
 		if calls.Add(1) == 1 {
@@ -128,15 +130,7 @@ func TestForceStartDurableIntakeRetriesPreparationBeforeApplying(t *testing.T) {
 	stop := startConsume(t, js, spec, pool, writeHandler("prepared-force", nil), handler)
 	defer stop()
 	event := fmt.Sprintf(`{"id":21,"issue_key":"CAPTURE-3","seq":7,"notify":true,"type":"issue.force_start_requested","actor":{"kind":"user","id":"forged"},"payload":{"request_id":%q}}`, forceRequestID)
-	var envelope map[string]any
-	if err := json.Unmarshal(capturedIssueUpdatedEnvelope(t), &envelope); err != nil {
-		t.Fatal(err)
-	}
-	envelope["payload"] = event
-	encoded, err := json.Marshal(envelope)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encoded := feed.published(t, event)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.force_start_requested", encoded)
 	testwait.Eventually(t, "the authorized Force start prepared and applied", func() bool { return writeCount(t, pool) == 1 })
 	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
@@ -144,5 +138,11 @@ func TestForceStartDurableIntakeRetriesPreparationBeforeApplying(t *testing.T) {
 	defer mu.Unlock()
 	if len(applied) != 1 || !applied[0].Prepared || applied[0].Request == nil || applied[0].Request.Actor.ID != "canonical" {
 		t.Fatalf("durable intake applied unprepared authority: %+v", applied)
+	}
+	if applied[0].Issue != "CAPTURE-3" || applied[0].RequestID != forceRequestID || applied[0].RequestSeq != 7 {
+		t.Fatalf("durable intake changed the persisted request identity: %+v", applied[0])
+	}
+	if all, these := processedFacts(t, pool, "dispatch", "dispatch-21"); all != 1 || these != 1 {
+		t.Fatalf("processed_events holds %d facts, %d of them dispatch/dispatch-21; want that one event once", all, these)
 	}
 }

@@ -14,11 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -89,7 +88,7 @@ func (s *proofSignals) bind(name string) {
 	s.mu.Unlock()
 }
 
-func (s *proofSignals) read(_ context.Context, _ pgx.Tx, at time.Time) (signals.Snapshot, bool, error) {
+func (s *proofSignals) read(at time.Time) (signals.Snapshot, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	readings := make(map[string]signals.Reading, len(signals.Names()))
@@ -106,12 +105,15 @@ func (s *proofSignals) read(_ context.Context, _ pgx.Tx, at time.Time) (signals.
 }
 
 // admissionProject uses the real-daemon handover setup and the step-records rig's agents. Unlike
-// its seeded walks, every issue here enters through Dispatch's own todo/release producers.
+// its seeded walks, every issue here enters through Dispatch's own todo/release producers. facts
+// is the booted daemon's own pool and the board's owedPasses its owed-pass timer, which each boot
+// hands the rig (hearPasses) and passesSettled reads.
 type admissionProject struct {
 	*stepRecordsRig
 	board   *personHandoverRig
 	trace   *admissionEvidence
 	signals proofSignals
+	facts   *store.Pool
 }
 
 func newAdmissionProject(t *testing.T, board *scratchDispatch, broker string, cap int, trace *admissionEvidence, configure func(*config.Config)) *admissionProject {
@@ -145,6 +147,7 @@ func newAdmissionProject(t *testing.T, board *scratchDispatch, broker string, ca
 		trace.put("runtime-prompt", map[string]any{"claim": token, "delivery": prompt.DeliveryID, "task": prompt.Message})
 	}
 	r.tune = func(o *overrides) {
+		r.hearPasses(o)
 		o.controllerFirstWake = time.Hour
 		o.admissionSignals = r.signals.read
 		o.beforeStartTask = func(_ context.Context, row record.OutboxRow, task record.SuperviseRequest) {
@@ -166,6 +169,17 @@ func newAdmissionProject(t *testing.T, board *scratchDispatch, broker string, ca
 func (r *admissionProject) bootProof() {
 	r.boot()
 	r.board.d, r.board.rt = r.d, r.rt
+}
+
+// hearPasses sets the boot hooks that hand the rig the daemon's owed-pass timer, kept as the
+// board's (overrides.owedPasses), and the daemon's own pool, whose fact turn each of its facts
+// takes (overrides.supervising). Each boot runs them again, so a restarted daemon's replace the
+// last.
+func (r *admissionProject) hearPasses(o *overrides) {
+	o.owedPasses = func(timer *owedPassTimer) { r.board.owedPasses = timer }
+	o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.facts = sup.store.Pool()
+	}
 }
 
 func (r *admissionProject) file(title string, parent string) scratchIssue {
@@ -265,10 +279,21 @@ func (r *admissionProject) gate(issue scratchIssue, c *stepClaimant, wait bool) 
 	r.waitPhaseOf(issue.Key, phase.Planning)
 }
 
+// snapshot waits until the daemon's state shows exactly active as the holders, then judges them
+// again once every admission pass owed for the facts applied before it is paid (passesSettled): a
+// holder whose row the next pass gives back would otherwise pass the count it is checked for.
 func (r *admissionProject) snapshot(label string, active ...string) api.State {
 	r.t.Helper()
 	want := slices.Sorted(slices.Values(active))
-	state, body := settled(r.t, r.d, label, func(s api.State) bool { return slices.Equal(holders(s), want) })
+	settled(r.t, r.d, label, func(s api.State) bool { return slices.Equal(holders(s), want) })
+	state := r.passesSettled()
+	if got := holders(state); !slices.Equal(got, want) {
+		r.t.Fatalf("%s: once the admission passes settled the holders are %v, want %v", label, got, want)
+	}
+	body, err := json.Marshal(state)
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	r.trace.put("transition", map[string]any{"label": label, "state": json.RawMessage(body)})
 	for _, call := range r.rt.Calls() {
 		if call.Method == "Spawn" || call.Method == "Resume" {
@@ -295,9 +320,95 @@ func (r *admissionProject) keepsPermit(key string, want record.RunPermit) {
 	}
 }
 
+// passesSettled waits until the daemon has judged every fact it committed before the call on a
+// current delivery-rank decision, so a check made next reads the state those passes left, and
+// answers the daemon's state it read when the wait ended. Two passes can stand between such a fact
+// and a start: the owed pass and the pass of a rank read.
+//
+// A fact whose transaction wrote a record admission reads, such as the copy of a Dispatch issue an
+// edit changes, runs no pass of its own: it owes one, which the owed-pass timer applies after its
+// rest (wakeForOwedPasses). A fact tells the timer its owe, and a pass its payment, from a commit
+// hook that runs after the COMMIT that makes the fact's processed mark visible and before the fact
+// hands the pool's fact turn on (intake.OnCommitBeforeNextFact), so counts read right after the
+// mark can lack the owe. Each such fact took the turn before its transaction and holds it through
+// those hooks, so taking the turn here (store.Pool.FactTurn) and handing it straight back waits
+// them out, and the owed count read then counts every pass those facts owe. A pass reports as its
+// payment the owed count it read when it began, and reports only after its own COMMIT, so a
+// payment of at least that count is a pass that began after every one of those owes and whose
+// admissions and queued starts are committed. A fact that wrote no record admission reads owes
+// nothing, since it left every input of the last pass as that pass read it, and a fact that ran
+// its own pass committed it with its own writes.
+//
+// A new run starts only where a current Dispatch delivery-rank decision orders the line (admit's
+// promote). A fact that changes the line, or an issue the decision was read for, leaves no current
+// decision, so the pass that judges it starts no new run and asks for a read. The answer is a fact
+// whose own pass (intake.RankDecisionRead) starts what the new decision lets start and owes
+// nothing, and only such an answer stores a decision, in its pass's transaction. So the wait also
+// needs the state's admission.rank.unread empty. The state route judges the line as a pass does
+// (blockers.JudgeLine) and names a reason where the stored decision is unread or no longer covers
+// the line, its holders or the issues that wait for a slot; the stored unread column alone stays
+// empty after a pass that gave a row and asked again (admit's finalRank). An answer's pass can
+// change the line and ask again, so each round takes the turn and reads the owed count again, and
+// the wait ends at the first round that finds that count paid and no reason named. Under a Dispatch
+// that serves no delivery-rank route (record.RankReasonNoRoute) no decision is ever read and no new
+// run starts, so that reason ends the wait as a current decision does.
+//
+// A commit whose outcome the store could not say runs its hooks after the turn is handed on, which
+// this does not order.
+func (r *admissionProject) passesSettled() api.State {
+	r.t.Helper()
+	passes, facts := r.board.owedPasses, r.facts
+	if passes == nil || facts == nil {
+		r.t.Fatal("the rig holds no owed-pass timer or pool of the booted daemon (hearPasses)")
+	}
+	bound := 30 * time.Second
+	settling, cancel := context.WithTimeout(r.t.Context(), bound)
+	defer cancel()
+	deadline, _ := settling.Deadline()
+	var owed, paid uint64
+	unread := "not read"
+	for {
+		release, err := facts.FactTurn(settling)
+		if err != nil {
+			r.t.Fatalf("within %s the daemon did not settle the admission passes before the check: its fact turn: %v; %d owed, %d paid, rank unread: %s",
+				bound, err, owed, paid, unread)
+		}
+		release()
+		passes.mu.Lock()
+		owed = passes.owed
+		passes.mu.Unlock()
+		if testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+			passes.mu.Lock()
+			defer passes.mu.Unlock()
+			paid = passes.paid
+			return owed <= paid
+		}) {
+			state := r.d.state()
+			rank := state.Admission.Rank
+			if rank == nil {
+				r.t.Fatal("the daemon's state serves no admission rank to read the delivery-rank decision from")
+			}
+			if rank.Unread == nil || rank.Unread.Reason == record.RankReasonNoRoute {
+				return state
+			}
+			unread = rank.Unread.Reason
+		}
+		if !time.Now().Before(deadline) {
+			r.t.Fatalf("within %s the daemon did not settle the admission passes before the check: %d owed, %d paid, rank unread: %s",
+				bound, owed, paid, unread)
+		}
+		time.Sleep(testwait.Poll)
+	}
+}
+
+// forbidden fails where any of keys started a new run: a live permit, a row, a runtime start or a
+// queued start. It reads once every admission pass owed for the facts applied before it is paid
+// and a current delivery-rank decision covers the line (passesSettled), so a start that the owed
+// pass or the rank read's pass made fails it. The rows are the state that wait read; each
+// permit is read afresh.
 func (r *admissionProject) forbidden(keys ...string) {
 	r.t.Helper()
-	state := r.d.state()
+	state := r.passesSettled()
 	for _, key := range keys {
 		issue := recordOf(r.t, r.st.Pool(), r.records, key)
 		if record.Continues(issue) || state.Issues[key].Slot != nil {

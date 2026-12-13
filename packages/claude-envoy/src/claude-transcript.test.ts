@@ -1,4 +1,12 @@
 import { expect, spyOn, test } from "bun:test"
+import {
+  appendFileSync,
+  renameSync,
+  statSync,
+  truncateSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
@@ -6,7 +14,13 @@ import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/con
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { CLAUDE_THINKING_HIDDEN, createClaudeAgentStream } from "./agent-stream-claude"
-import { createClaudeTranscript, pruneClaudeTranscriptAnnotations } from "./claude-transcript"
+import * as transcript from "./claude-transcript"
+import {
+  createClaudeTranscript,
+  pruneClaudeTranscriptAnnotations,
+  TRANSCRIPT_READ_FAILED,
+  type TranscriptClock,
+} from "./claude-transcript"
 
 const { appendFile, mkdir, writeFile } = fs
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
@@ -271,6 +285,608 @@ test("a transcript that keeps growing by appends while it is read is still read"
     await writer
   }
   expect(answers).toEqual([true, true, true])
+})
+
+/** Moves the file's times forward and leaves its size, as another process's append does between
+ * the time update at the start of its write and the size update as it copies its bytes. */
+function moveTimes(path: string): void {
+  const later = new Date(statSync(path).mtimeMs + 1_000)
+  utimesSync(path, later, later)
+}
+
+/** A clock for a read's wait that moves only when the reader pauses: each pause adds its length,
+ * counts itself, runs the action set for that count, and then yields a turn so file I/O goes on. */
+function steppedClock() {
+  let elapsed = 0
+  let pauses = 0
+  const actions = new Map<number, () => void>()
+  const clock: TranscriptClock = {
+    now: () => elapsed,
+    async sleep(ms) {
+      elapsed += ms
+      pauses += 1
+      actions.get(pauses)?.()
+      await nextTurn()
+    },
+  }
+  return {
+    clock,
+    elapsed: () => elapsed,
+    /** Runs `action` at the `count`th pause from now. */
+    afterPauses(count: number, action: () => void): void {
+      actions.set(pauses + count, action)
+    },
+  }
+}
+
+/** A transcript of two rows, and a source whose index passes call `atFirstRow` at the first row
+ * and whose reads wait on `clock` when one is given. */
+async function twoRowTranscript(atFirstRow: (path: string) => void, clock?: TranscriptClock) {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const rows = [user("u1", null, "first"), user("u2", "u1", "second")]
+  await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const warnings: string[] = []
+  const source = createClaudeTranscript({
+    appendMessages: (...args) => {
+      if (args[2] === "metadata" && args[0].uuid === "u1") atFirstRow(path)
+      return stream.appendMessages(...args)
+    },
+    canShowNativeAppend: stream.canShowNativeAppend,
+    ...(clock === undefined ? {} : { clock }),
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => warnings.push(warning),
+  })
+  return { configDir, path, source, warnings }
+}
+
+const appendedRow = `${JSON.stringify(user("u3", "u2", "appended"))}\n`
+
+// The first index pass sees the times move with no growth, as a stat inside another process's
+// append does; the append completes during the next pass, which must answer.
+test("a read whose transcript's times move without growth while it indexes reads again and answers", async () => {
+  let passes = 0
+  const { source, warnings } = await twoRowTranscript((path) => {
+    passes += 1
+    if (passes === 1) moveTimes(path)
+    if (passes === 2) appendFileSync(path, appendedRow)
+  })
+  const read = await source.read()
+  expect(read).toBeDefined()
+  expect([...(read?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }])
+  expect(passes).toBe(2)
+  expect(warnings).toEqual([])
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }, { tag: "u3" }])
+  expect(warnings).toEqual([])
+})
+
+// An index pass whose transcript grew since its stamp ends on two stats of its path, one before its
+// anchor check and one after it. A second stat that finds the times moved at the size the first
+// found lands inside the next append, which has started and not yet grown the file, so the pass
+// is not current; the read indexes again, and answers once that append completes.
+test("a read whose transcript grew since its stamp and is still in an append at the end check reads again and answers once the append completes", async () => {
+  const time = steppedClock()
+  let passes = 0
+  // Armed at the first pass's first row with the transcript's path and the stats of it that pass
+  // has left to make through the end check's second: the end check's first stat, then that one.
+  let armed: { path: string; stats: number } | undefined
+  const { source, warnings } = await twoRowTranscript((path) => {
+    passes += 1
+    if (passes !== 1) return
+    appendFileSync(path, appendedRow)
+    armed = { path, stats: 2 }
+    // The next append completes at the reader's first pause, 10 ms on by its clock.
+    time.afterPauses(1, () =>
+      appendFileSync(path, `${JSON.stringify(user("u4", "u3", "completed"))}\n`),
+    )
+  }, time.clock)
+  const realStat = fs.stat
+  const stats = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof realStat>
+  ) => {
+    if (armed !== undefined && args[0] === armed.path) {
+      armed.stats -= 1
+      if (armed.stats === 0) {
+        moveTimes(armed.path)
+        armed = undefined
+      }
+    }
+    return realStat(...args)
+  }) as typeof fs.stat)
+  try {
+    const read = await source.read()
+    expect([...(read?.messages ?? [])]).toMatchObject([
+      { tag: "u1" },
+      { tag: "u2" },
+      { tag: "u3" },
+      { tag: "u4" },
+    ])
+    expect(warnings).toEqual([])
+    expect(time.elapsed()).toBeGreaterThan(0)
+  } finally {
+    stats.mockRestore()
+  }
+})
+
+test("a read whose transcript's times keep moving without growth is refused at the bound, with a warning", async () => {
+  let passes = 0
+  const time = steppedClock()
+  const { source, warnings } = await twoRowTranscript((path) => {
+    passes += 1
+    moveTimes(path)
+  }, time.clock)
+  const read = await source.read()
+  expect(read).toBeUndefined()
+  expect(passes).toBeGreaterThan(1)
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
+  expect(warnings[0]).toBe(
+    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing and stayed changed past the read's 1500 ms wait`,
+  )
+  expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
+  expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
+})
+
+// An index pass that proves its transcript replaced or truncated fails the read at once with its
+// warning, rather than reading again: a pass from the same index could join rows of two versions.
+// The read after it indexes the new file from its start.
+test("a read whose transcript is replaced while it indexes is refused at once with a warning, and the next read indexes the new file", async () => {
+  const rows = [user("r1", null, "replaced first"), user("r2", "r1", "replaced second")]
+  let calls = 0
+  const { source, warnings } = await twoRowTranscript((path) => {
+    calls += 1
+    if (calls !== 1) return
+    const replacement = `${path}.replacement`
+    writeFileSync(replacement, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+    renameSync(replacement, path)
+  })
+  expect(await source.read()).toBeUndefined()
+  expect(calls).toBe(1)
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(
+    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+  )
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "r1" }, { tag: "r2" }])
+  expect(warnings).toHaveLength(1)
+})
+
+// A read whose opened transcript has the cached index's file, size and times takes that index
+// once it finds the path still names that file. A path that names another file by then was
+// replaced after the open, so the read fails at once with its warning, and the next read indexes
+// the new file.
+test("a read whose cached transcript is replaced after it is opened is refused at once with a warning, and the next read indexes the new file", async () => {
+  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const cached = await source.read()
+  expect([...(cached?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }])
+  const rows = [user("r1", null, "replaced first"), user("r2", "r1", "replaced second")]
+  const replacement = `${path}.replacement`
+  writeFileSync(replacement, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const realOpen = fs.open
+  let opens = 0
+  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== path) return opened
+    opens += 1
+    if (opens !== 1) return opened
+    // The rename waits for the handle's stat: unlinking the cached file can move its change time,
+    // and the handle must still match the cached index's stamp.
+    const stat = opened.stat.bind(opened)
+    opened.stat = (async (...input: Parameters<typeof stat>) => {
+      const stats = await stat(...input)
+      renameSync(replacement, path)
+      return stats
+    }) as typeof opened.stat
+    return opened
+  })
+  try {
+    expect(await source.read()).toBeUndefined()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toStartWith(
+      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    )
+    expect(opens).toBe(1)
+  } finally {
+    spy.mockRestore()
+  }
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "r1" }, { tag: "r2" }])
+  expect(warnings).toHaveLength(1)
+})
+
+// A read whose opened transcript has the cached index's file, size and times asks whether the path
+// still stands at that version. Times moved since with no growth are what a stat inside another
+// process's append finds, so the read looks again rather than failing, and answers once the append
+// completes.
+test("a read whose cached transcript's times move without growth after it is opened reads again and answers once the append completes", async () => {
+  const time = steppedClock()
+  const { path, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
+  const cached = await source.read()
+  expect([...(cached?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }])
+  // The second read finds the transcript's path already, so its first stat of it is the cached
+  // fast path's, after the open: the handle still has the cached stamp's size and times.
+  let armed = true
+  const realStat = fs.stat
+  const stats = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof realStat>
+  ) => {
+    if (armed && args[0] === path) {
+      armed = false
+      moveTimes(path)
+      // The append completes at the reader's first pause, 10 ms on by its clock.
+      time.afterPauses(1, () => appendFileSync(path, appendedRow))
+    }
+    return realStat(...args)
+  }) as typeof fs.stat)
+  try {
+    const read = await source.read()
+    expect([...(read?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }, { tag: "u3" }])
+    expect(warnings).toEqual([])
+    expect(time.elapsed()).toBeGreaterThan(0)
+  } finally {
+    stats.mockRestore()
+  }
+})
+
+test("a read whose transcript is truncated while it indexes is refused at once with a warning, and the next read indexes the empty file", async () => {
+  let calls = 0
+  const { source, warnings } = await twoRowTranscript((path) => {
+    calls += 1
+    if (calls === 1) truncateSync(path, 0)
+  })
+  expect(await source.read()).toBeUndefined()
+  expect(calls).toBe(1)
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(
+    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+  )
+  const next = await source.read()
+  if (next === undefined) throw new Error("Expected the truncated transcript")
+  expect([...next.messages]).toEqual([])
+  expect(warnings).toHaveLength(1)
+})
+
+// An index pass's end check stats its path before its anchor check and again after it. A path that
+// shrinks between the two was truncated, which no later look can clear, so the read fails at once
+// with its warning rather than reading again: a pass from the same index could join rows of two
+// versions. The read after it indexes the shorter file from its start.
+test("a read whose transcript shrinks between the end check's two stats is refused at once with a warning, and the next read indexes the shorter file", async () => {
+  const firstRow = `${JSON.stringify(user("u1", null, "first"))}\n`
+  let passes = 0
+  // Armed at the first pass's first row with the transcript's path and the stats of it that pass
+  // has left to make through the end check's second: the end check's first stat, then that one.
+  let armed: { path: string; stats: number } | undefined
+  const { path, source, warnings } = await twoRowTranscript((path) => {
+    passes += 1
+    if (passes !== 1) return
+    // The times move with no growth since the pass's stamp, so the end check's first stat finds
+    // the file at its size and changed, and the check goes on to its second stat.
+    moveTimes(path)
+    armed = { path, stats: 2 }
+  })
+  const realStat = fs.stat
+  const stats = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof realStat>
+  ) => {
+    if (armed !== undefined && args[0] === armed.path) {
+      armed.stats -= 1
+      if (armed.stats === 0) {
+        truncateSync(armed.path, firstRow.length)
+        armed = undefined
+      }
+    }
+    return realStat(...args)
+  }) as typeof fs.stat)
+  const realOpen = fs.open
+  let opens = 0
+  const opened = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === path) opens += 1
+    return realOpen(...args)
+  })
+  try {
+    expect(await source.read()).toBeUndefined()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toStartWith(
+      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    )
+    expect(opens).toBe(1)
+  } finally {
+    opened.mockRestore()
+    stats.mockRestore()
+  }
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "u1" }])
+  expect(warnings).toHaveLength(1)
+})
+
+// An index pass reads its transcript in 256 KiB chunks. A pass whose reads end before the size it
+// began with found the file truncated, so it fails the read at once with its warning, and the next
+// read indexes the whole file from its start.
+test("a read whose index pass ends short of the size it began with is refused at once with a warning, and the next read indexes the whole file", async () => {
+  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const chunk = 256 * 1024
+  const filler = `${JSON.stringify({ type: "api-request", synthetic: "x".repeat(1_000) })}\n`
+  // 300 rows of about 1 KiB carry the file past its first chunk, and the second chunk holds u3.
+  await appendFile(path, `${filler.repeat(300)}${appendedRow}`)
+  const realOpen = fs.open
+  let opens = 0
+  let shortened = false
+  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== path) return opened
+    opens += 1
+    const read = opened.read.bind(opened)
+    // The pass's second chunk read starts at 256 KiB; no anchor or row read of this file does.
+    opened.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+      if (shortened || position !== chunk) return read(buffer, offset, length, position)
+      shortened = true
+      return { buffer, bytesRead: 0 }
+    }) as typeof opened.read
+    return opened
+  })
+  try {
+    expect(await source.read()).toBeUndefined()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toStartWith(
+      `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing`,
+    )
+    expect(opens).toBe(1)
+  } finally {
+    spy.mockRestore()
+  }
+  const next = await source.read()
+  expect([...(next?.messages ?? [])]).toMatchObject([{ tag: "u1" }, { tag: "u2" }, { tag: "u3" }])
+  expect(warnings).toHaveLength(1)
+})
+
+test("a body read whose snapshot's times move without growth while it runs answers once the append completes", async () => {
+  const time = steppedClock()
+  const { path, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(path)
+    // The writer completes its append 30 ms on by the reader's clock (three of its 10 ms
+    // pauses), well inside the read's wait.
+    time.afterPauses(3, () => appendFileSync(path, appendedRow))
+    return "bodies"
+  })
+  expect(answer).toBe("bodies")
+  expect(warnings).toEqual([])
+})
+
+// A body read checks its snapshot before the bodies too. A check that lands inside an append, after
+// its time update and before its size update, waits the append out instead of refusing the read.
+test("a body read that starts while an append is in progress answers once the append completes", async () => {
+  const time = steppedClock()
+  const { path, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  moveTimes(path)
+  // The writer completes its append 30 ms on by the reader's clock (three of its 10 ms pauses),
+  // while the check before the bodies waits.
+  time.afterPauses(3, () => appendFileSync(path, appendedRow))
+  const answer = await read.withMessageBodies(async () => "bodies")
+  expect(answer).toBe("bodies")
+  expect(warnings).toEqual([])
+  expect(time.elapsed()).toBeGreaterThan(0)
+})
+
+// A body read refuses a snapshot whose times stay moved without growth through every re-check,
+// as an index read does: with the read's warning, so a restore that waits on it never comes back
+// empty with nothing said. The times move with no byte changed, so the anchors still match.
+test("a body read whose snapshot's times stay moved without growth through every re-check is refused with a warning", async () => {
+  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(path)
+    return "bodies"
+  })
+  expect(answer).toBeUndefined()
+  expect(warnings).toHaveLength(1)
+  expect(warnings).toEqual([
+    `${TRANSCRIPT_READ_FAILED} — the transcript stayed changed in place, without growing, past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
+  ])
+})
+
+// An append's moment between its time update and its size update can last far longer than a
+// scheduling slice. On Linux 6.18.55, with one process appending 4096-byte rows 1 ms apart and
+// another seeing each moment through stats at most 5 ms apart, six runs of 20,000 appends each held
+// moments of up to 65, 130, 236, 390, 1,002 and 1,231 ms. A body read across one must answer once
+// the append completes, inside the 2 s a replay waits (AGENT_STREAM_REPLAY_TIMEOUT_MS). The append
+// here completes a second on by the reader's clock, which moves only when the reader pauses between
+// looks, so how busy the machine is does not change what the row sees.
+test("a body read whose snapshot's append stays in progress for a second answers once the append completes", async () => {
+  const time = steppedClock()
+  const { path, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(path)
+    // A hundred of the reader's 10 ms pauses: a second on its clock.
+    time.afterPauses(100, () => appendFileSync(path, appendedRow))
+    return "bodies"
+  })
+  expect(answer).toBe("bodies")
+  expect(warnings).toEqual([])
+})
+
+// After its bodies, a body read checks the row-identity index beside the snapshot. An index whose
+// times stay moved without growth past the read's wait is refused with the read's warning too.
+test("a body read whose row-identity index's times stay moved without growth is refused with a warning", async () => {
+  const { configDir, source, warnings } = await twoRowTranscript(() => undefined)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(identities)
+    return "bodies"
+  })
+  expect(answer).toBeUndefined()
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — the row-identity index `)
+})
+
+// The body read's check of the row-identity index after its bodies waits out an append in
+// progress, as the transcript's checks do, and answers once the append completes.
+test("a body read whose row-identity index is in an append during its bodies answers once the append completes", async () => {
+  const time = steppedClock()
+  const { configDir, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
+  const appendedIdentity = `${JSON.stringify({ at: AT + 43, uuid: "u2", visible: true })}\n`
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(identities)
+    // The writer completes its append 30 ms on by the reader's clock (three of its 10 ms
+    // pauses), while the check after the bodies waits.
+    time.afterPauses(3, () => appendFileSync(identities, appendedIdentity))
+    return "bodies"
+  })
+  expect(answer).toBe("bodies")
+  expect(warnings).toEqual([])
+  expect(time.elapsed()).toBeGreaterThan(0)
+})
+
+// An index replaced during the bodies is proven stale, so the body read is refused in silence, as
+// one whose snapshot is proven stale is.
+test("a body read whose row-identity index is replaced during its bodies is refused in silence", async () => {
+  const { configDir, source, warnings } = await twoRowTranscript(() => undefined)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  const identity = `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`
+  await writeFile(identities, identity)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
+  const answer = await read.withMessageBodies(async () => {
+    // The new file holds the same row: only its replacement tells the two apart.
+    const replacement = `${identities}.replacement`
+    writeFileSync(replacement, identity)
+    renameSync(replacement, identities)
+    return "bodies"
+  })
+  expect(answer).toBeUndefined()
+  expect(warnings).toEqual([])
+})
+
+// The row-identity index is read again while it is changing, as the transcript is, and the
+// warning at the read's bound names the file that stayed changed.
+test("a read whose row-identity index's times keep moving without growth while it indexes is refused at the bound, with a warning that names the index", async () => {
+  const time = steppedClock()
+  const { configDir, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== identities) return opened
+    const read = opened.read.bind(opened)
+    // Every look an index pass takes reads the file, so each one finds its times moved.
+    opened.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+      moveTimes(identities)
+      return read(buffer, offset, length, position)
+    }) as typeof opened.read
+    return opened
+  })
+  try {
+    const read = await source.read()
+    expect(read).toBeUndefined()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toStartWith(
+      `${TRANSCRIPT_READ_FAILED} — the row-identity index changed during indexing`,
+    )
+    expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
+    expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
+  } finally {
+    opens.mockRestore()
+  }
+})
+
+// One wait covers a read's two index refreshes. A transcript that changes for a second on the
+// reader's clock before it settles leaves the row-identity index the rest of that wait, not a
+// fresh one, so a read whose index then keeps changing is refused at the read's bound, inside the
+// 2 s a replay waits (AGENT_STREAM_REPLAY_TIMEOUT_MS).
+test("a read whose transcript changes for a second before it settles and whose row-identity index then keeps changing is refused at the read's one bound, inside the replay's deadline", async () => {
+  const time = steppedClock()
+  let changing = true
+  let passes = 0
+  // A hundred of the reader's 10 ms pauses: a second on its clock.
+  time.afterPauses(100, () => {
+    changing = false
+  })
+  const { configDir, source, warnings } = await twoRowTranscript((path) => {
+    passes += 1
+    if (changing) moveTimes(path)
+  }, time.clock)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const opened = await realOpen(...args)
+    if (args[0] !== identities) return opened
+    const read = opened.read.bind(opened)
+    // Every look an index pass takes reads the file, so each one finds its times moved.
+    opened.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+      moveTimes(identities)
+      return read(buffer, offset, length, position)
+    }) as typeof opened.read
+    return opened
+  })
+  try {
+    const read = await source.read()
+    expect(read).toBeUndefined()
+    // A hundred passes found the transcript changing, and the next found it settled.
+    expect(passes).toBe(101)
+    expect(warnings).toEqual([
+      `${TRANSCRIPT_READ_FAILED} — the row-identity index changed during indexing and stayed changed past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
+    ])
+    expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
+    expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
+  } finally {
+    opens.mockRestore()
+  }
+})
+
+// The read's one wait covers the body reads of the snapshot it returns too. A body read made after
+// an index read that waited a second for its transcript to settle has the rest of that wait, so a
+// snapshot whose times then stay moved without growth is refused at the read's bound, inside the
+// 2 s a replay waits.
+test("a body read after an index read that waited a second for its transcript is refused at the read's one bound, inside the replay's deadline", async () => {
+  const time = steppedClock()
+  let changing = true
+  // A hundred of the reader's 10 ms pauses: a second on its clock.
+  time.afterPauses(100, () => {
+    changing = false
+  })
+  const { path, source, warnings } = await twoRowTranscript((path) => {
+    if (changing) moveTimes(path)
+  }, time.clock)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  expect(time.elapsed()).toBe(1_000)
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(path)
+    return "bodies"
+  })
+  expect(answer).toBeUndefined()
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
+  expect(warnings[0]).toEndWith(
+    `stayed changed in place, without growing, past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
+  )
+  expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
+  expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
 })
 
 test("indexes a split UTF-8 row only once complete and drops offsets after a rewrite", async () => {

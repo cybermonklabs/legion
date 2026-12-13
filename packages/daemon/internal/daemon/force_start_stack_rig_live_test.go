@@ -45,7 +45,7 @@ type forceStackSignals struct {
 	samples atomic.Int64
 }
 
-func (s *forceStackSignals) read(_ context.Context, _ pgx.Tx, at time.Time) (signals.Snapshot, bool, error) {
+func (s *forceStackSignals) read(at time.Time) (signals.Snapshot, bool, error) {
 	s.samples.Add(1)
 	value := 0.0
 	if s.blocked.Load() {
@@ -118,9 +118,6 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 		cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar+"="+subject,
 	)
-	// Keep launchers on one worker-stream address across daemon boots, as the
-	// controller sandbox rig does. Existing pods must redial the same listener.
-	streamSocket, streamPort := heldSocket(t)
 	r.daemon = newIdleWakeRigWith(t, idleRigOptions{NATSURL: url,
 		Configure: func(d *idleWakeRig) {
 			d.cfg.Project = rigP
@@ -131,7 +128,6 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 			d.cfg.Projects = map[string]config.Project{rigP: {}}
 			d.cfg.DispatchURL, d.cfg.DispatchTokenFile, d.cfg.DispatchTokenBroker = r.broker.url, "", true
 			d.cfg.AdmissionCap = 1
-			d.cfg.WorkerStreamPort = streamPort
 			// Pause requires live wake pacing. Its burst covers the four runs
 			// started before the prerequisite cases, without a timer stand-in.
 			d.cfg.WorkerWakesPerMinute, d.cfg.WorkerWakeBurst = 8, 8
@@ -159,7 +155,6 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 			o.environ = environ
 			// The real wake pacer must release starts beyond its initial burst.
 			o.clock = nil
-			o.streamListen = heldSocketListen(streamSocket, streamPort)
 			o.admissionSignals = r.signals.read
 			o.controllerFirstWake = time.Hour
 			o.holdOutbox = func(row record.OutboxRow) bool {

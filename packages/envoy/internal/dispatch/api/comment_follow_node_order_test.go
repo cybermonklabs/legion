@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,7 +53,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	callDeps := rig.deps
 	callDeps.Store = call
 	routes := http.NewServeMux()
-	t.Cleanup(Register(routes, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, Register(routes, t.Context(), callDeps).Wait)
 	backend := singleConnectionBackend(t, ctx, call)
 
 	// Neither node is in the store before this: the person has written nothing, and the broker's

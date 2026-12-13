@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 
+import { apiErrorMessage } from "../../api/client";
 import type { DispatchEvent } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
+import { QueryError } from "../../components/QueryError";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { EventBody, EventEditedMark, isAskEvent } from "../activity/EventBody";
 import { AgentName } from "../refs/AgentName";
@@ -9,9 +11,10 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import type { PinnedConversationCard } from "./useMarginItems";
+import type { PinnedCommentRead, PinnedConversationCard } from "./useMarginItems";
 
 interface PinnedTabProps {
+  commentRead?: PinnedCommentRead;
   /** Conversations pinned from the Conversation tab, each under its own `<kind>:<id>`. */
   conversations: PinnedConversationCard[];
   /** Events pinned from the Activity tab, and conversations pinned before a card carried its
@@ -23,6 +26,7 @@ interface PinnedTabProps {
 }
 
 export function PinnedTab({
+  commentRead,
   conversations,
   events,
   onUnpin,
@@ -31,6 +35,19 @@ export function PinnedTab({
 }: PinnedTabProps): ReactNode {
   return (
     <div className="pt-3">
+      {commentRead?.pending ? (
+        <p className={`text-sm ${textMutedOnSurface}`} role="status">
+          Loading pinned comments…
+        </p>
+      ) : null}
+      {commentRead?.error ? (
+        <QueryError
+          error={commentRead.error}
+          message={apiErrorMessage(commentRead.error, "Could not load pinned comments.")}
+          onRetry={commentRead.retry}
+          retrying={commentRead.retrying}
+        />
+      ) : null}
       {conversations.map((conversation) => (
         <article className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={conversation.id}>
           <div className="flex items-start justify-between gap-2">
@@ -48,6 +65,7 @@ export function PinnedTab({
                 )}
                 surface="margin-pinned-conversation"
                 tree={conversation.tree}
+                wholeText
               />
               <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
                 <AgentName actor={conversation.author} inline /> ·{" "}
@@ -80,7 +98,10 @@ export function PinnedTab({
           </div>
         </article>
       ))}
-      {pinnedIds.length === 0 && conversations.length === 0 ? (
+      {pinnedIds.length === 0 &&
+      conversations.length === 0 &&
+      !commentRead?.pending &&
+      !commentRead?.error ? (
         <p className={`text-sm ${textMutedOnSurface}`}>No pinned items.</p>
       ) : null}
     </div>

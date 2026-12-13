@@ -46,16 +46,17 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 	}
 }
 
-// forgedWaitMargin is what forgedWait leaves of the test binary's deadline for a failed test's
-// cleanups and the package's later tests to report.
-const forgedWaitMargin = 30 * time.Second
+// rowWaitMargin is what rowWait leaves of the test binary's deadline for a failed test's cleanups
+// and the package's later tests to report.
+const rowWaitMargin = 30 * time.Second
 
-// forgedWait is a context that ends forgedWaitMargin before the test binary's deadline: the
-// bound of a wait for something that comes, so a loaded machine only makes it come later, and
-// one that never comes fails the test by name. With no deadline (-timeout 0) it ends a day from
-// now, which stands for none: nats.go's FlushWithContext refuses a context without a deadline
-// ("nats: context requires a deadline").
-func forgedWait(t *testing.T) context.Context {
+// rowWait is a context that ends rowWaitMargin before the test binary's deadline: the bound of a
+// row's wait for something that comes, so a loaded machine only makes it come later, and one that
+// never comes fails the row by name. With no deadline (-timeout 0) it ends a day from now, which
+// stands for none: nats.go's FlushWithContext refuses a context without a deadline ("nats: context
+// requires a deadline"), and its jetstream package gives one without a deadline its own five
+// seconds.
+func rowWait(t *testing.T) context.Context {
 	t.Helper()
 	deadline, bounded := t.Deadline()
 	if !bounded {
@@ -63,11 +64,11 @@ func forgedWait(t *testing.T) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	if time.Until(deadline) <= forgedWaitMargin {
-		t.Fatalf("the test binary's deadline leaves %s, not more than forgedWaitMargin (%s): raise -timeout",
-			time.Until(deadline).Round(time.Millisecond), forgedWaitMargin)
+	if time.Until(deadline) <= rowWaitMargin {
+		t.Fatalf("the test binary's deadline leaves %s, not more than rowWaitMargin (%s): raise -timeout",
+			time.Until(deadline).Round(time.Millisecond), rowWaitMargin)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-forgedWaitMargin))
+	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-rowWaitMargin))
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -122,7 +123,7 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	wait := forgedWait(t)
+	wait := rowWait(t)
 	pull := pullSession(t, consumers, session)
 	requireSubscribed(t, wait, pull)
 	forger := newForger(t)
@@ -256,7 +257,7 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 	// The server holds the pull's inbox subscription before the forger publishes, so a publish it
 	// let through would reach the pull, and the over-the-wire half below reads a pull that could
 	// have received it.
-	wait := forgedWait(t)
+	wait := rowWait(t)
 	requireSubscribed(t, wait, pull)
 	// requireMarkerFirst requires session one's pull to hand over a marker stored on session one's
 	// agent subject next (above). A message it hands over ahead of the marker fails the row by
@@ -295,4 +296,39 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 	requireMarkerFirst("handed to the pull's inbox")
 	requireHeld("handed to the pull's inbox")
 	requireOneLine(t, logs, "WARN", pullDroppedLine, one, map[string]any{"consumer": "s-" + one, "reply": ack})
+}
+
+// HeardServer tells a pull that has heard the server from one that has not by whether receive took
+// anything of the server's, not by the moment it took it at: a clock may read any moment, the zero
+// time among them, and a heartbeat taken at that moment is heard all the same. Each row starts a
+// pull on a fake at its origin, asks before the server sent anything, hands receive a heartbeat as
+// nats.go decodes the server's (a status with no reply, Status 100), asks again at once, and asks
+// once more after the fake has moved, for the span on the pull's clock since that heartbeat.
+func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {
+	t.Parallel()
+	const moved = 7 * time.Second
+	for _, row := range []struct {
+		name   string
+		origin time.Time
+	}{
+		{"at the zero time", time.Time{}},
+		{"at a moment past it", time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pullClock := clocktest.New(row.origin)
+			pull := &SessionPull{inbox: "_INBOX.heard", clock: pullClock, wake: make(chan struct{}, 1)}
+			if ago, heard := pull.HeardServer(); heard {
+				t.Fatalf("before the server sent anything, HeardServer answered %s ago, want not heard", ago)
+			}
+			pull.receive(&nats.Msg{Subject: pull.inbox, Header: nats.Header{"Status": {pullStatusHeartbeat}, "Description": {"Idle Heartbeat"}}})
+			if ago, heard := pull.HeardServer(); !heard || ago != 0 {
+				t.Fatalf("at once after a heartbeat at %s, HeardServer answered %s, heard %t; want 0s, heard", row.origin, ago, heard)
+			}
+			pullClock.Advance(moved)
+			if ago, heard := pull.HeardServer(); !heard || ago != moved {
+				t.Fatalf("%s after a heartbeat at %s, HeardServer answered %s, heard %t; want %s, heard", moved, row.origin, ago, heard, moved)
+			}
+		})
+	}
 }

@@ -4,7 +4,7 @@ shape there.
 
 A citation names what it means inside a file, never a line of it: a line number names whatever
 line a later edit moves there, and nothing reads a citation of a file the citing change does not
-touch (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). So a citation is one
+touch. So a citation is one
 exact token on one line: a backtick, the path of a tracked file from the repository root as git
 ls-files prints it (no ./ and no leading /), a hash, a name, a backtick. This docstring's own two
 are `.github/workflows/ci.yaml#browser-image` and `.github/scripts/ci_citations.py#held`. Several
@@ -59,7 +59,7 @@ What this check claims, and all it claims:
   citation as a token, and reword a text that is no citation so that it does not stand beside
   the path. Any other backticked text is read as prose and is not checked, so a citation
   written further from its path, as in "ci.yaml holds, among others, the `x` output", is
-  neither held nor refused. That is the stated limit of this rule, which its test shows.
+  neither held nor refused. That is the stated limit of this rule.
 A path word is a word that is a tracked file's path, or the end of one after a slash that holds
 a slash or a dot, or a capitalised file name such as CODEOWNERS or Dockerfile: browser.Dockerfile,
 ci.yaml and scripts/build.ts are path words when a tracked file's path ends so.
@@ -77,7 +77,7 @@ How the code of a cited file is read, each language by its own scanner:
 - TypeScript, TSX, JavaScript, .mjs and .cjs through the typescript package's parser, in one bun
   run of .github/scripts/ci_citations_code.ts over every such file a token cites: its
   identifiers, and its text with its comments removed and its strings, templates and regular
-  expressions kept. The run starts in the repository's root (the fixture's, in the test), and
+  expressions kept. The run starts in the repository's root, and
   the scanner's import of typescript resolves from the directory the scanner stands in, this
   repository's: in CI from the node_modules that the lint job's bun install --frozen-lockfile
   fills from bun.lock. Where there is no node_modules, as in a fresh checkout, the import does
@@ -109,8 +109,6 @@ import tokenize
 from go_build_tags import go_environment
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-# The scanner programs beside this file. A test links this file into a fixture, which moves ROOT
-# there and leaves the programs, and the typescript package they load, in this repository.
 SCANNERS = os.path.dirname(os.path.realpath(__file__))
 TS_SCANNER = ".github/scripts/ci_citations_code.ts"
 GO_SCANNER = ".github/scripts/ci_citations_code.go"

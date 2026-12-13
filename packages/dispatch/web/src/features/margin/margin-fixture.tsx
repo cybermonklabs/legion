@@ -1,13 +1,18 @@
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
+import type { ConversationCommentPages } from "../conversation/conversation-comments";
 import { buildIssuePath } from "../refs/page-routes";
 import { documentItemPath } from "../refs/routes";
 import { KEEPS_DETAILS_ATTRIBUTE } from "./Margin";
 import { type DocumentBridge, useMargin } from "./margin-context";
+
+export function marginCommentPages(comments: readonly Comment[]): ConversationCommentPages {
+  return { pageParams: [null], pages: [commentThreadPage(comments)] };
+}
 
 export const specArtifact: Artifact = {
   created_at: "2026-09-09T00:00:00Z",
@@ -47,6 +52,7 @@ export const issue: IssueDetails = {
   number: 1,
   parent: null,
   blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },

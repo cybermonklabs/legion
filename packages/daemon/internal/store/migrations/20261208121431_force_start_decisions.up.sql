@@ -5,8 +5,9 @@
 -- begin;
 -- delete from outbox where kind = 'force_start_publish' and split_part(issue, '-', 1) = '<PROJECT>';
 -- commit;
--- Keep the table, kind and migration version. Never delete a committed start's
--- decision or permit to make the earlier release read it. No permit shape changes.
+-- This migration carries no way back: keep its table, kind and recorded version.
+-- Never delete a committed start's decision or permit to make the earlier release
+-- read it. No permit shape changes.
 create table force_start_decisions (
  request_id uuid primary key,
  project text not null,
@@ -31,5 +32,3 @@ end;
 $$;
 create trigger force_start_decision_immutable before update or delete on force_start_decisions
  for each row execute function keep_force_start_decision();
-
-insert into outbox_kinds (kind) values ('force_start_publish') on conflict do nothing;

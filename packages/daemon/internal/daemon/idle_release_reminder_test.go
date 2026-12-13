@@ -249,7 +249,7 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 			}
 		}
 		return store.IdleReleaseMark{}, nil
-	}); err != nil {
+	}, nil); err != nil {
 		r.t.Fatalf("read the idle view of %s: %v", pauseIssue, err)
 	}
 	return got, read

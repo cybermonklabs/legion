@@ -31,6 +31,9 @@
     "owner": {
       "$ref": "#/components/schemas/OpenAskOwner"
     },
+    "project": {
+      "type": "string"
+    },
     "question": {
       "type": "string"
     },
@@ -52,6 +55,9 @@
     },
     "reply": {
       "$ref": "#/components/schemas/MyAnswerReply"
+    },
+    "root": {
+      "type": "string"
     }
   },
   "required": [

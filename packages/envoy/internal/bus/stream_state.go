@@ -1,5 +1,6 @@
 // What SessionConsumers reads of the notification stream itself, its identity and sequences, read
-// once for every call waiting on a read, and the identity Client.StreamID reads for Dispatch's outbox.
+// once for every call waiting on a read, the identity Client.StreamID reads for Dispatch's outbox,
+// and the first sequence Client.FirstStoredSequence reads for the listener's kept-role sweep.
 
 package bus
 
@@ -189,4 +190,19 @@ func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, e
 	}
 	id, err := state.streamID()
 	return id, state.lastSeq, err
+}
+
+// FirstStoredSequence reads the first sequence the notification stream still holds, its state's
+// first_seq, with the one stream info StreamID makes (readStreamState), within ctx's bound (the
+// client's confirmedWait when ctx sets none). A message leaves the stream only by its age, oldest
+// first: a full stream refuses a new message rather than drop a stored one (streamCfg: MaxAge,
+// DiscardNew), and nothing deletes a message under the kept prefix (KeptTopicPrefix), so every kept
+// message below the answer left the stream at its age, and no read finds it again. The listener's
+// kept-role sweep reads it (cmd/listener/role_keep_sweep.go, sweepKeptRoleLanes).
+func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return state.firstSeq, nil
 }

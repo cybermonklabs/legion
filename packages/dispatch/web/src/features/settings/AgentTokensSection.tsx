@@ -1,17 +1,13 @@
-import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
+import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { ScrollingText } from "../../components/ScrollingText";
 import {
   TableBody,
   TableCell,
@@ -53,6 +49,7 @@ import {
   APPROVE,
   type DispatchScopeChoice,
   FORCE_START,
+  ISSUE_CREATE,
   READ_ONLY,
   SET_P0,
   whoAmIScopesQueryKey,
@@ -83,36 +80,38 @@ function lostTokens(
     .sort((a, b) => compareTimestamps(b.created_at, a.created_at));
 }
 
-/** The scopes a token that writes can hold, in the order a row shows them. The ids are the
- *  contract's own (`DISPATCH_SCOPES`), so a row cannot offer a scope the server does not mint, and
- *  a row offers no Read only: no token that writes becomes read only (the server refuses it, 400
- *  TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
-const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [
+/** A writing token cannot become read-only; its owner must mint a new token for that. */
+type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
+const WRITING_TOKEN_SCOPES: readonly WritingTokenScope[] = DISPATCH_TOKEN_SCOPES.filter(
+  (scope): scope is WritingTokenScope => scope !== "read"
+);
+const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  ISSUE_CREATE,
   FORCE_START,
 ];
-
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   ...WRITING_SCOPES,
   READ_ONLY,
 ];
 
-/** P0 and Force start are offered only after whoami names them for the current caller.
- *  A pending or failed read offers neither. This does not narrow an existing token's held set. */
+/** An older or failed whoami cannot authorize delegation of an optional scope.
+ *  Existing token scopes stay in the whole set sent by scopesAfterChoice. */
 function scopesCallerMayGive<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly string[] | undefined
 ): readonly DispatchScopeChoice<Id>[] {
   return offered.filter(
-    ({ id }) => (id !== SET_P0.id && id !== FORCE_START.id) || held?.includes(id) === true
+    ({ id }) =>
+      (id !== SET_P0.id && id !== ISSUE_CREATE.id && id !== FORCE_START.id) ||
+      held?.includes(id) === true
   );
 }
 
-/** New tokens start with ordinary permissions, never the supported vocabulary as a default.
- *  P0 and Force start each require an explicit tick. */
+/** Defaults stay separate from supported scopes: each independent writing scope is opt-in. */
 const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = ["person", "approve"];
 
 /** The words a token holds, `p0` and `read` among them. The route table carries them as plain
@@ -124,9 +123,8 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
   return DISPATCH_TOKEN_SCOPES.filter((known) => scopes?.includes(known) ?? false);
 }
 
-/** The offered words in display order, followed by held words the row does not offer.
- *  Approve requires person. P0 and Force start are independent of person and each other.
- *  Read excludes approve, p0 and force-start. Each press applies, then the other boxes follow. */
+/** Hidden held scopes survive unrelated edits. Approve requires person; P0, Create issues and
+ *  Force start are independent. Read excludes every writing scope except person. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -140,10 +138,13 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
       next.add("person");
       next.delete(READ_ONLY.id);
     }
-    if (scope === SET_P0.id || scope === FORCE_START.id) next.delete(READ_ONLY.id);
+    if (scope === SET_P0.id || scope === ISSUE_CREATE.id || scope === FORCE_START.id) {
+      next.delete(READ_ONLY.id);
+    }
     if (scope === READ_ONLY.id) {
       next.delete("approve");
       next.delete(SET_P0.id);
+      next.delete(ISSUE_CREATE.id);
       next.delete(FORCE_START.id);
     }
   } else {
@@ -239,8 +240,7 @@ export function AgentTokensSection(): ReactNode {
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // Current resolved credential scopes control the optional boxes, not browser kind.
-  // A failed scope read leaves ordinary token controls available.
+  // Failed refreshes retain query data, but cached scopes cannot authorize new delegation.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
@@ -301,7 +301,7 @@ export function AgentTokensSection(): ReactNode {
    *  (`scopesAfterChoice`). The row reads the set back from the list, so the boxes follow the
    *  write rather than the press. */
   const setTokenScopes = useKeyedWrite({
-    label: (input: { id: string; name: string; scopes: DispatchScope[] }) =>
+    label: (input: { id: string; name: string; scopes: WritingTokenScope[] }) =>
       `What agent token ${input.name} may do`,
     method: "PATCH",
     write: (input, bounds) => api.setAgentTokenScopes(input.id, input.scopes, bounds),
@@ -439,7 +439,9 @@ export function AgentTokensSection(): ReactNode {
                         <ReadOnlyScopes held={tokenScopes} subject={token.name} />
                       ) : (
                         <TokenScopeChoices
-                          chosen={DISPATCH_SCOPES.filter((scope) => tokenScopes.includes(scope))}
+                          chosen={WRITING_TOKEN_SCOPES.filter((scope) =>
+                            tokenScopes.includes(scope)
+                          )}
                           disabled={token.revoked_at !== null}
                           held={setTokenScopes.isPending}
                           offered={writingScopes}
@@ -491,9 +493,11 @@ export function AgentTokensSection(): ReactNode {
             Whatever you approve, the session writes in Dispatch and works on Envoy as its own
             session within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work
             P0 too, setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
-            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. A current
-            holder can request <code>--scope force-start</code> and tick {FORCE_START.label} for an
-            independent capacity override. It starts unticked. To ask for no scope, run it with{" "}
+            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. For issue
+            creation without acting as you on other routes, run it with{" "}
+            <code>--scope issue-create</code>. A current holder can request{" "}
+            <code>--scope force-start</code> and tick {FORCE_START.label} for an independent
+            capacity override. It starts unticked. To ask for no scope, run it with{" "}
             <code>--scope none</code>.
           </p>
         </div>
@@ -627,9 +631,7 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Put this in <code>~/.config/legion/envoy.json</code>:
           </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
+          <ScrollingText className={COPY_BLOCK}>
             <code>
               {JSON.stringify(
                 {
@@ -643,7 +645,7 @@ export function AgentTokensSection(): ReactNode {
                 2
               )}
             </code>
-          </pre>
+          </ScrollingText>
           <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
             If the file exists, replace its <code>dispatch</code> section with this one and keep the
             rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
@@ -653,13 +655,15 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Or set these environment variables:
           </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
+          <ScrollingText className={COPY_BLOCK}>
             <code>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</code>
-          </pre>
+          </ScrollingText>
         </div>
       )}
     </section>
   );
 }
+
+/** A new token's settings to copy, as code: a line of it can run past a narrow screen, and the
+ *  block then scrolls sideways (`ScrollingText`). */
+const COPY_BLOCK = `mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`;

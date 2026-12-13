@@ -17,6 +17,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -66,15 +67,22 @@ func (l *tookLaunches) all() []runtime.TakenPod {
 // words in its Err ("" for a read that was made).
 func (l *tookLaunches) want(t *testing.T, want runtime.TakenPod, why, because string) {
 	t.Helper()
+	l.wantRead(t, want, why, fmt.Sprintf("why no read could be made naming %q (\"\" for a read made)", because), func(err error) bool {
+		return (err == nil) == (because == "") && (err == nil || strings.Contains(err.Error(), because))
+	})
+}
+
+// wantRead is want with the replacement's Err held to accepts in place of because's words: read
+// says what accepts takes, for the failure.
+func (l *tookLaunches) wantRead(t *testing.T, want runtime.TakenPod, why, read string, accepts func(error) bool) {
+	t.Helper()
 	taken := l.all()
 	if len(taken) != 1 {
 		t.Fatalf("the daemon was handed %d replacements %+v, want the one this launch made", len(taken), taken)
 	}
 	got := taken[0]
-	if got.Operation == "" || got.Why == "" || !strings.Contains(got.Why, why) ||
-		(got.Err == nil) != (because == "") || (got.Err != nil && !strings.Contains(got.Err.Error(), because)) {
-		t.Fatalf("the daemon was handed %+v, want an operation of its own, why it was made (naming %q), and why no read could be made naming %q (\"\" for a read made)",
-			got, why, because)
+	if got.Operation == "" || got.Why == "" || !strings.Contains(got.Why, why) || !accepts(got.Err) {
+		t.Fatalf("the daemon was handed %+v, want an operation of its own, why it was made (naming %q), and %s", got, why, read)
 	}
 	got.Operation, got.Why, got.Err = "", "", nil
 	if !reflect.DeepEqual(got, want) {
@@ -185,8 +193,10 @@ func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *test
 }
 
 // The control: the same replacement where no launcher of the pod says it reads a workspace. No
-// read is sent, and the daemon is handed that no read could be made, because no launcher of the
-// pod can make it.
+// read is sent, and the daemon is handed that no read could be made: each connected, ready
+// launcher of the pod said nothing of reading a workspace, so no reader of the pod can make it
+// (runtime.ErrNoWorkspaceReader, of the tester's pod). The launch takes the pod all the same, as it
+// does over any read that could not be made.
 func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
@@ -200,9 +210,12 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 	}
 	pod := testerLoc.Sandbox.PodUID
-	took.want(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
+	took.wantRead(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
 		Repository: workerSpec(t).Repository.String(), Work: runtime.WorkspaceWork{PodUID: pod}},
-		"not bound", "no launcher")
+		"not bound", "a read that no reader of pod "+pod+" can make", func(err error) bool {
+			var noReader *runtime.NoWorkspaceReaderError
+			return errors.Is(err, runtime.ErrNoWorkspaceReader) && errors.As(err, &noReader) && noReader.Issue == testTree && noReader.PodUID == pod
+		})
 	noReadSent(t, g, workerToken, otherToken)
 }
 

@@ -3,6 +3,7 @@ package store_test
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -33,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type checkKind string
@@ -66,26 +69,40 @@ var checkKinds = map[string]checkClass{
 		clauseReason: "the mint route selects this table inline when the request includes read",
 	},
 	"agent_tokens.agent_tokens_scopes_check": {
-		kind: enumeration, reason: "model.Scopes names personal write-token scopes; legion-status and read are stored elsewhere",
-		values: goWords(&model.Scopes), unmirroredClause: "'approve' <> all(scopes) or 'person' = any(scopes)",
+		kind: enumeration, reason: "ordinary browser scopes are the scope-column vocabulary; force-start grants, legion-status and read are stored elsewhere",
+		values: goWords(&model.BrowserScopes), unmirroredClause: "'approve' <> all(scopes) or 'person' = any(scopes)",
 		clauseReason: "api.tokenScopes checks the dependency inline while handling HTTP, with no standalone predicate",
 	},
-	"artifact_reviews.artifact_reviews_kind_check":                             words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
-	"artifacts.artifacts_role_check":                                           reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
-	"ask_rewrites.ask_rewrites_state_check":                                    words("model.RewriteStates", goWords(&model.RewriteStates), false),
-	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
-	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
-	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
-	"delivery_changes.delivery_changes_kind_check":                             changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
-	"delivery_changes_pending.delivery_changes_pending_kind_check":             changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
-	"delivery_run_jobs.delivery_run_jobs_conclusion_check":                     words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
-	"delivery_runs.delivery_runs_conclusion_check":                             words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
-	"delivery_runs.delivery_runs_kind_check":                                   words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
-	"design_gates.design_gates_step_check":                                     reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
-	"embedding_window_states.embedding_window_states_kind_check":               words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
+	"artifact_reviews.artifact_reviews_kind_check":                 words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
+	"artifacts.artifacts_role_check":                               reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
+	"ask_rewrites.ask_rewrites_state_check":                        words("model.RewriteStates", goWords(&model.RewriteStates), false),
+	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
+	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
+	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
+	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
+	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
+	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
+	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
+	"design_gates.design_gates_step_check":                         reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
+	"embedding_window_states.embedding_window_states_kind_check":   words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
+	"explicit_scope_grants.explicit_scope_grants_scope_check": words("model.ScopeForceStart is the one explicit grant", func() []string {
+		return []string{model.ScopeForceStart}
+	}, false),
+	"force_start_requests.force_start_requests_credential_kind_check": words("model.ForceStartRequest.CredentialKind's wire enum", func() []string {
+		field, _ := reflect.TypeFor[model.ForceStartRequest]().FieldByName("CredentialKind")
+		return strings.Split(field.Tag.Get("enum"), ",")
+	}, false),
+	"force_start_decisions.force_start_decisions_state_check": words("model.ForceStartResult.State's wire enum", func() []string {
+		field, _ := reflect.TypeFor[model.ForceStartResult]().FieldByName("State")
+		return strings.Split(field.Tag.Get("enum"), ",")
+	}, false),
 	"github_read_attempts.github_read_attempts_read_check":                     words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
+	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
+	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                         words("mergebot.Outcome kinds", mergeBotOutcomeKinds, false),
+	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                  words("mergebot.Bot.recordCause stores CauseVerdict values or unknown", mergeBotRunCauseVerdicts, false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
 	"merge_group_cancel_events.merge_group_cancel_events_action_check":         words("cancel.Actions", goWords(&cancel.Actions), false),
 	"message_deliveries.message_deliveries_accepted_as_check":                  words("api.MessageDeliveryAcceptances", goWords(&api.MessageDeliveryAcceptances), true),
@@ -143,6 +160,7 @@ var checkKinds = map[string]checkClass{
 	"github_read_attempts.github_read_attempts_cause_fits": testedBy("githubreads.Cause", causeLengthRows),
 	"handoffs.handoffs_phase_check":                        testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
 	"issues.issues_priority_check":                         testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
+	"merge_bot_run_causes.merge_bot_run_causes_check":      testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
 	"message_deliveries.message_deliveries_command_outcome_check": {
 		kind: predicate, reason: "model.SessionAnswerCommandOutcome.Terminal, as used by api.answerMessageDelivery",
 		rows: commandOutcomeRows, unmirroredClause: "command_outcome/command_outcome_at null pairing and non-null accepted_at for a recorded outcome",
@@ -175,6 +193,7 @@ var checkKinds = map[string]checkClass{
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
 	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("the mint route does not write this legacy project list or apply its cardinality limit"),
+	"artifact_deletions.artifact_deletions_deleted_together":                          rowInvariant,
 	"artifact_reviews.artifact_reviews_carries_version_check":                         numericInvariant,
 	"artifact_reviews.artifact_reviews_content_sha256_hex":                            onlySQL("the database's review trigger and hash function produce the digest; no Go writer validates the stored grammar"),
 	"artifact_reviews.artifact_reviews_content_sha256_source_check":                   onlySQL("database triggers set review digest provenance during insert or backfill; Go reads it but does not validate the pairing"),
@@ -222,6 +241,14 @@ var checkKinds = map[string]checkClass{
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
 	"event_horizon.event_horizon_id_check":                                            singleton,
 	"events.events_one_owner":                                                         rowInvariant,
+	"explicit_scope_grants.explicit_scope_grants_person_check":                        canonicalText,
+	"explicit_scope_grants.explicit_scope_grants_granted_by_check":                    canonicalText,
+	"explicit_scope_grants.explicit_scope_grants_check":                               rowInvariant,
+	"force_start_requests.force_start_requests_event_seq_check":                       numericInvariant,
+	"force_start_requests.force_start_requests_deadline_check":                        rowInvariant,
+	"force_start_decisions.force_start_decisions_generation_check":                    numericInvariant,
+	"force_start_decisions.force_start_decisions_event_seq_check":                     numericInvariant,
+	"force_start_decisions.force_start_decisions_check":                               rowInvariant,
 	"github_read_attempts.github_read_attempts_cause_when_failed":                     rowInvariant,
 	"going_events.going_events_sequence_check":                                        numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
@@ -273,6 +300,7 @@ var checkKinds = map[string]checkClass{
 	"priority_members.priority_members_check":                                         rowInvariant,
 	"priority_members_fields_fill.priority_members_fields_fill_singleton_check":       singleton,
 	"priority_members_fill.priority_members_fill_singleton_check":                     singleton,
+	"priority_members_order_fill.priority_members_order_fill_singleton_check":         singleton,
 	"project_access.project_access_principal_check":                                   canonicalText,
 	"project_controllers.project_controllers_publication_revision_check":              numericInvariant,
 	"project_controllers.project_controllers_session_check":                           canonicalText,
@@ -289,6 +317,7 @@ var checkKinds = map[string]checkClass{
 	"refs_decisions_forms_seed_owed.refs_decisions_forms_seed_owed_kind_check":        onlySQL("the seed migration supplies the kinds. Go drains the queue"),
 	"refs_forms_owed.refs_forms_owed_kind_check":                                      sourceQueueKinds,
 	"refs_grammar_owed.refs_grammar_owed_kind_check":                                  sourceQueueKinds,
+	"refs_result_forms_owed.refs_result_forms_owed_kind_check":                        sourceQueueKinds,
 	"refs_store_forms_owed.refs_store_forms_owed_kind_check":                          sourceQueueKinds,
 	"related_checks.related_checks_check":                                             rowInvariant,
 	"related_checks.related_checks_check1":                                            rowInvariant,
@@ -372,6 +401,14 @@ func stringsOf[S ~string](values []S) []string {
 		words[i] = string(value)
 	}
 	return words
+}
+
+func mergeBotOutcomeKinds() []string {
+	return []string{mergebot.OutcomeLanded, mergebot.OutcomeLeftOwnFailure, mergebot.OutcomeLeftOther}
+}
+
+func mergeBotRunCauseVerdicts() []string {
+	return []string{string(mergebot.CauseLands), string(mergebot.CauseLeaves), string(mergebot.CauseSplits), string(mergebot.CauseRunsAgain), "unknown"}
 }
 
 func ciRunNumberRows(column string) func() []storetest.CheckRow {

@@ -383,7 +383,9 @@ func TestAReadmittedAcceptingMemberNeedsItsOwnFirstAdmission(t *testing.T) {
 					return ids
 				}
 				beforeIDs := startIDs()
-				// Free capacity without answering the newly invalidated delivery-rank ask.
+				// Free capacity without answering the newly invalidated delivery-rank ask. The fact
+				// owes its pass (the pass rule, Apply), and the owed pass gives the row back and
+				// asks for the read.
 				result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "accepting-capacity-free",
 					intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2,
 						Type: "issue.closed", Status: "done", Title: rmActive, Rank: "A"},
@@ -391,6 +393,7 @@ func TestAReadmittedAcceptingMemberNeedsItsOwnFirstAdmission(t *testing.T) {
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("free capacity = %+v, %v", result.Refusal, err)
 				}
+				settleOwedPasses(t, pool, a)
 				if record.Continues(issue(t, pool, rmAccepting)) {
 					t.Fatal("accepting work bypassed the shared rank's first-admission decision")
 				}

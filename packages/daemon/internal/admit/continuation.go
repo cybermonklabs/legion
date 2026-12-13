@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// holdRelease belongs to one fact attempt, not Admission: a rollback must leave later facts
-// respecting the pending summaries until a release commits. The independent catch-up hold remains.
-type holdReleaseKey struct{ admission *Admission }
-type holdRelease struct{ caughtUp bool }
-
 func (a *Admission) heldForPass(respectHolds bool) func(string) bool {
 	if !respectHolds {
 		return a.catchingUpFor

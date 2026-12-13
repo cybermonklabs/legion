@@ -41,15 +41,15 @@
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
--- with every daemon of the database stopped and before the earlier image is pinned, through psql
--- '<postgres_dsn>' -X -v ON_ERROR_STOP=1: outbox, plan_tasks and plan_branches hold the rows of
--- every project that shares the database. It deletes each task_branch row first, since the earlier
--- release decodes no such row and the check written again without the kind refuses it. It then
--- writes the check again as 20261201223438 wrote it, which keeps every other kind admitted, drops
--- the two columns where plan_tasks still stands and the table, and deletes this migration's row.
--- A rollback past 20261201223438_merged_new_work or 20261201223437_done_by_checks runs this
--- transaction before the way back of either: the ways back of a rollback run newest first, and
--- each of theirs writes the check again without task_branch.
+-- with every daemon of the database stopped and before the earlier image is pinned, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1: outbox, plan_tasks and
+-- plan_branches hold the rows of every project that shares the database. It deletes each
+-- task_branch row first, since the earlier release decodes no such row and the check written again
+-- without the kind refuses it. It then writes the check again as 20261201223438 wrote it, which
+-- keeps every other kind admitted, drops the two columns where plan_tasks still stands and the
+-- table, and deletes this migration's row. A rollback past 20261201223438_merged_new_work or
+-- 20261201223437_done_by_checks runs this transaction before the way back of either: the ways back
+-- of a rollback run newest first, and each of theirs writes the check again without task_branch.
 --
 -- The release before this one names each column of plan_tasks in every statement it runs (its
 -- record's PutPlan, CarryPlan and planTaskColumns) and names neither plan_branches nor task_branch,

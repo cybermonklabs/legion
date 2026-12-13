@@ -32,6 +32,7 @@ import type {
   UserState,
 } from "../api/types";
 import { ConversationTab } from "../features/conversation/ConversationTab";
+import { conversationCommentsQuery } from "../features/conversation/conversation-comments";
 import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { ReadingPane } from "../features/inbox/ReadingPane";
@@ -40,6 +41,7 @@ import { type DocumentBridge, MarginProvider, useMargin } from "../features/marg
 import {
   comment,
   issue,
+  marginCommentPages,
   specArtifact,
   stubDocumentBridge,
 } from "../features/margin/margin-fixture";
@@ -49,9 +51,10 @@ import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
 import { SEND_KIND_WORDS, UNKEYED_RETRY_NOTE } from "../features/writes/write-words";
-import { commentDeliveryFields } from "./comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { sameKeyRetryWords } from "./kept-sends-harness";
+import { answerRegistry } from "./registry-states";
 
 /** Dispatch refusing a send outright, as a 400 does: no attempt follows under its key. */
 export const REFUSAL = new ApiError(400, {
@@ -249,13 +252,18 @@ export interface Lists {
 /** The four reads the Conversation builds its list from, plus the two one-row event reads that
  *  carry the unread boundary and the issue's head, the read of one handoff's body, and the read
  *  of a comment's body an opened comment editor makes, answered with no blocks under ETag `"0"`
- *  unless `bodyRead` says otherwise. The returned `lists` is live: a test that changes it changes
- *  what the next refetch answers. */
+ *  unless `bodyRead` says otherwise. The comments are answered both as the issue's flat list and
+ *  as the paged route's one page of them (`commentThreadPage`), which the Conversation reads. The
+ *  returned `lists` is live: a test that changes it changes what the next refetch answers. */
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
   const lists: Lists = { ...initial };
+  const registry = answerRegistry(() => lists.agents ?? []);
   const spies = [
     spyOn(api, "listIssueAskThreads").mockImplementation(async () => lists.asks ?? []),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
+    spyOn(api, "listCommentThreads").mockImplementation(async () =>
+      commentThreadPage(lists.comments ?? [])
+    ),
     spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {
@@ -263,7 +271,8 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
       if (found === undefined) throw new ApiError(404, { error: `no handoff ${id}` });
       return found;
     }),
-    spyOn(api, "listAgents").mockImplementation(async () => lists.agents ?? []),
+    registry.listAgents,
+    registry.listAgentStates,
     spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = lists.comments?.find((row) => row.id === id);
       if (comment === undefined) {
@@ -439,7 +448,10 @@ export function marginClient(comments: readonly Comment[]): QueryClient {
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], comments);
+  queryClient.setQueryData(
+    conversationCommentsQuery(issue.key).queryKey,
+    marginCommentPages(comments)
+  );
   return queryClient;
 }
 

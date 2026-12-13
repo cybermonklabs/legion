@@ -1,10 +1,11 @@
 // The rules this workspace's TypeScript reads another service's HTTP status by: `outage`, whether
 // the same request may be answered if it is asked again, whose Go half is `httpoutage.Is`
 // (packages/envoy/httpoutage), the same set; `mayHaveReachedServer`, whether a failed request may
-// have reached the server and taken effect; and `retryAfterMs`, the wait an answer's
-// `Retry-After` asks for. This file names none of its readers, so no list of them goes stale: a
-// search for imports of `http-status` finds them. It imports nothing, so any module of the
-// contract, and a script outside any workspace, can read it.
+// have reached the server and taken effect; `retryAfterMs`, the wait an answer's `Retry-After`
+// asks for; and `isAttachment`, whether an answer is a file's bytes to keep rather than a body to
+// decode. This file names none of its readers, so no list of them goes stale: a search for imports
+// of `http-status` finds them. It imports nothing, so any module of the contract, and a script
+// outside any workspace, can read it.
 
 /**
  * Whether `status` is a server that could not answer the request now, so the same request may be
@@ -47,4 +48,19 @@ export function retryAfterMs(headers: Headers, now: number = Date.now()): number
   if (/^\d+$/.test(value)) return Number(value) * 1_000;
   const at = Date.parse(value);
   return Number.isNaN(at) ? 0 : Math.max(0, at - now);
+}
+
+/**
+ * Whether an answer's `Content-Disposition` header gives the disposition type `attachment` (RFC
+ * 6266 section 4.2), in any letter case and with or without parameters after it. Such an answer is
+ * stored content to keep as it came, whatever its Content-Type says. Dispatch sends it with a
+ * version that stores a file's bytes and with a download (`attachmentDisposition`,
+ * packages/envoy/internal/dispatch/api/artifact_files.go), and never with a document version's
+ * JSON. A file's bytes can spell any JSON, a document version's fields included, so a reader of
+ * that JSON refuses an attachment before it decodes the body, and reads none of the body's fields
+ * as evidence.
+ */
+export function isAttachment(headers: Headers): boolean {
+  const [type = ""] = (headers.get("Content-Disposition") ?? "").split(";");
+  return type.trim().toLowerCase() === "attachment";
 }

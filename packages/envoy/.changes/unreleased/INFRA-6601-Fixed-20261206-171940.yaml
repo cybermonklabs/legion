@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Cross-project related-item checks retain their answered-question candidates when a
+  vector-index walk stops early. A short walk is replaced by an exact sort of the same
+  qualifying windows before the check selects each question's nearest window.
+time: 2026-12-06T17:19:40Z
+custom:
+    Issue: INFRA-6601

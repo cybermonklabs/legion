@@ -1,18 +1,22 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
-import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
+import type { Comment, CommentRead, DispatchEvent, MessageWithTrees } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { comment as commentFixture } from "./margin-fixture";
+import { Margin } from "./Margin";
+import { MarginProvider } from "./margin-context";
+import { comment as commentFixture, DESKTOP_WIDTH, issue, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "./useMarginItems";
 
@@ -388,7 +392,9 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       },
     }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listComments").mockImplementation(refusing([pinnedComment])),
+    spyOn(api, "listCommentThreads").mockImplementation(
+      refusing(commentThreadPage([pinnedComment]))
+    ),
     spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];
@@ -409,6 +415,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     );
     return (
       <PinnedTab
+        commentRead={items.pinnedCommentRead}
         conversations={items.pinnedConversations}
         events={items.pinned}
         onUnpin={() => {}}
@@ -553,3 +560,107 @@ test("a pinned comment's and message's events whose refetch fails read as edited
     tab.restore();
   }
 });
+
+function storedCommentPinPage() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["issue", issue.key], issue);
+  client.setQueryData(["asks", issue.key], []);
+  client.setQueryData(["inbox"], []);
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(["user-state"], {
+    "CORE-1": {
+      dismissed: [`pinned_items:comment:${PINNED_COMMENT}`],
+      last_read_seq: 0,
+      pinned: false,
+      seq: 1,
+    },
+  });
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1/spec"]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    client,
+    close() {
+      view.unmount();
+      restoreViewport();
+      client.clear();
+    },
+  };
+}
+
+test("a stored reply pin stays loading through the page walk and detail read, reports refusal, and retries", async () => {
+  const older = Promise.withResolvers<CommentThreadPage>();
+  const detail = Promise.withResolvers<CommentRead>();
+  const list = spyOn(api, "listCommentThreads").mockImplementation(async (_key, options) =>
+    options?.before === undefined
+      ? { ...commentThreadPage([]), before: "older", remaining: 1 }
+      : older.promise
+  );
+  const getComment = spyOn(api, "getComment").mockReturnValue(detail.promise);
+  const user = userEvent.setup();
+  const page = storedCommentPinPage();
+  try {
+    await user.click(await screen.findByRole("tab", { name: "Pinned" }));
+    await screen.findByText("Loading pinned comments…");
+    expect(screen.queryByText("No pinned items.")).toBeNull();
+    expect(getComment).not.toHaveBeenCalled();
+    await act(async () => older.resolve(commentThreadPage([])));
+    await waitFor(() => expect(getComment).toHaveBeenCalledWith(PINNED_COMMENT));
+    expect(screen.getByText("Loading pinned comments…")).toHaveAttribute("role", "status");
+    expect(screen.queryByText("No pinned items.")).toBeNull();
+    await act(async () => {
+      detail.reject(new ApiError(403, { code: "FORBIDDEN", error: "Pinned comment is private." }));
+    });
+    await screen.findByText("Pinned comment is private.");
+    expect(screen.queryByText("No pinned items.")).toBeNull();
+    expect(screen.queryByText("Loading pinned comments…")).toBeNull();
+    getComment.mockResolvedValue({
+      comment: { ...pinnedComment, ask_id: "ask-1", body: "The pinned ask reply" },
+      replies: [],
+    });
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("The pinned ask reply");
+    expect(screen.queryByText("Pinned comment is private.")).toBeNull();
+    expect(screen.queryByText("No pinned items.")).toBeNull();
+  } finally {
+    page.close();
+    list.mockRestore();
+    getComment.mockRestore();
+  }
+});
+
+for (const absent of ["missing", "foreign"] as const) {
+  test(`a ${absent} stored comment pin finishes without displaying an unreadable or foreign card`, async () => {
+    const list = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
+    const getComment = spyOn(api, "getComment").mockImplementation(async () => {
+      if (absent === "missing") {
+        throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: "Comment not found" });
+      }
+      return { comment: { ...pinnedComment, issue_key: "CORE-2" }, replies: [] };
+    });
+    const user = userEvent.setup();
+    const page = storedCommentPinPage();
+    try {
+      await user.click(await screen.findByRole("tab", { name: "Pinned" }));
+      await waitFor(() => expect(getComment).toHaveBeenCalledWith(PINNED_COMMENT));
+      await waitFor(() => expect(page.client.isFetching()).toBe(0));
+      await screen.findByText("No pinned items.");
+      expect(screen.queryByText("Loading pinned comments…")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByText(pinnedComment.body)).toBeNull();
+    } finally {
+      page.close();
+      list.mockRestore();
+      getComment.mockRestore();
+    }
+  });
+}

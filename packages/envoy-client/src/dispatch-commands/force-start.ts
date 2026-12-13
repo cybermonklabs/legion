@@ -1,4 +1,4 @@
-import type { ForceStartResponse } from "@legion/contracts";
+import type { ForceStartResponse, WithWriteRecipients } from "@legion/contracts";
 import { FORCE_START_CLIENT_DEADLINE_MS } from "@legion/contracts/dispatch-api-constants";
 import { commandLine } from "../dispatch-command";
 import {
@@ -7,6 +7,7 @@ import {
   DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import { type DispatchToolResult, optionalString, type SessionContext, stringArg } from "./context";
+import { withWriteRecipients } from "./results";
 
 /** One scoped action. Dispatch authorizes it and only the daemon decides whether it starts. */
 export async function forceStartCommand(context: SessionContext): Promise<DispatchToolResult> {
@@ -26,7 +27,7 @@ export async function forceStartCommand(context: SessionContext): Promise<Dispat
       withinMs: deadlineMs,
     },
   });
-  let outcome: ForceStartResponse;
+  let outcome: WithWriteRecipients<ForceStartResponse>;
   try {
     if (request === undefined) outcome = await client.forceStart(issue, {}, key);
     else {
@@ -61,9 +62,12 @@ export async function forceStartCommand(context: SessionContext): Promise<Dispat
       `Recover: ${commandLine("dispatch_force_start", { issue: outcome.issue, request: outcome.request_id })}`
     );
   }
-  return {
-    details: { ...outcome },
-    refused: outcome.state !== "started",
-    text: lines.join("\n"),
-  };
+  return withWriteRecipients(
+    {
+      details: { ...outcome },
+      refused: outcome.state !== "started",
+      text: lines.join("\n"),
+    },
+    outcome
+  );
 }

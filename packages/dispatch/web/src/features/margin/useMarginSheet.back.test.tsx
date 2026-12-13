@@ -7,11 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 import { STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
+import { conversationCommentsQuery } from "../conversation/conversation-comments";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
 import { MarginProvider, marginReplySendKey } from "./margin-context";
-import { comment, issue, PHONE_WIDTH, stubViewport } from "./margin-fixture";
+import { comment, issue, marginCommentPages, PHONE_WIDTH, stubViewport } from "./margin-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -33,7 +34,10 @@ function phoneMargin(queryClient: QueryClient): () => void {
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], [comment]);
+  queryClient.setQueryData(
+    conversationCommentsQuery(issue.key).queryKey,
+    marginCommentPages([comment])
+  );
   const restoreViewport = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>

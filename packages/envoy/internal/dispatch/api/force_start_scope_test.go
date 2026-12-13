@@ -114,6 +114,9 @@ func TestForceStartIsGrantedOnlyExplicitly(t *testing.T) {
 	existing := personalTokenOwnedBy(t, rig.database, forceStartOwner, model.ScopePerson, model.ScopeApprove)
 	p0 := personalTokenOwnedBy(t, rig.database, forceStartOwner, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
 	readOnly := mint([]string{model.ScopeRead, model.ScopePerson}, "read only")
+	issueCreator := mint([]string{model.ScopeIssueCreate}, "issue-create without Force start")
+	controller := liveNamedToken(caller.jkt)
+	controller.Scope = model.ScopeIssueCreate
 	for _, row := range []struct {
 		name    string
 		request func() *http.Request
@@ -122,6 +125,7 @@ func TestForceStartIsGrantedOnlyExplicitly(t *testing.T) {
 		{"credentialPersonalToken new default despite the maker's grant", bearer(defaults.Token)},
 		{"credentialPersonalToken existing person approve despite its owner's grant", bearer(existing)},
 		{"credentialPersonalToken p0 token", bearer(p0)},
+		{"credentialPersonalToken issue-create token", bearer(issueCreator.Token)},
 		{"credentialPersonalToken agent_read_tokens reader", bearer(readOnly.Token)},
 		{"credentialSharedToken deployment shared bearer", bearer("agent-token")},
 		{"credentialServiceToken projected Kubernetes pod bearer", bearer(issuer.mint(t, serviceTokenAudience))},
@@ -129,6 +133,7 @@ func TestForceStartIsGrantedOnlyExplicitly(t *testing.T) {
 		{"credentialBrokerToken project broker person", broker("project-person", liveNamedToken(caller.jkt))},
 		{"credentialBrokerToken pod job", broker("pod-job", liveJobNamedToken(caller.jkt))},
 		{"credentialBrokerToken daemon legion-status", broker("daemon", liveDaemonToken(caller.jkt))},
+		{"credentialBrokerToken controller issue-create", broker("issue-controller", controller)},
 		{"credentialBrokerToken read-only service", broker("read-service", readOnlyToken(caller.jkt))},
 		{"credentialBrokerToken consented person without force-start", broker("ordinary-consent", consentedToken(caller.jkt, "person p0"))},
 	} {
@@ -228,6 +233,50 @@ func TestForceStartIsGrantedOnlyExplicitly(t *testing.T) {
 	t.Run("credentialPersonalToken grant is its own not its person's", func(t *testing.T) {
 		requireForceStartCredential(t, rig.served, bearer(granted.Token), true)
 	})
+}
+
+func TestForceStartAndIssueCreateRemainIndependentWhenMinting(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{agentTokensPath, "/api/v2/me/agent-tokens"} {
+		t.Run(path, func(t *testing.T) {
+			rig := newBrokerTokenRig(t)
+			if _, err := rig.database.SeedForceStartOwner(t.Context(), forceStartOwner); err != nil {
+				t.Fatal(err)
+			}
+			scopes := []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate, model.ScopeForceStart}
+			parent := dispatchRequest(t, rig.handler, http.MethodPost, path,
+				map[string]any{"name": "holder of both explicit scopes", "scopes": scopes}, forceStartOwner)
+			requireTaken(t, "mint the explicit holder", parent, http.StatusCreated)
+			holder := decodeBody[agentTokenResponse](t, parent)
+			if !slices.Equal(holder.Scopes, scopes) {
+				t.Fatalf("explicit mint holds %v, want %v", holder.Scopes, scopes)
+			}
+			recorded := actScopes(&model.Credential{Scopes: holder.Scopes})
+			if !slices.Equal(recorded, []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate}) {
+				t.Errorf("historical act holds %v, want ordinary scopes including issue-create but not force-start", recorded)
+			}
+			defaultChild := agentRequest(t, rig.handler, http.MethodPost, path,
+				map[string]any{"name": "ordinary child of the holder"}, holder.Token)
+			requireTaken(t, "mint ordinary defaults", defaultChild, http.StatusCreated)
+			if got := decodeBody[agentTokenResponse](t, defaultChild).Scopes; !slices.Equal(got, []string{model.ScopePerson, model.ScopeApprove}) {
+				t.Errorf("default child holds %v, want person and approve only", got)
+			}
+			explicitChild := agentRequest(t, rig.handler, http.MethodPost, path,
+				map[string]any{"name": "explicit child", "scopes": []string{model.ScopeIssueCreate, model.ScopeForceStart}}, holder.Token)
+			requireTaken(t, "delegate both scopes explicitly", explicitChild, http.StatusCreated)
+			if got := decodeBody[agentTokenResponse](t, explicitChild).Scopes; !slices.Equal(got, []string{model.ScopeIssueCreate, model.ScopeForceStart}) {
+				t.Errorf("explicit child holds %v, want issue-create and force-start only", got)
+			}
+			before := forceStartState(t, rig)
+			reader := dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+				"name": "invalid combined reader", "scopes": []string{model.ScopeRead, model.ScopeIssueCreate, model.ScopeForceStart},
+			}, forceStartOwner)
+			requireRefused(t, reader, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
+			if after := forceStartState(t, rig); after != before {
+				t.Error("the refused reader changed token scopes or explicit grants")
+			}
+		})
+	}
 }
 
 func TestCookieForceStartGrantIsReadOnlyWhenNeeded(t *testing.T) {

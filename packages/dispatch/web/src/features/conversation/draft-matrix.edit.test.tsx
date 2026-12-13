@@ -133,6 +133,7 @@ import { type MutationKey, type QueryClient, QueryClientProvider } from "@tansta
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   type BodyRead,
   commentA,
@@ -160,10 +161,17 @@ import {
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest, type WriteRequest } from "../../api/client";
 import type { Comment } from "../../api/types";
-import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import {
+  DESKTOP_WIDTH,
+  issue,
+  marginCommentPages,
+  PHONE_WIDTH,
+  stubViewport,
+} from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { conversationCommentsQuery } from "./conversation-comments";
 import { saveCommentEdit } from "./send-request";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -328,7 +336,10 @@ async function openConversation(
       const changed = [{ ...conversationComment, body, edited_at: "2026-09-21T00:00:00Z" }];
       reads.lists.comments = changed;
       act(() => {
-        queryClient.setQueryData(["comments", "CORE-1"], changed);
+        queryClient.setQueryData(conversationCommentsQuery("CORE-1").queryKey, {
+          pageParams: [null],
+          pages: [commentThreadPage(changed)],
+        });
       });
     },
     changeUnseen: (body) => {
@@ -390,7 +401,7 @@ async function openMargin(
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "listComments").mockImplementation(async () => [...comments]),
+    spyOn(api, "listCommentThreads").mockImplementation(async () => commentThreadPage(comments)),
     spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = comments.find((row) => row.id === id);
       if (comment === undefined) {
@@ -426,7 +437,10 @@ async function openMargin(
     changeBody: (body) => {
       comments = [{ ...threadA, body, edited_at: "2026-09-21T00:00:00Z" }, threadB];
       act(() => {
-        queryClient.setQueryData(["comments", issue.key], comments);
+        queryClient.setQueryData(
+          conversationCommentsQuery(issue.key).queryKey,
+          marginCommentPages(comments)
+        );
       });
     },
     changeUnseen: (body) => {
