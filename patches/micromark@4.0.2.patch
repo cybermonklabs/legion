@@ -170,6 +170,12 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
      // Try another.
      return documentContinued(code)
    }
+@@ -231,4 +262,4 @@
+   function flowStart(code) {
+     if (code === codes.eof) {
+-      if (childFlow) closeFlow()
++      if (childFlow) closeFlow(true)
+       exitContainers(0)
 @@ -236,7 +267,15 @@
        return
      }
@@ -187,10 +193,11 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
      effects.enter(types.chunkFlow, {
        _tokenizer: childFlow,
        contentType: constants.contentTypeFlow,
-@@ -285,6 +324,27 @@
+@@ -285,6 +324,28 @@
      childToken = token
      childFlow.defineSkip(token.start)
      childFlow.write(stream)
++    if (endOfFile) paragraphContinuation()
 +    const tail = childFlow.events[childFlow.events.length - 1]
 +    const counters = self.parser.constructs.elementCount
 +
@@ -215,7 +222,7 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
  
      // Alright, so we just added a lazy line:
      //
-@@ -320,21 +380,43 @@
+@@ -320,21 +381,43 @@
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -270,10 +277,15 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -416,6 +498,10 @@
+@@ -412,1 +495,1 @@
+-  function closeFlow() {
++  function closeFlow(endOfFile) {
+@@ -416,7 +499,29 @@
      )
      assert(childFlow, 'expected `childFlow` to be defined when closing it')
      childFlow.write([codes.eof])
++    if (endOfFile) paragraphContinuation()
++    else if (childFlow._dispatchParagraphContinuation !== undefined) childFlow._dispatchParagraphContinuation = undefined
 +    const counters = self.parser.constructs.elementCount
 +    if (counters && counters.null) {
 +      for (const count of counters.null) count('flowEnd', self.now().offset, 0, self.parser)
@@ -281,6 +293,23 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
      childToken = undefined
      childFlow = undefined
      self.containerState._closeFlow = undefined
+   }
++
++  function paragraphContinuation() {
++    const paragraph = childFlow?._dispatchParagraphContinuation
++    if (!paragraph) return
++    childFlow._dispatchParagraphContinuation = undefined
++    const record = self.parser.constructs.inlineSourceFact?.null?.[0]
++    const last = childFlow.events[childFlow.events.length - 1]
++    if (record && last && paragraph.end === last[1].end.offset) {
++      const point = self.now()
++      record('paragraphContinuation', {
++        start: paragraph.start,
++        end: point.offset,
++        lineEnded: point.column === 1
++      })
++    }
++  }
 diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
 --- a/dev/lib/initialize/text.js
 +++ b/dev/lib/initialize/text.js
@@ -601,6 +630,12 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
      // Try another.
      return documentContinued(code);
    }
+@@ -187,4 +211,4 @@
+   function flowStart(code) {
+     if (code === null) {
+-      if (childFlow) closeFlow();
++      if (childFlow) closeFlow(true);
+       exitContainers(0);
 @@ -191,7 +215,13 @@
        effects.consume(code);
        return;
@@ -616,10 +651,11 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
      effects.enter("chunkFlow", {
        _tokenizer: childFlow,
        contentType: "flow",
-@@ -236,6 +266,24 @@
+@@ -236,6 +266,25 @@
      childToken = token;
      childFlow.defineSkip(token.start);
      childFlow.write(stream);
++    if (endOfFile) paragraphContinuation();
 +    const tail = childFlow.events[childFlow.events.length - 1];
 +    const counters = self.parser.constructs.elementCount;
 +    if (counters && counters.null) {
@@ -641,7 +677,7 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
  
      // Alright, so we just added a lazy line:
      //
-@@ -271,19 +319,36 @@
+@@ -271,19 +320,36 @@
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -687,10 +723,13 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -343,6 +408,10 @@
+@@ -343,7 +409,29 @@
    }
-   function closeFlow() {
+-  function closeFlow() {
++  function closeFlow(endOfFile) {
      childFlow.write([null]);
++    if (endOfFile) paragraphContinuation();
++    else if (childFlow._dispatchParagraphContinuation !== undefined) childFlow._dispatchParagraphContinuation = undefined;
 +    const counters = self.parser.constructs.elementCount;
 +    if (counters && counters.null) {
 +      for (const count of counters.null) count('flowEnd', self.now().offset, 0, self.parser);
@@ -698,6 +737,23 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
      childToken = undefined;
      childFlow = undefined;
      self.containerState._closeFlow = undefined;
+   }
++
++  function paragraphContinuation() {
++    const paragraph = childFlow?._dispatchParagraphContinuation;
++    if (!paragraph) return;
++    childFlow._dispatchParagraphContinuation = undefined;
++    const record = self.parser.constructs.inlineSourceFact?.null?.[0];
++    const last = childFlow.events[childFlow.events.length - 1];
++    if (record && last && paragraph.end === last[1].end.offset) {
++      const point = self.now();
++      record('paragraphContinuation', {
++        start: paragraph.start,
++        end: point.offset,
++        lineEnded: point.column === 1
++      });
++    }
++  }
 diff --git a/lib/initialize/text.js b/lib/initialize/text.js
 --- a/lib/initialize/text.js
 +++ b/lib/initialize/text.js

@@ -363,6 +363,9 @@ func syntaxFactsSize(facts *mdengine.SyntaxFacts) int64 {
 	if facts.CodeSpan != nil {
 		size += int64(unsafe.Sizeof(*facts.CodeSpan))
 	}
+	if facts.ParagraphContinuation != nil {
+		size += int64(unsafe.Sizeof(*facts.ParagraphContinuation))
+	}
 	if facts.Marker != nil {
 		size += int64(unsafe.Sizeof(*facts.Marker))
 	}

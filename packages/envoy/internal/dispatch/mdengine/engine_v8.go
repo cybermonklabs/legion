@@ -189,7 +189,15 @@ func (e *Engine) Write(ctx context.Context, doc json.RawMessage) (WriteResult, e
 // RefusalPastCeiling refusal when it passes. limits.Cap limits the final UTF-8 bytes of a second
 // writing before the writer reads it and chooses between it and the first writing. Zero sets no bound.
 func (e *Engine) WriteWithin(ctx context.Context, doc json.RawMessage, limits WriteLimits) (WriteResult, error) {
-	r := writeRequest{Op: "write", Doc: doc, Ceiling: limits.Ceiling, Cap: limits.Cap}
+	return e.write(ctx, writeRequest{Op: "write", Doc: doc, Ceiling: limits.Ceiling, Cap: limits.Cap})
+}
+
+// WriteWithCodeFence retains a caller's source fence wherever it still encloses the code's value.
+func (e *Engine) WriteWithCodeFence(ctx context.Context, doc json.RawMessage, width int) (WriteResult, error) {
+	return e.write(ctx, writeRequest{Op: "write", Doc: doc, InlineCodeFenceWidth: width})
+}
+
+func (e *Engine) write(ctx context.Context, r writeRequest) (WriteResult, error) {
 	request, err := r.marshal()
 	if err != nil {
 		return WriteResult{}, err
@@ -318,10 +326,11 @@ func encodeRequest(value any) ([]byte, error) {
 }
 
 type writeRequest struct {
-	Op      string          `json:"op"`
-	Doc     json.RawMessage `json:"doc"`
-	Ceiling int             `json:"ceiling,omitempty"`
-	Cap     int             `json:"cap,omitempty"`
+	Op                   string          `json:"op"`
+	Doc                  json.RawMessage `json:"doc"`
+	Ceiling              int             `json:"ceiling,omitempty"`
+	Cap                  int             `json:"cap,omitempty"`
+	InlineCodeFenceWidth int             `json:"inlineCodeFenceWidth,omitempty"`
 }
 
 // Reformatting an already encoded document through json.Marshal allocates several times its
@@ -337,6 +346,9 @@ func (r writeRequest) marshal() ([]byte, error) {
 	if r.Cap != 0 {
 		size += len(`,"cap":`) + 20
 	}
+	if r.InlineCodeFenceWidth != 0 {
+		size += len(`,"inlineCodeFenceWidth":`) + 20
+	}
 	request := make([]byte, 0, size)
 	request = append(request, `{"op":"`...)
 	request = append(request, r.Op...)
@@ -349,6 +361,10 @@ func (r writeRequest) marshal() ([]byte, error) {
 	if r.Cap != 0 {
 		request = append(request, `,"cap":`...)
 		request = strconv.AppendInt(request, int64(r.Cap), 10)
+	}
+	if r.InlineCodeFenceWidth != 0 {
+		request = append(request, `,"inlineCodeFenceWidth":`...)
+		request = strconv.AppendInt(request, int64(r.InlineCodeFenceWidth), 10)
 	}
 	return append(request, '}'), nil
 }

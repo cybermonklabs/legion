@@ -2309,3 +2309,67 @@ index ba3fb19..03065dc 100644
 +  return false;
  }
 \ No newline at end of file
+diff --git a/dev/lib/content.js b/dev/lib/content.js
+--- a/dev/lib/content.js
++++ b/dev/lib/content.js
+@@ -31,8 +31,17 @@
+  * @type {Resolver}
+  */
+-function resolveContent(events) {
++function resolveContent(events, context) {
+   subtokenize(events)
++  if (context.parser.constructs.inlineSourceFact?.null?.[0]) {
++    const paragraph = events[events.length - 2]
++    const end = context._dispatchParagraphEnd ?? context.now().offset
++    context._dispatchParagraphEnd = undefined
++    context._dispatchParagraphContinuation =
++      paragraph?.[0] === 'exit' && paragraph[1].type === types.paragraph
++        ? {start: paragraph[1].start.offset, end}
++        : undefined
++  }
+   return events
+ }
+ 
+ /**
+@@ -161,6 +170,9 @@
+   function prefixed(code) {
++    if (code === codes.eof && self.parser.constructs.inlineSourceFact?.null?.[0]) {
++      self._dispatchParagraphEnd = self.now().offset
++    }
+     if (code === codes.eof || markdownLineEnding(code)) {
+       return nok(code)
+     }
+ 
+     // Always populated by defaults.
+diff --git a/lib/content.js b/lib/content.js
+--- a/lib/content.js
++++ b/lib/content.js
+@@ -34,8 +34,17 @@
+  * @type {Resolver}
+  */
+-function resolveContent(events) {
++function resolveContent(events, context) {
+   subtokenize(events);
++  if (context.parser.constructs.inlineSourceFact?.null?.[0]) {
++    const paragraph = events[events.length - 2];
++    const end = context._dispatchParagraphEnd ?? context.now().offset;
++    context._dispatchParagraphEnd = undefined;
++    context._dispatchParagraphContinuation =
++      paragraph?.[0] === 'exit' && paragraph[1].type === 'paragraph'
++        ? {start: paragraph[1].start.offset, end}
++        : undefined;
++  }
+   return events;
+ }
+ 
+ /**
+@@ -150,6 +159,9 @@
+   function prefixed(code) {
++    if (code === null && self.parser.constructs.inlineSourceFact?.null?.[0]) {
++      self._dispatchParagraphEnd = self.now().offset;
++    }
+     if (code === null || markdownLineEnding(code)) {
+       return nok(code);
+     }
+ 
+     // Always populated by defaults.

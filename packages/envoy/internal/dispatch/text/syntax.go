@@ -124,11 +124,16 @@ func ReadDocument(markdown string) (json.RawMessage, error) {
 // WriteDocument writes doc, a document's ProseMirror JSON, as Markdown with the editor's one
 // writer.
 func WriteDocument(doc json.RawMessage) (string, error) {
+	return WriteDocumentWithCodeFence(doc, 0)
+}
+
+// WriteDocumentWithCodeFence preserves a caller's source fence when it can still enclose its value.
+func WriteDocumentWithCodeFence(doc json.RawMessage, width int) (string, error) {
 	engine, err := syntaxEngine()
 	if err != nil {
 		return "", err
 	}
-	result, err := engine.Write(context.Background(), doc)
+	result, err := engine.WriteWithCodeFence(context.Background(), doc, width)
 	if err != nil {
 		return "", fmt.Errorf("text: write a body: %w", err)
 	}

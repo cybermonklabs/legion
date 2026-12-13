@@ -48,6 +48,10 @@ func (*Engine) WriteWithin(context.Context, json.RawMessage, WriteLimits) (Write
 	return WriteResult{}, ErrUnavailable
 }
 
+func (*Engine) WriteWithCodeFence(context.Context, json.RawMessage, int) (WriteResult, error) {
+	return WriteResult{}, ErrUnavailable
+}
+
 // WriteAttributes answers ErrUnavailable.
 func (*Engine) WriteAttributes(context.Context, string, []WrittenAttribute) (string, error) {
 	return "", ErrUnavailable

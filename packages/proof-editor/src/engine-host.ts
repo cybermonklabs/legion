@@ -17,6 +17,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { type AskBlock, readAskBlocks } from "./ask-block-reader.js";
 import type { BlockSchema } from "./block-schema.js";
+import { setInlineCodeFenceWidth } from "./code-span-lines.js";
 import { appendContentRun, type ContentRun } from "./container-content-starts.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { blockIdOf } from "./editor/schema/block-ids.js";
@@ -83,6 +84,7 @@ export type EngineRequest =
       readonly doc: DocumentJSON;
       readonly ceiling?: number;
       readonly cap?: number;
+      readonly inlineCodeFenceWidth?: number;
     }
   | {
       readonly op: "writeAttributes";
@@ -383,12 +385,17 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
 
   /** The construction ceiling bounds each writing in UTF-16 units. The byte cap excludes a second
    *  writing before its read-back; it does not replace the Go caller's check of the kept writing. */
-  const write = (json: DocumentJSON, ceiling?: number, cap?: number): EngineAnswer => {
+  const write = (
+    json: DocumentJSON,
+    ceiling?: number,
+    cap?: number,
+    inlineCodeFenceWidth?: number
+  ): EngineAnswer => {
     const engine = assembly("strict", true);
     // The tolerant rebuild every reader of another reader's document uses (./document-json.ts):
     // `Node.fromJSON` refuses attributes both readers write, such as an image's null title.
     const doc = documentFromJSON(engine.schema, json);
-    const trace = new WriteTrace(doc, undefined, ceiling);
+    const trace = new WriteTrace(doc, undefined, ceiling, inlineCodeFenceWidth);
     tracer.write = trace;
     let markdown: string;
     try {
@@ -456,7 +463,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           case "read":
             return read(request.markdown, request.policy, request.syntax === true);
           case "write":
-            return write(request.doc, request.ceiling, request.cap);
+            return write(request.doc, request.ceiling, request.cap, request.inlineCodeFenceWidth);
           case "writeAttributes":
             return writeAttributes(request.name, request.attributes);
           case "install":
@@ -771,6 +778,7 @@ const SYNTAX_FACTS = [
   "fenceLines",
   "codeSpan",
   "inlineSource",
+  "paragraphContinuation",
   "escapes",
   "marker",
   "label",
@@ -1124,7 +1132,8 @@ class WriteTrace {
   constructor(
     readonly doc: ProseMirrorNode,
     readonly opening?: { readonly name: string; readonly attributes: Record<string, string> },
-    readonly ceiling?: number
+    readonly ceiling?: number,
+    readonly inlineCodeFenceWidth?: number
   ) {}
 
   /**
@@ -1174,6 +1183,7 @@ class WriteTrace {
    *  so the handler of a tagged node places it, and records what each table cell writes. A write
    *  given a ceiling holds the writing to it (`WritingBound`). */
   watch(state: State): void {
+    setInlineCodeFenceWidth(state, this.inlineCodeFenceWidth);
     const handlers: Record<string, Handle> = state.handlers;
     for (const [type, handle] of Object.entries(handlers)) handlers[type] = this.#placing(handle);
     const ceiling = writingCeiling(this.ceiling);

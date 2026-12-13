@@ -151,12 +151,10 @@ func TestHeadRefsOfPieceReadsTheLeadingMarkAsText(t *testing.T) {
 // 4 KiB, which holds every cut's window, where a cut that read the whole line would read all 1 MiB
 // of it. Each cut reads its window at least twice over, its walk to the window's end and the head
 // read from it, so a cut whose reads went uncounted, which would read as little on a line of any
-// length, fails too. Only a window holding a `[` is read through goldmark's link parser
-// (linkRanges), which is the costly read; the first cut of the line of links shows the parser read
-// the window, since a cut inside a link moves back to the link's `[` only where the link was read,
-// and the address alone would leave `[x](` before the ellipsis. It stops at the first cut that
-// reads otherwise, so a cut that reads the whole line fails it in that cut's time rather than in
-// all fifty's.
+// length, fails too. The first cut of the line of links also proves the window's links were read:
+// a cut inside one moves back to its `[` only where the engine placed it, and an address alone
+// would leave `[x](` before the ellipsis. It stops at the first cut that reads otherwise, so a
+// cut that reads the whole line fails in that cut's time rather than in all fifty's.
 func TestHeadRefsCostsTheSameOnABodyOfAnyLength(t *testing.T) {
 	keys := strings.Repeat("CORE-1 ", (1<<20)/len("CORE-1 "))
 	const link = "[x](dispatch://CORE-1)"
@@ -184,5 +182,56 @@ func TestHeadRefsCostsTheSameOnABodyOfAnyLength(t *testing.T) {
 					len(body.text), body.name, limit, read, 2*window, window)
 			}
 		}
+	}
+}
+
+func TestHeadRefsClosesCodeWithTheSerializer(t *testing.T) {
+	for _, row := range []struct {
+		name, source, content string
+		limit                 int
+		width                 int
+	}{
+		{"same fence", "`abcdefghij` tail", "abcde", 8, 1},
+		{"original fence", "``abcdefghij`` tail", "abcde", 10, 2},
+		{"content needs two backticks", "``ab`cdefghijkl`` tail", "ab`cdefgh", 14, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := mustHeadRefs(t, row.source, row.limit, "…", text.Origins{})
+			if !strings.HasSuffix(got, "…") {
+				t.Fatalf("HeadRefs(%q, %d) = %q, missing ellipsis", row.source, row.limit, got)
+			}
+			head := strings.TrimSuffix(got, "…")
+			spans, err := text.CodeRanges(head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(spans) != 1 || spans[0].Block || spans[0].Start != 0 || spans[0].End != len(head) || spans[0].Opener != row.width {
+				t.Fatalf("HeadRefs(%q, %d) = %q, code boundaries %+v, want one whole span with fence width %d", row.source, row.limit, got, spans, row.width)
+			}
+			raw, err := text.ReadDocument(head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc headNode
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if len(doc.Content) != 1 || doc.Content[0].Type != "paragraph" || len(doc.Content[0].Content) != 1 {
+				t.Fatalf("HeadRefs(%q, %d) = %q, tree %s", row.source, row.limit, got, raw)
+			}
+			value := doc.Content[0].Content[0]
+			if value.Type != "text" || value.Text != row.content || len(value.Marks) != 1 || value.Marks[0].Type != "inlineCode" {
+				t.Fatalf("HeadRefs(%q, %d) = %q, tree %s, want code text %q", row.source, row.limit, got, raw, row.content)
+			}
+		})
+	}
+}
+
+func TestHeadRefsKeepsCodeAcrossATruncatedPartialLine(t *testing.T) {
+	const limit = 10
+	window := "See `" + strings.Repeat("x", limit+longestWholeReferenceRunes-len("See `\n ")) + "\n "
+	source := window + "continued` tail"
+	if got := mustHeadRefs(t, source, limit, "…", text.Origins{}); got != "See…" {
+		t.Fatalf("HeadRefs(partial line, %d) = %q, want %q", limit, got, "See…")
 	}
 }

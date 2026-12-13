@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -427,5 +428,27 @@ func TestWithoutSharedReadsSendsEveryReadToTheEngine(t *testing.T) {
 	}
 	if got := engineReads(t) - before; got != 1 {
 		t.Errorf("measured read after warm call made %d engine reads, want 1", got)
+	}
+}
+
+func TestSharedReadSizeCountsParagraphContinuation(t *testing.T) {
+	e, err := engine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := mdengine.ReadPolicy{SoftBreaks: mdengine.SoftBreaksSpace, RawHTML: mdengine.RawHTMLRefuse, TypedBlocks: mdengine.TypedBlocksNone, SyntaxOnly: true}
+	result, err := e.Read(context.Background(), "One `tick\n ", policy, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Syntax == nil || result.Syntax.Data == nil || result.Syntax.Data.ParagraphContinuation == nil {
+		t.Fatal("read returned no paragraph continuation")
+	}
+	facts := result.Syntax.Data
+	without := *facts
+	without.ParagraphContinuation = nil
+	want := int64(unsafe.Sizeof(*facts.ParagraphContinuation))
+	if got := syntaxFactsSize(facts) - syntaxFactsSize(&without); got != want {
+		t.Fatalf("continuation retained bytes = %d, want %d", got, want)
 	}
 }
