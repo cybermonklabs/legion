@@ -121,6 +121,7 @@ import {
   WINDOW,
 } from "./nesting-layout";
 import { engineDocument } from "./read-back";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Locator, type Page, type TestInfo, test } from "./test";
 
 /** What step 5 types at the end of the deepest block. */
@@ -762,6 +763,23 @@ test(DRAWN_CONTROL_TITLE, async ({ browser }, testInfo) => {
         title: "visibility hidden ancestor",
       },
       {
+        css: "h2 { content-visibility: hidden !important; }",
+        rejects: true,
+        state: { contentVisibility: "hidden", hasBox: true, hasText: true },
+        title: "own content skipping",
+      },
+      {
+        css: "li:has(> h2) { content-visibility: hidden !important; }",
+        rejects: true,
+        state: {
+          hasText: true,
+          native: { layout: false },
+          parentContentVisibility: "hidden",
+          parentHeight: 0,
+        },
+        title: "ancestor content skipping with retained text rectangles",
+      },
+      {
         css: ":is(li, h1, h2) { display: contents !important; }",
         rejects: false,
         state: { display: "contents", hasBox: false, hasText: true, parentDisplay: "contents" },
@@ -781,19 +799,56 @@ test(DRAWN_CONTROL_TITLE, async ({ browser }, testInfo) => {
         state: { hasBox: true, hasText: true, parentVisibility: "hidden", visibility: "visible" },
         title: "visible descendants of hidden ancestors",
       },
+      {
+        css:
+          "li { visibility: hidden !important; } " +
+          ".milkdown .editor :is(p, h1, h2) " +
+          "{ display: contents !important; visibility: visible !important; }",
+        rejects: false,
+        state: {
+          display: "contents",
+          hasBox: false,
+          hasText: true,
+          parentVisibility: "hidden",
+          visibility: "visible",
+        },
+        title: "boxless visible override below a hidden boxed ancestor",
+      },
+      {
+        css: "h2 { position: relative !important; top: 200vh !important; }",
+        rejects: false,
+        state: { belowWindow: true, native: { layout: true } },
+        title: "ordinary offscreen text",
+      },
     ] as const;
     for (const control of controls) {
       await underStyle(page, `.milkdown .editor ${control.css}`, async () => {
         const state = await editor.locator("h2").evaluate((heading) => {
           const parent = heading.parentElement;
           if (parent === null) throw new Error("the heading has no parent");
+          const options = {
+            layout: { contentVisibilityAuto: false },
+            visibility: { contentVisibilityAuto: false, visibilityProperty: true },
+            auto: { contentVisibilityAuto: true, visibilityProperty: true },
+          };
+          const native = {
+            layout: heading.checkVisibility(options.layout),
+            visibility: heading.checkVisibility(options.visibility),
+            auto: heading.checkVisibility(options.auto),
+          };
           const range = document.createRange();
           range.selectNodeContents(heading);
           return {
+            belowWindow: heading.getBoundingClientRect().top > window.innerHeight,
+            contentVisibility: getComputedStyle(heading).contentVisibility,
             display: getComputedStyle(heading).display,
             hasBox: heading.getClientRects().length > 0,
             hasText: range.getClientRects().length > 0,
+            native,
+            options,
+            parentContentVisibility: getComputedStyle(parent).contentVisibility,
             parentDisplay: getComputedStyle(parent).display,
+            parentHeight: parent.getBoundingClientRect().height,
             parentVisibility: getComputedStyle(parent).visibility,
             visibility: getComputedStyle(heading).visibility,
             width: heading.getBoundingClientRect().width,
@@ -804,6 +859,10 @@ test(DRAWN_CONTROL_TITLE, async ({ browser }, testInfo) => {
         const structural = await structuralDOMShape(editor);
         const problems = shapeDifferences("drawn", expected, drawn);
         record[control.title] = { drawn, problems, state, structural };
+        await testInfo.attach(control.title, {
+          body: await page.screenshot({ fullPage: true }),
+          contentType: "image/png",
+        });
         expect(problems.length > 0, `${control.title} changes the drawn shape`).toBe(
           control.rejects
         );
@@ -853,6 +912,86 @@ test(DRAWN_CONTROL_TITLE, async ({ browser }, testInfo) => {
     ).toEqual([]);
   } finally {
     await attachRecord(testInfo, DRAWN_CONTROL_TITLE, record);
+    await context.close();
+  }
+});
+
+const FOLD_CONTROL_TITLE = "step 0 rejects a real outliner fold without changing the document";
+
+// SLOW(>=2s): a deep live document folded and unfolded through its own outline control.
+test(FOLD_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(DEADLINES.draw + 60_000);
+  await seedProject();
+  const entry = fixture("list-nested-33-deep-with-headings");
+  const expected = shapeOf(entry.pm_json);
+  const seeded = await seedView("editable", entry.markdown, FOLD_CONTROL_TITLE);
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const record: Record<string, unknown> = {};
+  try {
+    await visit(page, seeded.path);
+    await awaitDrawn(page, "editable", DEADLINES.draw);
+    const editor = editorOf(page, "editable");
+    expect(shapeDifferences("unfolded", expected, await drawnShape(editor))).toEqual([]);
+    const model = await editorTree(editor);
+    const stored = await seeded.stored();
+    const item = editor.locator("li").nth(31);
+    const source = item.locator(":scope > p");
+    await expect(source).toHaveText("level 32");
+    await source.click();
+    await source.hover();
+    const id = await settledValue("source block ID", () => item.getAttribute("data-block-id"));
+    if (!id) throw new Error("the fold target has no stable block ID");
+    const controls = page.locator(".proof-outline-controls:visible");
+    await expect(controls).toHaveAttribute("data-outline-block-id", id);
+    await controls.getByRole("button", { name: "Fold block", exact: true }).click();
+    const folded = item.locator(":scope > ul");
+    await expect(folded).toHaveAttribute("hidden", "until-found");
+    await expect(folded).toHaveAttribute("data-outline-hidden", "");
+    await expect(source).toBeVisible();
+    const native = await folded.evaluate((element) => {
+      const heading = element.querySelector("h2");
+      if (heading === null) throw new Error("the folded list has no required heading");
+      const options = { contentVisibilityAuto: false, visibilityProperty: true };
+      const visible = heading.checkVisibility(options);
+      const range = document.createRange();
+      range.selectNodeContents(heading);
+      return {
+        contentVisibility: getComputedStyle(element).contentVisibility,
+        elementRectangles: heading.getClientRects().length,
+        hidden: element.getAttribute("hidden"),
+        options,
+        outlineHidden: element.hasAttribute("data-outline-hidden"),
+        textRectangles: range.getClientRects().length,
+        visible,
+      };
+    });
+    expect(native).toMatchObject({
+      contentVisibility: "hidden",
+      hidden: "until-found",
+      outlineHidden: true,
+      visible: false,
+    });
+    const drawn = await drawnShape(editor);
+    record.folded = { drawn, native };
+    await testInfo.attach("the product fold", {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: "image/png",
+    });
+    expect(shapeDifferences("folded", expected, drawn)).not.toEqual([]);
+    expect(shapeDifferences("structural", expected, await structuralDOMShape(editor))).toEqual([]);
+    expect(await editorTree(editor)).toEqual(model);
+    expect(await seeded.stored()).toEqual(stored);
+    await expect(typeAtDeepestEnd(page, editor, "must not type")).rejects.toThrow();
+    expect(await editorTree(editor)).toEqual(model);
+    await source.hover();
+    await expect(controls).toHaveAttribute("data-outline-block-id", id);
+    await controls.getByRole("button", { name: "Unfold block", exact: true }).click();
+    await expect(folded).not.toHaveAttribute("hidden");
+    await expect
+      .poll(async () => shapeDifferences("unfolded", expected, await drawnShape(editor)))
+      .toEqual([]);
+  } finally {
+    await attachRecord(testInfo, FOLD_CONTROL_TITLE, record);
     await context.close();
   }
 });
@@ -1020,47 +1159,56 @@ test(CARET_CONTROL_TITLE, async ({ browser }, testInfo) => {
     expect(moved.problems, "step 5 rejects a caret in another block").not.toEqual([]);
     await clean("clean after the moved caret");
 
-    for (const [name, css] of [
-      ["undrawn", "display: none"],
-      ["invisible", "visibility: hidden"],
+    for (const [name, selector, css] of [
+      ["undrawn", "blockquote li:last-child > p", "display: none"],
+      ["invisible", "blockquote li:last-child > p", "visibility: hidden"],
+      ["contents skipped", "blockquote li:last-child > p", "content-visibility: hidden"],
+      ["ancestor skipped", "blockquote li:last-child", "content-visibility: hidden"],
     ] as const) {
-      await underStyle(
-        page,
-        `.milkdown .editor blockquote li:last-child > p { ${css} !important; }`,
-        async () => {
-          await settle(
-            name,
-            (state) =>
-              state.focused &&
-              state.ranges === 1 &&
-              state.collapsed &&
-              state.inTarget &&
-              state.synced &&
-              state.atTargetEnd
-          );
-          const geometry = await editor.evaluate(() => {
-            const selection = window.getSelection();
-            if (selection?.rangeCount !== 1) throw new Error("there is no selection range");
-            const range = selection.getRangeAt(0);
-            const element = range.startContainer.parentElement;
-            if (element === null) throw new Error("the selection has no parent element");
-            return {
-              rectangles: range.getClientRects().length,
-              visibility: getComputedStyle(element).visibility,
-            };
-          });
-          if (name === "undrawn") expect(geometry.rectangles).toBe(0);
-          else {
-            expect(geometry.rectangles).toBeGreaterThan(0);
-            expect(geometry.visibility).toBe("hidden");
-          }
-          const reading = await caretPlace(editor, target);
-          record[name] = { geometry, reading };
-          expect(reading.problems.length, `step 5 rejects the ${name} caret`).toBeGreaterThan(0);
-          expect(reading.caret, "no visible caret rectangle is fabricated").toBeNull();
-          expect(reading.inside).toBe(false);
+      await underStyle(page, `.milkdown .editor ${selector} { ${css} !important; }`, async () => {
+        await settle(
+          name,
+          (state) =>
+            state.focused &&
+            state.ranges === 1 &&
+            state.collapsed &&
+            state.inTarget &&
+            state.synced &&
+            state.atTargetEnd
+        );
+        const geometry = await editor.evaluate((dom, selector) => {
+          const selection = window.getSelection();
+          if (selection?.rangeCount !== 1) throw new Error("there is no selection range");
+          const range = selection.getRangeAt(0);
+          const element = range.startContainer.parentElement;
+          if (element === null) throw new Error("the selection has no parent element");
+          const hidden = dom.querySelector(selector);
+          if (hidden === null) throw new Error("the hiding control has no target");
+          const options = { contentVisibilityAuto: false, visibilityProperty: true };
+          return {
+            contentVisibility: getComputedStyle(hidden).contentVisibility,
+            native: element.checkVisibility(options),
+            options,
+            rectangles: range.getClientRects().length,
+            visibility: getComputedStyle(element).visibility,
+          };
+        }, selector);
+        if (name === "undrawn") expect(geometry.rectangles).toBe(0);
+        else if (name === "invisible") {
+          expect(geometry.rectangles).toBeGreaterThan(0);
+          expect(geometry.visibility).toBe("hidden");
         }
-      );
+        if (name.endsWith("skipped")) expect(geometry.contentVisibility).toBe("hidden");
+        const reading = await caretPlace(editor, target);
+        record[name] = { geometry, reading };
+        expect(reading.problems.length, `step 5 rejects the ${name} caret`).toBeGreaterThan(0);
+        expect(reading.caret, "no visible caret rectangle is fabricated").toBeNull();
+        expect(reading.inside).toBe(false);
+        await expect(typeAtDeepestEnd(page, editor, "must not type")).rejects.toThrow();
+        expect(
+          shapeDifferences("unchanged target", typed, shapeOf(await editorTree(editor)))
+        ).toEqual([]);
+      });
       await clean(`clean after the ${name} caret`);
     }
 

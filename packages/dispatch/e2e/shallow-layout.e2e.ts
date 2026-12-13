@@ -699,18 +699,54 @@ test(BOXLESS_CONTROL_TITLE, async ({ browser }, testInfo) => {
     expect(narrowTexts(contents.geometry), "the question drawn without a box of its own").toEqual(
       []
     );
-    const hidden = await underStyle(page, ".milkdown .editor p { display: none !important; }", () =>
-      readBlocks(editor)
-    );
-    record.hidden = hidden;
     const baseParagraphs = contents.blocks.boxes.filter(([type]) => type === "paragraph");
-    const hiddenParagraphs = hidden.boxes.filter(([type]) => type === "paragraph");
-    expect(baseParagraphs.map((box) => box.slice(0, 5))).toEqual(
-      hiddenParagraphs.map((box) => box.slice(0, 5))
-    );
     expect(baseParagraphs.map((box) => box[5])).toEqual([true, false, false]);
-    expect(hiddenParagraphs.map((box) => box[5])).toEqual([false, false, false]);
-    expect(boxDifferences(hiddenParagraphs, baseParagraphs)).not.toEqual([]);
+    const hiddenReadings: Record<string, unknown> = {};
+    record.hidden = hiddenReadings;
+    for (const [property, value] of [
+      ["display", "none"],
+      ["visibility", "hidden"],
+      ["content-visibility", "hidden"],
+    ] as const) {
+      const hidden = await underStyle(
+        page,
+        `.milkdown .editor p { ${property}: ${value} !important; }`,
+        async () => {
+          const native = await editor
+            .locator("p")
+            .filter({ hasText: QUESTION })
+            .evaluate((paragraph, property) => {
+              const options = { contentVisibilityAuto: false, visibilityProperty: true };
+              const visible = paragraph.checkVisibility(options);
+              const range = document.createRange();
+              range.selectNodeContents(paragraph);
+              return {
+                elementRectangles: paragraph.getClientRects().length,
+                options,
+                property: getComputedStyle(paragraph).getPropertyValue(property),
+                textRectangles: range.getClientRects().length,
+                visible,
+              };
+            }, property);
+          return { blocks: await readBlocks(editor), geometry: await readLevels(editor), native };
+        }
+      );
+      hiddenReadings[property] = hidden;
+      expect(hidden.native.property, "the hiding property holds").toBe(value);
+      if (property === "visibility") expect(hidden.native.textRectangles).toBeGreaterThan(0);
+      const hiddenParagraphs = hidden.blocks.boxes.filter(([type]) => type === "paragraph");
+      expect(hiddenParagraphs.map((box) => box[5])).toEqual([false, false, false]);
+      expect(boxDifferences(hiddenParagraphs, baseParagraphs)).not.toEqual([]);
+      expect(hidden.geometry.texts).toEqual([]);
+      expect(hidden.geometry.levels.map(({ twenty }) => twenty)).toEqual(
+        drawn.levels.map(({ twenty }) => twenty)
+      );
+      if (property === "display") {
+        expect(baseParagraphs.map((box) => box.slice(0, 5))).toEqual(
+          hiddenParagraphs.map((box) => box.slice(0, 5))
+        );
+      }
+    }
   } finally {
     await attachRecord(testInfo, BOXLESS_CONTROL_TITLE, record);
     await context.close();
@@ -768,6 +804,38 @@ test(TASK_CONTROL_TITLE, async ({ browser }, testInfo) => {
         ),
         taken.reasons.join("\n")
       ).toBe(true);
+    }
+    for (const [property, value] of [
+      ["visibility", "hidden"],
+      ["opacity", "0"],
+    ] as const) {
+      const hidden = await underStyle(
+        page,
+        `${TASK_LINE_TAKEN}\n` +
+          `.milkdown .proof-task-checkbox { ${property}: ${value} !important; }`,
+        async () => ({
+          geometry: await readLevels(editor),
+          native: await editor.locator(".proof-task-checkbox").evaluateAll(
+            (checkboxes, property) =>
+              checkboxes.map((checkbox) => ({
+                property: getComputedStyle(checkbox).getPropertyValue(property),
+                width: checkbox.getBoundingClientRect().width,
+              })),
+            property
+          ),
+        })
+      );
+      record[`blocker ${property}`] = hidden;
+      expect(hidden.native).toHaveLength(2);
+      for (const blocker of hidden.native) {
+        expect(blocker.property).toBe(value);
+        expect(blocker.width).toBeGreaterThan(0);
+      }
+      expect(hidden.geometry.levels.filter(({ twenty, width }) => width < twenty)).toEqual([]);
+      expect(narrowTexts(hidden.geometry).map(({ text }) => text)).toEqual([
+        "unchecked",
+        "checked",
+      ]);
     }
     const boxed = await underStyle(
       page,

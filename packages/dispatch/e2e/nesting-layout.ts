@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
+import type { JSHandle } from "@playwright/test";
 import type {} from "../web/src/features/doc/editor";
 
 import {
@@ -42,6 +43,7 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { nextFrames } from "./frames";
+import { functionInPage } from "./function-in-page";
 import { pinFontFaces } from "./layout-check";
 import type { LayoutReading } from "./layout-measure";
 import { routeLegacyDist } from "./legacy-web-dist";
@@ -340,7 +342,12 @@ export async function awaitDrawn(page: Page, view: View, timeout: number): Promi
   await awaitEditor(page, view, timeout);
   await settledValue(
     "what the editor draws",
-    () => editorOf(page, view).evaluate(readDOMShape, "drawn" as const),
+    () => {
+      const editor = editorOf(page, view);
+      return readDOMSnapshot(editor, (exposure) =>
+        editor.evaluate(readDOMShape, { argument: "drawn" as const, exposure })
+      );
+    },
     { intervals: [250], timeout }
   );
 }
@@ -414,6 +421,102 @@ export function shapeOf(tree: DocumentJSON): DocumentShape {
   return shapeOfBlocks(blocks, structure);
 }
 
+interface DOMExposureState {
+  readonly box: boolean;
+  readonly contents: boolean;
+  readonly visible: boolean;
+}
+
+interface DOMExposedContent {
+  readonly drawn: boolean;
+  readonly rects: readonly DOMRect[];
+  readonly text: string;
+}
+
+interface DOMExposure {
+  readonly content: (element: Element) => DOMExposedContent;
+  readonly state: (element: Element) => DOMExposureState;
+}
+
+interface DOMSnapshotArgument<Argument> {
+  readonly argument: Argument;
+  readonly exposure: () => DOMExposure;
+}
+
+function browserExposure(): DOMExposure {
+  const states = new WeakMap<Element, DOMExposureState>();
+  const contents = new WeakMap<Element, DOMExposedContent>();
+  const options = { contentVisibilityAuto: false };
+  const state = (element: Element): DOMExposureState => {
+    const known = states.get(element);
+    if (known !== undefined) return known;
+    const style = getComputedStyle(element);
+    // Hidden or transparent boxes can still take space from a text line.
+    const box = element.checkVisibility(options);
+    let container: Element | null = element;
+    while (container !== null && getComputedStyle(container).display === "contents") {
+      container = container.parentElement;
+    }
+    const value = {
+      box,
+      contents:
+        container !== null &&
+        (container === element ? box : container.checkVisibility(options)) &&
+        getComputedStyle(container).contentVisibility !== "hidden",
+      visible: style.visibility === "visible",
+    };
+    states.set(element, value);
+    return value;
+  };
+  const content = (element: Element): DOMExposedContent => {
+    const known = contents.get(element);
+    if (known !== undefined) return known;
+    const exposed = state(element);
+    let drawn = exposed.contents && exposed.visible && exposed.box;
+    let text = "";
+    const rects: DOMRect[] = [];
+    if (exposed.contents) {
+      for (const child of element.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE && exposed.visible) {
+          const range = document.createRange();
+          range.selectNode(child);
+          const boxes = [...range.getClientRects()];
+          if (boxes.length > 0) {
+            drawn = true;
+            text += child.textContent ?? "";
+            rects.push(...boxes);
+          }
+        } else if (
+          child instanceof Element &&
+          child.getAttribute("contenteditable") !== "false" &&
+          !child.classList.value.includes("collab-cursor")
+        ) {
+          const nested = content(child);
+          drawn ||= nested.drawn;
+          text += nested.text;
+          rects.push(...nested.rects);
+        }
+      }
+    }
+    const value = { drawn, rects, text };
+    contents.set(element, value);
+    return value;
+  };
+  return { content, state };
+}
+
+async function readDOMSnapshot(
+  editor: Locator,
+  read: (exposure: JSHandle<() => DOMExposure>) => Promise<string>
+): Promise<string> {
+  const exposure = await functionInPage(editor.page(), browserExposure);
+  try {
+    return await read(exposure);
+  } finally {
+    await exposure.dispose();
+  }
+}
+
 /** The shape the editor draws, read off its DOM, in the terms `shapeOf` reads a tree in: an `ul`
  *  or an `ol` is a list, an `li` its item, a `blockquote` a quote, a `section` that names a block
  *  type that typed block, and a `p`, a heading of its level or a `pre` a text block, whose text is
@@ -421,7 +524,11 @@ export function shapeOf(tree: DocumentJSON): DocumentShape {
  *  a collaborator's caret). In drawn mode only visible text and boxes count. Boxless wrappers
  *  can still draw text, and visibility can be restored below a hidden ancestor, so neither
  *  discards a subtree. Other wrappers open no level and part no siblings. Runs in the page. */
-function readDOMShape(root: Element, mode: "drawn" | "structural"): string {
+function readDOMShape(
+  root: Element,
+  { argument: mode, exposure: makeExposure }: DOMSnapshotArgument<"drawn" | "structural">
+): string {
+  const exposure = makeExposure();
   const kinds: Record<string, string> = {
     BLOCKQUOTE: "blockquote",
     LI: "list_item",
@@ -444,35 +551,20 @@ function readDOMShape(root: Element, mode: "drawn" | "structural"): string {
     return nonEditable || element.classList.value.includes("collab-cursor");
   };
   const textOf = (element: Element): { drawn: boolean; text: string } => {
-    const visible = mode === "structural" || getComputedStyle(element).visibility === "visible";
-    let drawn = mode === "structural" || (visible && element.getClientRects().length > 0);
+    if (mode === "drawn") return exposure.content(element);
     let text = "";
     for (const child of element.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE && visible) {
-        let drawnText = mode === "structural";
-        if (!drawnText) {
-          const range = document.createRange();
-          range.selectNode(child);
-          drawnText = range.getClientRects().length > 0;
-        }
-        if (drawnText) {
-          drawn = true;
-          text += child.textContent ?? "";
-        }
-      } else if (child instanceof Element && !chrome(child)) {
-        const contents = textOf(child);
-        drawn ||= contents.drawn;
-        text += contents.text;
-      }
+      if (child.nodeType === Node.TEXT_NODE) text += child.textContent ?? "";
+      else if (child instanceof Element && !chrome(child)) text += textOf(child).text;
     }
-    return { drawn, text };
+    return { drawn: true, text };
   };
   const blocks: { level: number; path: string; text: string }[] = [];
   const structure: string[] = [];
   const walk = (element: Element, path: readonly string[], level: number): boolean => {
-    let drawn =
-      mode === "structural" ||
-      (getComputedStyle(element).visibility === "visible" && element.getClientRects().length > 0);
+    const exposed = mode === "drawn" ? exposure.state(element) : undefined;
+    if (exposed !== undefined && !exposed.contents) return false;
+    let drawn = mode === "structural" || (exposed?.visible === true && exposed.box);
     for (const child of element.children) {
       if (chrome(child)) continue;
       const text = texts[child.tagName];
@@ -507,7 +599,10 @@ function readDOMShape(root: Element, mode: "drawn" | "structural"): string {
 }
 
 async function shapeFromDOM(editor: Locator, mode: "drawn" | "structural"): Promise<DocumentShape> {
-  const { blocks, structure } = JSON.parse(await editor.evaluate(readDOMShape, mode)) as {
+  const text = await readDOMSnapshot(editor, (exposure) =>
+    editor.evaluate(readDOMShape, { argument: mode, exposure })
+  );
+  const { blocks, structure } = JSON.parse(text) as {
     blocks: TextBlock[];
     structure: string[];
   };
@@ -695,7 +790,11 @@ const SELECTORS = {
  *  boxes that can end an inline text block's line include page chrome, but exclude the block
  *  itself, its descendants and its ancestors.
  *  Runs in the page. */
-function readGeometry(root: Element, selectors: typeof SELECTORS): string {
+function readGeometry(
+  root: Element,
+  { argument: selectors, exposure: makeExposure }: DOMSnapshotArgument<typeof SELECTORS>
+): string {
+  const exposure = makeExposure();
   const chrome = (element: Element): boolean => {
     for (let at: Element | null = element; at !== null && at !== root; at = at.parentElement) {
       // Chrome markers cannot change during this synchronous geometry read.
@@ -799,10 +898,9 @@ function readGeometry(root: Element, selectors: typeof SELECTORS): string {
     const rtl = getComputedStyle(element).direction === "rtl";
     const start = rtl ? line.right : line.left;
     let end = rtl ? edge.left : edge.left + edge.width;
-    drawn ??= [...document.querySelectorAll("*")].map((other) => ({
-      element: other,
-      rects: [...other.getClientRects()],
-    }));
+    drawn ??= [...document.querySelectorAll("*")]
+      .filter((other) => exposure.state(other).box)
+      .map((other) => ({ element: other, rects: [...other.getClientRects()] }));
     for (const other of drawn) {
       if (element.contains(other.element) || other.element.contains(element)) continue;
       for (const rect of other.rects) {
@@ -818,10 +916,8 @@ function readGeometry(root: Element, selectors: typeof SELECTORS): string {
     return Math.max(0, rtl ? start - end : end - start);
   };
   const textBoxes = blocks.flatMap((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const rects = [...range.getClientRects()];
-    const [firstRect] = rects;
+    const drawn = exposure.content(element);
+    const [firstRect] = drawn.rects;
     if (firstRect === undefined) return [];
     const display = getComputedStyle(element).display;
     const drawnInline = display === "contents" || display === "inline";
@@ -829,7 +925,7 @@ function readGeometry(root: Element, selectors: typeof SELECTORS): string {
       {
         depth: depthOf(element),
         layout: drawnInline ? "inline" : "block",
-        text: (element.textContent ?? "").slice(0, 40),
+        text: drawn.text.slice(0, 40),
         twenty: twentyOf(element),
         width: drawnInline ? lineRoom(element, firstRect) : content(element).width,
       },
@@ -841,7 +937,9 @@ function readGeometry(root: Element, selectors: typeof SELECTORS): string {
 /** The levels and text blocks of the drawn document. The row calls it once `awaitDrawn` has read
  *  the drawing still and the frames after any change of the page's styles have run. */
 export async function readLevels(editor: Locator): Promise<Geometry> {
-  const text = await editor.evaluate(readGeometry, SELECTORS);
+  const text = await readDOMSnapshot(editor, (exposure) =>
+    editor.evaluate(readGeometry, { argument: SELECTORS, exposure })
+  );
   return JSON.parse(text) as Geometry;
 }
 
@@ -1260,7 +1358,11 @@ type BlockBox = readonly [
 /** Every block node of the editor's document, in document order, with the box of the DOM the
  *  editor draws it as (`view.nodeDOM`), and whether the drawing holds a list or a quote that
  *  shows. Runs in the page. */
-function readBlockBoxes(dom: Element): string {
+function readBlockBoxes(
+  dom: Element,
+  { exposure: makeExposure }: DOMSnapshotArgument<undefined>
+): string {
+  const exposure = makeExposure();
   const handle = window.__dispatchEditorHandles?.get(dom);
   if (handle === undefined) throw new Error("the editor has no test handle");
   const round = (value: number): number => Math.round(value * 100) / 100;
@@ -1269,12 +1371,7 @@ function readBlockBoxes(dom: Element): string {
     if (!node.isBlock) return false;
     const drawn = handle.view.nodeDOM(pos);
     const box = drawn instanceof Element ? drawn.getBoundingClientRect() : new DOMRect(0, 0, 0, 0);
-    let visible = drawn instanceof Element && drawn.getClientRects().length > 0;
-    if (drawn instanceof Element && !visible) {
-      const range = document.createRange();
-      range.selectNodeContents(drawn);
-      visible = range.getClientRects().length > 0;
-    }
+    const visible = drawn instanceof Element && exposure.content(drawn).drawn;
     boxes.push([
       node.type.name,
       round(box.left + window.scrollX),
@@ -1287,7 +1384,7 @@ function readBlockBoxes(dom: Element): string {
   });
   const shows = (element: Element): boolean =>
     element.closest('[contenteditable="false"]:not(.ProseMirror)') === null &&
-    element.getClientRects().length > 0;
+    exposure.content(element).drawn;
   const nested = [...dom.querySelectorAll("li, blockquote > *")].some(shows);
   return JSON.stringify({ boxes, nested });
 }
@@ -1329,10 +1426,14 @@ export async function settledBlocks(editor: Locator, timeout: number): Promise<B
       timeout,
     })
     .toBe(0);
-  const text = await settledValue("the document's blocks", () => editor.evaluate(readBlockBoxes), {
-    intervals: [250],
-    timeout,
-  });
+  const text = await settledValue(
+    "the document's blocks",
+    () =>
+      readDOMSnapshot(editor, (exposure) =>
+        editor.evaluate(readBlockBoxes, { argument: undefined, exposure })
+      ),
+    { intervals: [250], timeout }
+  );
   return JSON.parse(text) as BlockReading;
 }
 
@@ -1340,7 +1441,10 @@ export async function settledBlocks(editor: Locator, timeout: number): Promise<B
  *  since taken a change of its styles and the frames after it (`setNestingGates`, `nudgeIndents`):
  *  `getBoundingClientRect` lays the page out before it answers. */
 export async function readBlocks(editor: Locator): Promise<BlockReading> {
-  return JSON.parse(await editor.evaluate(readBlockBoxes)) as BlockReading;
+  const text = await readDOMSnapshot(editor, (exposure) =>
+    editor.evaluate(readBlockBoxes, { argument: undefined, exposure })
+  );
+  return JSON.parse(text) as BlockReading;
 }
 
 /** Missing, undrawn and geometrically changed blocks are differences, never eligibility reasons. */
@@ -1415,7 +1519,11 @@ export async function nudgeIndents(page: Page, on: boolean): Promise<void> {
 /** The text of the last text block of the deepest level, the document position its content
  *  starts at, and the point at the end of its last line, inside its content box, after it is
  *  scrolled to the middle of the window. Runs in the page. */
-function deepestEnd(root: Element, selectors: typeof SELECTORS): string {
+function deepestEnd(
+  root: Element,
+  { argument: selectors, exposure: makeExposure }: DOMSnapshotArgument<typeof SELECTORS>
+): string {
+  const exposure = makeExposure();
   const levels = new Set(root.querySelectorAll(selectors.levels));
   const chrome = (element: Element): boolean => {
     for (let at: Element | null = element; at !== null && at !== root; at = at.parentElement) {
@@ -1438,6 +1546,9 @@ function deepestEnd(root: Element, selectors: typeof SELECTORS): string {
     }
   }
   if (deepest === undefined) throw new Error("the document draws no text block");
+  if (!exposure.content(deepest).drawn) {
+    throw new Error("the last text block of the deepest level is not drawn");
+  }
   const handle = window.__dispatchEditorHandles?.get(root);
   if (handle === undefined) throw new Error("the editor has no test handle");
   const start = handle.view.state.doc.resolve(handle.view.posAtDOM(deepest, 0)).start();
@@ -1473,7 +1584,10 @@ export async function typeAtDeepestEnd(
   editor: Locator,
   typed: string
 ): Promise<TypingTarget> {
-  const end = JSON.parse(await editor.evaluate(deepestEnd, SELECTORS)) as {
+  const text = await readDOMSnapshot(editor, (exposure) =>
+    editor.evaluate(deepestEnd, { argument: SELECTORS, exposure })
+  );
+  const end = JSON.parse(text) as {
     depth: number;
     start: number;
     text: string;
@@ -1499,121 +1613,128 @@ interface CaretReading {
  *  stand at the block's end. The editor's model position alone survives a blur and a page
  *  selection moved elsewhere, so only the DOM range's own visible rectangle is measured. */
 export async function caretPlace(editor: Locator, target: TypingTarget): Promise<CaretReading> {
-  const text = await editor.evaluate((dom, wanted) => {
-    const handle = window.__dispatchEditorHandles?.get(dom);
-    if (handle === undefined) throw new Error("the editor has no test handle");
-    const { view } = handle;
-    const model = view.state.selection;
-    const resolved = view.state.doc.resolve(wanted.start);
-    const block = resolved.parent;
-    const end = resolved.end();
-    const targetDOM = resolved.depth > 0 ? view.nodeDOM(resolved.before()) : null;
-    const selection = window.getSelection();
-    const anchor = selection?.anchorNode ?? null;
-    const focus = selection?.focusNode ?? null;
-    const focused = view.hasFocus();
-    const inTarget =
-      targetDOM instanceof Element &&
-      anchor !== null &&
-      focus !== null &&
-      targetDOM.contains(anchor) &&
-      targetDOM.contains(focus);
-    const mappingErrors: string[] = [];
-    const positionOf = (node: Node | null, offset: number): number | null => {
-      if (node === null || !view.dom.contains(node)) return null;
-      try {
-        return view.posAtDOM(node, offset);
-      } catch (error) {
-        mappingErrors.push(error instanceof Error ? error.message : String(error));
-        return null;
-      }
-    };
-    const anchorPos = positionOf(anchor, selection?.anchorOffset ?? 0);
-    const focusPos = positionOf(focus, selection?.focusOffset ?? 0);
-    const problems: string[] = [];
-    if (!focused) problems.push("the editor does not have focus");
-    if (selection?.rangeCount !== 1 || selection.isCollapsed !== true) {
-      problems.push("the DOM selection is not one collapsed range");
-    }
-    if (!inTarget) problems.push("the DOM selection is outside the last/deepest target block");
-    if (!model.empty || anchorPos !== model.head || focusPos !== model.head) {
-      problems.push("the DOM selection does not equal the collapsed model selection");
-    }
-    if (
-      !block.isTextblock ||
-      resolved.start() !== wanted.start ||
-      block.textContent !== wanted.text
-    ) {
-      problems.push("the target block does not hold the text typing should leave");
-    }
-    if (model.head !== end) {
-      problems.push("the model selection is not at the end of the last/deepest target block");
-    }
-    const range =
-      selection?.rangeCount === 1 && selection.isCollapsed ? selection.getRangeAt(0) : null;
-    const element = anchor instanceof Element ? anchor : anchor?.parentElement;
-    const visible =
-      element !== undefined &&
-      element !== null &&
-      getComputedStyle(element).visibility === "visible";
-    const rects = range === null ? [] : [...range.getClientRects()];
-    const valid = (rect: DOMRect): boolean =>
-      [rect.left, rect.right, rect.top, rect.bottom, rect.width, rect.height].every(
-        Number.isFinite
-      ) &&
-      rect.width >= 0 &&
-      rect.height > 0 &&
-      rect.right >= rect.left &&
-      rect.bottom > rect.top;
-    let at = visible ? rects.find(valid) : undefined;
-    if (at === undefined && range !== null && visible) {
-      const bounds = range.getBoundingClientRect();
-      if (valid(bounds)) at = bounds;
-    }
-    if (at === undefined) problems.push("the DOM selection has no visible caret rectangle");
-    const column = dom.getBoundingClientRect();
-    const top = Math.max(column.top, 0);
-    const bottom = Math.min(column.bottom, window.innerHeight);
-    const left = Math.max(column.left, 0);
-    const right = Math.min(column.right, window.innerWidth);
-    return JSON.stringify({
-      caret:
-        at === undefined
-          ? null
-          : { height: at.height, left: at.left, top: at.top, width: at.width },
-      column: { height: bottom - top, left, top, width: right - left },
-      diagnostics: {
-        activeElement: {
-          className: document.activeElement?.className ?? null,
-          id: document.activeElement?.id ?? null,
-          tag: document.activeElement?.tagName ?? null,
-        },
-        dom: {
-          anchorNode: anchor?.nodeName ?? null,
-          anchorOffset: selection?.anchorOffset ?? null,
-          anchorPos,
-          collapsed: selection?.isCollapsed ?? false,
-          focusNode: focus?.nodeName ?? null,
-          focusOffset: selection?.focusOffset ?? null,
-          focusPos,
-          inTarget,
-          mappingErrors,
-          ranges: selection?.rangeCount ?? 0,
-          rectangles: rects.map((rect) => ({
-            height: rect.height,
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-          })),
-          visible,
-        },
-        focused,
-        model: { anchor: model.anchor, empty: model.empty, head: model.head },
-        target: { ...wanted, actualText: block.textContent, end },
+  const text = await readDOMSnapshot(editor, (exposure) =>
+    editor.evaluate(
+      (dom, { argument: wanted, exposure: makeExposure }) => {
+        const exposure = makeExposure();
+        const handle = window.__dispatchEditorHandles?.get(dom);
+        if (handle === undefined) throw new Error("the editor has no test handle");
+        const { view } = handle;
+        const model = view.state.selection;
+        const resolved = view.state.doc.resolve(wanted.start);
+        const block = resolved.parent;
+        const end = resolved.end();
+        const targetDOM = resolved.depth > 0 ? view.nodeDOM(resolved.before()) : null;
+        const selection = window.getSelection();
+        const anchor = selection?.anchorNode ?? null;
+        const focus = selection?.focusNode ?? null;
+        const focused = view.hasFocus();
+        const inTarget =
+          targetDOM instanceof Element &&
+          anchor !== null &&
+          focus !== null &&
+          targetDOM.contains(anchor) &&
+          targetDOM.contains(focus);
+        const mappingErrors: string[] = [];
+        const positionOf = (node: Node | null, offset: number): number | null => {
+          if (node === null || !view.dom.contains(node)) return null;
+          try {
+            return view.posAtDOM(node, offset);
+          } catch (error) {
+            mappingErrors.push(error instanceof Error ? error.message : String(error));
+            return null;
+          }
+        };
+        const anchorPos = positionOf(anchor, selection?.anchorOffset ?? 0);
+        const focusPos = positionOf(focus, selection?.focusOffset ?? 0);
+        const problems: string[] = [];
+        if (!focused) problems.push("the editor does not have focus");
+        if (selection?.rangeCount !== 1 || selection.isCollapsed !== true) {
+          problems.push("the DOM selection is not one collapsed range");
+        }
+        if (!inTarget) problems.push("the DOM selection is outside the last/deepest target block");
+        if (!model.empty || anchorPos !== model.head || focusPos !== model.head) {
+          problems.push("the DOM selection does not equal the collapsed model selection");
+        }
+        if (
+          !block.isTextblock ||
+          resolved.start() !== wanted.start ||
+          block.textContent !== wanted.text
+        ) {
+          problems.push("the target block does not hold the text typing should leave");
+        }
+        if (model.head !== end) {
+          problems.push("the model selection is not at the end of the last/deepest target block");
+        }
+        const range =
+          selection?.rangeCount === 1 && selection.isCollapsed ? selection.getRangeAt(0) : null;
+        const element = anchor instanceof Element ? anchor : anchor?.parentElement;
+        const visible =
+          element !== undefined &&
+          element !== null &&
+          exposure.state(element).contents &&
+          exposure.state(element).visible;
+        const rects = range === null ? [] : [...range.getClientRects()];
+        const valid = (rect: DOMRect): boolean =>
+          [rect.left, rect.right, rect.top, rect.bottom, rect.width, rect.height].every(
+            Number.isFinite
+          ) &&
+          rect.width >= 0 &&
+          rect.height > 0 &&
+          rect.right >= rect.left &&
+          rect.bottom > rect.top;
+        let at = visible ? rects.find(valid) : undefined;
+        if (at === undefined && range !== null && visible) {
+          const bounds = range.getBoundingClientRect();
+          if (valid(bounds)) at = bounds;
+        }
+        if (at === undefined) problems.push("the DOM selection has no visible caret rectangle");
+        const column = dom.getBoundingClientRect();
+        const top = Math.max(column.top, 0);
+        const bottom = Math.min(column.bottom, window.innerHeight);
+        const left = Math.max(column.left, 0);
+        const right = Math.min(column.right, window.innerWidth);
+        return JSON.stringify({
+          caret:
+            at === undefined
+              ? null
+              : { height: at.height, left: at.left, top: at.top, width: at.width },
+          column: { height: bottom - top, left, top, width: right - left },
+          diagnostics: {
+            activeElement: {
+              className: document.activeElement?.className ?? null,
+              id: document.activeElement?.id ?? null,
+              tag: document.activeElement?.tagName ?? null,
+            },
+            dom: {
+              anchorNode: anchor?.nodeName ?? null,
+              anchorOffset: selection?.anchorOffset ?? null,
+              anchorPos,
+              collapsed: selection?.isCollapsed ?? false,
+              focusNode: focus?.nodeName ?? null,
+              focusOffset: selection?.focusOffset ?? null,
+              focusPos,
+              inTarget,
+              mappingErrors,
+              ranges: selection?.rangeCount ?? 0,
+              rectangles: rects.map((rect) => ({
+                height: rect.height,
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+              })),
+              visible,
+            },
+            focused,
+            model: { anchor: model.anchor, empty: model.empty, head: model.head },
+            target: { ...wanted, actualText: block.textContent, end },
+          },
+          problems,
+        });
       },
-      problems,
-    });
-  }, target);
+      { argument: target, exposure }
+    )
+  );
   const reading = JSON.parse(text) as Omit<CaretReading, "inside">;
   const { caret, column } = reading;
   const inside =
