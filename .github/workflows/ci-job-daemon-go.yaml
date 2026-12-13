@@ -317,7 +317,8 @@ jobs:
   # and not more cores. The first runs cmd/legion's tests alone: its label sorts before
   # internal/daemon's, and bazel-shards gives each of the unit's four labels a leg of its own.
   # Beside internal/launcher's tests in daemon-go-race-rest it left that job 0.6 of its 45 minutes,
-  # and launcher's tests went from 292 s to 572.4 s (run 49050196560).
+  # and launcher's tests took 572.4 s (run 49050196560), where main's daily runs of 2026-12-09 to
+  # 12 took 433.4 to 488.1 s.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs
   # why: .github/ci-notes/ci-job-daemon-go.md#why-cmdlegion-and-internalrolefile-run-under-the-race-detector
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
@@ -336,7 +337,10 @@ jobs:
     # at most, then the Postgres ceiling step's 19 s (its cold build of the connections command
     # and, before the service took its settings on its command line, the service's restart),
     # then the race step's 36.3 and its 30 minutes, then the connections report's own minute.
-    # That is under 75 minutes, and 75 is the limit.
+    # That is under 75 minutes, and 75 is the limit. Leg 1, cmd/legion's: its race step took 524 s
+    # in the dispatched run https://github.com/cybermonklabs/legion/actions/runs/49056737079
+    # (job 150899253753, legion_test 429.8 s, the job 10.9 minutes), so 1.7 + 0.3 + 8.7 + 30 + 1 =
+    # 41.7 minutes, 33.3 inside the limit.
     timeout-minutes: 75
     services:
       postgres:
@@ -496,13 +500,16 @@ jobs:
   # PostgreSQL 18 and pgvector serve the launcher's TestPGDisk tests.
   # Its limit, as daemon-go-race-legs' adds a step's measured duration to its own timeout: the
   # setup, 100 s cold (no Bazel cache), with the PostgreSQL 18 install at its own 5 minutes in
-  # place of its 9 s; the race step's 654 s in the dispatched run
-  # https://github.com/cybermonklabs/legion/actions/runs/49050196560 (job 150878515503, the first
-  # with cmd/legion and internal/rolefile: legion_test 421.2 s, launcher_test 572.4 s beside it)
-  # and its --test_timeout of 15 minutes, 1.6 times launcher's 572.4 s there; the connections
-  # report's minute; the fetch's 3 and the merge-order gate's 8, its cold build and its 60 s:
-  # 1.5 + 5 + 10.9 + 15 + 1 + 3 + 8 = 44.4, under 45, the most a new job may hold. Before the two
-  # packages moved here the step took 470 s and launcher 195.9 s.
+  # place of its 9 s; the race step's longest measured green duration, 562 s, in main's daily run
+  # of 2026-12-11 (job 149850223382, launcher_test 488.1 s; 502 to 547 s in the three others of
+  # 2026-12-09 to 12) and its --test_timeout of 15 minutes, 1.8 times launcher's 488.1 s there; the
+  # connections report's minute; the fetch's 3 and the merge-order gate's 8, its cold build and its
+  # 60 s: 1.5 + 5 + 9.4 + 15 + 1 + 3 + 8 = 42.9, 2.1 inside 45, the most a new job may hold. With
+  # internal/rolefile added the step took 507 s in the dispatched run
+  # https://github.com/cybermonklabs/legion/actions/runs/49056737079 (job 150899253470,
+  # launcher_test 431.0 s, rolefile_test 6.3 s, the job 12.4 minutes). With cmd/legion beside them
+  # it had taken 654 s and launcher_test 572.4 s (run 49050196560), so cmd/legion runs in a leg of
+  # daemon-go-race-legs instead.
   daemon-go-race-rest:
     name: daemon-go-race (rest and merge-order share)
     if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null)

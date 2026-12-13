@@ -206,12 +206,18 @@ internal/rolefile joined `.github/ci/configurations.json#daemon-go/race`, run by
 `daemon-go-race-rest`. cmd/legion first joined it too, and in the first run with both
 (dispatched run [49050196560](https://github.com/cybermonklabs/legion/actions/runs/49050196560),
 job 150878515503) the race step took 654 s: legion_test 421.2 s, rolefile_test 6.0 s, and
-launcher_test 572.4 s, where it took 292 s alone (above). That left the job 0.6 of its 45 minutes
-by the workflow's limit derivation, and a merge group that ran past it would hold the queue. So
-cmd/legion runs instead in a leg of its own of `.github/ci/configurations.json#daemon-go/race-daemon`,
-whose job, `daemon-go-race-legs`, has the setup its tests need and a 75-minute limit: its label sorts
-before internal/daemon's three, and `bazel-shards plan` gives each of the unit's four labels a leg
-of its own (`tools/bazelci/cmd/bazel-shards/plan.go#share`). It costs one more runner a merge group.
+launcher_test 572.4 s, where main's daily runs of 2026-12-09 to 12 took 433.4 to 488.1 s. That left
+the job 0.6 of its 45 minutes by the workflow's limit derivation, and a merge group that ran past
+it would hold the queue. So cmd/legion runs instead in a leg of its own of
+`.github/ci/configurations.json#daemon-go/race-daemon`, whose job, `daemon-go-race-legs`, has the
+setup its tests need and a 75-minute limit: its label sorts before internal/daemon's three, and
+`bazel-shards plan` gives each of the unit's four labels a leg of its own
+(`tools/bazelci/cmd/bazel-shards/plan.go#share`). It costs one more runner a merge group. In the
+run that measured it (dispatched run
+[49056737079](https://github.com/cybermonklabs/legion/actions/runs/49056737079)), that leg's race
+step took 524 s (legion_test 429.8 s, job 150899253753) and `daemon-go-race-rest`'s 507 s
+(launcher_test 431.0 s, rolefile_test 6.3 s, job 150899253470), within the 502 to 562 s of main's
+four daily runs; the workflow gives each job's limit derivation.
 
 The step can fail for both defects: in dispatched run
 [49047795209](https://github.com/cybermonklabs/legion/actions/runs/49047795209) (job
