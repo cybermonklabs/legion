@@ -6690,7 +6690,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       sessionId: registered,
       register: () =>
         refuseRegister
-          ? Response.json({ error: "daemon unavailable" }, { status: 503 })
+          ? Response.json(
+              { error: "daemon unavailable", code: "DISPATCH_UNAVAILABLE" },
+              { status: 503 }
+            )
           : undefined,
     });
     await startOperatorController(controller, controller.context(registered));

@@ -105,7 +105,7 @@ func w1PortRun(t *testing.T, mode w1CoreMode, port rigAPIPortMode, point string,
 	call.awaitReached(t, paneReady)
 	controlMarker := "W1-PORT-STUCK-" + randomSuffix(t)
 	pidFile := filepath.Join(r.rt.workDir(controlKey), "stuck.pid")
-	stuck.callTool(promptCarrying(controlMarker), "bash", map[string]any{"command": "echo $$ > " + strconv.Quote(pidFile) + "; exec sleep 14400", "pty": true, "timeout": 0})
+	stuck.callTool(promptCarrying(controlMarker), "bash", map[string]any{"command": "sh -c 'echo $$ > \"$1\"; exec sleep 14400' w1-stuck " + strconv.Quote(pidFile), "pty": true, "timeout": 0})
 	r.legionClaims("deliver", "--claim", string(control), "--task", controlMarker+": run the check in the foreground.")
 	var stuckPID int
 	r.await("the unrelated foreground control to start", paneReady, func() bool {
@@ -116,6 +116,10 @@ func w1PortRun(t *testing.T, mode w1CoreMode, port rigAPIPortMode, point string,
 		stuckPID, err = strconv.Atoi(strings.TrimSpace(string(body)))
 		return err == nil && alive(stuckPID)
 	})
+	controlIdentity := w1CoreIdentity(t, r, control, true)
+	if stuckPID == controlIdentity.omp || stuckPID == controlIdentity.pane.pid {
+		t.Fatalf("foreground control recorded its shim/OMP PID instead of a separate child: %d", stuckPID)
+	}
 	stuckTicks, _, err := startTicks(stuckPID)
 	if err != nil {
 		t.Fatal(err)

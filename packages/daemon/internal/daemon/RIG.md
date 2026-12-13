@@ -135,7 +135,7 @@ It holds:
 
 - `daemon.log`, `listener.log`, `nats.log` and `panes/`, one log for each pane's launch, which the driver writes;
 
-- `sessions/`, every JSONL transcript in each launch's actual Oh My Pi sessions directory, the stored and resumed session files with the transcripts beside them, and `sessions/manifest.json`, copied before temporary state is removed;
+- `sessions/`, every JSONL transcript in each launch's actual Oh My Pi sessions directory and the stored and resumed session files, each copied to `sessions/<n>/<its file name>`, and `sessions/manifest.json`, copied before temporary state is removed;
 
 - `daemon-api.jsonl` when the daemon API proxy is enabled: append-only exchange snapshots, joined by `id`;
 
@@ -275,6 +275,8 @@ LEGION_E2E_R1_LISTENER_SESSION_AGE=<current production age> LEGION_E2E_R1_LISTEN
 Listener output is appended and synced during the run, then drained after the listener stops.
 Daemon and per-launch pane output remain append-only across restarts.
 Session evidence resolves each launch's directory with `ompdirs.SessionsDir` from that launch's actual environment and working directory, so an unregistered launch's transcript is copied even when the claim records no session file.
+Each copy is `sessions/<n>/<the transcript's file name>`, where `<n>` is the order in which the rig first found that transcript, kept across every copy of one run.
+A copy never mirrors its source's directories, since a hosted run's upload leaves out every path with a component that starts with a dot, such as the profile's `.omp`.
 `sessions/manifest.json` gives each copy's source, its path under the evidence directory, and its header ID, timestamp, working directory, parent session and last role claim.
 Its links come only from the stored claim session file, the launch's resume session file, or a proxy-observed `claims/register` exchange whose session ID equals the header ID; the exchange's boot token names the claim and generation.
 An empty link list means the transcript is retained with no proven launch link.

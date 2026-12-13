@@ -213,7 +213,7 @@ func TestR1LeasePluginToolCompactionLive(t *testing.T) {
 	model.paneStandin.mu.Unlock()
 	result := make(chan w1LeaseCommandResult, 1)
 	go func() {
-		out, err := x.legionClaimsTry("compact", "--claim", string(x.target))
+		out, err := x.legionClaimsTry("compact", "--claim", string(x.target), "--wait", "2m")
 		result <- w1LeaseCommandResult{out: out, err: err}
 	}()
 	x.await("the real claim to enter actual compaction", time.Minute, func() bool { return x.claim(x.target).Compacting })

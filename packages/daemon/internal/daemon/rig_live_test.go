@@ -162,6 +162,10 @@ type rig struct {
 	home     string
 	profile  string
 	evidence string
+	// sessionCopies is the ordinal directory of each transcript's copy under the evidence's
+	// sessions/ (persistSessions), kept across calls so a copy an earlier manifest named still holds
+	// its transcript.
+	sessionCopies map[string]string
 	// apiSocket is the daemon's API port, held from startRig until the test ends and handed to
 	// each boot (heldSocketListen), so no other process takes the port while the daemon restarts.
 	apiSocket      *os.File
@@ -210,7 +214,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	} else {
 		listenerBinary = testenvoy.PinnedBinary(t)
 	}
-	r := &rig{opts: opts, built: &built{}, root: t}
+	r := &rig{opts: opts, built: &built{}, root: t, sessionCopies: map[string]string{}}
 	r.evidence = t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		r.evidence = filepath.Dir(daemonLog)
@@ -782,18 +786,15 @@ func (r *rig) persistSessions() {
 	}
 	var manifest []rigSessionEvidence
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
-		home, relative := "external", ""
-		for i, root := range []string{r.home, r.cfg.StateDir} {
-			candidate, err := filepath.Rel(root, path)
-			if err == nil && candidate != ".." && !strings.HasPrefix(candidate, ".."+string(filepath.Separator)) {
-				home, relative = strconv.Itoa(i), candidate
-				break
-			}
+		// Not the source's own path: upload-artifact leaves out a path with a component that starts
+		// with a dot, as the profile's .omp does.
+		ordinal, named := r.sessionCopies[path]
+		if !named {
+			ordinal = strconv.Itoa(len(r.sessionCopies))
+			r.sessionCopies[path] = ordinal
 		}
-		if relative == "" {
-			relative = strings.TrimPrefix(filepath.Clean(path), string(filepath.Separator))
-		}
-		dest := filepath.Join(dir, home, relative)
+		copied := filepath.Join("sessions", ordinal, filepath.Base(path))
+		dest := filepath.Join(r.evidence, copied)
 		body, err := os.ReadFile(path)
 		if err != nil {
 			r.root.Errorf("read required session evidence %s: %v", path, err)
@@ -808,11 +809,6 @@ func (r *rig) persistSessions() {
 			continue
 		}
 		described := ompsessions.Describe(body)
-		copied, err := filepath.Rel(r.evidence, dest)
-		if err != nil {
-			r.root.Errorf("name session evidence %s: %v", dest, err)
-			continue
-		}
 		links := append(slices.Clone(byPath[path]), bySession[described.ID]...)
 		if links == nil {
 			links = []rigSessionLink{}

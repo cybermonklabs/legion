@@ -11,8 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestR1LostReadyFirstAnswerLive(t *testing.T) {
@@ -60,7 +66,7 @@ func w1LeaseIsolated(t *testing.T, everyReady, restart bool) {
 			leases := x.logs(func(record loggedRecord) bool {
 				return record.Message == supervise.ContactLeaseLine && record.Attrs["claim"] == string(x.target) && record.Attrs["action"] == "boot" && record.Attrs["rig_boot"] == float64(x.boots)
 			})
-			if len(leases) != 1 || !w1LeaseTime(t, leases[0].Attrs["origin"]).Equal(origin) {
+			if len(leases) != 1 || !w1CoreParseTime(t, leases[0].Attrs["origin"]).Equal(origin) {
 				t.Fatalf("restart did not start the target lease at actual daemon boot: %+v", leases)
 			}
 		}
@@ -269,10 +275,58 @@ func TestR1LostReadyHealthyIdleLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	mode := w1LeaseSelection(t, false)
 	x := w1LeaseNew(t, mode, "scripts/e2e/daemon-wait-lost-ready-7.sh", "Reply ANSWERED. Call no tool.", true)
+	appliers := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
+	supervising := x.opts.supervising
+	x.opts.supervising = func(current *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		supervising(current, apply)
+		appliers <- apply
+	}
 	register := x.bootReporters()
 	firstReady := x.firstReady(register, false)
 	x.awaitReady(x.target)
-	x.await("fourth claim to finish its initial turn and become idle", paneReady, func() bool { return x.claim(x.target).State == string(supervise.StateIdle) })
+	x.await("fourth claim to finish its initial turn and become idle", paneReady, func() bool {
+		c := x.claim(x.target)
+		return c.State == string(supervise.StateIdle) && c.Pending == nil
+	})
+	stored, found, err := x.st.ReadClaim(context.Background(), x.target)
+	if err != nil || !found || stored.ServingRun() == 0 {
+		t.Fatalf("read the fourth claim's served initial task: found=%v err=%v claim=%+v", found, err, stored)
+	}
+	handoff := x.board.handoff(stored.Issue, "implement", stored.Session)
+	completedAt := time.Now()
+	apply := <-appliers
+	result, err := apply(context.Background(), "api", "healthy-idle-completion-"+randomSuffix(t), intake.HandoffComplete{
+		Issue: stored.Issue, Role: stored.Role, Claim: x.target,
+		Generation: stored.ServingRun(), Entry: stored.ServingEntry(),
+		Summary: "The initial reply is complete.", HandoffRecord: handoff, HandoffVersion: 1,
+	})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("complete the fourth claim's initial task through the workflow: result=%+v err=%v", result, err)
+	}
+	var row record.PhaseRow
+	var owed bool
+	if err := store.Transact(context.Background(), x.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := x.rig.records.Phases(ctx, tx, stored.Issue)
+		if err != nil {
+			return err
+		}
+		row = record.PhaseRowOf(rows, stored.Role)
+		issue, err := x.rig.records.Issue(ctx, tx, stored.Issue)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("the fourth claim's issue %s is not recorded", stored.Issue)
+		}
+		owed, err = workflow.PhaseWorkerOwedTurn(ctx, x.rig.records, x.cfg.RepositoryRenames, tx, *issue, row)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !row.Completed() || row.Claim != x.target || row.HandoffRecord != handoff || row.HandoffVersion != 1 || row.CompletedAt.Before(completedAt) || owed {
+		t.Fatalf("the fourth claim's initial work is not durably complete with nothing owed: row=%+v owed=%v", row, owed)
+	}
+	x.event("healthy-idle-initial-work-completed", map[string]any{"claim": x.target, "phase": row, "owed": owed})
 	from := time.Now()
 	if mode.control && !mode.smoke {
 		x.apiProxy.set(x.rt.podUIDFor(x.target), w1LeaseRegisterRoute, w1APIRefuse)

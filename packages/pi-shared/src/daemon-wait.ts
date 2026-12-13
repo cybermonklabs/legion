@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 interface WaitSpan {
   readonly toolCallId: string;
   readonly from: number;
@@ -80,7 +78,7 @@ export type DaemonWaitOutcome = "success" | "refused" | "failed" | "expired" | "
 
 export type DaemonWaitEnd = (at: number, elapsed: number, outcome: DaemonWaitOutcome) => void;
 
-const producerId = randomUUID();
+const producerId = crypto.randomUUID();
 let waitSequence = 0;
 
 /** Identity is copied at call entry; a replacement session cannot finish an older wait. */

@@ -474,11 +474,11 @@ func (x *w1LeaseRun) lapse(origin time.Time) time.Time {
 	if lapse == nil || stop == nil {
 		x.t.Fatalf("the stopped original has no actual lease lapse/stop: lapse=%+v stop=%+v", lapse, stop)
 	}
-	at := w1LeaseTime(x.t, lapse.Attrs["at"])
+	at := w1CoreParseTime(x.t, lapse.Attrs["at"])
 	if at.Before(due) || at.After(due.Add(x.cfg.ProbeInterval)) {
 		x.t.Fatalf("lease lapse %s is outside [%s,%s]", at, due, due.Add(x.cfg.ProbeInterval))
 	}
-	if stoppedAt := w1LeaseTime(x.t, stop.Attrs["at"]); stoppedAt.Before(due) || stoppedAt.After(due.Add(x.cfg.ProbeInterval)) {
+	if stoppedAt := w1CoreParseTime(x.t, stop.Attrs["at"]); stoppedAt.Before(due) || stoppedAt.After(due.Add(x.cfg.ProbeInterval)) {
 		x.t.Fatalf("the actual lease stop %s is outside [%s,%s]", stoppedAt, due, due.Add(x.cfg.ProbeInterval))
 	}
 	x.await("died's charged relaunch on the original session", paneReady, func() bool {
@@ -498,19 +498,6 @@ func (x *w1LeaseRun) lapse(origin time.Time) time.Time {
 		x.t.Fatal("the lease stop bypassed the existing died path")
 	}
 	x.event("lease-stop-and-charge", map[string]any{"origin": origin, "lapse": lapse.Attrs, "stop": stop.Attrs, "death": died, "pending_cause": stored.PendingCause})
-	return at
-}
-
-func w1LeaseTime(t *testing.T, value any) time.Time {
-	t.Helper()
-	text, ok := value.(string)
-	if !ok {
-		t.Fatalf("logical log time is %T, not text", value)
-	}
-	at, err := time.Parse(time.RFC3339Nano, text)
-	if err != nil {
-		t.Fatalf("parse actual logical time %q: %v", text, err)
-	}
 	return at
 }
 

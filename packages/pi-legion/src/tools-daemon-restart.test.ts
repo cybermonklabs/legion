@@ -218,12 +218,10 @@ test("handoff_complete retries a connection the daemon closed before answering, 
   const { result, updates } = await run(tool, { op: "handoff_complete", summary: "Done." });
 
   expect(result.isError).toBe(true);
-  expect(result.content[0]).toMatchObject({
-    type: "text",
-    text: expect.stringContaining("409 HANDOFF_ALREADY_RECORDED"),
-  });
   const [block] = result.content;
   const text = block?.type === "text" ? block.text : "";
+  expect(block?.type).toBe("text");
+  expect(text).toContain("409 HANDOFF_ALREADY_RECORDED");
   expect(text).toContain(detail);
   expect(text).toContain("may have been applied");
   expect(text).toContain("read_record");
