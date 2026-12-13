@@ -625,6 +625,7 @@ func TestTheEventPublishHook(t *testing.T) {
 			owner             map[string]string
 		}{
 			{"comment.created", "body", map[string]string{"issue": issue}},
+			{"artifact.restored", "artifact", map[string]string{"issue": issue}},
 			{"project.created", "name", map[string]string{"project": "ACME"}},
 			{"references.published", "artifact_id", nil},
 		} {
@@ -689,6 +690,8 @@ func TestTheEventPublishHook(t *testing.T) {
 				publishBody("references.published", map[string]string{"issue": issue}, fixtures["references.published"]),
 				publishBody("references.published", map[string]string{"project": "ACME"}, fixtures["references.published"]),
 				publishBody("comment.created", nil, comment),
+				publishBody("artifact.removed", nil, fixtures["artifact.removed"]),
+				publishBody("artifact.restored", nil, fixtures["artifact.restored"]),
 			} {
 				requireHookRefusal(t, handler, path, body, http.StatusBadRequest, "EVENT_OWNER_INPUT", "")
 			}
@@ -816,13 +819,19 @@ func TestTheEventPublishHook(t *testing.T) {
 	})
 
 	t.Run("without DISPATCH_TEST_HOOKS both routes answer 404", func(t *testing.T) {
-		handler := newTestHandler(t)
-		comment := eventPayloadFixtures(t)["comment.created"]
+		handler, database, _ := newTestServer(t, testServerOptions{})
+		// A mounted hook appends this ownerless event, whose key it reads from the payload and whose
+		// priority no row need hold, so a 404 here is the route's absence, not a refusal of the body.
+		priority := eventPayloadFixtures(t)["priority.updated"]
+		head := eventHead(t, database)
 		for _, path := range publishHookPaths {
-			response := publishHook(t, handler, path, publishBody("comment.created", map[string]string{"issue": "ACME-1"}, comment))
+			response := publishHook(t, handler, path, publishBody("priority.updated", nil, priority))
 			if response.Code != http.StatusNotFound {
 				t.Errorf("POST %s on a server without test hooks: status=%d body=%s, want 404", path, response.Code, response.Body.String())
 			}
+		}
+		if after := eventHead(t, database); after != head {
+			t.Fatalf("the newest event is %d after the posts to a server without test hooks, want %d as before them", after, head)
 		}
 	})
 }

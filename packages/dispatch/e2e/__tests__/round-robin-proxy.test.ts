@@ -401,11 +401,26 @@ describe("round-robin proxy", () => {
     const rotated = await call("/api/v1/live/_test/rotate", { "X-Dispatch-E2E-Process": "b" });
     expect([rotated.status, await rotated.text()]).toEqual([200, "hook on a"]);
     expect(await proxyRequests()).toEqual([
-      { method: "POST", path: "/api/v1/events/_test/publish", upstream: "a" },
-      { method: "POST", path: "/api/v2/_test/events/publish", upstream: "b" },
-      { method: "POST", path: "/api/v1/events/_test/publish", upstream: "b" },
-      { method: "POST", path: "/api/v1/live/_test/rotate", upstream: "a" },
-      { method: "POST", path: "/api/v1/live/_test/rotate", upstream: "b" },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/events/_test/publish",
+        upstream: "a",
+      },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v2/_test/events/publish",
+        upstream: "b",
+      },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/events/_test/publish",
+        upstream: "b",
+      },
+      { id: expect.any(String), method: "POST", path: "/api/v1/live/_test/rotate", upstream: "a" },
+      { id: expect.any(String), method: "POST", path: "/api/v1/live/_test/rotate", upstream: "b" },
     ]);
     // None of them took a turn.
     expect(await answeredBy("/who")).toBe("a");
@@ -582,8 +597,18 @@ describe("round-robin proxy", () => {
     expect([pinned.status, await pinned.text()]).toEqual([200, "hook on b"]);
     expect(a.seen).toEqual([]);
     expect(await proxyRequests()).toEqual([
-      { method: "POST", path: "/api/v1/events/_test/publish", upstream: "b" },
-      { method: "POST", path: "/api/v1/events/_test/publish", upstream: "b" },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/events/_test/publish",
+        upstream: "b",
+      },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/events/_test/publish",
+        upstream: "b",
+      },
     ]);
   });
 

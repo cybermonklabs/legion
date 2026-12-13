@@ -507,6 +507,12 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
       ),
     "a rename of a document of A that no page reads by its slug writes one event (api/artifact_rename.go#renameArtifactTo)"
   ),
+  "artifact.restored": hook(
+    "artifact.restored",
+    "subject",
+    ofSpec("artifact.restored"),
+    needsRow("api/artifact_removal.go#restoreArtifact", "a deleted document of A")
+  ),
   "artifact.version": write(
     "artifact.version",
     "editArtifact",

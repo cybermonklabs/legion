@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import type { components } from "./dispatch-api.generated";
 import {
   AskAnsweredEventPayloadSchema,
@@ -25,13 +25,14 @@ import {
   SpecSourceUpdatedEventPayloadSchema,
 } from "./dispatch-api-core";
 import {
-  ArtifactRemovedEventPayloadSchema,
   ArtifactRenamedEventPayloadSchema,
+  artifactFields,
   BlockInvalidEventPayloadSchema,
   BlockRepairedEventPayloadSchema,
   DecisionKeptEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   ReferencesPublishedEventPayloadSchema,
+  VersionSchema,
   WrittenArtifactCreatedEventPayloadSchema,
   WrittenArtifactHumanEditedEventPayloadSchema,
   WrittenArtifactReviewEventPayloadSchema,
@@ -106,6 +107,26 @@ export type EventPayloadContract<T extends EventType> =
   | { readonly zod: z.ZodType<PayloadOf<T>> }
   | { readonly openapi: OpenApiPayloadOf<T> };
 
+/**
+ * Mark writes read the document's row without its versions or approval (`openArtifactWrite`,
+ * packages/envoy/internal/dispatch/api/artifacts.go), so Go writes `versions: null`. Accept that
+ * input and give the read-side payload type its array. The generator renders the input schema
+ * (`dispatchShape`, `scripts/gen-go-dispatch-frame.ts`), so the hook accepts the stored null.
+ */
+const WrittenDocumentMarkEventPayloadSchema = z
+  .strictObject({
+    artifact: z
+      .strictObject({
+        ...artifactFields,
+        versions: z
+          .array(VersionSchema)
+          .nullable()
+          .transform((versions) => versions ?? []),
+      })
+      .readonly(),
+  })
+  .readonly();
+
 /** Each event type's contract. The type holds one entry for every member of `EventType`, so a
  *  type added to the union without a contract fails the type check. */
 export const EVENT_PAYLOAD_CONTRACTS: { readonly [T in EventType]: EventPayloadContract<T> } = {
@@ -115,8 +136,9 @@ export const EVENT_PAYLOAD_CONTRACTS: { readonly [T in EventType]: EventPayloadC
   "artifact.changes_requested": { zod: WrittenArtifactReviewEventPayloadSchema },
   "artifact.created": { zod: WrittenArtifactCreatedEventPayloadSchema },
   "artifact.human_edited": { zod: WrittenArtifactHumanEditedEventPayloadSchema },
-  "artifact.removed": { zod: ArtifactRemovedEventPayloadSchema },
+  "artifact.removed": { zod: WrittenDocumentMarkEventPayloadSchema },
   "artifact.renamed": { zod: ArtifactRenamedEventPayloadSchema },
+  "artifact.restored": { zod: WrittenDocumentMarkEventPayloadSchema },
   "artifact.version": { zod: WrittenArtifactVersionEventPayloadSchema },
   "ask.anchor_refreshed": { zod: WrittenAskEventPayloadSchema },
   "ask.answered": { zod: AskAnsweredEventPayloadSchema },
