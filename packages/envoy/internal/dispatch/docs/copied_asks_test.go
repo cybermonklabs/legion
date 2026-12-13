@@ -686,7 +686,7 @@ const tuesdayBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on 
 // mondayAnswered is the ship block on its source, and its asks entry once its ask was answered Yes
 // at mondayAnswer.
 var mondayAnswered = []string{
-	`:::ask{#ship urgency="med" multiple="false"}` + "\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::",
+	`:::ask{#ship urgency="med" multiple="false"}` + "\nShip on Monday?\n\n* Yes: Monday.\n* No: Later.\n:::",
 	`#ship state="answered" answered_by="alice" answered_at="2026-10-09T09:00:00Z" selected=["Yes"]` + "\n",
 }
 
@@ -700,7 +700,7 @@ func decidedShip(closing string) (*model.AskAnswer, []string) {
 		return &mondayAnswer, mondayAnswered
 	}
 	return nil, []string{
-		`:::ask{#ship urgency="med" multiple="false"}` + "\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::",
+		`:::ask{#ship urgency="med" multiple="false"}` + "\nShip on Monday?\n\n* Yes: Monday.\n* No: Later.\n:::",
 		`#ship state="resolved"` + "\n",
 	}
 }

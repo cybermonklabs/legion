@@ -5,15 +5,23 @@ diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
      // Otherwise, resolve, and exit.
      context.events = resolveAll(resolveAllConstructs, context.events, context)
  
-+    finish(context, chunks, now())
++    finish(context, chunks, now(), initialize)
 +
      return context.events
    }
  
-@@ -600,6 +602,47 @@
+@@ -600,6 +602,83 @@
  }
  
  /**
++ * A completed stream cannot change. Keep only the last such stream per initializer in one
++ * parse: repeated paragraphs can share it without retaining a table of every paragraph.
++ *
++ * @type {WeakMap<ParseContext, WeakMap<InitialConstruct, ReadonlyArray<Chunk>>>}
++ */
++const lastFinishedChunks = new WeakMap()
++
++/**
 + * Once a tokenizer has read its last chunk, its context answers what a reader of its events asks
 + * (`sliceSerialize`, `sliceStream`, `now`) from its chunks and its last point alone. Every event
 + * holds its tokenizer's context, so otherwise every finished tokenizer kept its effects, its
@@ -25,10 +33,38 @@ diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
 + *   Every chunk it read.
 + * @param {Point} end
 + *   Where it stopped.
++ * @param {InitialConstruct} initialize
++ *   The initializer that read the chunks.
 + * @returns {undefined}
 + *   Nothing.
 + */
-+function finish(context, chunks, end) {
++function finish(context, chunks, end, initialize) {
++  let byKind = lastFinishedChunks.get(context.parser)
++  if (!byKind) {
++    byKind = new WeakMap()
++    lastFinishedChunks.set(context.parser, byKind)
++  }
++
++  const previous = byKind.get(initialize)
++  let same = previous !== undefined && previous.length === chunks.length
++  if (same) {
++    let index = -1
++    while (++index < chunks.length) {
++      if (previous[index] !== chunks[index]) {
++        same = false
++        break
++      }
++    }
++  }
++
++  if (same) {
++    chunks = previous
++  } else {
++    // A short stream's growable array otherwise keeps capacity for many more chunks.
++    chunks = chunks.slice()
++    byKind.set(initialize, chunks)
++  }
++
 +  context.sliceStream = function (token) {
 +    return sliceChunks(chunks, token)
 +  }
@@ -372,15 +408,20 @@ diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
  
      // Otherwise, resolve, and exit.
      context.events = resolveAll(resolveAllConstructs, context.events, context);
-+    finish(context, chunks, now());
++    finish(context, chunks, now(), initialize);
      return context.events;
    }
  
-@@ -508,6 +509,56 @@
-       point.offset += columnStart[point.line] - 1;
-     }
-   }
-+}
+@@ -511,6 +512,89 @@
+ }
+ 
+ /**
++ * A completed stream cannot change. Keep only the last such stream per initializer in one
++ * parse: repeated paragraphs can share it without retaining a table of every paragraph.
++ *
++ * @type {WeakMap<ParseContext, WeakMap<InitialConstruct, ReadonlyArray<Chunk>>>}
++ */
++const lastFinishedChunks = new WeakMap();
 +
 +/**
 + * Once a tokenizer has read its last chunk, its context answers what a reader of its events asks
@@ -394,10 +435,35 @@ diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
 + *   Every chunk it read.
 + * @param {Point} end
 + *   Where it stopped.
++ * @param {InitialConstruct} initialize
++ *   The initializer that read the chunks.
 + * @returns {undefined}
 + *   Nothing.
 + */
-+function finish(context, chunks, end) {
++function finish(context, chunks, end, initialize) {
++  let byKind = lastFinishedChunks.get(context.parser);
++  if (!byKind) {
++    byKind = new WeakMap();
++    lastFinishedChunks.set(context.parser, byKind);
++  }
++  const previous = byKind.get(initialize);
++  let same = previous !== undefined && previous.length === chunks.length;
++  if (same) {
++    let index = -1;
++    while (++index < chunks.length) {
++      if (previous[index] !== chunks[index]) {
++        same = false;
++        break;
++      }
++    }
++  }
++  if (same) {
++    chunks = previous;
++  } else {
++    // A short stream's growable array otherwise keeps capacity for many more chunks.
++    chunks = chunks.slice();
++    byKind.set(initialize, chunks);
++  }
 +  context.sliceStream = function (token) {
 +    return sliceChunks(chunks, token);
 +  };
@@ -430,9 +496,12 @@ diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
 + */
 +function finished() {
 +  throw new Error('micromark: a tokenizer that read its last chunk takes no more');
- }
- 
- /**
++}
++
++/**
+  * Get the chunks from a slice of chunks in the range of a token.
+  *
+  * @param {ReadonlyArray<Chunk>} chunks
 diff --git a/lib/initialize/document.js b/lib/initialize/document.js
 --- a/lib/initialize/document.js
 +++ b/lib/initialize/document.js

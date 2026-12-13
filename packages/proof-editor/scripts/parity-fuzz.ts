@@ -98,7 +98,7 @@ const packages = [
       { file: "lib/initialize/document.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementGuard" },
-      { file: "lib/create-tokenizer.js", marker: "finish(context, chunks, now())" },
+      { file: "lib/create-tokenizer.js", marker: "lastFinishedChunks" },
     ],
   },
   {

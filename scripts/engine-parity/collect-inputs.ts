@@ -200,6 +200,19 @@ function collectInventories(put: (input: Input) => void) {
     const source = `attention:${row.family}`;
     put({ id: `attention:${row.id}`, source, tree: row.projection });
   }
+  // The browser's writing of each projection, which Go's reader refused at both revisions of the
+  // matrix that recorded it: the run compares every caller's answer on it, never the refusal alone.
+  for (const row of records<{ id: string; projectionTree: JSONNode; headBrowserWriting: string }>(
+    join(import.meta.dir, "fixtures/projection-read-errors.jsonl")
+  )) {
+    const source = "inherited:projection-read-error";
+    put({ id: `${source}:${row.id}`, source, tree: row.projectionTree });
+    put({
+      id: `${source}-written:${row.id}`,
+      source: `${source}-written`,
+      md: row.headBrowserWriting,
+    });
+  }
   for (const { name, tree } of requiredTrees()) {
     put({ id: `probe:required:${name}`, source: "probe:required", tree });
   }

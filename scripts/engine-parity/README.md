@@ -85,6 +85,7 @@ The table records what the collector read before this extension.
 | Three document-edit operations | Yes | Stage 1 currently leaves their outcomes uncompared; retain controls and compare the real callers |
 | Broker `specExtract` inputs and model-visible extract | No | Read the broker's tests and compare the extract, not only the Markdown parse |
 | Typed-block cuts inside containers | No | Execute the fixed item corpora and compare final trees and cut caller outcomes |
+| Inherited browser-writer → Go-reader refusals | No | Retain every projection, exact browser bytes, refusal and provenance; compare actual browser readings and each final caller without a shared-error allowance |
 
 `collect-inputs.ts` writes the input sets, each line naming its source:
 
@@ -110,6 +111,16 @@ Recorded readings are not expectations.
 `attention-corpus.ts` reconstructs all 62,239 rows of `dispatch://LINUX-2768/artifact/attention-matrix-corpus-ec218fbc-tgz@v1`.
 Before returning their formula-free projections it checks the exact original JSONL SHA-256, `ec218fbced765802e6abdd0771b480dd4a8dc2d6c510922d7e20cf976ac8958b`.
 Its source families retain every occurrence, so the counts reconcile with the matrix's 20,736 cases in each enumerated family and 31 named cases.
+
+`fixtures/projection-read-errors.jsonl` retains 162 unresolved browser-writer → Go-reader refusal rows byte for byte, SHA-256 `e56afbd539ea399762225bf00cd55561e0b88b62b6feeba421750607cb77beee`.
+The captured producer compared `463bd9097e96104ed7264ff06a5301c3efcede5d` with `47db61791228a58a99b917bcb3a630bedf5d3ede`; those are provenance, not this run's reference revision.
+Each row retains its authored tree, formula-free projection, both browser writings, Go errors and text digests, direction, full revisions, corpus/comparator identity and shard/Job provenance.
+The collector adds each projection as `inherited:projection-read-error` and the exact browser bytes as `inherited:projection-read-error-written`.
+Literal `$x$` in a projection remains text; the native formula tree is retained only as provenance.
+The producer's `equal` field means identical bytes and nonempty Go errors, not a successful read or evidence of a browser refusal.
+No row receives an allowance or an intentional-policy classification from that field.
+`projection-refusals.ts` reports each row's current writing, its read-back, and every supplied reader's answer on the recorded bytes, with the actual trees and refusals.
+Pass the retained rows through the normal stage-2 dump, and provide actual browser dumps separately with `--browser` and `--head-browser`; neither is inferred from Go's answers.
 
 `callers/judge/spec_extract_dump_test.go` calls the broker's actual `specExtract` at both revisions.
 At the head, `callers/api/outline_dump_test.go` first calls the server's actual `documentOutline` on the same Markdown, and the broker's own `checkOutline` checks that answer before the extract is cut.
@@ -286,10 +297,12 @@ A failed statement prints its SQLSTATE alone.
   It needs no base engine's trees, so every run counts it, stage 1 and stage 2 alike.
 - The mixed build (`mixed-inputs.ts`, a step of its own): where the head reads a text and stores it as other bytes it reads back, `main`'s own dump reads those bytes, as a `main` server does after the head stored them.
   It prints each input class's texts the head stores otherwise and, per main-refusal class, the texts whose stored bytes a `main` read (not a display read) refuses with the class's words, split into those whose original text `main` read and those it refused too; for example `x[^n]\n\n* [^n]: | a |\n      | - |\n      | b |\n  tail\n`, which the head stores as bytes `main` refuses as a lazy line after a table.
-- `rendering-over-1mib` (`rendering-limit.ts`): the texts of at most 1,048,576 bytes that both revisions render (write their parse tree, as the store renders a version), with how many renderings are over the store's 1 MiB bound at `main`, at the head, and at the head alone (for one, the engine pads table cells).
-- `data-proof-literal` (`data-proof.ts`): the texts holding a written authored, flagged or approved `data-proof` tag, which `pmdoc` keeps as inline HTML and the editor's engine reads as its `proofAuthored`, `proofFlagged` or `proofApproved` mark.
-  It is recognized on the trees: an inline HTML node opening such a tag in `pmdoc`'s, the mark in the engine's (the base engine's in production, so the run also shows whether the unchanged browser engine at `main` reads the same bytes as the mark).
-  It prints each class's texts by reading (`main` HTML and the engine the mark, both the mark, both HTML, other) and by kind, and then, for the texts in it, each caller field's outcome (equal, a, b, c, pending spelling or uncompared): the display reads, the written reads an upload or edit stores through, the writer's Markdown and offsets the rebuild and the approval carry render with, and the read-back.
+- `rendering-over-1mib` (`rendering-limit.ts`): the texts of at most 1,048,576 bytes that the head renders (writes their parse tree, as the store renders a version), with how many renderings are over the store's 1 MiB bound at `main`, at the head, at the head alone, and at the head where `main` refused the text and so rendered nothing (for one, the engine pads table cells, and `main` refuses a text past its element budget).
+- `data-proof-literal` and `data-dispatch-literal` (`data-proof.ts`) are separate classes: literal authored, flagged, approved or comment `data-proof` tags, and literal `data-dispatch="ask"` tags.
+  They are recognized independently on inline HTML opening tags and the corresponding editor marks, using the base browser's trees in a stage-2 production run.
+  Each class prints its texts by reading (`main` HTML and the engine the mark, both the mark, both HTML, other), tag kind, and whether the head's writing retains a tag of that family.
+  Each caller field's outcome is counted separately: the display and written reads, writer Markdown and offsets, and read-back.
+  Unknown `data-dispatch` kinds have a separate defect count, not an accepted reading class.
 - `code-block-after-html-block` (`snippet-fence.ts`): the texts where a code block the head's code reader reads (`text.CodeRanges`, which reads the editor parser's tree at H) holds a byte other than whitespace that no code block of `main`'s scanner covers, such as code after a fence that opens below a closed HTML comment block (where `main`'s scanner pairs the fences otherwise and covers only the fence lines); it compares the two revisions' `code_ranges` facts, so a stage-2 run (the production read's) counts it.
   For the search cut inside such a block it also compares `SearchSnippet` (latest display) at both revisions: the fact `snippet_fence_hits` (`api/snippet_fence_test.go`) picks, from the bytes alone, up to three headlines (the first non-blank line after each fence-marker line that follows a line opening with `<`, its first word as the hit), so both revisions answer the same hits.
   It prints per class the texts both revisions answered the facts for, those in the class, those of them after a line opening with `<`, their hits, the hits whose answers differ by code-block framing alone (with the fence lines dropped, one answer holds the other) and those that differ otherwise, and the hits and differing hits of texts outside the class.
@@ -349,4 +362,5 @@ all classes, distinct across classes	…
 - `run.sh`: the driver, with `lib.sh`, its steps; `production.ts`: the production read's coordinator, plan, pipelines and checkpoint; `serve.ts`: the protocol of its long-lived steps; `database.ts`: its one connection and CPU gate; `production.sh`: its one read-only statement; `production.test.sh`: its test.
 - `sizes.ts`: the sizes read; `sizes.test.sh`: its test.
 - `ops/docs_dump_test.go`: the document-edit operation dump, built in a copy of a revision's `internal/dispatch/docs`.
-- `html-paragraph.ts`: the tag-alone paragraph class; `table-row-line.ts`: the table-row line class; `main-refusals.ts`: the main-refusal classes and the mixed-build count; `mixed-inputs.ts`: the mixed build's inputs; `data-proof.ts`: the `data-proof` tag class; `snippet-fence.ts`: the snippet-fence class; `rendering-limit.ts`: the 1 MiB rendering class.
+- `html-paragraph.ts`: the tag-alone paragraph class; `table-row-line.ts`: the table-row line class; `main-refusals.ts`: the main-refusal classes and the mixed-build count; `mixed-inputs.ts`: the mixed build's inputs; `data-proof.ts`: the `data-proof` and `data-dispatch` tag classes; `snippet-fence.ts`: the snippet-fence class; `rendering-limit.ts`: the 1 MiB rendering class.
+- `fixtures/projection-read-errors.jsonl`: the inherited browser-writer → Go-reader refusal rows; `projection-refusals.ts`: their per-row writer, read-back and reader answers.

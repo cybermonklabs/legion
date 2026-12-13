@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { autolinkEnds } from "./autolink-ends.ts";
 import { closedLabel, closedRefusal, OTHER, vocabularyOf } from "./closed.ts";
-import { dataProof } from "./data-proof.ts";
+import { tagClasses } from "./data-proof.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlAfterBreak } from "./html-after-break.ts";
 import { tagAlone } from "./html-paragraph.ts";
@@ -431,38 +431,66 @@ describe("the rendering over 1 MiB class", () => {
     ).toEqual({ base: false, head: true });
   });
 
-  test("a text one side does not render is not compared", () => {
-    expect(renderingOverLimit("a", undefined, over)).toBeUndefined();
+  test("a text main does not render still counts when the head's rendering crosses the bound", () => {
+    expect(renderingOverLimit("a", undefined, over)).toEqual({ head: true });
+    expect(renderingOverLimit("a", within, undefined)).toBeUndefined();
   });
 });
 
-describe("the data-proof class", () => {
+describe("the data-proof and data-dispatch classes", () => {
   const tagged = (opening: string): JSONNode =>
     paragraph(html(opening), text("Zed"), html("</span>"));
   const marked = (mark: string): JSONNode => paragraph(text("Zed", mark));
   const authoredHtml = tagged('<span data-proof="authored" data-by="human:a">');
+  const proof = (main: JSONNode | undefined, engine: JSONNode | undefined, writing?: string) =>
+    tagClasses(main, engine, writing).dataProof;
 
-  test("a written tag is counted by how each reader reads it", () => {
-    expect(dataProof(authoredHtml, marked("proofAuthored"))).toEqual({
+  test("a written data-proof tag is counted by how each reader reads it", () => {
+    expect(proof(authoredHtml, marked("proofAuthored"))).toEqual({
       reading: "pmdocHtmlEngineMark",
       kinds: ["authored"],
     });
-    expect(dataProof(marked("proofFlagged"), marked("proofFlagged"))).toEqual({
+    expect(proof(marked("proofFlagged"), marked("proofFlagged"))).toEqual({
       reading: "bothMark",
       kinds: ["flagged"],
     });
-    expect(dataProof(tagged("<span data-proof='approved'>"), authoredHtml)).toEqual({
+    expect(proof(tagged("<span data-proof='approved'>"), authoredHtml)).toEqual({
       reading: "bothHtml",
       kinds: ["authored", "approved"],
     });
-    expect(dataProof(authoredHtml, paragraph(text("Zed")))?.reading).toBe("other");
+    expect(proof(tagged('<span data-proof="comment">'), marked("proofComment"))?.kinds).toEqual([
+      "comment",
+    ]);
+    expect(proof(authoredHtml, paragraph(text("Zed")))?.reading).toBe("other");
   });
 
-  test("another tag, another data-proof value or no tag is not counted", () => {
-    for (const opening of ['<span class="note">', '<span data-proof="comment">', "<b>"]) {
-      expect(dataProof(tagged(opening), paragraph(text("Zed")))).toBeUndefined();
+  test("whether the head's writing keeps the tag is counted with it", () => {
+    expect(proof(authoredHtml, marked("proofAuthored"), "Zed\n")?.headKeepsTag).toBe(false);
+    expect(
+      proof(authoredHtml, marked("proofAuthored"), '<span data-proof="authored">Zed</span>\n')
+        ?.headKeepsTag
+    ).toBe(true);
+    expect(
+      proof(authoredHtml, marked("proofAuthored"), '<span data-dispatch="ask">Zed</span>\n')
+        ?.headKeepsTag
+    ).toBe(false);
+  });
+
+  test("a data-dispatch ask tag is a class of its own, and an unknown kind a defect", () => {
+    const ask = tagged('<span data-dispatch="ask" data-id="a1" data-by="ai:x">');
+    expect(tagClasses(ask, marked("dispatchAsk"))).toEqual({
+      dataDispatch: { reading: "pmdocHtmlEngineMark", kinds: ["ask"] },
+    });
+    expect(tagClasses(tagged('<span data-dispatch="bogus" data-id="b1">'), undefined)).toEqual({
+      dispatchUnknown: true,
+    });
+  });
+
+  test("another tag or no tag is in neither class", () => {
+    for (const opening of ['<span class="note">', '<span data-proof="other">', "<b>"]) {
+      expect(tagClasses(tagged(opening), paragraph(text("Zed")))).toEqual({});
     }
-    expect(dataProof(paragraph(text("Zed", "strong")), undefined)).toBeUndefined();
+    expect(tagClasses(paragraph(text("Zed", "strong")), undefined)).toEqual({});
   });
 });
 
@@ -874,7 +902,7 @@ describe("a counts-only report", () => {
       rowUnder(
         "rendering-over-1mib: stored texts within the 1 MiB bound whose rendering is over it"
       )
-    ).toBe("production:comment\t1\t0\t1\t1");
+    ).toBe("production:comment\t1\t0\t1\t1\t0");
   });
 
   test("it counts main refusing the bytes the head stores a text as, apart from the original", () => {
@@ -889,10 +917,16 @@ describe("a counts-only report", () => {
   test("it counts the written data-proof tag and its caller outcomes", () => {
     expect(
       rowUnder(
-        "data-proof-literal: literal data-proof authored, flagged or approved tags in stored text"
+        "data-proof-literal: literal data-proof authored, flagged, approved or comment tags in stored text"
       )
-    ).toBe("production:comment\t1\t1\t0\t0\t0\t1\t0\t0");
+    ).toBe("production:comment\t1\t1\t0\t0\t0\t1\t0\t0\t0\t0\t0");
     expect(lines).toContain("production:comment\tread:parse\tequal\t1");
+    expect(rowUnder("data-dispatch-literal: literal data-dispatch ask tags in stored text")).toBe(
+      "production:comment\t0\t0\t0\t0\t0\t0\t0\t0"
+    );
+    expect(rowUnder("data-dispatch tags of a kind with no mark (a defect, no reading class)")).toBe(
+      "production:comment\t0"
+    );
   });
 
   test("it counts the code block main's code reader misses and its differing snippets", () => {

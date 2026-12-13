@@ -3,6 +3,7 @@
 package mdengine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -376,6 +377,57 @@ func TestTheDefaultLimitsHoldAMebibyteDocument(t *testing.T) {
 		len(document), readTime, total-readTime, heap.TotalHeapSize>>20, heap.UsedHeapSize>>20)
 	if len(read.Blocks) == 0 || len(written.Blocks) == 0 || !strings.Contains(written.Markdown, "| Left") {
 		t.Fatalf("the read held %d blocks and the write %d", len(read.Blocks), len(written.Blocks))
+	}
+}
+
+// Each item ends three tokenizers whose contexts survive through the events. The small stream
+// buffers they retain must not make a caller's mebibyte fail the engine's default heap limit.
+func TestTheDefaultLimitsHoldAMebibytePlainList(t *testing.T) {
+	f := readFixture(t)
+	const items = (1 << 20) / len("- x\n")
+	document := strings.Repeat("- x\n", items)
+	for _, syntax := range []bool{false, true} {
+		t.Run(fmt.Sprintf("syntax=%t", syntax), func(t *testing.T) {
+			engine := startEngine(t, Config{Instances: 1}, f.Schema)
+			ctx := context.Background()
+			if _, err := engine.Read(ctx, "Warm.\n", strictPolicy, false); err != nil {
+				t.Fatal(err)
+			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			spent := threadCPUTime()
+			read, err := engine.Read(ctx, document, strictPolicy, syntax)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cpu := spent()
+			if got := bytes.Count(read.Doc, []byte(`"text":"x"`)); got != items {
+				t.Fatalf("read %d item texts, want %d", got, items)
+			}
+			if got := len(read.Blocks); got != 2*items+1 {
+				t.Fatalf("read %d block places, want %d", got, 2*items+1)
+			}
+			if syntax {
+				if read.Syntax == nil || len(read.Syntax.Children) != 1 {
+					t.Fatal("read no single-list syntax tree")
+				}
+				children := read.Syntax.Children[0].Children
+				if len(children) != items {
+					t.Fatalf("read %d syntax items, want %d", len(children), items)
+				}
+				last := children[items-1]
+				if last.From != len(document)-4 || last.To != len(document)-1 {
+					t.Fatalf("last item stands at [%d,%d), want [%d,%d)", last.From, last.To, len(document)-4, len(document)-1)
+				}
+			}
+			inst := <-engine.idle
+			heap := inst.iso.GetHeapStatistics()
+			engine.idle <- inst
+			t.Logf("%d bytes, syntax %t: read %v CPU; heap %d MiB total, %d MiB used", len(document), syntax, cpu, heap.TotalHeapSize>>20, heap.UsedHeapSize>>20)
+			if heap.UsedHeapSize > DefaultHeapLimit {
+				t.Fatalf("used %d bytes of heap, want at most %d", heap.UsedHeapSize, DefaultHeapLimit)
+			}
+		})
 	}
 }
 
