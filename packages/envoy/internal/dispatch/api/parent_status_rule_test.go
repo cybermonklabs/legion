@@ -723,7 +723,7 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	body := "Dispatch closed this issue once " + child + " was done."
 	alice := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "alice"}}
 	call := issueWriteCall{
-		writer:      issueWriter{actor: alice, human: true},
+		writer:      issueWriter{actor: alice},
 		key:         parent,
 		fields:      updateIssueInput{Status: new("done")},
 		outliving:   ctx,

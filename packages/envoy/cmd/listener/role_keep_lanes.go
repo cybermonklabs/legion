@@ -141,19 +141,21 @@ rounds:
 		}
 	}
 
-	failure := endedKeptRoleDrain(ctx)
+	var failures []keptLaneFailure
 	for i := range walks {
 		walk := &walks[i]
 		if !walk.done {
 			outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
 		}
 		if lane := walk.failure(); lane.err != nil {
-			failure.lanes = append(failure.lanes, lane)
+			failures = append(failures, lane)
 		}
 	}
-	if len(failure.lanes) == 0 {
+	if len(failures) == 0 {
 		return outcomes, nil
 	}
+	failure := endedKeptRoleDrain(ctx)
+	failure.lanes = failures
 	return outcomes, failure
 }
 
