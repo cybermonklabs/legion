@@ -233,9 +233,10 @@ var goingPostTools = map[string]string{
 	"dispatch_edit_message": "message", "dispatch_delete_message": "message",
 }
 
-// goingIssueFields are the issue's own fields each argument of an update writes, by argument. The
-// advances relation is one of them: a write replaces the issue's own set, so its value before and
-// after is the own priority ids and the revision the read answered (goingAdvancesValue,
+// goingIssueFields are the issue's own fields each argument of an update writes, by argument, and
+// blocked_by, the one argument of a blocker add or remove that names a field. The advances
+// relation is one of them: a write replaces the issue's own set, so its value before and after is
+// the own priority ids and the revision the read answered (goingAdvancesValue,
 // goingIssueFieldValue), which the undo writes back against as a compare-and-set. labels_add
 // writes the field labels, whose new value is the labels the issue holds with those it adds: the
 // read before it reads the labels, the route's answer says what it found and left of them, and
@@ -496,6 +497,15 @@ func (o goingObserver) issueUpdated(ctx context.Context, prepared goingPrepared,
 		return o.issueFields(ctx, prepared.call.path["key"], goingIssueFieldsOf(prepared.arguments))
 	}
 	return goingIssueUpdated(answer, before)
+}
+
+// blockersChanged reads the issue's blocked-by list before a blocker add or remove, and after it
+// what the issue route answered it found and left (goingBlockersChanged).
+func (o goingObserver) blockersChanged(ctx context.Context, prepared goingPrepared, answer []byte, _ int, before goingObservation) (goingObservation, error) {
+	if answer == nil {
+		return o.issueFields(ctx, prepared.call.path["key"], goingFields("blocked_by"))
+	}
+	return goingBlockersChanged(answer, before)
 }
 
 // claimed reads the issue's claim before a claim or a release, and after it what the claim
@@ -1002,6 +1012,50 @@ func goingIssueUpdated(answer []byte, before goingObservation) (goingObservation
 		left[field], found[field] = value, stood
 	}
 	observed.value, observed.stood = left, goingJSONOrNull(found)
+	return observed, nil
+}
+
+// goingBlockersChanged is what a blocker add or remove found and left, read off the issue route's
+// answer (blockersChanged): the issue's blocked-by list as the write left it (value) and as it
+// found it under the issue's locks (stood), and the priority the issue works at and the issue that
+// comes from (priorityNow), as goingIssueUpdated reads them. The answer's previous names no
+// blocked_by for such a write (issueFieldsNamed); it names the list the write left and the keys it
+// added and removed (needs_change). The merge adds only a key the issue did not hold and removes
+// only a key it held (mergeNeeds), so the list it found is the list it left less the keys it
+// added, with the keys it removed, sorted. An answer that does not say the list it left or the
+// keys it added and removed is the value after unread, so the undo puts nothing back.
+func goingBlockersChanged(answer []byte, before goingObservation) (goingObservation, error) {
+	observed := goingObservation{target: before.target, fields: goingFields("blocked_by"), issue: before.issue}
+	var issue map[string]json.RawMessage
+	if err := json.Unmarshal(answer, &issue); err != nil {
+		return observed, fmt.Errorf("read the blocker change's answer: %w", err)
+	}
+	var change *issueNeedsChange
+	if err := json.Unmarshal(issue["needs_change"], &change); err != nil || change == nil {
+		return observed, errors.New("the blocker change's answer does not say the keys it added and removed")
+	}
+	var left []string
+	if _, answered := issue["blocked_by"]; !answered || json.Unmarshal(issue["blocked_by"], &left) != nil {
+		return observed, errors.New("the blocker change's answer does not say the links it left")
+	}
+	var key string
+	if json.Unmarshal(issue["key"], &key) == nil && key != "" {
+		observed.target, observed.issue = key, key
+	}
+	value, err := goingIssueFieldValue(issue, "blocked_by")
+	if err != nil {
+		return observed, fmt.Errorf("the blocker change's answer does not say the links it left: %w", err)
+	}
+	found := make([]string, 0, len(left)+len(change.Removed))
+	for _, link := range left {
+		if !slices.Contains(change.Added, link) {
+			found = append(found, link)
+		}
+	}
+	found = append(found, change.Removed...)
+	slices.Sort(found)
+	observed.priorityNow = goingPriorityNowOf(issue)
+	observed.value, observed.stood = map[string]any{"blocked_by": value}, goingJSONOrNull(map[string]any{"blocked_by": found})
 	return observed, nil
 }
 

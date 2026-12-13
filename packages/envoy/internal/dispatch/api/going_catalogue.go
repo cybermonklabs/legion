@@ -136,7 +136,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_issue_update": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}",
 		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"child_of", "blocked_by", "affects"},
+		Relations: []string{"child_of", "affects"},
 	}},
 	"dispatch_claim": {
 		{

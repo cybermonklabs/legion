@@ -158,7 +158,7 @@ var drawBlockTool = contracts.DispatchTool{
 // reads "$N" in these alone (internal/dispatch/api going_plan.go goingNewIssueArguments), and
 // sends every other argument as written. propose_plan's text and the system prompt's rule on a
 // split name them so.
-const newIssueArguments = `parent and blocked_by of dispatch_issue, and parent, blocked_by, before and after of dispatch_issue_update`
+const newIssueArguments = `parent and blocked_by of dispatch_issue, parent, before and after of dispatch_issue_update, and blocked_by of dispatch_issue_blocker_add`
 
 // newIssueArgument is what propose_plan tells the model of a change that names the issue an
 // earlier create of the same plan makes: the server refuses the plan where change N creates no

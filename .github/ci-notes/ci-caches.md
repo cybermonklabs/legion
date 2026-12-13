@@ -700,7 +700,7 @@ would have to carry the same line or miss.
 
 ## Why a lookup's save takes the lookup's key
 
-go-envoy-infra, elan and the four Dispatch builds are looked up first (`lookup-only`, and no
+go-envoy-infra, elan and the five Dispatch builds are looked up first (`lookup-only`, and no
 `restore-keys`: the question is whether that exact key exists, and the answer downloads nothing),
 and only a miss runs the build and saves what it left. Each of their keys carries a hash of the
 files that choose what the entry holds, and a run that finds its key builds nothing. Each save takes
@@ -716,8 +716,9 @@ seven to ten minutes a leg.
 ## The entries that are no Go family
 
 The entries ci-caches.yaml fills outside the Go families include the elan home the formal-models
-job restores, keyed on the model's Lean toolchain pin, and the four earlier Dispatch builds
-dispatch-two-builds restores, each keyed on a release commit and the build script's hash.
+job restores, keyed on the model's Lean toolchain pin, and the five earlier Dispatch builds
+dispatch-two-builds restores (the keyed-write rollback build in the previous build's family), each
+keyed on a release commit and the build script's hash.
 The Bazel repository cache is described in #the-bazel-caches.
 The `changes` job restores the shared Bazel repository cache and starts no remote cache: its setup-bazel call passes no cache input.
 
@@ -846,26 +847,36 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 
 ## The earlier Dispatch builds
 
-The four earlier Dispatch builds ci.yaml's dispatch-two-builds job runs beside this tree
+The five earlier Dispatch builds ci.yaml's dispatch-two-builds job runs beside this tree
 (.github/workflows/ci-job-dispatch-two-builds.yaml): the previous build, the newest legion-envoy-v*
 release in main's history; the first-rollout build, the release that job pins by its commit
 (FIRST_ROLLOUT_COMMIT); the going-runs build, the release that job pins by its commit
-(GOING_RELEASE_COMMIT), read and filled as the first-rollout build is; and the base release, which
-the job's basebuild unit pins by its commit (BASE_COMMIT) for the test that reads it. That job
-restores each, builds it on a miss, and saves none: ci-caches.yaml's dispatch-builds job fills each
+(GOING_RELEASE_COMMIT), read and filled as the first-rollout build is; the base release, which
+the job's basebuild unit pins by its commit (BASE_COMMIT) for the test that reads it; and the
+keyed-write rollback build, the release that job pins by its commit (RETRY_ROLLBACK_COMMIT), kept
+in the previous build's family. That job restores each, builds it on a miss, and saves none:
+ci-caches.yaml's dispatch-builds job fills each
 in main's scope, which every pull request and merge group reads. That job saved them itself before,
 in the scope of its run's own ref, where a merge group's entry is read by no later run and a pull
 request's by that pull request alone: on 2026-11-23 25 such entries held 12.2 GB of the
 repository's cache and main held none, and on 2026-11-22 308 of 351 successful dispatch-two-builds
 jobs built the previous release again (107 s at the median, 11 s to restore it). Each key is the key
 that job restores, from the same steps: the previous build's commit from build-dispatch-build.sh,
-the first-rollout, going-runs and base commits from that job's own env, each its one pin in CI, read
-by the fill rather than copied (dispatch-build-pin.sh). Each is looked up first, so a run after which
+the first-rollout, going-runs, base and keyed-write rollback commits from that job's own env, each
+its one pin in CI, read by the fill rather than copied (dispatch-build-pin.sh). Each is looked up
+first, so a run after which
 neither the newest release nor the script changed builds nothing. The dispatch-builds job runs on
 each push to main and again once release-envoy-listener.yaml has tagged a release (the `only` input,
 .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths), so the release that
 pull requests and merge groups resolve after the tag is filled within minutes of it. The
 dispatch-builds job runs on ubuntu-24.04, the runner dispatch-two-builds runs on.
+
+The job resolves the previous build's commit with the same step as dispatch-two-builds, so its key names the commit that job restores.
+It reads the first-rollout, going-runs, base and keyed-write rollback commits from dispatch-two-builds' pins; that job's resolve steps also check that the first-rollout and going-runs releases' tags name their pins.
+The keyed-write rollback build uses the previous-build cache family and path, because the cache version includes the path, so the restore and save keys match dispatch-two-builds' rollback restore.
+After a miss saves it, the job moves that directory aside so the previous build's own restore and build start from an empty path.
+One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
+At most five builds miss in one run.
 
 ## What dispatch-builds-superseded deletes
 
