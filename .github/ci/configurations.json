@@ -733,7 +733,9 @@
         "--test_env=PREVIOUS_COMMIT",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
         "--test_env=FIRST_ROLLOUT_COMMIT",
-        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD"
+        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
+        "--test_env=RETRY_ROLLBACK_COMMIT",
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
       ],
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-two-builds.yaml",
@@ -746,9 +748,10 @@
         {
           "from": "dispatch-two-builds/dispatch-two-builds",
           "patterns": [
-            "//packages/envoy/scripts:dispatch_previous_build",
+            "//.github/ci/jobs:dispatch-two-builds_steps",
             "//packages/envoy/scripts:dispatch_first_rollout_build",
-            "//.github/ci/jobs:dispatch-two-builds_steps"
+            "//packages/envoy/scripts:dispatch_previous_build",
+            "//packages/envoy/scripts:dispatch_retry_rollback_build"
           ]
         }
       ]
@@ -833,11 +836,45 @@
       ]
     },
     {
+      "name": "dispatch-two-builds-same-builds",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--test_timeout=1800",
+        "--test_env=PREVIOUS_COMMIT",
+        "--test_env=DISPATCH_PREVIOUS_BUILD",
+        "--test_env=RETRY_ROLLBACK_COMMIT",
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
+      ],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-dispatch-two-builds.yaml",
+        "job": "dispatch-two-builds-same",
+        "matrix": [{}],
+        "deadline_minutes": 45,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-two-builds/dispatch-two-builds-same-builds",
+          "patterns": [
+            "//packages/envoy/scripts:dispatch_previous_build",
+            "//packages/envoy/scripts:dispatch_retry_rollback_build"
+          ]
+        }
+      ]
+    },
+    {
       "name": "dispatch-two-builds-same",
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--config=twobuild", "--test_timeout=1800", "--test_env=DISPATCH_PREVIOUS_BUILD"],
+      "flags": [
+        "--config=twobuild",
+        "--test_timeout=1800",
+        "--test_env=DISPATCH_PREVIOUS_BUILD",
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
+      ],
       "tag": "twobuild",
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-two-builds.yaml",
@@ -1259,6 +1296,7 @@
             "-//packages/envoy/scripts:database_skips_test",
             "-//packages/envoy/scripts:dispatch_first_rollout_build",
             "-//packages/envoy/scripts:dispatch_previous_build",
+            "-//packages/envoy/scripts:dispatch_retry_rollback_build",
             "-//packages/envoy/scripts:e2e_refill",
             "-//packages/envoy/scripts:forced_order_daemon_test",
             "-//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",

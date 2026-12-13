@@ -6988,7 +6988,9 @@ Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that 
 Never use the sessions database or a production database.
 The build script accepts an already-complete build of the same commit.
 The test skips when `DISPATCH_RETRY_ROLLBACK_BUILD` is unset and refuses a different commit.
-The ordinary `dispatch-two-builds` Go unit supplies that pinned build through the existing build script and shared build cache, so the test runs whenever that unit is reached.
+CI builds that pinned build in a native step test, `//packages/envoy/scripts:dispatch_retry_rollback_build`, which writes its build receipt as the previous build's step does, and passes its directory to the Go units that run this test.
+`dispatch-two-builds-share` restores it from the main-scope cache when it differs from the previous release, and names the previous build's directory where the two are one commit; that step then builds nothing and writes no receipt (`build-dispatch-build.sh --unless-previous`).
+`dispatch-two-builds-same` builds it beside this tree's own build, before its Go suite, and writes its own receipt.
 Expected successful verbose output includes `rollback 6cece6d2631cdcae657df24b08c873a9acc6e08d: 20 intents retained exact 204/array bytes` and the named test's `PASS`.
 
 A keyed handler runs independently of its client's cancellation and is counted in the server's background wait.

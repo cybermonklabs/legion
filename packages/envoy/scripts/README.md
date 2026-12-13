@@ -1928,7 +1928,7 @@ The install runs no lifecycle hook; the later commands generate and build their 
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>] [--unless-previous <sha|tag>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
 ```
 
@@ -1965,6 +1965,11 @@ Both fresh and reused builds, including `--web-only`, write the snapshot before 
 An existing `<file>.scripts`, a failed copy, or an unwritable receipt fails the run without printing a success receipt; the script creates no parent directory.
 Without `--receipt` it writes neither a receipt file nor a snapshot, since callers that build in parallel must not share one.
 `--resolve` rejects `--receipt`.
+
+`--unless-previous <sha|tag>` names the commit of a previous build that another step builds beside this one, maybe at the same time and into the same `<dir>`.
+When it and `--commit` resolve in the checkout to one full sha, that build's receipt binds the commit: the run builds nothing, writes no receipt, leaves `<dir>` untouched and prints one fixed status line.
+A name that resolves to no commit fails the run before it makes `<dir>`, and `--resolve` or `--web-only` with it is a usage error.
+CI's keyed-write rollback build step passes the previous build's commit here, since the two steps run in one Bazel invocation (`BUILD.bazel`, `dispatch_retry_rollback_build`).
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
 sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys

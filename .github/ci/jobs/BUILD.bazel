@@ -1504,8 +1504,8 @@ job_steps_test(
     ],
 )
 
-# dispatch-two-builds-same (ci-job-dispatch-two-builds.yaml), its unit same: the step "Build this
-# tree as the previous build" runs //packages/envoy/scripts:dispatch_previous_build with
+# dispatch-two-builds-same (ci-job-dispatch-two-builds.yaml), its unit same: the steps "Build this
+# tree and the keyed-write rollback build" run //packages/envoy/scripts:dispatch_previous_build with
 # PREVIOUS_COMMIT=HEAD, and build-dispatch-build.sh builds this tree from its `git archive`:
 # `bun install --frozen-lockfile --ignore-scripts` (the install's inputs alone: it runs no
 # postinstall), the contracts' `bun run gen:go` and `bun run build`,
@@ -1514,8 +1514,8 @@ job_steps_test(
 # and copies of pmdoc's corpus and block manifest and of text's testdata. The unit's Go suite reads
 # that build, and its test target holds the Go sources, envoy-client and pmdoc but not the install,
 # the contracts, the web app or go.work, so this target holds what the build reads, and a change to
-# one runs the unit whole. The previous release's and the first rollout's builds read their own
-# commits' trees, not this one (packages/envoy/scripts/BUILD.bazel).
+# one runs the unit whole. The previous release's, the first rollout's and the keyed-write rollback
+# builds read their own commits' trees, not this one (packages/envoy/scripts/BUILD.bazel).
 go_srcs(
     name = "dispatch_two_builds_same_go_srcs",
     deps = ["//packages/envoy/cmd/dispatch"],

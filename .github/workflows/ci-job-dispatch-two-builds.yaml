@@ -215,7 +215,7 @@ jobs:
       # The cache version includes its path, so stage the fixed reader at the previous-build path.
       - name: Restore the keyed-write rollback build
         id: retry-rollback
-        if: inputs.dispatch_two_builds_go == 'true' && steps.previous.outputs.commit != env.RETRY_ROLLBACK_COMMIT
+        if: steps.previous.outputs.commit != env.RETRY_ROLLBACK_COMMIT
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -272,13 +272,16 @@ jobs:
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.first-rollout.outputs.commit }}
       # Build the earlier builds before the Go and browser tests that read them. When the
       # dispatch-two-builds unit itself was reached (or the job runs whole), run it through
-      # bazel-test; otherwise build both directly so reached Go/browser tests find them.
+      # bazel-test; otherwise build them directly so reached Go/browser tests find them. Where the
+      # rollback pin is the previous build, the rollback build is the previous build's directory,
+      # which its step then leaves alone (build-dispatch-build.sh --unless-previous).
       - name: Build the earlier releases with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] != null
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+          DISPATCH_RETRY_ROLLBACK_BUILD: ${{ steps.previous.outputs.commit == env.RETRY_ROLLBACK_COMMIT && format('{0}/dispatch-previous', runner.temp) || format('{0}/dispatch-retry-rollback', runner.temp) }}
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -291,7 +294,8 @@ jobs:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
+          DISPATCH_RETRY_ROLLBACK_BUILD: ${{ steps.previous.outputs.commit == env.RETRY_ROLLBACK_COMMIT && format('{0}/dispatch-previous', runner.temp) || format('{0}/dispatch-retry-rollback', runner.temp) }}
+        run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD --test_env=RETRY_ROLLBACK_COMMIT --test_env=DISPATCH_RETRY_ROLLBACK_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build //packages/envoy/scripts:dispatch_retry_rollback_build
       # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - name: Restore the basebuild unit's base release
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
@@ -320,9 +324,6 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      - name: Build the keyed-write rollback build
-        if: inputs.dispatch_two_builds_go == 'true' && steps.previous.outputs.commit != env.RETRY_ROLLBACK_COMMIT
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RETRY_ROLLBACK_COMMIT" --out "$RUNNER_TEMP/dispatch-retry-rollback"
       # Only what the twobuild tag adds: envoy-go's unit step runs ./cmd/dispatch's untagged tests,
       # so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Two-build tests of the Dispatch server
@@ -496,6 +497,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: dispatch-two-builds/same
+      CONFIGURED_GROUP_2: dispatch-two-builds/dispatch-two-builds-same-builds
     steps:
       # This commit alone, then main's history and the release tags, as the job above takes them:
       # build-dispatch-build.sh refuses a commit older than its floor release, which it reads by
@@ -547,14 +549,36 @@ jobs:
       # imports from this install.
       - run: bun install --frozen-lockfile --ignore-scripts
       - *setup_bazel
-      # No cache: the head is a new commit in every run. The target's data are the script alone, as
-      # for the earlier releases it builds above; what this build reads of this tree is in the
-      # unit's own step target, //.github/ci/jobs:dispatch-two-builds-same_steps.
-      - name: Build this tree as the previous build
+      # The pin the job above sets, read from there, so the two jobs build one rollback commit.
+      - name: Read the keyed-write rollback build's pin
+        run: .github/scripts/dispatch-build-pin.sh RETRY_ROLLBACK_COMMIT >> "$GITHUB_ENV"
+      # No cache: the head is a new commit in every run. Two step tests, each before the Go suite
+      # that reads its directory: this tree as the previous build (PREVIOUS_COMMIT=HEAD) and the
+      # keyed-write rollback build, which build-dispatch-build.sh --unless-previous builds here
+      # whenever HEAD resolves to another commit. Each writes its own receipt; this job uses no
+      # receipt of the job above. Through bazel-test where the plan reached their unit, as the job
+      # above builds its earlier releases; otherwise directly, so the suite finds both builds. The
+      # targets' data are the script alone; what the build of this tree reads is in the unit
+      # same's step target, //.github/ci/jobs:dispatch-two-builds-same_steps.
+      - name: Build this tree and the keyed-write rollback build with Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds-same-builds'] != null
         env:
           PREVIOUS_COMMIT: HEAD
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
-        run: bazel test --config=ci --test_timeout=1200 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD //packages/envoy/scripts:dispatch_previous_build
+          DISPATCH_RETRY_ROLLBACK_BUILD: ${{ runner.temp }}/dispatch-same-retry-rollback
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-two-builds-same-builds
+      - name: Build this tree and the keyed-write rollback build
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds-same-builds'] == null
+        env:
+          PREVIOUS_COMMIT: HEAD
+          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
+          DISPATCH_RETRY_ROLLBACK_BUILD: ${{ runner.temp }}/dispatch-same-retry-rollback
+        run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=RETRY_ROLLBACK_COMMIT --test_env=DISPATCH_RETRY_ROLLBACK_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_retry_rollback_build
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -569,6 +593,7 @@ jobs:
       - name: Two-build tests of the Dispatch server against its own build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
+          DISPATCH_RETRY_ROLLBACK_BUILD: ${{ runner.temp }}/dispatch-same-retry-rollback
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}

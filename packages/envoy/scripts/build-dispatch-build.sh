@@ -11,7 +11,7 @@
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it.
 #
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>] [--unless-previous <sha|tag>]
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
@@ -28,6 +28,11 @@
 # is. A full build can supply --web-only, but web-only output cannot supply a full build. --resolve
 # builds nothing: it makes the same full-build refusals and prints the full sha it would build,
 # so a caller can key a cache of <dir> by it before the build (CI's dispatch-two-builds job).
+# --unless-previous <sha|tag> names the commit of the previous build, which another step builds
+# beside this one, maybe at the same time and into this <dir>. When it and the requested commit
+# resolve in this checkout to one full sha, that build's receipt binds the commit: the run builds
+# nothing, writes no receipt, leaves <dir> untouched and prints one fixed status line. It refuses
+# --web-only and --resolve.
 #
 # It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
 # parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:
@@ -65,7 +70,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]\n' "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] [--unless-previous <sha|tag>] | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]\n' "$0" "$0" >&2
   exit 2
 }
 
@@ -129,6 +134,7 @@ web_only=
 repo=
 out=
 receipt=
+unless_previous=
 while (($# > 0)); do
   case "$1" in
   --commit)
@@ -164,6 +170,12 @@ while (($# > 0)); do
     receipt=$2
     shift 2
     ;;
+  --unless-previous)
+    (($# >= 2)) || usage
+    [[ -n "$2" ]] || usage
+    unless_previous=$2
+    shift 2
+    ;;
   *) usage ;;
   esac
 done
@@ -173,6 +185,7 @@ done
 [[ -z "$resolve" || -z "$web_only" ]] || usage
 [[ -z "$resolve" || -z "$receipt" ]] || usage
 [[ -z "$repo" || -n "$web_only" ]] || usage
+[[ -z "$unless_previous" || -z "$resolve" && -z "$web_only" ]] || usage
 
 required=(git)
 if [[ -z "$resolve" ]]; then
@@ -217,6 +230,15 @@ fi
 if [[ -n "$resolve" ]]; then
   printf '%s\n' "$sha"
   exit 0
+fi
+
+if [[ -n "$unless_previous" ]]; then
+  previous_sha=$(git -C "$root" rev-parse --verify --quiet "$unless_previous^{commit}") ||
+    fail "$unless_previous is not a commit of $root."
+  if [[ "$previous_sha" == "$sha" ]]; then
+    note "the commit is the previous build's; its receipt binds it, so this run builds nothing and writes no receipt."
+    exit 0
+  fi
 fi
 
 mkdir -p -- "$out"

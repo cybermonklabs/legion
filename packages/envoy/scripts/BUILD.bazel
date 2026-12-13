@@ -768,28 +768,32 @@ exports_files(
 
 # Job dispatch-two-builds (unit dispatch-two-builds/dispatch-two-builds): its half that builds an
 # earlier release from git history (no-sandbox, and no-cache, since its input is a commit, not a
-# file), the previous build and the first-rollout build; dispatch-two-builds-same runs the first
-# as "Build this tree as the previous build" (PREVIOUS_COMMIT=HEAD). Each runs
-# build-dispatch-build.sh from the checkout, which builds the commit the unit names
-# (--test_env=PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT, the commits the job's resolve steps read from
-# the release tags) from a git archive of it, into the directory the unit names
-# (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), which the job's cache restore may
-# already hold whole. Its one file
+# file), the previous build, the first-rollout build and the keyed-write rollback build;
+# dispatch-two-builds-same's unit dispatch-two-builds-same-builds runs the first with
+# PREVIOUS_COMMIT=HEAD, and the last. Each runs build-dispatch-build.sh from the checkout, which
+# builds the commit the unit names (--test_env=PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT,
+# RETRY_ROLLBACK_COMMIT: the commits the job's resolve steps read from the release tags, and the
+# rollback pin) from a git archive of it, into the directory the unit names
+# (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD, DISPATCH_RETRY_ROLLBACK_BUILD), which the
+# job's cache restore may already hold whole. Bazel may run the previous build's step and the
+# rollback build's step at once, and where the rollback commit is the previous build's, the job
+# names one directory for both: --unless-previous then makes the rollback step build nothing and
+# write no receipt, since the previous build's receipt binds that commit. Its one file
 # input is the script, which the job's _steps target holds too, so a change to it runs the whole
-# job: the commits it builds there, the previous release's tag and the first rollout's pin, are
-# older than the checkout, and the build reads their trees out of git history, not the checkout's
-# files. Built at HEAD, it reads this tree's install, contracts, web app, dispatch command and
-# server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
-# target, holds instead. The job's unit runs these before the two-build tests that read the
-# directories.
+# job: the commits it builds there, the previous release's tag, the first rollout's pin and the
+# rollback pin, are older than the checkout, and the build reads their trees out of git history,
+# not the checkout's files. Built at HEAD, it reads this tree's install, contracts, web app,
+# dispatch command and server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the
+# same-build unit's step target, holds instead. The job's unit runs these before the two-build
+# tests that read the directories.
 # Each passes --receipt $TEST_UNDECLARED_OUTPUTS_DIR/build-dispatch-build-receipt, which writes the
 # receipt and build-dispatch-build-receipt.scripts/ among its test's undeclared outputs. The receipt
 # digests the parts later tests read; the snapshot retains every immediate web/assets/*.js file.
 # The compact execution log records those outputs with their digests only for an invocation
 # with both --nozip_undeclared_test_outputs and --execution_log_compact_file, as
 # tools/bazelci/cmd/bazel-shards runs each test group. A plain bazel test, as the job's step
-# "Build the earlier releases for reached two-build tests" and dispatch-two-builds-same's "Build
-# this tree as the previous build" run, writes both outputs too, but no execution log records them.
+# "Build the earlier releases for reached two-build tests" runs, writes both outputs too, but no
+# execution log records them.
 [
     step_test(
         name = name,
@@ -798,6 +802,7 @@ exports_files(
             "packages/envoy/scripts/build-dispatch-build.sh",
             "--commit",
             "$${%s}" % commit,
+        ] + unless + [
             "--out",
             "$${%s}" % out,
             "--receipt",
@@ -811,8 +816,14 @@ exports_files(
             "x86_64",
         ],
     )
-    for name, commit, out in [
-        ("dispatch_first_rollout_build", "FIRST_ROLLOUT_COMMIT", "DISPATCH_FIRST_ROLLOUT_BUILD"),
-        ("dispatch_previous_build", "PREVIOUS_COMMIT", "DISPATCH_PREVIOUS_BUILD"),
+    for name, commit, out, unless in [
+        ("dispatch_first_rollout_build", "FIRST_ROLLOUT_COMMIT", "DISPATCH_FIRST_ROLLOUT_BUILD", []),
+        ("dispatch_previous_build", "PREVIOUS_COMMIT", "DISPATCH_PREVIOUS_BUILD", []),
+        (
+            "dispatch_retry_rollback_build",
+            "RETRY_ROLLBACK_COMMIT",
+            "DISPATCH_RETRY_ROLLBACK_BUILD",
+            ["--unless-previous", "$${PREVIOUS_COMMIT}"],
+        ),
     ]
 ]

@@ -24,8 +24,13 @@
 #     the digests of web/index.html and its entry chunk;
 #   - a run on a directory whose web/index.html names no entry chunk, or two, fails naming that
 #     page: it prints no receipt line and writes no receipt file;
-#   - a --receipt with no value, and --receipt '', exit 2 with the usage before any work: they
-#     print no receipt and create no file.
+#   - --unless-previous naming the requested commit in another spelling (the floor tag for HEAD)
+#     exits 0 printing exactly its one status line, creates no <dir> and writes no receipt; its
+#     control, a copy of the script whose comparison never matches, builds into <dir> and writes
+#     a receipt, and the same judgement refuses that run; naming another commit builds and writes
+#     the full receipt; naming no commit fails, naming it, before it makes <dir>;
+#   - a --receipt with no value, --receipt '', and --unless-previous with --resolve, exit 2 with
+#     the usage before any work: they print no receipt and create no file.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -114,6 +119,7 @@ chmod +x "$work/bin/bun" "$work/bin/go"
 # run <name> <outputs> <argument>...: the copy of the script with <argument>..., from a directory
 # of its own, with TEST_UNDECLARED_OUTPUTS_DIR set to <outputs>, or unset where <outputs> is -. It
 # sets status to the run's exit status and writes its output to $work/<name>.out and .err.
+# script_under_test, where a caller sets it, names another copy of the script to run.
 run() {
   local name=$1 outputs=$2
   shift 2
@@ -121,7 +127,7 @@ run() {
   [[ "$outputs" == - ]] || environment+=("TEST_UNDECLARED_OUTPUTS_DIR=$outputs")
   mkdir -p "$work/cwd/$name"
   status=0
-  (cd "$work/cwd/$name" && env "${environment[@]}" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
+  (cd "$work/cwd/$name" && env "${environment[@]}" bash "${script_under_test:-$fx/packages/envoy/scripts/build-dispatch-build.sh}" "$@") \
     >"$work/$name.out" 2>"$work/$name.err" || status=$?
 }
 
@@ -335,6 +341,58 @@ printf 'PASS: a web/index.html that names two entry chunks fails the run, which 
 page_refused entry-nested $'<!doctype html>\n<script type="module" crossorigin src="/assets/sub/x.js"></script>'
 printf 'PASS: an entry outside the immediate assets directory fails without writing or printing a receipt\n'
 
+# --- --unless-previous: the previous build, which another step may be building into the same <dir>
+# at that moment, binds a requested commit that is its own, so such a run touches no <dir>. ---
+readonly bound_line="build-dispatch-build: the commit is the previous build's; its receipt binds it, so this run builds nothing and writes no receipt."
+# bound_by_previous <name> <dir> <outputs>: the run <name> exited 0, printed exactly the one status
+# line, created no <dir> and wrote nothing into <outputs>.
+bound_by_previous() {
+  [[ "$status" -eq 0 && "$(<"$work/$1.err")" == "$bound_line" && ! -e "$2" && -z "$(ls -A -- "$3")" ]]
+}
+# The floor tag and HEAD name the fixture's one commit in two spellings: only a comparison of the
+# resolved shas finds them equal.
+mkdir "$work/outputs-bound"
+run bound - --commit HEAD --unless-previous legion-envoy-v30.11.0 --out "$work/out-bound" \
+  --receipt "$work/outputs-bound/build-dispatch-build-receipt"
+bound_by_previous bound "$work/out-bound" "$work/outputs-bound" ||
+  fail "--unless-previous naming the requested commit did not exit 0 with only its status line, no <dir> and no receipt" bound
+printf 'PASS: --unless-previous naming the requested commit builds nothing, creates no <dir>, writes no receipt and prints one status line\n'
+
+# The control: a copy whose comparison never matches must build, and the judgement above must
+# refuse that run, or the judgement holds no run to the comparison.
+original=$(<"$fx/packages/envoy/scripts/build-dispatch-build.sh")
+# shellcheck disable=SC2016 # the pattern is the script's own text, with its variables unexpanded
+uncompared=${original//'[[ "$previous_sha" == "$sha" ]]'/false}
+[[ "$uncompared" != "$original" ]] || { printf 'FAIL: the control could not take the comparison out of build-dispatch-build.sh\n' >&2; exit 1; }
+printf '%s\n' "$uncompared" >"$fx/packages/envoy/scripts/build-dispatch-build-uncompared.sh"
+mkdir "$work/outputs-uncompared"
+script_under_test="$fx/packages/envoy/scripts/build-dispatch-build-uncompared.sh" \
+  run uncompared - --commit HEAD --unless-previous legion-envoy-v30.11.0 --out "$work/out-uncompared" \
+  --receipt "$work/outputs-uncompared/build-dispatch-build-receipt"
+[[ "$status" -eq 0 && "$(<"$work/out-uncompared/COMMIT")" == "$sha" ]] ||
+  fail "the copy without the comparison exited $status, or wrote no COMMIT $sha" uncompared
+! bound_by_previous uncompared "$work/out-uncompared" "$work/outputs-uncompared" ||
+  fail "the judgement of --unless-previous passed a run that built" uncompared
+printf 'PASS: control: a copy without the comparison builds into <dir> and writes a receipt, which the judgement refuses\n'
+
+# Another commit: a second commit of the fixture's one tree, which no branch holds.
+other="$(fixture_git commit-tree -m other 'HEAD^{tree}')"
+mkdir "$work/outputs-unbound"
+run unbound - --commit HEAD --unless-previous "$other" --out "$work/out-unbound" \
+  --receipt "$work/outputs-unbound/build-dispatch-build-receipt"
+[[ "$status" -eq 0 && "$(<"$work/out-unbound/COMMIT")" == "$sha" ]] ||
+  fail "--unless-previous naming another commit exited $status, or wrote no COMMIT $sha" unbound
+want "$work/want-unbound" "$work/out-unbound" "built HEAD ($sha) in $work/out-unbound" "${full_parts[@]}"
+receipt_written unbound "$work/want-unbound" "$work/outputs-unbound/build-dispatch-build-receipt"
+printf 'PASS: --unless-previous naming another commit builds and writes the full receipt\n'
+
+run unbound-unknown - --commit HEAD --unless-previous no-such-commit --out "$work/out-unknown"
+[[ "$status" -eq 1 && ! -e "$work/out-unknown" ]] ||
+  fail "--unless-previous naming no commit exited $status, or made <dir>" unbound-unknown
+grep -qF -- "no-such-commit is not a commit of $fx." "$work/unbound-unknown.err" ||
+  fail "--unless-previous naming no commit does not name it" unbound-unknown
+printf 'PASS: --unless-previous naming no commit fails, naming it, before it makes <dir>\n'
+
 # --- A --receipt with no value is a usage error, and so is --receipt '', which a caller's unset
 # variable gives: the run exits 2 before it makes <dir>. ---
 # usage_refused <name> <what>: the run <name> exited 2 with the usage and printed no line of its
@@ -350,3 +408,6 @@ printf 'PASS: a --receipt with no value exits 2 with the usage, printing no rece
 run receipt-empty - --commit HEAD --out "$work/usage-out" --receipt ''
 usage_refused receipt-empty "--receipt ''"
 printf "PASS: --receipt '' exits 2 with the usage, printing no receipt and creating no file\n"
+run unless-resolve - --commit HEAD --resolve --unless-previous HEAD
+usage_refused unless-resolve "--unless-previous with --resolve"
+printf 'PASS: --unless-previous with --resolve exits 2 with the usage, printing no receipt and creating no file\n'
