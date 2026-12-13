@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -221,9 +222,15 @@ func (j *markerPurges) PurgeStream(name string, opts ...natsgo.JSOpt) error {
 
 // IncludeHistory makes the real server deliver successive operations of the same key.
 // The reaper must retain its newest record, not count a put and its marker independently.
-type markerHistory struct{ jetstream.KeyValue }
+// watches counts the watches opened through it: the newest record wins without history too, so
+// only that count shows the scan asked for history at all.
+type markerHistory struct {
+	jetstream.KeyValue
+	watches *atomic.Int32
+}
 
 func (k markerHistory) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	k.watches.Add(1)
 	return k.KeyValue.Watch(ctx, keys, append(opts, jetstream.IncludeHistory())...)
 }
 
@@ -278,9 +285,13 @@ func TestTheRoleReapersScanReturnsEachMarkerBesideEachLiveClaim(t *testing.T) {
 	rig.marker("put_after_marker")
 	live := rig.claim("put_after_marker")
 	kv := rig.reg.roles()
-	records, err = rig.reg.roleRecordsUntil(t.Context(), bus.NewKeyValue(kv.Legacy(), markerHistory{kv.WatchHandle()}, kv.Streams()))
+	var watches atomic.Int32
+	records, err = rig.reg.roleRecordsUntil(t.Context(), bus.NewKeyValue(kv.Legacy(), markerHistory{KeyValue: kv.WatchHandle(), watches: &watches}, kv.Streams()))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if watches.Load() == 0 {
+		t.Fatal("the reaper's scan opened no watch through the history handle, so the check below read no key's earlier operations")
 	}
 	if len(records.claims) != 5 || len(records.markers) != 5 ||
 		!slices.ContainsFunc(records.claims, func(c scannedRoleClaim) bool { return c.Role == "put_after_marker" && c.Claim.Revision == live }) ||
