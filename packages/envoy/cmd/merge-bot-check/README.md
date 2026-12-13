@@ -42,10 +42,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   pass and the latest scan started by that pass. A sufficiently old successful
   scan makes its main-based omission wrong; a stacked pull request left out for
   this check is also wrong. It judges a private-names omission again at the next
-  recorded group when the head and base stayed unchanged. Passes that record no
-  new group are not themselves judged; the summary counts omissions without a
-  bounding group. Redacted checks and unreadable heads, pass times or base
-  histories are UNKNOWN. A wrong row takes precedence over UNKNOWN in the exit
+  recorded group when the head and base stayed unchanged. Consecutive records of
+  one unchanged wrongful omission count once. Passes that record no new group are
+  not themselves judged; the summary counts omissions without a bounding group.
+  Redacted checks and unreadable heads, pass times or base histories are UNKNOWN.
+  A wrong row takes precedence over UNKNOWN in the exit
   status. Use a Dispatch token that can see every project: a narrower token
   redacts checks and cannot give a clean result.
 - `goal` checks the first-ready-to-merge median and cancellation fraction. It

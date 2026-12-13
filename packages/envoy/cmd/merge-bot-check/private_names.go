@@ -331,6 +331,11 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	mainRead, mainWrong, mainUnknown := 0, 0, 0
 	stackedStaged, stackedWrong, stackedUnknown := 0, 0, 0
 	noBound := 0
+	type omission struct {
+		number int
+		head   string
+	}
+	var previousWrong map[omission]bool
 	baseAt := func(group privateNamesGroup, number int, head string) (string, error) {
 		if number <= 0 || head == "" || group.PassAt.IsZero() {
 			return "", fmt.Errorf("missing pull request number, head or pass time")
@@ -345,6 +350,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 		return privateNamesBaseAt(base, group.PassAt)
 	}
 	for i, group := range r.Groups {
+		var currentWrong map[omission]bool
 		var next *privateNamesGroup
 		if i+1 < len(r.Groups) {
 			next = &r.Groups[i+1]
@@ -372,6 +378,11 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 			if row.Check != mergebot.PrivateNamesCheck {
 				continue
 			}
+			key := omission{row.Number, row.Head}
+			alreadyWrong := previousWrong[key]
+			if alreadyWrong {
+				_, alreadyWrong = privateNamesBound(&group, r.Bases[strconv.Itoa(row.Number)], r.Groups[i-1].PassAt, row.Number, row.Head)
+			}
 			bound, bounded := privateNamesBound(next, r.Bases[strconv.Itoa(row.Number)], group.PassAt, row.Number, row.Head)
 			if !bounded {
 				noBound++
@@ -388,8 +399,14 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 					out.unread("group %s left-out #%d: base changed from default branch within the observation margin", group.ID, row.Number)
 					continue
 				}
-				stackedWrong++
-				out.fail("group %s stacked #%d was left out for private-names", group.ID, row.Number)
+				if !alreadyWrong {
+					stackedWrong++
+					out.fail("group %s stacked #%d was left out for private-names", group.ID, row.Number)
+				}
+				if currentWrong == nil {
+					currentWrong = make(map[omission]bool)
+				}
+				currentWrong[key] = true
 				continue
 			}
 			runs, ok := r.CheckRuns[row.Head]
@@ -413,11 +430,18 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				}
 			}
 			mainRead++
-			if wrong {
+			if wrong && !alreadyWrong {
 				mainWrong++
 				out.fail("group %s main-based #%d was left out after private-names passed", group.ID, row.Number)
 			}
+			if wrong || alreadyWrong {
+				if currentWrong == nil {
+					currentWrong = make(map[omission]bool)
+				}
+				currentWrong[key] = true
+			}
 		}
+		previousWrong = currentWrong
 	}
 	out.summary = append(out.summary,
 		fmt.Sprintf("main-based private-names left-outs: %d read, %d wrong, %d UNKNOWN", mainRead, mainWrong, mainUnknown),
