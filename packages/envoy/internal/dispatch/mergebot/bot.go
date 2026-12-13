@@ -133,6 +133,7 @@ type Bot struct {
 	Modes           Modes
 	CIMode          string
 	GroupSizes      GroupSizes
+	GateAbsentAllow bool
 	Store           BotStore
 	GitHub          GitHubReads
 	Stagings        StagingStore
