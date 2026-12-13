@@ -127,6 +127,10 @@ func typeScope(fact Fact) treelock.Scope {
 			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, OptionalIssues: []string{f.Basis.Issue}, IssueKeys: []string{f.Basis.Issue}}
 		}
 		return treelock.ForIssues(f.Issue)
+	case SignOff:
+		// A sign-off that accepts reads the news told in its tree (record.TreeTold), which counts
+		// the credits standing deliveries of other trees' claims carry: it holds those trees too.
+		return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, NewsOfIssues: []string{f.Issue}}
 	case PendingBasisRead:
 		// The read of an ancestor's approval request ends or opens a step resting on it, so it holds
 		// the ancestor's key as a registration does.

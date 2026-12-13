@@ -43,6 +43,8 @@ var projectReadAllowed = map[string]string{
 		"which the classifier does not read as a key predicate",
 	"internal/treelock withSessionClaims": "the claims of the sessions a scope names, by the key of claim_sessions, " +
 		"which the classifier does not read as a key predicate",
+	"internal/treelock withNewsTrees":     "the claims of the standing deliveries that carry news of the scope's trees, read before the take",
+	"internal/treelock ProjectReadOfNews": "the news guard's own read: the claims of the standing deliveries that carry news of one tree",
 	"internal/treelock ProjectReadOfAncestors": "the ancestor guard's own read: the issue rows of the ancestors it is given, by key from " +
 		"an array (key = an element of unnest($1)), which the classifier does not read as a key predicate",
 }
@@ -337,6 +339,22 @@ var fencedByName = map[string]string{
 // the base its scope names (treelock.ForPullRequestHead) and refuses under any other tree scope.
 var guardedByBase = map[string]bool{"internal/record Postgres.OpenPullRequestsOnBase": true}
 
+// guardOf is the function guard of treelock that the project read key must start with:
+// ProjectRead, or the guard of a read that a shared scope may make where it holds what the read
+// names (the base of a linked head's pull requests, the ancestors of resting steps, the trees
+// whose deliveries carry a tree's news).
+func guardOf(key string) string {
+	switch {
+	case guardedByBase[key]:
+		return "ProjectReadOfBase"
+	case guardedByAncestors[key]:
+		return "ProjectReadOfAncestors"
+	case key == "internal/record Postgres.TreeTold":
+		return "ProjectReadOfNews"
+	}
+	return "ProjectRead"
+}
+
 // guardedByAncestors are the project reads whose guard is treelock.ProjectReadOfAncestors: the
 // reads of the steps resting on or waiting on an ancestor, which a shared scope holding each
 // ancestor's key may make, since every writer of such a step holds that key (the design_gates
@@ -468,8 +486,8 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			continue
 		}
 		function, ok := functions[key]
-		if !ok || !guardedBy(function.Body, contextParam(function.Type), "ProjectRead") {
-			t.Errorf("%s is fenced by name (%s), and its first statement is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", key, fencedByName[key])
+		if guard := guardOf(key); !ok || !guardedBy(function.Body, contextParam(function.Type), guard) {
+			t.Errorf("%s is fenced by name (%s), and its first statement is not `if err := treelock.%s(ctx…); err != nil { return …, err }`", key, fencedByName[key], guard)
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(fenced)) {
@@ -478,13 +496,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Errorf("%s reads tree state project-wide, and the test finds no declaration of it to read", key)
 			continue
 		}
-		guard := "ProjectRead"
-		if guardedByBase[key] {
-			guard = "ProjectReadOfBase"
-		}
-		if guardedByAncestors[key] {
-			guard = "ProjectReadOfAncestors"
-		}
+		guard := guardOf(key)
 		for _, statement := range fenced[key] {
 			if !within(function, fset, statement.Line) {
 				t.Errorf("%s reads tree state project-wide at %s:%d, outside the lines of the declaration the test finds", key, statement.File, statement.Line)
