@@ -100,11 +100,12 @@ type commentListPiece struct {
 // raises the list's watermark and marks the comment, in the transaction that writes it, and the
 // watermark only rises (migration 20261213074229's guard). So under one epoch and one storage, two
 // readings at one watermark read the same rows, and the comments marked past a kept watermark are
-// every comment written since. A restore, a TRUNCATE, a table rewritten, a trigger disabled or a
-// trigger function replaced changes the storage; a load into another cluster, a point-in-time
-// recovery or a restart changes the epoch. Each costs one whole build of each kept list and a new
-// validator of each list. The one write no stamp sees is DML under session_replication_role =
-// replica, which runs no trigger and so raises no watermark; the base's validators miss it too.
+// every comment written since. A restore, a TRUNCATE, a table rewritten, a trigger disabled and
+// enabled again or a trigger function replaced changes the storage, and while a trigger is
+// disabled there is none; a load into another cluster, a point-in-time recovery or a restart
+// changes the epoch. Each costs one whole build of each kept list and a new validator of each
+// list. The one write no stamp sees is DML under session_replication_role = replica, which runs no
+// trigger and so raises no watermark; the base's validators miss it too.
 // xmin is 32 bits and wraps: at one watermark a false match needs the same value raised by a
 // transaction exactly 2^32 after the raise it replaced, on one run of the server.
 type commentListStamp struct {
@@ -122,9 +123,11 @@ const commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
 // commentListStorageSQL is a stamp's storage: the hash of the oid and relfilenode of each table a
 // comment list is read and marked from, of the oid, xmin and enabled state of each trigger that
 // marks or guards those tables with its function's oid and xmin, and of comment_list_mark's oid and
-// xmin; or the empty string where one of them is missing (commentListStamp.settle). A table's
-// relfilenode changes when it is truncated or rewritten (VACUUM FULL, CLUSTER, a rewriting ALTER
-// TABLE); a trigger's row is written again when it is disabled or enabled, a function's when it is
+// xmin; or the empty string where one of them is missing or a trigger does not fire on an ordinary
+// session's writes (commentListStamp.settle): writes under a disabled trigger move nothing the
+// stamp reads, so a hash of its disabled state would stand through them. A table's relfilenode
+// changes when it is truncated or rewritten (VACUUM FULL, CLUSTER, a rewriting ALTER TABLE); a
+// trigger's row is written again when it is disabled or enabled, a function's when it is
 // replaced; a restore with --clean makes each of them again. Each is looked up by its name as the
 // statement runs (to_regclass, to_regprocedure), through the search path that resolves the
 // statement's own table names: a '...'::regclass literal is resolved when a statement is prepared,
@@ -140,7 +143,7 @@ const commentListStorageSQL = `coalesce((
 		from (values ('comments', 'comments_watermark'), ('comment_mentions', 'comment_mentions_watermark'),
 		             ('comment_deliveries', 'comment_deliveries_watermark'), ('comment_watermarks', 'comment_watermarks_guard'),
 		             ('comment_list_marks', 'comment_list_marks_guard')) as kept(rel, name)
-		join pg_trigger t on t.tgrelid = to_regclass(kept.rel) and t.tgname = kept.name
+		join pg_trigger t on t.tgrelid = to_regclass(kept.rel) and t.tgname = kept.name and t.tgenabled in ('O', 'A')
 		join pg_proc p on p.oid = t.tgfoid
 		union all
 		select concat_ws(' ', 'function', p.proname, p.oid, p.xmin)
@@ -149,8 +152,8 @@ const commentListStorageSQL = `coalesce((
 ), '')`
 
 // settle gives a stamp read with no storage a value no other reading shares, so no kept list
-// builds from it and no validator built on it is matched: a missing trigger means writes may move
-// no watermark.
+// builds from it and no validator built on it is matched: a missing or disabled trigger means
+// writes may move no watermark.
 func (s *commentListStamp) settle() {
 	if s.storage == "" {
 		s.storage = "missing " + rand.Text()

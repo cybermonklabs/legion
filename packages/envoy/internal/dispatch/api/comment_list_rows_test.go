@@ -626,8 +626,10 @@ func TestTheCommentListGuardsRefuseARewindADeleteAndAMove(t *testing.T) {
 
 // A delete under ALTER TABLE ... DISABLE TRIGGER raises no watermark and marks nothing, as a
 // restore that loads with --disable-triggers writes. Disabling the trigger writes its catalogue
-// row again, which the lists' stamp reads (commentListStorageSQL), so a read while it is disabled,
-// and one after it is enabled again, build the list whole and answer without the deleted comment.
+// row again, which the lists' stamp reads (commentListStorageSQL), so a read after it is enabled
+// again builds the list whole and answers without the deleted comment. While the trigger stays
+// disabled, writes move nothing the stamp holds, so no storage stands then (commentListStamp.settle):
+// a second delete in that state still gets the whole list, never a 304 to the validator before it.
 func TestAKeptCommentListSeesADeleteUnderADisabledTrigger(t *testing.T) {
 	t.Parallel()
 	for _, enabled := range []bool{false, true} {
@@ -636,6 +638,7 @@ func TestAKeptCommentListSeesADeleteUnderADisabledTrigger(t *testing.T) {
 			world, list := newRestoredCommentList(t, "DISAB", false)
 			list.comment("Kept.")
 			gone := list.comment("Deleted while the trigger is off.")
+			later := list.comment("Deleted later while the trigger is still off.")
 			world.settle(t)
 			requireListAsReadWhole(t, world, list, "before the delete")
 			etag := listETagOf(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" before the delete")
@@ -644,10 +647,20 @@ func TestAKeptCommentListSeesADeleteUnderADisabledTrigger(t *testing.T) {
 			if enabled {
 				plainExec(t, world.served, `alter table comments enable trigger comments_watermark`)
 			}
-			if revalidated := listRead(t, world.handler, list.target, listReadOptions{trees: true, gzip: true, etag: etag}); revalidated.Code == http.StatusNotModified {
+			revalidated := listRead(t, world.handler, list.target, listReadOptions{trees: true, gzip: true, etag: etag})
+			if revalidated.Code == http.StatusNotModified {
 				t.Fatalf("GET %s with the validator given before the delete was answered 304", list.target)
 			}
 			requireListAsReadWhole(t, world, list, "after the delete")
+			if enabled {
+				return
+			}
+			etag = listETagOf(t, revalidated, "GET "+list.target+" while the trigger is disabled")
+			plainExec(t, world.served, `delete from comments where id = $1`, later)
+			if again := listRead(t, world.handler, list.target, listReadOptions{trees: true, gzip: true, etag: etag}); again.Code == http.StatusNotModified {
+				t.Fatalf("GET %s with the validator given while the trigger was disabled was answered 304 after another delete", list.target)
+			}
+			requireListAsReadWhole(t, world, list, "after another delete while the trigger is disabled")
 		})
 	}
 }
