@@ -23,8 +23,8 @@ import (
 //   - after a step whose first attempt timed out 3 s after it began, whose pause of 2 s followed,
 //     and whose second attempt succeeded 10 min later, the run has spent 5 s, and step 2's cut is
 //     the 3 s left after it began;
-//   - after that same step, the cut of a step no retry begins, such as the broker's migration
-//     transaction, is the 3 s left after it began, when BeforeStep set it.
+//   - after that same step, the cut of a step no retry begins, such as a broker migration batch,
+//     is the 3 s left after it began, when BeforeStep set it.
 //
 // Controls: with the cut left where ForRun set it, the run's start plus the budget, every row fails
 // (the cut is then 10 min behind step 2); with a cut that ignores what the run spent, the moment
