@@ -65,10 +65,22 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 		t.Helper()
 		var got []string
 		if err := st.Pool().QueryRow(ctx, `select coalesce(array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text), '{}') from pg_proc p
-			where proname in ('legion_tree_scope', 'legion_take_trees', 'legion_take_exclusive')`).Scan(&got); err != nil {
+			where proname in ('legion_tree_scope', 'legion_take_trees', 'legion_take_exclusive', 'legion_tree_project')`).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
 		return got
+	}
+	withProjects := []string{
+		"legion_take_exclusive(text,text[])",
+		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[],text[],text[],text[],text[])",
+		"legion_tree_project(text)",
+		"legion_tree_scope(text[],text[],text[],text[],integer[],text[],text[],text[])",
+	}
+	if got := signatures(); !slices.Equal(got, withProjects) {
+		t.Fatalf("functions before the way back = %v, want %v", got, withProjects)
+	}
+	if _, err := st.Pool().Exec(ctx, wayBackOf(t, 20261213092936, "the barriers of other projects")); err != nil {
+		t.Fatalf("way back of the barriers of other projects: %v", err)
 	}
 	withHeads := []string{
 		"legion_take_exclusive(text)",
@@ -76,7 +88,7 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 		"legion_tree_scope(text[],text[],text[],text[],integer[],text[],text[],text[])",
 	}
 	if got := signatures(); !slices.Equal(got, withHeads) {
-		t.Fatalf("functions before the way back = %v, want %v", got, withHeads)
+		t.Fatalf("functions after the way back of the barriers of other projects = %v, want %v", got, withHeads)
 	}
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, 20261212173549, "the head parameters")); err != nil {
 		t.Fatalf("way back of the head parameters: %v", err)
@@ -93,13 +105,13 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 		t.Fatalf("way back of the tree locks: %v", err)
 	}
 	if got := signatures(); len(got) != 0 {
-		t.Fatalf("functions after both ways back = %v, want none", got)
+		t.Fatalf("functions after the three ways back = %v, want none", got)
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)
 	}
-	if got := signatures(); !slices.Equal(got, withHeads) {
-		t.Fatalf("functions after the roll forward = %v, want %v", got, withHeads)
+	if got := signatures(); !slices.Equal(got, withProjects) {
+		t.Fatalf("functions after the roll forward = %v, want %v", got, withProjects)
 	}
 }
 
