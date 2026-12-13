@@ -22,9 +22,9 @@ import (
 // is acknowledged, a message handed back with a delay included. So a project in a read holds
 // stateMaxWaiting messages that wait and one that holds the owed read, 17 of the 256, and at most
 // stateMaxReads projects are in a read at once, which stateMaxReads says leaves the window room for
-// the parts those reads wait for. A message past the cap is not lost to the record: the stream
-// still holds it, and the fill it queues on the runner takes it in its order once the runner gets
-// there (Intake.fill), so no whole read records its snapshot over it while the stream holds it.
+// the parts those reads wait for. A retained message past the cap is taken in order by the fill
+// a message past the cap queues, or the one its redelivery makes (Intake.fill). A failed stream
+// request is retried rather than treating unread messages as absent.
 // A whole read made where no sequence gap stands is cut short once stateKeepWaiting of its
 // project's messages are keyed to its runner and unfinished, the message that made the read among
 // them (Intake.cutCrowded), so the messages behind such a read are applied as they arrive rather
@@ -38,8 +38,9 @@ const stateMaxWaiting = 16
 // readInFlight.cut). Such a read keeps the cursor where it stands so that each move the stream
 // holds past it is recorded as its own change, and the cut lets the messages behind it run in
 // their order while it would wait for its daemon; a message that passes stateMaxWaiting all the
-// same is acknowledged unapplied beside the runner and taken from the stream in its order by the
-// fill it queues (judgeCrowded, Intake.fill). The read cut short is owed again, its answer is still
+// same is acknowledged unapplied beside the runner and taken in order by the fill a message
+// past the cap queues, or the one its redelivery makes (judgeCrowded, Intake.fill).
+// The read cut short is owed again; its answer is still
 // taken and recorded once it comes (Intake.awaitLate), and the messages behind it run in their
 // order. The message the read was cut for is keyed to the runner as any, and the crowded key still
 // takes a message only at stateMaxWaiting, so a project still holds at most 17 messages of the
@@ -78,14 +79,14 @@ type waitingCounts struct {
 	projects map[string]int
 	keyed    map[*natsgo.Msg]string
 	calling  map[string]bool
-	filling  map[string]bool
+	filling  map[string]int
 }
 
 // newWaitingCounts is a subscription's counts before any of its messages is keyed or any call or
 // fill is queued.
 func newWaitingCounts() waitingCounts {
 	return waitingCounts{projects: map[string]int{}, keyed: map[*natsgo.Msg]string{}, calling: map[string]bool{},
-		filling: map[string]bool{}}
+		filling: map[string]int{}}
 }
 
 // finished counts msg down among the messages that wait on its project's runner, where messageKey

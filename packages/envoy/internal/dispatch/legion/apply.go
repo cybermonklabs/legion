@@ -96,11 +96,18 @@ type messageAttempt struct {
 	pending  *wholeRead
 	readMade bool
 	readGood bool
-	// filled is whether the attempt has had its project's cursor filled from the stream (fillFirst),
-	// set before the fill runs: the message is judged again on the cursor the fill left, and its
-	// delivery fills no more, so a message past a gap the stream does not hold goes to the read rule
-	// as before.
+	// filled is whether the attempt makes no fill of its project's cursor from the stream before it
+	// goes to the read rule (fillFirst): set before the fill runs, so a fill whose database step
+	// the database refuses for good is not made again, and left set after a fill that stopped at a
+	// gap the stream does not hold or could not read the stream, so the message goes to the read
+	// rule as before. A fill that took every message the stream holds clears it: a message stored
+	// after that fill's end that owes the gap read again is then taken by the next fill, never
+	// recorded inside a snapshot.
 	filled bool
+	// readFilled is whether this delivery filled before a read that can move the cursor. A
+	// completed fill is not repeated for the same remaining reason, but a newly owed gap fills
+	// again, since messages can arrive after the fill's end.
+	readFilled bool
 	// cursor is the project's cursor as the last batch read it (applyBatch, judgeCrowded), and
 	// reason the whole read that batch found the message calls for (judge, judgeCrowded), or the
 	// read a message the database refused calls for (readRefused), which the log line of a message
@@ -149,14 +156,12 @@ func deliveryOf(msg *natsgo.Msg) (seq int64, delivered uint64) {
 // for good (refusedForGood) is not tried again: it calls for one whole read of the project
 // (readRefused), and deliver logs the refusal.
 //
-// Once in each attempt, before a message past the next sequence goes to the read rule
-// (outcomeFill, applyBatch) and before a read that a gap is among the reasons of is made, the
-// project's cursor is filled from the stream (fillFirst), and the attempt is made again on the
-// cursor the fill left: where the stream holds every message past the cursor, the fill has taken
-// them in their order and the gap out of what is owed, so the message follows or is at or below
-// the cursor, and the read rule decides again without the gap (an address or schema read left
-// alone then keeps the cursor). Where a gap the stream does not hold stands, the read is made as
-// before.
+// Before a message past the next sequence goes to the read rule (outcomeFill, applyBatch), and
+// before a read that can move the cursor, the project's cursor is filled from the stream
+// (fillFirst). The attempt is made again on the cursor the fill left. A fill that stopped is made
+// once for each delivery; a successful fill can run again if a later message owes the gap read
+// again. Where every retained message was taken, the gap is no longer owed and the read rule
+// decides again without it. A read that still has a reason is made after that fill.
 func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	if attempt.refusal != nil {
 		return in.readRefused(ctx, attempt)
@@ -181,7 +186,7 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 		}
 		return outcomeEarlierBuild, err
 	}
-	if read.forGap() && !attempt.filled {
+	if !read.noGap() && !attempt.filled && (!attempt.readFilled || read.forGap()) {
 		return in.fillFirst(ctx, attempt)
 	}
 	return in.makeRead(ctx, attempt, *read)
@@ -190,13 +195,18 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 // fillFirst fills the cursor of the attempt's project from the state messages the stream holds on
 // the lane its message came on (Intake.fill), its database steps tried again in place, and
 // answers outcomeAgain, so the attempt is judged again on the cursor the fill left. It marks the
-// attempt filled before the fill runs, so the attempt makes no second fill, whatever the first
-// came to.
+// attempt filled before the fill runs, and after it leaves the mark only where the fill did not
+// take every message the stream holds (messageAttempt.filled): a fill that stopped at a gap or
+// could not read the stream is not made again in the attempt, and a fill made again where a later
+// message owes the gap read once more takes at least that message.
 func (in *Intake) fillFirst(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	attempt.filled = true
-	if err := in.fillInPlace(ctx, attempt.msg, attempt.message.Project, attempt.msg.Subject); err != nil {
+	result, err := in.fillInPlace(ctx, attempt.msg, attempt.message.Project, attempt.msg.Subject, 0)
+	if err != nil {
 		return outcomeDone, err
 	}
+	attempt.filled = result != fillFilled
+	attempt.readFilled = true
 	return outcomeAgain, nil
 }
 
@@ -218,6 +228,11 @@ func (in *Intake) fillFirst(ctx context.Context, attempt *messageAttempt) (outco
 // it does not take): the message is acknowledged all the same. Any other failure of the database
 // is tried again in place, as every database step is.
 func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (outcome, error) {
+	if !attempt.readMade {
+		if err := in.skipRefused(ctx, attempt.message.Project, attempt.message, attempt.msg.Subject, attempt.seq); err != nil {
+			return outcomeDone, err
+		}
+	}
 	source, current, found, err := in.position(ctx, attempt.message.Project)
 	finishes, dropped := current.finishesUnapplied(attempt.message, source.Identity(), attempt.seq)
 	if err != nil || !found || !current.follows(source.Identity()) || finishes {
@@ -242,7 +257,7 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 		return outcomeDone, nil
 	}
 	read := answer.of(source)
-	if read.forGap() && !attempt.filled {
+	if !read.noGap() && !attempt.filled && (!attempt.readFilled || read.forGap()) {
 		return in.fillFirst(ctx, attempt)
 	}
 	result, err := in.makeRead(ctx, attempt, read)
@@ -325,8 +340,9 @@ func (in *Intake) answerRead(ctx context.Context, db Execer, attempt *messageAtt
 //     its events, and taking it would move the cursor past events never applied: R1 applies no
 //     message beyond the starting point's stateSeq and what the stream has delivered since. A
 //     message whose first sequence is past the next one has the cursor filled from the stream
-//     first, once in its attempt (applyBatch, Intake.fill): judge is then asked again, and the
-//     message calls for the read only where the stream does not hold what lies between. judge
+//     first, once for each delivery unless later messages owe another gap after a completed fill
+//     (applyBatch, Intake.fill): judge is then asked again. A remaining gap calls for a snapshot
+//     that authorizes replay across the missing intervals (Intake.replaySnapshot). judge
 //     answers alike for a message a fill reads back from the stream, which takes it as a delivery
 //     would (takeMessage). A boot that follows the position and whose schema version moved
 //     (stateMessage.movesSchema) calls for a read (ReadReasonSchema) and is taken, as is every
@@ -425,6 +441,17 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		result, err := endHold(ctx, tx, project, current, attempt.seq, message.StateID, source)
 		return result, nil, err
 	}
+	if current.follows(source.Identity()) && current.holdsStore(message.StateID) {
+		if current.streamSeq == nil && !attempt.filled && !attempt.readFilled {
+			return outcomeFill, nil, nil
+		}
+		// A bootstrap can recover a restored run beyond retained messages from its predecessor.
+		// Those earlier deliveries must not replay the predecessor's higher counter afterward.
+		if current.streamSeq != nil && attempt.seq > 0 && attempt.seq <= *current.streamSeq &&
+			current.run != nil && message.Run != *current.run {
+			return outcomeDone, nil, nil
+		}
+	}
 	held, err := heldParts(ctx, tx, project)
 	if err != nil {
 		return outcomeDone, nil, err
@@ -467,9 +494,9 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 // it (applyBatch), and so does a fill each message it reads back from the stream (Intake.fill), so
 // a message is taken alike whichever brought it. It reports whether it moved the cursor.
 //
-// A message that continues parts held before it (unfollowed), or that is one of them delivered
-// again, at or below the position, or with more of its transaction to come, which is held
-// (holdPart), moves no cursor. The last message of a transaction applies every event of it above
+// One of the held parts delivered again, a message at or below the position, and a message with
+// more of its transaction to come, which is held (holdPart), move no cursor. The last message of a
+// transaction, including one continuing held parts, applies every event of it above
 // the cursor, the held parts' and its own, each field at its last value in sequence order, written
 // where it differs from legion_current's (recordEvents); one legion_reads row of kind `events` at
 // the message's `at` with the bytes of every message of the transaction; the cursor moved to the
@@ -578,4 +605,45 @@ func takeMessage(ctx context.Context, tx pgx.Tx, project string, message stateMe
 		}
 	}
 	return true, NotifyRead(ctx, tx, project)
+}
+
+// skipRefused advances past a message whose events the database refuses for good, without writing
+// those events, and owes a refused read on the same cursor. Later retained messages remain separate
+// changes; the read keeps its observations pending rather than merging those messages into them.
+// It rechecks the source, store and held parts under the cursor lock after the refused transaction
+// rolled back, so a settings reset cannot be undone by the refusal's recovery.
+func (in *Intake) skipRefused(ctx context.Context, project string, message stateMessage, subject string, streamSeq int64) error {
+	tx, err := in.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	source, current, found, err := lockPosition(ctx, tx, project)
+	if err != nil || !found {
+		return err
+	}
+	if !current.follows(source.Identity()) || !current.holdsStore(message.StateID) {
+		return nil
+	}
+	held, err := heldParts(ctx, tx, project)
+	if err != nil {
+		return err
+	}
+	if current.lastSeq != nil && message.Seq > *current.lastSeq && message.unfollowed(current, held) == "" {
+		if _, err := tx.Exec(ctx, `
+			update legion_event_cursors
+			set last_seq = $2, run = $3, stream_seq = greatest(stream_seq, nullif($4::bigint, 0)),
+				stream_subject = case when $4::bigint = 0 then stream_subject else $5 end
+			where project = $1
+		`, project, message.Seq, message.Run, streamSeq, subject); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
+			return err
+		}
+	}
+	if err := oweAgain(ctx, tx, project, source.Identity(), []string{ReadReasonRefused}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

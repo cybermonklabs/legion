@@ -103,26 +103,24 @@ func (o owedRead) noGap() bool {
 	return true
 }
 
-// keepsCursor reports whether every reason the read is made for leaves the cursor where it stands
-// where a good answer finds the cursor's store past it (cursor.keeps): one made where no sequence
-// gap stands (noGap), or the read of a message of another store (ReadReasonStore), whose answer
-// that finds the cursor's store unchanged says nothing of the events between. A store read is no
-// read noGap names: it is not cut short, and a failed one is owed for retry.
+// keepsCursor reports whether every reason keeps the cursor when a good answer is ahead in the
+// same store: address/schema reads, a store read that finds the store unchanged, and recovery of
+// a refused message. These retain their own reasons on failure. Only address/schema reads are
+// cut short for the waiting messages (noGap).
 func (o owedRead) keepsCursor() bool {
 	if len(o.joined) == 0 {
 		return false
 	}
 	for _, reason := range o.joined {
-		if !noGapReason(reason) && reason != ReadReasonStore {
+		if !noGapReason(reason) && reason != ReadReasonStore && reason != ReadReasonRefused {
 			return false
 		}
 	}
 	return true
 }
 
-// forGap reports whether ReadReasonGap is among the reasons the read is made for: a read the intake
-// fills the cursor from the stream before (Intake.fillFirst), and makes only where the stream does
-// not hold every message past the cursor.
+// forGap reports whether gap is among the read's reasons. A completed fill removes it; missing
+// intervals require snapshot-authorized replay, and a failed stream request is retried.
 func (o owedRead) forGap() bool {
 	return slices.Contains(o.joined, ReadReasonGap)
 }
@@ -163,11 +161,11 @@ func owe(ctx context.Context, db Execer, project string, answer readAnswer, seq 
 
 // oweAgain records on project's cursor, through db, each of reasons that the cursor does not owe
 // yet, in reasons' order, after the reasons it owes, as owe appends one: what a whole read that the
-// intake cut short leaves owed (Intake.readWhole). It writes only where the cursor still follows
-// identity, the daemon the read was made of (ReadSource.Identity): a write or a delete of the
-// setting during the read reset the cursor to follow no daemon, with no read owed, and the read
-// the reset calls for is the starting read. It leaves the holder and its count of hand-backs as
-// they are.
+// intake cut short leaves owed (Intake.readWhole), what a message taken or refused by a fill owes
+// (Intake.fillOne), and an address read a take-over joins to a message's hold (Intake.startingPoint).
+// It writes only where the cursor still follows identity (ReadSource.Identity): a write or a
+// delete of the setting resets the cursor to follow no daemon, with no read owed, and the reset
+// calls for a starting read. It leaves the holder and its count of hand-backs as they are.
 func oweAgain(ctx context.Context, db Execer, project, identity string, reasons []string) error {
 	if _, err := db.Exec(ctx, `
 		update legion_event_cursors
@@ -202,7 +200,7 @@ func dropOwed(ctx context.Context, db Execer, project, identity string, reasons 
 		where project = $1 and state_url = $2
 	`, project, identity, reasons)
 	if err != nil {
-		return false, fmt.Errorf("take the reasons a late whole read of %s answered out of those owed: %w", project, err)
+		return false, fmt.Errorf("take reasons out of those %s owes a whole read for: %w", project, err)
 	}
 	return tag.RowsAffected() == 1, nil
 }
@@ -1075,7 +1073,7 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 	}
 	since := owedSince(c.readReasons, owed.clears)
 	if read.failure != nil {
-		if owed.noGap() {
+		if owed.keepsCursor() {
 			next.readReasons = with(owed.joined, since...)
 		} else {
 			next.readReasons = append([]string{ReadReasonRetry}, without(since, ReadReasonRetry)...)
@@ -1141,12 +1139,12 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 // and one that the intake cuts short before the messages behind it reach stateMaxWaiting is owed
 // again as it was (Intake.readWhole, stateKeepWaiting), its answer recorded once it comes and kept
 // pending where it keeps the cursor as the cursor stands then (recordLate), so neither turns into a
-// catch-up. A message that passes stateMaxWaiting all the same is taken from the stream in its
-// order by the fill it queues (judgeCrowded, Intake.fill). A read made for another reason, or with
-// another joined to it, is the catch-up a boot, a retry or a gap the stream does not hold calls for
-// (Intake.fill: a gap read is made only where the fill finds one, and the fill made before a read
-// that a gap joins takes the gap out where the stream holds every message), and records its
-// snapshot as every read does. A read that keeps the cursor keeps its stream position too, which
+// catch-up. A message that passes stateMaxWaiting is taken in order by the fill a message past
+// the cap queues, or the one its redelivery makes (judgeCrowded, Intake.fill).
+// Other reasons can move the cursor, but first fill retained messages and replay the good
+// snapshot's verified prefix across missing intervals (Intake.replaySnapshot), so later retained
+// transitions are not merged into the snapshot. A read that keeps the cursor keeps its stream
+// position too, which
 // still stands below every message past the cursor (afterRead).
 func (c cursor) keeps(owed owedRead, read *wholeRead) bool {
 	return read.failure == nil && owed.keepsCursor() && c.follows(read.source) && c.lastSeq != nil &&

@@ -64,26 +64,24 @@ const (
 	// where it is still past the cursor (Intake.readWhole, Intake.awaitLate, recordLate), so it
 	// never turns into a catch-up read that records its snapshot over those messages.
 	ReadReasonSchema = "schema"
-	// ReadReasonGap is a message whose first sequence is past the next one, and a message past
-	// stateMaxWaiting that judgeCrowded acknowledged unapplied. Before a read made for it alone, and
-	// before a message past the next sequence goes to the read rule, the intake takes the messages
-	// the notification stream still holds past the cursor, in their order (Intake.fill); a fill that
-	// takes them all takes the gap read out of what is owed, so the read is made only for events the
-	// stream no longer holds (aged past its 72 hours, or never published). A message that does not
-	// continue the parts of a split transaction the intake holds (part) is one too, since the
-	// transaction cannot be completed.
+	// ReadReasonGap is a message past the next sequence or acknowledged unapplied past the cap.
+	// Before any whole read it is among the reasons of, the intake fills from retained messages.
+	// A completed fill removes the gap reason. A remaining hole requires a good snapshot to
+	// authorize replay across missing sequences, not to merge later retained moves: replaySnapshot
+	// writes those separately before recording observations. Failed stream requests are retried.
+	// A split transaction whose continuation is absent also calls for this read; the good snapshot
+	// authorizes recording its surviving committed parts.
 	ReadReasonGap = "gap"
-	// ReadReasonRetry is a read owed since the last one failed. A failed read made for
-	// ReadReasonAddress or ReadReasonSchema and no other reason is owed again for its own reasons
-	// instead (cursor.afterRead).
+	// ReadReasonRetry is a read owed since the last one failed. Failed address, schema, store and
+	// refused reads retain their own reasons instead, so their later read still keeps the cursor.
 	ReadReasonRetry = "retry"
 	// ReadReasonStore is a message whose stateId is not the cursor's: it is counted in another
 	// store than the one the starting point read, so its sequences say nothing of the cursor's.
 	// The read finds the store the daemon the setting names counts in now.
 	ReadReasonStore = "store"
-	// ReadReasonRefused is a message the database refused for good (refusedForGood): it is not
-	// applied, and the read puts the project's observations at the daemon's state. The message is
-	// acknowledged, or goes back to the stream where it holds the owed read (cursor.readFor).
+	// ReadReasonRefused is a message whose events the database refused for good. Its cursor
+	// advances without those events, but later retained transitions are applied individually.
+	// The read keeps its observations pending while its stateSeq is above the cursor.
 	ReadReasonRefused = "refused"
 	// ReadReasonAddress is a project whose address is typed (ReadSource.typed), read at a boot of
 	// its daemon above the cursor (judge) and at each take-over (Intake.startingPoint): the daemon
@@ -98,9 +96,8 @@ const (
 	// recorded once it comes (Intake.awaitLate); where no daemon answers the cut read's request
 	// within the accept bound, the address read is owed no more until the next boot or take-over
 	// (Intake.unanswered). The address retires at the daemon's first good snapshot read, whatever
-	// reason the read was made for: no whole read records its snapshot over moves the stream holds
-	// past the cursor, since a gap read is made only where the stream does not hold them
-	// (ReadReasonGap, Intake.fill).
+	// its reason. Retained moves remain separate changes: the intake fills before a moving read
+	// and replays its verified prefix before recording it (Intake.fill, Intake.replaySnapshot).
 	ReadReasonAddress = "address"
 )
 
@@ -133,15 +130,22 @@ var (
 const wholeReadLine = "legion intake: whole read"
 
 // fillLine is the log line of each fill of a project's cursor from the state messages the
-// notification stream holds past it that took or skipped any message (Intake.fill), at INFO,
-// naming the project, the subject read, the first stream sequence read (from) and the last one
-// (through), how many of the project's state messages it took and how many messages it skipped
-// (another project's, a snapshot answer's part, one that does not decode, one of a store the cursor
-// drops or another store), and its result: filled, where it took every message the stream holds
-// and so took the gap read out of what is owed; gap, where it stopped at a message past a gap the
-// stream does not hold, whose whole read is then made as before; or unavailable, where the cursor
-// moved under it or the stream could not be read.
+// notification stream holds past it that took or skipped any message, or that messages past
+// stateMaxWaiting called for (Intake.fill), at INFO, naming the project, the subject read, the
+// sequence the scan starts from (from, stream_seq + 1, or 1 for a bootstrap) and the last message
+// read (through), how many of the project's state
+// messages it took and how many messages it skipped (another project's, a snapshot answer's part,
+// one that does not decode, one of a store the cursor drops or another store), how many of the
+// project's messages past stateMaxWaiting were acknowledged beside its runner since the last fill
+// they called for started (pastCap, 0 for a fill they did not call for: Intake.queueFill), and its
+// result: filled when all retained messages were taken; gap at missing sequences or a counter
+// rollback; unavailable with no established source/store, no reader, or a changed source.
+// A failed stream read returns an error and is retried before recording any snapshot.
 const fillLine = "legion intake: the cursor took the state messages the stream holds past it"
+
+// fillReadFailedLine reports a retained-message read that must succeed before a snapshot can
+// replace the project's observations. The runner retries it while keeping its message in hand.
+const fillReadFailedLine = "legion intake: read retained state messages; retrying before recording a snapshot"
 
 // sourceMovedLine is the log line of a whole read, or of the late answer of one the intake cut
 // short, whose project's source names another daemon than the one read when it lands, after a write
@@ -380,7 +384,8 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // registers, where they are there already, and as each later message is keyed (readInFlight.cut,
 // Intake.cutCrowded). Such a read holds the runner as every read does, and a message past
 // stateMaxWaiting is judged beside it and acknowledged unapplied, its events taken from the stream
-// afterwards by the fill it queues (judgeCrowded, Intake.fill); the cut keeps the messages behind
+// afterwards by the fill a message past the cap queues, or the one its redelivery makes
+// (judgeCrowded, Intake.fill); the cut keeps the messages behind
 // the read running in their order meanwhile. A read cut as it registers makes no fetch, so it
 // publishes no request. A read so cut whose fetch failed is neither recorded nor kept in pending:
 // the cursor owes every reason it was made for again (cutShort), and readWhole answers nil. The
@@ -438,6 +443,11 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 			return nil, in.cutShort(ctx, owed, read, short)
 		}
 		*pending = read
+	}
+	if !owed.noGap() {
+		if err := in.replaySnapshot(ctx, owed, read); err != nil {
+			return nil, err
+		}
 	}
 	recorded, err := in.finishWhole(ctx, owed, read)
 	if err != nil {

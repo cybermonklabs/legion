@@ -771,18 +771,10 @@ func TestABurstPastTheCapDuringACutAddressReadLosesNoMove(t *testing.T) {
 	letRunner := rig.holdRunner("INFRA")
 
 	want := append(slices.Clone(read), rig.publishMoves(11, 32)...)
-	rig.waitFor(20*time.Second, func() bool {
-		_, judged := rig.judgedOrWaiting("INFRA")
-		return judged && len(rig.logRecords(crowdedLine)) >= 1
-	}, func() string {
-		read, _ := rig.judgedOrWaiting("INFRA")
-		return fmt.Sprintf("control: the burst has not passed the cap behind INFRA's held runner: %s, %d messages acknowledged beside it",
-			read, len(rig.logRecords(crowdedLine)))
-	})
+	rig.awaitPastTheCap()
 	letRunner()
 	rig.waitFor(20*time.Second, func() bool {
-		c := cursorOf(t, rig.database, "INFRA")
-		return c.lastSeq != nil && *c.lastSeq == 32
+		return lastSeqOf(t, rig, "INFRA") == 32
 	}, func() string {
 		return fmt.Sprintf("INFRA's cursor is %s, want every move of the burst taken, through 32", cursorOf(t, rig.database, "INFRA"))
 	})
@@ -803,9 +795,7 @@ func TestABurstPastTheCapDuringACutAddressReadLosesNoMove(t *testing.T) {
 	if requests := daemons.requestsOf("INFRA"); len(requests) != 2 {
 		t.Errorf("INFRA's daemon was asked %d times, want the starting read's request and the take-over's alone", len(requests))
 	}
-	if fills := rig.logRecords(fillLine); len(fills) == 0 || fills[len(fills)-1]["project"] != "INFRA" || fills[len(fills)-1]["result"] != fillFilled.String() {
-		t.Errorf("the fill lines are %v, want the last naming INFRA, filled", fills)
-	}
+	rig.requireFilledLast()
 	rig.requireOneCut(ReadReasonAddress, stateKeepWaiting, held.id)
 	if late := rig.wholeReadLinesOf("INFRA", 2)[1]; late["late"] != true || late["pending"] != false || late["request"] != held.id {
 		t.Errorf("the late read's line = %v, want it late, keeping nothing pending, naming the request %s", late, held.id)

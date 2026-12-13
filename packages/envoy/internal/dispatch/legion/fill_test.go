@@ -3,14 +3,18 @@ package legion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -122,8 +126,7 @@ func TestABurstPastTheCapWithNoReadInFlightLosesNoMove(t *testing.T) {
 	rig.awaitPastTheCap()
 	letRunner()
 	if !rig.runUntil(func() bool {
-		c := cursorOf(t, rig.database, "INFRA")
-		return rig.acknowledgedAll() && c.lastSeq != nil && *c.lastSeq == 41
+		return rig.acknowledgedAll() && lastSeqOf(t, rig, "INFRA") == 41
 	}, 3*holdAtLeast, 30*time.Second) {
 		t.Fatalf("INFRA's cursor is %s and the durable is %+v: the burst was never taken", cursorOf(t, rig.database, "INFRA"), rig.consumerInfo())
 	}
@@ -139,6 +142,17 @@ func TestABurstPastTheCapWithNoReadInFlightLosesNoMove(t *testing.T) {
 		t.Errorf("INFRA's daemon was asked %d times, want the starting read's request alone", len(requests))
 	}
 	rig.requireFilledLast()
+	var pastCap float64
+	for _, line := range rig.fillLinesOf("INFRA") {
+		count, ok := line["pastCap"].(float64)
+		if !ok {
+			t.Errorf("INFRA's fill line has no pastCap count: %v", line)
+		}
+		pastCap += count
+	}
+	if pastCap <= 0 || pastCap > 30 {
+		t.Errorf("INFRA's fills count %v messages past the cap, want above 0 and at most the 30 published", pastCap)
+	}
 	requireCaughtUp(t, rig.database, 41)
 }
 
@@ -234,7 +248,7 @@ func TestAGapTheStreamDoesNotHoldStopsTheFillAndIsReadWhole(t *testing.T) {
 	rig.publishGhostOnTheLane(13)
 	rig.publishMove(14)
 	awaitWaiting(t, rig, "INFRA", 3)
-	if result, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane); err != nil || result != fillGap {
+	if result, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane, 0); err != nil || result != fillGap {
 		t.Fatalf("the fill of INFRA's cursor came to %s, %v, want a gap the stream does not hold", result, err)
 	}
 	requireLastSeq(t, rig.database, "INFRA", 12)
@@ -250,7 +264,7 @@ func TestAGapTheStreamDoesNotHoldStopsTheFillAndIsReadWhole(t *testing.T) {
 		t.Fatalf("INFRA's whole reads are %v, want the starting read and the gap read", reads)
 	}
 	requireWholeRead(t, reads[1], ReadReasonGap, true)
-	want = append(want, `INFRA-1/phase="move 15"`)
+	want = append(want, `INFRA-1/phase="move 14"`, `INFRA-1/phase="move 15"`)
 	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
 		t.Errorf("INFRA's stored rows are\n%v\nwant\n%v", got, want)
 	}
@@ -282,7 +296,7 @@ func TestAFillSkipsAnotherProjectsMessagesAndSnapshotPartsOnTheLane(t *testing.T
 	rig.mustPublishSnapshot("INFRA", partZero(snapshotRequestSeen{project: "INFRA", id: uuid.NewString()}, rigRun))
 	want = append(want, rig.publishMoves(13, 14)...)
 	awaitWaiting(t, rig, "INFRA", 4)
-	if result, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane); err != nil || result != fillFilled {
+	if result, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane, 0); err != nil || result != fillFilled {
 		t.Fatalf("the fill of INFRA's cursor came to %s, %v, want it filled", result, err)
 	}
 	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
@@ -453,13 +467,13 @@ func TestWhatAReadLeavesOfTheCursorsStreamPosition(t *testing.T) {
 // lane where an update, a write of a build that names neither, takes last_seq back, to a lower value
 // or to none, or changes state_id or state_url, and leaves stream_seq as it was. INFRA's cursor
 // stands at 20 of a store, at stream sequence 7 on a lane, before each update. An update that moves
-// last_seq forward keeps both; one that takes it back with a stream position of its own keeps that
-// position; and one that writes stream_seq's own value leaves it as it was, and clears it.
+// last_seq forward keeps both; one that takes it back with a different stream position keeps that
+// position; one that takes it back while writing the same stream position clears both.
 func TestAnUpdateThatTakesTheCursorBackOrMovesItsStoreClearsItsStreamPosition(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedProject(t, database, "INFRA")
-	seven, nine, lane := int64(7), int64(9), "notifications.legion.infra.state"
+	seven, nine, lane := int64(7), int64(9), infraLane
 	for _, tc := range []struct {
 		name   string
 		update string
@@ -532,17 +546,10 @@ func TestTheEndOfAFillReadsTheStreamAgainUnderTheCursorsLock(t *testing.T) {
 	requireCaughtUp(t, rig.database, 11)
 }
 
-// TestAMessageTheDatabaseRefusesForGoodStopsTheFillAndIsReadWhole: a message the database refuses
-// for good, met by a fill, stops it as a gap does and owes the read a refused message calls for,
-// with no holder, so no runner is held on a write the database will never take. INFRA is read at 10.
-// Work the test queues holds INFRA's runner while INFRA publishes 11 to 26, then 27, a wait whose
-// text the database refuses (TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole),
-// and 28 to 30: 27 to 30 pass the cap, 27 holding the gap read. The runner is let go. 11 makes the
-// gap read, due, and fills the cursor first: the fill takes 11 to 26 and stops at 27, owing the
-// refused read. The read is made, for the gap and the refusal, and records INFRA's daemon's state at
-// 30. No database step is tried again in place, every message is acknowledged, and INFRA-1's phase
-// history is the starting read's, the moves 11 to 26, and the read's move 30.
-func TestAMessageTheDatabaseRefusesForGoodStopsTheFillAndIsReadWhole(t *testing.T) {
+// TestAMessageTheDatabaseRefusesForGoodIsSkippedWithoutLosingLaterRetainedMoves: a fill
+// advances over the refused message without its events and owes a refused read. Every later
+// retained transition is applied separately before the snapshot, not merged into its last value.
+func TestAMessageTheDatabaseRefusesForGoodIsSkippedWithoutLosingLaterRetainedMoves(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
@@ -556,7 +563,7 @@ func TestAMessageTheDatabaseRefusesForGoodStopsTheFillAndIsReadWhole(t *testing.
 	want = append(want, rig.publishMoves(11, 26)...)
 	rig.publish("INFRA", change(27, "INFRA-1", moved("phase", "awaiting_person"),
 		moved("waitingOn", json.RawMessage(`{"kind":"ask","detail":"\ud800"}`))))
-	rig.publishMoves(28, 30)
+	want = append(want, rig.publishMoves(28, 30)...)
 	rig.awaitPastTheCap()
 	letRunner()
 	if !rig.runUntil(func() bool {
@@ -572,16 +579,15 @@ func TestAMessageTheDatabaseRefusesForGoodStopsTheFillAndIsReadWhole(t *testing.
 			t.Errorf("a database step of INFRA was tried again in place: %v", line)
 		}
 	}
-	if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, []string{ReadReasonStart, ReadReasonGap}) {
-		t.Errorf("INFRA's whole reads are %v, want the starting read and one read past the refusal", reasons)
+	if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, []string{ReadReasonStart, ReadReasonRefused}) {
+		t.Errorf("INFRA's whole reads are %v, want the starting read and the refused read", reasons)
 	}
-	if line := rig.wholeReadLinesOf("INFRA", 2)[1]; line["reasons"] != ReadReasonGap+","+ReadReasonRefused {
-		t.Errorf("the read past the refusal's line = %v, want it made for the gap and the refusal", line)
+	if line := rig.wholeReadLinesOf("INFRA", 2)[1]; line["reasons"] != ReadReasonRefused {
+		t.Errorf("the refused read's line = %v, want only the refusal after the fill recovered the gap", line)
 	}
-	if fills := rig.fillLinesOf("INFRA"); len(fills) == 0 || fills[0]["taken"] != float64(16) || fills[0]["result"] != fillGap.String() {
-		t.Errorf("INFRA's fill lines are %v, want the first to take 11 to 26 and stop at the refusal", fills)
+	if fills := rig.fillLinesOf("INFRA"); len(fills) == 0 || fills[0]["taken"] != float64(20) || fills[0]["result"] != fillFilled.String() {
+		t.Errorf("INFRA's fill lines are %v, want the first to advance through the refusal and recover all later moves", fills)
 	}
-	want = append(want, `INFRA-1/phase="move 30"`)
 	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
 		t.Errorf("INFRA's stored rows are\n%v\nwant\n%v", got, want)
 	}
@@ -844,4 +850,283 @@ func TestATakeOversAddressReadThatJoinsAHeldGapReadIsMadeOnceTheFillTakesTheGap(
 		t.Errorf("INFRA's whole reads are %v, want the starting read and the address read alone", reasons)
 	}
 	requireCaughtUp(t, rig.database, 30)
+}
+
+// attemptAt reads a real retained message into an attempt so a test can schedule separate
+// applyMessage calls around another message's crowded judgement without racing the runner.
+func (r *intakeRig) attemptAt(seq uint64) *messageAttempt {
+	r.t.Helper()
+	stored, err := r.publisher.NextStoredMessage(r.t.Context(), infraLane, seq)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	envelope, _, _ := payloadHead(stored.Data)
+	message, err := decodeStateMessage(envelope, stored.Data)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return &messageAttempt{message: message, bytes: len(stored.Data), seq: int64(stored.Sequence),
+		msg: &natsgo.Msg{Subject: stored.Subject, Data: stored.Data}}
+}
+
+// TestANewGapAfterACompletedFillIsFilledBeforeTheSameDeliveryReads: the same delivery must
+// refill if a later message owes a gap after fillEnd returned. The runner is held so the test
+// schedules that judgement exactly, rather than hoping to win the interval between two attempts.
+func TestANewGapAfterACompletedFillIsFilledBeforeTheSameDeliveryReads(t *testing.T) {
+	t.Parallel()
+	rig, _, want := busProjectAt11(t, 15)
+	letRunner := rig.holdRunner("INFRA")
+	want = append(want, rig.publishMoves(12, 13)...)
+	awaitWaiting(t, rig, "INFRA", 2)
+	attempt := rig.attemptAt(rig.lastStreamSeq() - 1)
+	if result, err := rig.intake.fillFirst(t.Context(), attempt); err != nil || result != outcomeAgain {
+		t.Fatalf("first fill = %v, %v", result, err)
+	}
+	want = append(want, rig.publishMoves(14, 15)...)
+	awaitWaiting(t, rig, "INFRA", 4)
+	crowded := rig.attemptAt(rig.lastStreamSeq())
+	if _, err := rig.intake.judgeCrowded(t.Context(), crowded); err != nil {
+		t.Fatal(err)
+	}
+	if crowded.back == 0 {
+		t.Fatal("the later message did not hold its newly owed gap read")
+	}
+	if result, err := rig.intake.applyMessage(t.Context(), attempt); err != nil || result != outcomeAgain {
+		t.Fatalf("the same delivery after a newly owed gap = %v, %v", result, err)
+	}
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("rows after the second fill = %v, want %v", got, want)
+	}
+	if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 1 {
+		t.Errorf("reads = %v, want only the starting read", reads)
+	}
+	letRunner()
+	rig.settled()
+	requireCaughtUp(t, rig.database, 15)
+}
+
+// TestALegacyCursorFillsItsRetainedBacklogBeforeAnOwedRead: a first-upgrade cursor has no
+// stream position, but its more-than-cap retained transitions must not become one snapshot.
+func TestALegacyCursorFillsItsRetainedBacklogBeforeAnOwedRead(t *testing.T) {
+	t.Parallel()
+	rig, _, want := busProjectAt11(t, 41)
+	rig.stop()
+	want = append(want, rig.publishMoves(12, 41)...)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors
+		set stream_seq = null, stream_subject = null, read_reasons = '{gap}' where project = 'INFRA'`); err != nil {
+		t.Fatal(err)
+	}
+	rig.start()
+	if !rig.runUntil(rig.acknowledgedAll, 2*ReadRetryAfter, 30*time.Second) {
+		t.Fatal("legacy backlog never acknowledged")
+	}
+	rig.drained("INFRA")
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("legacy cursor rows = %v, want %v", got, want)
+	}
+	if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 1 {
+		t.Errorf("legacy cursor reads = %v, want the starting read alone", reads)
+	}
+	requireCaughtUp(t, rig.database, 41)
+}
+
+// TestALegacyCursorAnchorsItsRestoredRunBeforeTakingHigherRetainedSequences: the old run's
+// 51..200 remain retained after the same store was restored to run B at 50. Only B's 51..80
+// belong after the restored cursor; the durable's later replay of A must not apply A's 81..200.
+func TestALegacyCursorAnchorsItsRestoredRunBeforeTakingHigherRetainedSequences(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 50, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	rig.stop()
+	want := storedRows(t, rig.database, "INFRA")
+	rig.publishMoves(51, 200)
+	for seq := 51; seq <= 80; seq++ {
+		phase := fmt.Sprintf("restored %d", seq)
+		rig.publishMessage("INFRA", map[string]any{"project": "INFRA", "stateId": rigStateID,
+			"run": otherRun, "firstSeq": seq, "seq": seq, "at": time.Now().UTC(),
+			"events": []map[string]any{change(seq, "INFRA-1", moved("phase", phase))}})
+		want = append(want, fmt.Sprintf("INFRA-1/phase=%q", phase))
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors set run = $1,
+		stream_seq = null, stream_subject = null, read_reasons = '{gap}' where project = 'INFRA'`, otherRun); err != nil {
+		t.Fatal(err)
+	}
+	rig.start()
+	if !rig.runUntil(rig.acknowledgedAll, 2*ReadRetryAfter, 30*time.Second) {
+		t.Fatal("restored-run backlog never acknowledged")
+	}
+	rig.drained("INFRA")
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("restored rows = %v, want %v", got, want)
+	}
+	requireCaughtUp(t, rig.database, 80)
+}
+
+type interceptedStoredMessages struct {
+	storedMessages
+	next func(context.Context, string, uint64) (bus.StoredMessage, error)
+}
+
+func (s interceptedStoredMessages) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	return s.next(ctx, subject, seq)
+}
+
+// TestATemporaryStoredMessageFailureRetriesWithoutReadingOverRetainedMoves: a failed stream
+// request proves no gap. The runner retries it before making any snapshot read.
+func TestATemporaryStoredMessageFailureRetriesWithoutReadingOverRetainedMoves(t *testing.T) {
+	t.Parallel()
+	rig, _, want := busProjectAt11(t, 41)
+	letRunner := rig.holdRunner("INFRA")
+	want = append(want, rig.publishMoves(12, 41)...)
+	rig.awaitPastTheCap()
+	reader := rig.intake.stored
+	var calls atomic.Int32
+	rig.intake.stored = interceptedStoredMessages{storedMessages: reader,
+		next: func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+			if calls.Add(1) <= 2 {
+				return bus.StoredMessage{}, errors.New("temporary stream-get failure")
+			}
+			return reader.NextStoredMessage(ctx, subject, seq)
+		}}
+	letRunner()
+	if !rig.runUntil(rig.acknowledgedAll, 2*ReadRetryAfter, 30*time.Second) {
+		t.Fatal("temporary stream-get failure did not recover")
+	}
+	rig.drained("INFRA")
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("rows after recovery = %v, want %v", got, want)
+	}
+	if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 1 {
+		t.Errorf("reads during temporary stream failure = %v, want starting read alone", reads)
+	}
+	if calls.Load() < 3 || len(rig.logRecords(fillReadFailedLine)) < 2 {
+		t.Errorf("stream calls = %d, warnings = %v, want two failures then recovery", calls.Load(), rig.logRecords(fillReadFailedLine))
+	}
+	requireCaughtUp(t, rig.database, 41)
+}
+
+// TestAGoodGapSnapshotReplaysRetainedMovesPastTheMissingSequence: 11 is absent, but 12 and13
+// are retained distinct transitions. Snapshot13 authorizes the hole, not merging those moves.
+func TestAGoodGapSnapshotReplaysRetainedMovesPastTheMissingSequence(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	want := storedRows(t, rig.database, "INFRA")
+	daemon.serves(daemonState("INFRA", 13, inPhase("move 13")))
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	want = append(want, rig.publishMoves(12, 13)...)
+	rig.settled()
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("rows across missing11 = %v, want %v", got, want)
+	}
+	requireCaughtUp(t, rig.database, 13)
+}
+
+// TestASnapshotReplaysMovesCommittedAfterItsPreReadFill: 14 and15 arrive while the daemon
+// holds its answer, after the pre-read fill stopped at missing11. All four moves stay distinct.
+func TestASnapshotReplaysMovesCommittedAfterItsPreReadFill(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	want := storedRows(t, rig.database, "INFRA")
+	daemon.serves(daemonState("INFRA", 15, inPhase("move 15")))
+	release := daemon.holds(t)
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	want = append(want, rig.publishMoves(12, 13)...)
+	daemon.awaitServed(t, "the gap read", 2)
+	want = append(want, rig.publishMoves(14, 15)...)
+	release()
+	rig.settled()
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("rows arriving during fetch = %v, want %v", got, want)
+	}
+	requireCaughtUp(t, rig.database, 15)
+}
+
+// TestAGoodSnapshotRecordsSurvivingSplitPartsAcrossAMissingPart: the first committed part
+// remains held at11, its continuation12 is absent, and13 is a later transaction. Snapshot13
+// completes the authority to record11 before13, rather than deleting the surviving part.
+func TestAGoodSnapshotRecordsSurvivingSplitPartsAcrossAMissingPart(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	want := storedRows(t, rig.database, "INFRA")
+	daemon.serves(daemonState("INFRA", 13, inPhase("move 13")))
+	rig.publishIn("INFRA", rigRun, rigStateID, time.Now(), true, change(11, "INFRA-1", moved("phase", "move 11")))
+	rig.settled()
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	rig.publishMove(13)
+	rig.settled()
+	want = append(want, `INFRA-1/phase="move 11"`, `INFRA-1/phase="move 13"`)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("rows with missing split part = %v, want %v", got, want)
+	}
+	requireCaughtUp(t, rig.database, 13)
+}
+
+// TestAFailedStoreReadKeepsItsReasonAndItsCursorOnRetry: changing a failed store read into
+// retry would let its later answer jump over retained moves in the unchanged store.
+func TestAFailedStoreReadKeepsItsReasonAndItsCursorOnRetry(t *testing.T) {
+	t.Parallel()
+	seq, stateID := int64(10), rigStateID
+	current := emptyCursor()
+	current.exists, current.stateURL, current.lastSeq, current.stateID = true, BusIdentity, &seq, &stateID
+	source := ReadSource{Project: "INFRA"}
+	owed := readOf(source, ReadReasonStore)
+	failed := &wholeRead{source: BusIdentity, started: time.Now(), failure: errors.New("temporary daemon failure")}
+	after := current.afterRead(owed, failed)
+	if !slices.Equal(after.readReasons, []string{ReadReasonStore}) {
+		t.Fatalf("failed store read owes %v, want store rather than retry", after.readReasons)
+	}
+	answerSeq := int64(20)
+	good := &wholeRead{source: BusIdentity, started: failed.started.Add(ReadRetryAfter),
+		stateID: &stateID, stateSeq: &answerSeq}
+	retry := readOf(source, after.readReasons[0])
+	if !after.keeps(retry, good) {
+		t.Fatal("the store read's successful retry would move over retained transitions")
+	}
+}
+
+// TestALegacyCursorWithNoRetainedRunAnchorRecordsNoSnapshot: retained messages of the same
+// store but only another run cannot prove where a restored cursor belongs in that timeline.
+func TestALegacyCursorWithNoRetainedRunAnchorRecordsNoSnapshot(t *testing.T) {
+	t.Parallel()
+	rig, _, want := busProjectAt11(t, 41)
+	letRunner := rig.holdRunner("INFRA")
+	rig.publishMoves(12, 41)
+	rig.awaitPastTheCap()
+	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors set run = $1,
+		stream_seq = null, stream_subject = null where project = 'INFRA'`, otherRun); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane, 0); err == nil ||
+		!strings.Contains(err.Error(), "no retained replay anchor") {
+		t.Fatalf("unproven timeline fill = %v, want a retryable missing-anchor error", err)
+	}
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("an unproven timeline wrote rows %v, want unchanged %v", got, want)
+	}
+	if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 1 {
+		t.Errorf("an unproven timeline made reads %v, want only the starting read", reads)
+	}
+	// Restore the fixture's recorded run so its queued deliveries can drain normally.
+	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors set run = $1 where project = 'INFRA'`, rigRun); err != nil {
+		t.Fatal(err)
+	}
+	letRunner()
+	if !rig.runUntil(rig.acknowledgedAll, 2*ReadRetryAfter, 30*time.Second) {
+		t.Fatal("queued messages did not drain after restoring the fixture's anchor")
+	}
 }

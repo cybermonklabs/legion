@@ -1015,9 +1015,7 @@ func (r *intakeRig) settled() {
 // back a message handed back with a delay (runUntil).
 func (r *intakeRig) acknowledgedAll() bool {
 	r.t.Helper()
-	last := r.lastStreamSeq()
-	info := r.consumerInfo()
-	return info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
+	return r.finishedThrough(r.lastStreamSeq())()
 }
 
 // settledHolding waits for the intake to have answered every message of the rig's the stream holds
@@ -3122,6 +3120,9 @@ func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *t
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "awaiting_person"),
 		moved("waitingOn", json.RawMessage(`{"kind":"ask","detail":"\ud800"}`))))
 	rig.publish("LINUX", change(21, "LINUX-1", moved("phase", "implementing")))
+	// The daemon still serves state11, so commit12 only after that read; a pre-read fill
+	// now consumes every event already published before fetching the daemon's state.
+	rig.awaitWholeReadsOf("INFRA", 2)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.settled()
 

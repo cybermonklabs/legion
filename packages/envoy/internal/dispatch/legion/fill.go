@@ -34,13 +34,11 @@ type storedMessages interface {
 type fillResult int
 
 const (
-	// fillUnavailable is a fill that read nothing back, or stopped before the stream's end: the
-	// intake has no stored-message reader, the cursor names no stream position or holds no store,
-	// the cursor moved under the fill (a write of the setting), or the stream could not be read.
+	// fillUnavailable is an intake with no stored-message reader or no established source/store,
+	// or a cursor whose source moved. Stream failures return an error and block snapshot recording.
 	fillUnavailable fillResult = iota
-	// fillGap is a fill that stopped at a message past a gap the stream does not hold, a boot of a
-	// daemon whose counter went back, or a message the database refuses for good, or that found the
-	// cursor where its last fill stopped so (fillPosition).
+	// fillGap stopped at missing sequences or a counter rollback, or found the cursor where its
+	// last fill stopped. A good snapshot must authorize replay across that boundary.
 	fillGap
 	// fillFilled is a fill that took, in their order, every message of the cursor's store the
 	// stream holds past the cursor, and took the gap read out of what the cursor owes.
@@ -101,18 +99,19 @@ const (
 // notification stream holds on subject past the cursor, and answers what it came to (fillResult).
 // It runs on the project's runner, outside any transaction of the caller's: before a message whose
 // first sequence is past the cursor's next one goes to the read rule (applyBatch, fillFirst),
-// before a whole read a gap is among the reasons of is made (applyMessage, readRefused,
+// before a whole read other than an address/schema-only read (applyMessage, readRefused,
 // startingPoint), and where a message past stateMaxWaiting was acknowledged unapplied (queueFill).
 // msg is the message whose delivery the fill is made for, which it tells NATS is still in hand
 // every applyLastRetry of a long fill, and nil for none. subject is the lane that message came on,
 // or the cursor's own lane, or every state lane (stateSubject).
 //
-// It answers fillUnavailable, and changes nothing, for an intake with no stored-message reader
-// (ReadWhole's), a cursor that does not follow its source, holds no store or names no stream
-// position (cursor.streamSeq), and answers fillGap with no scan where the cursor stands where its
-// last fill stopped at a gap (fillPosition). Otherwise it reads the stream from the sequence after
-// the cursor's stream position: NextStoredMessage, then the next one after each answer, until
-// nats.ErrMsgNotFound. It skips each message that is no state message of the project (another
+// Without a stored-message reader or an established source/store it answers fillUnavailable.
+// A null stream position starts at sequence 1 and seeks a retained message matching the cursor's
+// store and run before applying anything; a missing run anchor returns an error. Once anchored,
+// messages at or below last_seq are skipped and higher messages are judged normally.
+// A known position starts after cursor.streamSeq. A prior stopped position answers fillGap
+// without scanning. NextStoredMessage then reads each answer's sequence + 1 until ErrMsgNotFound.
+// It skips messages that are not state messages of the project (another
 // project's, one whose payload does not decode, and a snapshot answer's part, which shares the
 // state lane: payloadHead), and judges each of the project's on the cursor as a delivery is judged
 // (fillOne), in a transaction of its own. Where it reaches the stream's end with no stop it makes
@@ -121,11 +120,19 @@ const (
 // stands. A message it takes is never acknowledged by it and never holds a read: its delivery or
 // redelivery later finds it at or below the cursor and is acknowledged as one.
 //
-// A stream read that fails answers fillUnavailable, and what the fill took stays taken; ctx's end
-// answers its error. A database step that fails answers its error, for the caller to try the fill
-// again in place (fillInPlace). It logs fillLine where it took or skipped any message.
-func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject string) (fillResult, error) {
+// Stream and database failures return their error for fillInPlace to retry while retaining the
+// message. They never establish that events are absent. A good snapshot authorizes missing
+// intervals, then replaySnapshot records surviving messages individually before observations.
+// Each fill that took or skipped messages, or whose pastCap count is positive, logs fillLine.
+func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject string, pastCap int) (fillResult, error) {
+	stoppedEarly := func(result fillResult) {
+		if pastCap > 0 {
+			in.logger().Info(fillLine, "project", project, "subject", subject, "taken", 0, "skipped", 0, "pastCap", pastCap,
+				"result", result.String())
+		}
+	}
 	if in.stored == nil {
+		stoppedEarly(fillUnavailable)
 		return fillUnavailable, nil
 	}
 	source, current, found, err := in.position(ctx, project)
@@ -133,16 +140,23 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		return fillUnavailable, err
 	}
 	identity := source.Identity()
-	if !current.follows(identity) || current.stateID == nil || current.lastSeq == nil || current.streamSeq == nil {
+	if !current.follows(identity) || current.stateID == nil || current.lastSeq == nil {
+		stoppedEarly(fillUnavailable)
 		return fillUnavailable, nil
 	}
 	in.mu.Lock()
 	stopped, stands := in.gapAt[project]
 	in.mu.Unlock()
 	if stands && stopped == positionOf(current) {
+		stoppedEarly(fillGap)
 		return fillGap, nil
 	}
-	from := uint64(*current.streamSeq) + 1
+	from := uint64(1)
+	bootstrap := current.streamSeq == nil
+	anchored, retainedStore := !bootstrap, false
+	if !bootstrap {
+		from = uint64(*current.streamSeq) + 1
+	}
 	next, through := from, uint64(0)
 	var taken, skipped int
 	progress := time.Now()
@@ -154,6 +168,12 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		}
 		stored, err := in.stored.NextStoredMessage(ctx, subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			if !anchored && retainedStore {
+				err := fmt.Errorf("no retained replay anchor for %s's store and run", project)
+				in.logger().Warn(fillReadFailedLine, "project", project, "subject", subject,
+					"stateId", *current.stateID, "run", logValue(current.run), "error", err)
+				return fillUnavailable, err
+			}
 			ended, more, err := in.fillEnd(ctx, project, identity, subject, next)
 			if err != nil {
 				return fillUnavailable, err
@@ -168,10 +188,9 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			if ctx.Err() != nil {
 				return fillUnavailable, ctx.Err()
 			}
-			in.logger().Warn("legion intake: read the state messages the stream holds past a cursor; its whole read is made as before",
+			in.logger().Warn(fillReadFailedLine,
 				"project", project, "subject", subject, "seq", next, "error", err)
-			result = fillUnavailable
-			break
+			return fillUnavailable, fmt.Errorf("read retained state messages of %s: %w", project, err)
 		}
 		next, through = stored.Sequence+1, stored.Sequence
 		envelope, of, snapshot := payloadHead(stored.Data)
@@ -184,6 +203,18 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			skipped++
 			continue
 		}
+		if bootstrap && !anchored && current.holdsStore(message.StateID) {
+			retainedStore = true
+			if current.run == nil || message.Run != *current.run {
+				skipped++
+				continue
+			}
+			anchored = true
+			if message.Seq <= *current.lastSeq {
+				skipped++
+				continue
+			}
+		}
 		step, err := in.fillOne(ctx, project, identity, message, stored)
 		if err != nil {
 			return fillUnavailable, err
@@ -194,6 +225,9 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		}
 		if step == fillTook {
 			taken++
+			if subject == stateSubject {
+				subject = stored.Subject
+			}
 			continue
 		}
 		result = fillGap
@@ -202,9 +236,9 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		}
 		break
 	}
-	if taken+skipped > 0 {
+	if taken+skipped+pastCap > 0 {
 		in.logger().Info(fillLine, "project", project, "subject", subject, "from", from, "through", through,
-			"taken", taken, "skipped", skipped, "result", result.String())
+			"taken", taken, "skipped", skipped, "pastCap", pastCap, "result", result.String())
 	}
 	return result, nil
 }
@@ -221,12 +255,11 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 //     the stream position still moves to it where it stands below.
 //   - A message of a store the cursor drops, or of another store (outcomeForgotten,
 //     outcomeOtherStore), is skipped: its own delivery calls for what it calls for.
-//   - A message that does not follow the cursor (outcomeUnfollowed: a gap the stream does not
-//     hold, a boot that does not follow) stops the fill, which records where the cursor stood
-//     (Intake.gapAt). So does a message whose take the database refuses for good
-//     (refusedForGood), which owes ReadReasonRefused with no holder where the cursor does not owe
-//     it yet, as readRefused would have it read, so no runner is held on a write the database will
-//     never take.
+//   - A message that does not follow the cursor stops at missing sequences or a counter
+//     rollback. A good snapshot later authorizes replay across that boundary.
+//   - A message refused for good advances the cursor without its events and owes refused via
+//     skipRefused. Later retained messages still run in order; the read keeps its observations
+//     pending until those events reach its sequence.
 //
 // Any other failure of the database answers its error.
 func (in *Intake) fillOne(ctx context.Context, project, identity string, message stateMessage, stored bus.StoredMessage) (fillStep, error) {
@@ -267,8 +300,8 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 				return fmt.Errorf("move where %s's cursor stands in the stream: %w", project, err)
 			}
 		}
-		if reason != "" && !slices.Contains(current.readReasons, reason) {
-			if err := owe(ctx, tx, project, readAnswer{owe: reason}, 0); err != nil {
+		if reason != "" {
+			if err := oweAgain(ctx, tx, project, identity, []string{reason}); err != nil {
 				return err
 			}
 		}
@@ -281,25 +314,18 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 		return fillTook, nil
 	}
 	_ = tx.Rollback(ctx)
-	if !slices.Contains(current.readReasons, ReadReasonRefused) {
-		if err := owe(ctx, in.pool, project, readAnswer{owe: ReadReasonRefused}, 0); err != nil {
-			return fillMoved, err
-		}
+	if err := in.skipRefused(ctx, project, message, stored.Subject, int64(stored.Sequence)); err != nil {
+		return fillMoved, err
 	}
-	in.stopAt(project, current)
-	return fillStopped, nil
+	return fillTook, nil
 }
 
-// fillEnd ends a fill of project's cursor that found nothing on subject at or after the stream
-// sequence next, in one transaction that first locks the cursor (lockPosition): under that lock it
-// reads the stream once more at next, and where a message is stored there it commits nothing and
-// answers more, so the fill reads on; where none is, it takes ReadReasonGap out of what the cursor
-// owes, and the holder and its count where nothing is left owed, where the cursor still follows
-// identity (dropOwed), and answers fillFilled. A message past stateMaxWaiting whose owed gap read
-// committed before the lock was stored before it, so the read under the lock finds it; one whose
-// owe commits after it owes the gap read again and queues a fill of its own (judgeCrowded). A
-// stream read that fails, and a cursor that follows another daemon by now, answer
-// fillUnavailable; ctx's end and a database step that fails answer their error.
+// fillEnd locks the cursor and verifies its identity. With no gap owed it clears the stopped
+// position and returns fillFilled without another stream read or row update. Otherwise it reads
+// the stream again under the lock: a stored message makes the fill read on; no message removes
+// gap and clears the holder only if nothing remains owed. A later crowded judgement can owe gap
+// again, which its queued fill or its holder's redelivery fills. Stream/database failures return
+// an error, never permission to record over retained messages.
 func (in *Intake) fillEnd(ctx context.Context, project, identity, subject string, next uint64) (result fillResult, more bool, err error) {
 	tx, err := in.pool.Begin(ctx)
 	if err != nil {
@@ -313,15 +339,21 @@ func (in *Intake) fillEnd(ctx context.Context, project, identity, subject string
 	if !found || source.Identity() != identity || !current.follows(identity) {
 		return fillUnavailable, false, nil
 	}
+	if !slices.Contains(current.readReasons, ReadReasonGap) {
+		in.mu.Lock()
+		delete(in.gapAt, project)
+		in.mu.Unlock()
+		return fillFilled, false, nil
+	}
 	switch _, err := in.stored.NextStoredMessage(ctx, subject, next); {
 	case err == nil:
 		return fillUnavailable, true, nil
 	case ctx.Err() != nil:
 		return fillUnavailable, false, ctx.Err()
 	case !errors.Is(err, natsgo.ErrMsgNotFound):
-		in.logger().Warn("legion intake: read the state messages the stream holds past a cursor; its whole read is made as before",
+		in.logger().Warn(fillReadFailedLine,
 			"project", project, "subject", subject, "seq", next, "error", err)
-		return fillUnavailable, false, nil
+		return fillUnavailable, false, fmt.Errorf("recheck retained state messages of %s: %w", project, err)
 	}
 	if _, err := dropOwed(ctx, tx, project, identity, []string{ReadReasonGap}); err != nil {
 		return fillUnavailable, false, err
@@ -346,29 +378,31 @@ func (in *Intake) stopAt(project string, current cursor) {
 // queueFill queues a fill of project's cursor from the stream, on subject, on the project's runner
 // (fillInPlace): the fill a message past stateMaxWaiting that judgeCrowded acknowledged unapplied
 // calls for, once the transaction that recorded what it owes has committed. At most one such fill
-// waits per project (waitingCounts.filling): the mark is taken out as the fill starts, so a message
+// waits per project (waitingCounts.filling), which counts the messages past the cap that called for
+// it: the count is taken out as the fill starts, which logs it (fillLine's pastCap), so a message
 // skipped while a fill runs queues another, and a fill already queued takes every message stored
-// before it starts. queueFill marks the fill in the counts of the subscription it reads
-// (Intake.waiting), and the fill takes its mark out of those counts, so the marks of a later
-// subscription are left as they are; a fill the stop of a subscription drops never runs, and the
-// gap read stays owed, so the next delivery or take-over makes the fill or the read.
+// before it starts. queueFill counts in the counts of the subscription it reads (Intake.waiting),
+// and the fill takes its count out of those counts, so the counts of a later subscription are left
+// as they are; a fill the stop of a subscription drops never runs, and the gap read stays owed, so
+// the next delivery or take-over makes the fill or the read.
 func (in *Intake) queueFill(project, subject string) {
 	in.mu.Lock()
 	filling := in.waiting.filling
-	if filling[project] {
-		in.mu.Unlock()
+	queued := filling[project] > 0
+	filling[project]++
+	in.mu.Unlock()
+	if queued {
 		return
 	}
-	filling[project] = true
-	in.mu.Unlock()
-	started := func() {
+	started := func() int {
 		in.mu.Lock()
+		defer in.mu.Unlock()
+		pastCap := filling[project]
 		delete(filling, project)
-		in.mu.Unlock()
+		return pastCap
 	}
 	if !in.durable.Queue(project, func(ctx context.Context) {
-		started()
-		_ = in.fillInPlace(ctx, nil, project, subject)
+		_, _ = in.fillInPlace(ctx, nil, project, subject, started())
 	}) {
 		started()
 	}
@@ -376,16 +410,20 @@ func (in *Intake) queueFill(project, subject string) {
 
 // fillInPlace fills project's cursor from the stream on subject (fill) for the delivery of msg, nil
 // for none, and tries the fill again in place after each database step that fails, as untilDone
-// tries every database step, telling NATS meanwhile that msg is still in hand. It answers ctx's
-// error where the handling ended first, and nil otherwise, whatever the fill came to.
-func (in *Intake) fillInPlace(ctx context.Context, msg *natsgo.Msg, project, subject string) error {
+// tries every database step, telling NATS meanwhile that msg is still in hand. pastCap is how many
+// messages past stateMaxWaiting called for the fill (queueFill), 0 for a fill they did not queue,
+// which the fill logs. It answers what the last fill came to, and ctx's error where the handling
+// ended first.
+func (in *Intake) fillInPlace(ctx context.Context, msg *natsgo.Msg, project, subject string, pastCap int) (fillResult, error) {
+	result := fillUnavailable
 	if _, done := in.untilDone(ctx, msg, project, func(ctx context.Context) (outcome, error) {
-		_, err := in.fill(ctx, msg, project, subject)
+		var err error
+		result, err = in.fill(ctx, msg, project, subject, pastCap)
 		return outcomeDone, err
 	}); !done {
-		return ctx.Err()
+		return fillUnavailable, ctx.Err()
 	}
-	return nil
+	return result, nil
 }
 
 // streamFloor is the notification stream's last sequence on the state lanes (stateSubject), read
@@ -406,4 +444,126 @@ func (in *Intake) streamFloor(ctx context.Context) *int64 {
 	}
 	floor := int64(last)
 	return &floor
+}
+
+// replaySnapshot records retained messages before a good snapshot can replace observations. The
+// snapshot verifies the daemon, store, run and upper sequence; within that prefix it authorizes
+// crossing missing intervals, not discarding later retained transitions. Messages committed while
+// the snapshot was fetched are replayed too. A stream failure leaves the fetched answer pending
+// and retries without recording it.
+func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *wholeRead) error {
+	if in.stored == nil || read.failure != nil || read.stateID == nil || read.stateSeq == nil {
+		return nil
+	}
+	project := owed.source.Project
+	source, current, found, err := in.position(ctx, project)
+	if err != nil || !found {
+		return err
+	}
+	if source.Identity() != read.source || !current.follows(read.source) || !current.holdsStore(*read.stateID) {
+		return nil
+	}
+	subject, next := stateSubject, uint64(1)
+	if current.streamSubject != nil {
+		subject = *current.streamSubject
+	}
+	if current.streamSeq != nil {
+		next = uint64(*current.streamSeq) + 1
+	}
+	seekingRun := read.stateRun != nil && (current.run == nil || *current.run != *read.stateRun)
+	for {
+		stored, err := in.stored.NextStoredMessage(ctx, subject, next)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			return in.replayOne(ctx, project, read, nil, bus.StoredMessage{})
+		}
+		if err != nil {
+			in.logger().Warn(fillReadFailedLine, "project", project, "subject", subject, "seq", next, "error", err)
+			return fmt.Errorf("read retained state messages before recording %s's snapshot: %w", project, err)
+		}
+		next = stored.Sequence + 1
+		envelope, of, snapshot := payloadHead(stored.Data)
+		if of != project || snapshot {
+			continue
+		}
+		message, err := decodeStateMessage(envelope, stored.Data)
+		if err != nil || message.StateID != *read.stateID {
+			continue
+		}
+		if seekingRun {
+			if message.Run != *read.stateRun {
+				if current.lastSeq != nil && message.Seq > *current.lastSeq {
+					return fmt.Errorf("no verified snapshot replay anchor for %s's retained run %s", project, message.Run)
+				}
+				continue
+			}
+			seekingRun = false
+		} else if read.stateRun != nil && message.Run != *read.stateRun {
+			// The next run is outside this snapshot's authority. Its delivery remains queued.
+			return in.replayOne(ctx, project, read, nil, bus.StoredMessage{})
+		}
+		if message.Seq > *read.stateSeq {
+			return in.replayOne(ctx, project, read, nil, bus.StoredMessage{})
+		}
+		if err := in.replayOne(ctx, project, read, &message, stored); err != nil {
+			return err
+		}
+		subject = stored.Subject
+	}
+}
+
+// replayOne takes a retained message within read's verified prefix, even across missing sequence
+// intervals. A nil message completes the prefix's surviving held parts. Parts with a missing
+// continuation are recorded before the next transaction, never deleted with the snapshot.
+func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead, message *stateMessage, stored bus.StoredMessage) error {
+	tx, err := in.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	source, current, found, err := lockPosition(ctx, tx, project)
+	if err != nil || !found {
+		return err
+	}
+	if source.Identity() != read.source || !current.follows(read.source) || !current.holdsStore(*read.stateID) {
+		return nil
+	}
+	held, err := heldParts(ctx, tx, project)
+	if err != nil {
+		return err
+	}
+	if len(held) > 0 {
+		last := held[len(held)-1]
+		if last.lastSeq <= *read.stateSeq && (message == nil || (message.Seq > last.lastSeq && !message.continues(last))) {
+			complete := stateMessage{Project: project, Run: last.run, StateID: last.stateID,
+				FirstSeq: last.firstSeq, Seq: last.lastSeq, At: read.at, Events: last.events}
+			if _, err := takeMessage(ctx, tx, project, complete, last.bytes, current, held[:len(held)-1], "", 0); err != nil {
+				return err
+			}
+			_, current, _, err = lockPosition(ctx, tx, project)
+			if err != nil {
+				return err
+			}
+			held = nil
+		}
+	}
+	if message != nil {
+		// A verified snapshot of a new run authorizes its counter rollback, not old higher
+		// sequences retained from the run before the restore.
+		if read.stateRun != nil && message.Run == *read.stateRun && current.run != nil &&
+			*current.run != message.Run && current.lastSeq != nil && message.Seq <= *current.lastSeq {
+			if _, err := tx.Exec(ctx, `update legion_event_cursors set last_seq = null, run = $2,
+				stream_seq = null, stream_subject = null where project = $1`, project, message.Run); err != nil {
+				return err
+			}
+			current.lastSeq = nil
+		}
+		if _, err := takeMessage(ctx, tx, project, *message, len(stored.Data), current, held, stored.Subject, int64(stored.Sequence)); err != nil {
+			if refusedForGood(err) != nil {
+				_ = tx.Rollback(ctx)
+				return in.skipRefused(ctx, project, *message, stored.Subject, int64(stored.Sequence))
+			}
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }

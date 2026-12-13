@@ -36,7 +36,8 @@
 -- Three of them do not: a read that takes last_seq back (a daemon whose counter went back), a read
 -- that finds another store, and a write of the setting that makes the cursor follow no daemon. After
 -- any of them, messages past the new last_seq can be stored before stream_seq, or be another store's
--- on another lane. So legion_event_cursors_stream_seq_stale, a trigger before each update of a row,
+-- on another lane. So legion_event_cursors_stream_seq_stale, a trigger before updates naming
+-- last_seq, state_id or state_url,
 -- sets both columns null where the update takes last_seq back, from a value to a lower one or to
 -- none, or changes state_id or state_url, while it leaves stream_seq as it was: an update of this
 -- release that moves the cursor so sets stream_seq itself (legion's cursor.afterRead and
@@ -67,6 +68,6 @@ end
 $$;
 
 create trigger legion_event_cursors_stream_seq_stale
-  before update on legion_event_cursors
+  before update of last_seq, state_id, state_url on legion_event_cursors
   for each row
   execute function legion_event_cursors_stream_seq_stale();

@@ -115,9 +115,7 @@ func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStrea
 	if served := daemon.served(); served != 2 {
 		t.Errorf("INFRA's daemon served %d reads, want the starting read and the gap read at 30", served)
 	}
-	if c := cursorOf(t, rig.database, "INFRA"); c.readOwed || c.readHolder != nil || c.lastSeq == nil || *c.lastSeq != 33 {
-		t.Errorf("INFRA's cursor is %s, want it at 33 with nothing owed and no holder", c)
-	}
+	requireCaughtUp(t, rig.database, 33)
 }
 
 // TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheRunner: row 8.1 for a
@@ -211,9 +209,7 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheR
 	if served := daemon.served(); served != 1 {
 		t.Errorf("INFRA's daemon served %d reads, want the starting read alone", served)
 	}
-	if c := cursorOf(t, rig.database, "INFRA"); c.readOwed || c.readHolder != nil || c.lastSeq == nil || *c.lastSeq != 33 {
-		t.Errorf("INFRA's cursor is %s, want it at 33 with nothing owed and no holder", c)
-	}
+	requireCaughtUp(t, rig.database, 33)
 }
 
 // TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap: stateMaxWaiting for the
@@ -580,9 +576,7 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreTak
 	if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 1 || daemon.served() != 1 {
 		t.Errorf("INFRA's whole reads are %v and its daemon served %d, want the starting read alone", reads, daemon.served())
 	}
-	if c := cursorOf(t, rig.database, "INFRA"); c.readOwed || c.readHolder != nil || c.lastSeq == nil || *c.lastSeq != 33 {
-		t.Errorf("INFRA's cursor is %s, want it at 33 with nothing owed and no holder", c)
-	}
+	requireCaughtUp(t, rig.database, 33)
 }
 
 // heldTakeOver sets in's take-over hook so that the body of its first take-over is not run but
