@@ -36,9 +36,9 @@
  * for inline HTML hold only on the lines `htmlOnBreakLines` finds. Where a line ending cannot stand
  * (a table cell, an ATX heading), the default writes a space for the break.
  * Writer only: a parse runs no handler.
- * `./lib-headless` spreads `hardBreakHandlers(readSyntax)`, which holds both and a `root` handler
- * that writes as the default does, in its markdown writer's `handlers`, given its own engine's
- * syntax read without the typed-block step, which the live editor's writer is as well (`./lib`).
+ * `./lib-headless` supplies the engine's own reader without the typed-block step. Its raw parse
+ * still distinguishes an HTML block from the paragraph the transforms draw, while its transforms
+ * recognize mark spans before the first-line guard judges their eligibility.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -462,10 +462,8 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
   return handler;
 }
 
-/** The `break` and `html` handlers of a markdown writer, which work only together: before inline
- *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
- *  on the lines hard breaks open. The `break` and `html` handlers ask `readSyntax`, its engine's
- *  own reader, whether a line of HTML would change its paragraph. */
+/** A hard break's HTML leaves its line ending to the HTML handler; the first-line guard wraps
+ *  the installed paragraph and heading handlers so their directive escapes stay in force. */
 export function hardBreakHandlers(readSyntax: ReadSyntax, reader: FirstLineReader) {
   const firstLineHtml = firstLineJudge(reader, opensGoldmarkOnlyFirstLine);
   return {

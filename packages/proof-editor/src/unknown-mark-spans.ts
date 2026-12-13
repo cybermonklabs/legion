@@ -56,10 +56,9 @@ function restore(node: MdastNode): void {
   }
 }
 
-/** remark transformer: sets aside each piece of HTML that holds a span of an unmarked kind. It
- *  runs right before `remarkProofMarks`. */
-export function remarkSetAsideUnknownMarkSpans() {
-  return setAside;
+/** The first-line judge needs the native recognizers' union even for kinds no schema draws. */
+export function remarkSetAsideUnknownMarkSpans(options?: { readonly firstLineJudgment?: true }) {
+  return options?.firstLineJudgment === true ? undefined : setAside;
 }
 
 /** remark transformer: makes each piece of HTML set aside HTML again, wherever a reader moved it.

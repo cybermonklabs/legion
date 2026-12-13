@@ -430,8 +430,8 @@
 +    typedBlocks?: "none"
 +  ): SyntaxTree => syntaxOf(processorOf(softBreaks, rawHtml, typedBlocks !== "none"), markdown);
 +
-+  const readWriterSyntax = (source: string): SyntaxTree =>
-+    syntaxOf(processorOf("space", "refuse", false), source);
++  const writerReader = processorOf("space", "refuse", false);
++  const readWriterSyntax = (source: string): SyntaxTree => syntaxOf(writerReader, source);
 +
 +  const wrapHandlers = options.wrapHandlers ?? ((handlers: Record<string, Handle>) => handlers);
 +
@@ -453,7 +453,7 @@
 +        // A hard break keeps its line ending before inline HTML. Whether a line of HTML would
 +        // change its paragraph is read off this engine's own syntax tree, without the typed-block
 +        // step (./hard-break-before-html.ts).
-+        ...hardBreakHandlers(readWriterSyntax),
++        ...hardBreakHandlers(readWriterSyntax, writerReader),
 +        // An autolink's address is written without escapes (./autolink-address.ts).
 +        ...autolinkHandlers(readWriterSyntax),
 +        // Text and the delimiter-run marks, as the live editor writes them: a character beside a

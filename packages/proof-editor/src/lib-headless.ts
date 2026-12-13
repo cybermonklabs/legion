@@ -159,6 +159,7 @@ export interface HeadlessProofOptions {
  *  runs, and the read options, as the key of what is built for them. */
 type ReadPolicy =
   `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"} ${"display" | "live"}`;
+type ProcessorPolicy = ReadPolicy | `first-line-html ${ReadPolicy}`;
 
 function readPolicy(
   softBreaks: SoftBreaks | "inline",
@@ -247,7 +248,8 @@ export async function createHeadlessProof(
     softBreaks: SoftBreaks | "inline",
     rawHtml: RawHtml,
     typedBlockStep: boolean,
-    readOptions: EngineReadOptions
+    readOptions: EngineReadOptions,
+    firstLineJudgment?: true
   ) => {
     const processor = applyParseRemarkPlugins(unified().use(remarkParse), {
       rawHtml,
@@ -269,6 +271,7 @@ export async function createHeadlessProof(
             : options.blockSchema
               ? { mode: "strict", blockSchema: options.blockSchema, getSchema: () => schema }
               : { mode: "none" },
+      ...(firstLineJudgment === true ? { firstLineJudgment } : {}),
     });
     applyEngineReadOptions(processor, readOptions);
     return processor;
@@ -277,18 +280,21 @@ export async function createHeadlessProof(
   /** The processors built so far, one per set of policies: each decides what a parse reads, so a
    *  processor built for one set must never serve another. A processor keeps nothing of one
    *  parse for the next, so one that refused a source still serves. */
-  const processors = new Map<ReadPolicy, ReturnType<typeof buildProcessor>>();
+  const processors = new Map<ProcessorPolicy, ReturnType<typeof buildProcessor>>();
   const processorOf = (
     softBreaks: SoftBreaks | "inline",
     rawHtml: RawHtml,
     typedBlockStep = true,
-    readOptions: EngineReadOptions = {}
+    readOptions: EngineReadOptions = {},
+    firstLineJudgment?: true
   ) => {
     const policy = readPolicy(softBreaks, rawHtml, typedBlockStep, readOptions);
-    let processor = processors.get(policy);
+    const key: ProcessorPolicy =
+      firstLineJudgment === true ? `first-line-html ${policy}` : policy;
+    let processor = processors.get(key);
     if (processor === undefined) {
-      processor = buildProcessor(softBreaks, rawHtml, typedBlockStep, readOptions);
-      processors.set(policy, processor);
+      processor = buildProcessor(softBreaks, rawHtml, typedBlockStep, readOptions, firstLineJudgment);
+      processors.set(key, processor);
     }
     return processor;
   };
@@ -340,8 +346,9 @@ export async function createHeadlessProof(
     typedBlocks?: "none"
   ): SyntaxTree => syntaxOf(processorOf(softBreaks, rawHtml, typedBlocks !== "none"), markdown);
 
+  const readWriterSyntax = (source: string): SyntaxTree =>
+    syntaxOf(processorOf("space", "refuse", false), source);
   const writerReader = processorOf("space", "refuse", false);
-  const readWriterSyntax = (source: string): SyntaxTree => syntaxOf(writerReader, source);
 
   const wrapHandlers = options.wrapHandlers ?? ((handlers: Record<string, Handle>) => handlers);
 

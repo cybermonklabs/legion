@@ -120,6 +120,7 @@ interface ParseRemarkOptions {
   readonly softBreaks: SoftBreakPolicy;
   readonly typedBlocks: TypedBlocksPolicy;
   readonly displayHTML?: boolean;
+  readonly firstLineJudgment?: true;
   /** The document service's own checks of a strict read (./server-checks.ts): the blocks it
    *  refuses that the editor reads are refused, and a typed block whose content breaks its rule is
    *  kept as written for the service's content check rather than drawn as its lines. */
@@ -314,7 +315,11 @@ const STEPS: readonly RemarkStep[] = [
   // The facts of the syntax a caller of `parseSyntax` reads that mdast does not keep. It adds
   // handlers of tokens no other step handles, so its place changes nothing (./syntax-facts.ts).
   { plugin: remarkSyntaxFacts },
-  { plugin: remarkSetAsideUnknownMarkSpans },
+  {
+    plugin: remarkSetAsideUnknownMarkSpans,
+    fromPolicy: ({ firstLineJudgment }) =>
+      firstLineJudgment === true ? { firstLineJudgment } : undefined,
+  },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
   { plugin: remarkRestoreUnknownMarkSpans },
