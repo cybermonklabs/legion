@@ -49,7 +49,6 @@ interface CommentsTabProps {
    *  list is `aria-busy` until it has. The tabs above the list stay outside it. */
   arriving: boolean;
   artifactSlug: string;
-  asksPending: boolean;
   commentsError: boolean;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
@@ -249,7 +248,6 @@ export function CommentsTab({
   answeredAsksPending,
   arriving,
   artifactSlug,
-  asksPending,
   commentsError,
   commentsPending,
   decisions,
@@ -382,7 +380,6 @@ export function CommentsTab({
             historicalAsks.length === 0 &&
             needsYou.length === 0 &&
             decisions.length === 0 &&
-            !asksPending &&
             !commentsPending &&
             !answeredAsksPending ? (
               <EmptyState
