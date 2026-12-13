@@ -69,10 +69,12 @@ export async function loadWithSetMarkdown(
   readOnly?: { tree: Node; visible_text: string };
 }> {
   const { dispose, sites } = await keepMarkdownHandle(page);
+  // A priority's id comes from its title and is written once, so each entry names its own: a row
+  // that runs two controls loads two editors in one database.
   const priority = await createPriority({
     description: fixture("paragraphs").markdown,
     owner: "alice",
-    title: "Task form parser",
+    title: `Task form parser ${entry.name}`,
   });
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
