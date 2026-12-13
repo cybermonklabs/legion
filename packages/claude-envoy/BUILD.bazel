@@ -316,7 +316,10 @@ make_variables(
     variables = {
         "CLAUDE_ENVOY_SKILLS": ",".join([
             entry.removeprefix("skills/")
-            for entry in glob(["skills/*"], exclude_directories = 0)
+            for entry in glob(
+                ["skills/*"],
+                exclude_directories = 0,
+            )
         ]),
     },
     visibility = ["//packages/daemon:__pkg__"],
