@@ -128,7 +128,7 @@ func TestAuditExportStopObservationRequiresALaterTimeStop(t *testing.T) {
 		{"missing end", []exportFill{func() exportFill { f := fill; f.Seconds = 0; return f }()}, 0, false},
 		{"failed", []exportFill{func() exportFill { f := fill; f.Success = false; return f }()}, 0, false},
 	} {
-		if stopped, readable, _ := exportStopFills(c.fills); stopped != c.stopped || readable != c.readable {
+		if stopped, readable := exportStopFills(c.fills); stopped != c.stopped || readable != c.readable {
 			t.Errorf("%s: stopped=%d readable=%t, want %d %t", c.name, stopped, readable, c.stopped, c.readable)
 		}
 	}
@@ -156,7 +156,7 @@ func TestAuditExportStopRSSUsesResetIdleAndPeakWithoutCapStaging(t *testing.T) {
 		{"reset did not hold", true, baseline, procStatus{VmHWM: 9999, Has: peak.Has}, false, true, auditUnknown},
 		{"incomplete export", true, baseline, peak, false, false, auditUnknown},
 	} {
-		if got, why := exportStopRSS(c.reset, c.baseline, c.peak, c.oom, c.complete); got != c.want {
+		if got, why := resourceRSSDelta(resourceRSS{ResetOK: c.reset, Baseline: c.baseline, Peak: c.peak, OOM: c.oom, Viable: c.complete}); got != c.want {
 			t.Errorf("%s: %s (%s), want %s", c.name, got, why, c.want)
 		}
 	}

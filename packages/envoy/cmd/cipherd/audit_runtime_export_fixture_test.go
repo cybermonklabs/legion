@@ -500,9 +500,7 @@ const (
 	// first mark straddles and a prefixed layout's plain prefix holds: fill 3, the earliest fill
 	// whose predecessor is a full later fill. Fill 2, the first fill after the classification,
 	// fills the stage through its auditexport.FillFragments fragments (exportFillStart) and
-	// returns ended buffer. These cells named fill 4 while each later fill held one fragment,
-	// since fill 2 then held only the few hundred bytes that complete the second fragment; they
-	// moved to fill 3, which needs no third fill before the boundary.
+	// returns ended buffer.
 	exportMarkedFill = 3
 	// exportPrefixBytes is a prefixed layout's plain prefix, a full fill's FillFragments
 	// fragments (exportFillCapBytes): the string begins after the 8.3-MiB filler, inside fill 2,
@@ -524,7 +522,6 @@ var exportNominalAt = time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)
 // fragment boundary): the classification fill takes the stage's inlineRowBytes, a few hundred
 // bytes short of 8 MiB, the next fill completes the stage's auditexport.FillFragments fragments,
 // through 4 MiB × (1 + FillFragments), and each later fill stages FillFragments fragments more.
-// With FillFragments 1 this is (j - 1) × 4 MiB.
 func exportFillStart(j int) int64 {
 	return audit.ProjectionFragmentBytes * (1 + auditexport.FillFragments*int64(j-2))
 }

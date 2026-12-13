@@ -1091,8 +1091,8 @@ func exportLogFills(log string) map[int64][]exportFill {
 
 // exportJoinFills sets Seconds and Joined of each of fills, the lines of one broker process, from
 // txs, its relay's transactions, those that began at or after since, when that process started.
-// The sizing diagnosis paired a row's fill transactions and fill lines in order; the read and fill
-// label of each transaction's DECLARE (resourceProjectionLabel) joins the same pairs exactly.
+// The read and fill label of each transaction's DECLARE (resourceProjectionLabel) joins it to its
+// fill line.
 func exportJoinFills(fills []exportFill, txs []pgrelay.Transaction, since time.Time) {
 	carried := map[resourceFillKey]pgrelay.Transaction{}
 	for _, tx := range txs {

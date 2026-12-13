@@ -142,13 +142,9 @@ const (
 // scaled to a whole fragment when the fill started inside it (fragmentStep). It returns at that
 // boundary when its time since just before its BEGIN, plus twice the slowest such fragment of the
 // fill, is past auditProjectionFillStop (fillStops), so that its source transaction ends within
-// 10 s of its BEGIN. A step of less than half a fragment, which only a fill that starts just
-// before a boundary has (in the exporter, the fill after an oversized row's classification, a few
-// hundred bytes before 8 MiB), is not timed and decides nothing: scaled to a whole fragment, those
-// few bytes would stop the fill there and cost one more materialization of the row. The fill's
-// first decision then follows the whole fragment after that boundary. A fill always reaches its
-// first decision or dst's end, so each makes progress, and where fills end never changes the
-// row's bytes.
+// 10 s of its BEGIN. A step of less than half a fragment is not timed and decides nothing (read).
+// A fill always reaches its first decision or dst's end, so each makes progress, and where fills
+// end never changes the row's bytes.
 //
 // One lazily grown payload arena is reused across fills within the 16-span bound.
 // The active fill owns it and clears its full capacity before native cleanup, even on failure.
@@ -382,9 +378,10 @@ func (p *AuditProjection) timeFill(ctx context.Context, timer *AuditSourceTimer,
 // just read (fragmentStep) on now, the first from the moment open has read the header, and
 // returns there when the stop rule says so (fillStops), its time counted from begin, just before
 // the BEGIN. A step of less than half a fragment it does not time and decides nothing at: scaled
-// to a whole fragment, the few hundred bytes a fill can start before a boundary would stop it
-// there, for one more materialization of the row; the fill's next step is timed from that
-// boundary instead. It answers why the fill ended.
+// to a whole fragment, the few hundred bytes a fill can start before a boundary (in the exporter,
+// the fill after an oversized row's classification, just before 8 MiB) would stop it there, for
+// one more materialization of the row; the fill's next step is timed from that boundary instead.
+// It answers why the fill ended.
 func (p *AuditProjection) read(ctx context.Context, f *projectionFill, dst []byte, now func() time.Time, begin time.Time) (int, string, error) {
 	if err := f.open(); err != nil {
 		return 0, "", err
@@ -433,8 +430,7 @@ func (p *AuditProjection) read(ctx context.Context, f *projectionFill, dst []byt
 // fragmentStep is a fill's time for its bytes of output up to a fragment boundary, elapsed,
 // scaled to a whole audit.ProjectionFragmentBytes fragment: elapsed × fragment / bytes, which
 // saturates rather than overflows. Only a fill's first step can cover fewer bytes than a
-// fragment, and read times no step of less than half of one, so the scale is at most 2: a few
-// hundred bytes scaled to a whole fragment would stop the fill at its first boundary.
+// fragment, and read times no step of less than half of one, so the scale is at most 2.
 func fragmentStep(elapsed time.Duration, bytes int) time.Duration {
 	const fragmentBytes = audit.ProjectionFragmentBytes
 	if bytes >= fragmentBytes {

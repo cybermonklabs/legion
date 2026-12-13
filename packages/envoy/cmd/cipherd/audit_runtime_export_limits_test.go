@@ -241,7 +241,7 @@ func exportLargeStop(t *testing.T, x *exportRun) {
 	}
 	fills := exportLogFills(b.p.Log())[p.Identity.AuditID]
 	exportJoinFills(fills, r.relays[0].Transactions(), began)
-	stopped, readable, _ := exportStopFills(fills)
+	stopped, readable := exportStopFills(fills)
 	counts := delay.snapshot()
 	delayObserved := exportStopDelayEvidence(r.relays[0].Transactions(), counts)
 	causalOverrun := false
@@ -264,7 +264,7 @@ func exportLargeStop(t *testing.T, x *exportRun) {
 		"rss_reset": reset, "idle_vmrss_kib": baseline.VmRSS, "peak_vmhwm_kib": peak.VmHWM, "rss_delta_kib": peak.VmHWM - baseline.VmRSS,
 		"cap_staging_required": false}
 	x.e.record("", "stop-control-fills", auditPass, "information: every logged fill's BEGIN-to-end seconds, fragments and ended; every FETCH held, with the long delay limited to later fills' plain-scalar payload FETCHes; no cap-staged RSS precondition in this intentionally early-stopping case", observed)
-	status, why := exportStopRSS(reset, baseline, peak, isolation.OOMKilled, delivered && equal)
+	status, why := resourceRSSDelta(resourceRSS{ResetOK: reset, Baseline: baseline, Peak: peak, OOM: isolation.OOMKilled, Viable: delivered && equal})
 	resourceRecord(x.e, x.selected, "stop-control", "stop-control-rss", status, why, "clear_refs reset, idle VmRSS and peak VmHWM through the complete export give a delta <=65536 KiB, without requiring a cap-sized fill", observed)
 	x.judge("stop-control", "stop-control-content", delivered && found && equal && n == f.reference(p).Bytes && isolation.Valid, "the same >=128-MiB legacy fixture reconstructs byte-exactly on one 500m/1-GiB contained broker", observed)
 	if !readable || !delayObserved || stopped == 0 {
@@ -280,34 +280,15 @@ func exportLargeStop(t *testing.T, x *exportRun) {
 	r.assertPremise("legacy-128m-time-stop", began, nil, "fill", "discovery", "sampler")
 }
 
-func exportStopFills(fills []exportFill) (stopped int, readable, overlong bool) {
+func exportStopFills(fills []exportFill) (stopped int, readable bool) {
 	readable = len(fills) > 0
 	for _, f := range fills {
 		readable = readable && f.Complete && f.Success && f.Joined && f.Seconds > 0
-		overlong = overlong || f.Seconds > 10
 		if f.Fill >= 2 && f.Complete && f.Success && f.Joined && f.Seconds > 0 && f.Ended == "time" {
 			stopped++
 		}
 	}
 	return
-}
-
-// exportStopRSS uses the reader-resources measurement, not its different cap-staged premise.
-func exportStopRSS(reset bool, baseline, peak procStatus, oom, complete bool) (auditStatus, string) {
-	switch {
-	case oom:
-		return auditFail, "the broker was OOM-killed"
-	case !reset || baseline.needs("VmRSS") != nil || peak.needs("VmHWM") != nil:
-		return auditUnknown, "no owned clear_refs reset, idle VmRSS or peak VmHWM"
-	case peak.VmHWM < baseline.VmRSS:
-		return auditUnknown, "peak VmHWM is below post-reset idle VmRSS"
-	case peak.VmHWM-baseline.VmRSS > resourceRSSBoundKiB:
-		return auditFail, "peak VmHWM minus idle VmRSS exceeds 65536 KiB"
-	case !complete:
-		return auditUnknown, "the byte-identical export did not complete"
-	default:
-		return auditPass, ""
-	}
 }
 
 // exportOverrunFill contains only counts, identities and times, never native heads or payloads.

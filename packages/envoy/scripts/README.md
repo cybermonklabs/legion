@@ -457,7 +457,7 @@ The first FETCH, the mid-scalar FETCH and the header FETCH keep their coordinate
 Those four cells require the real backward MOVE outside the last FETCH window, and the FETCH after it, after the candidate's one confirming native read run, and record the fill's native statements.
 The block's two more cells put its own mark across the header FETCH's fill, and a later fill's first FETCH in that plain prefix.
 The layouts derive later-fill starts from `auditexport.FillFragments`: fill 3 starts at 20 MiB and each following fill starts 16 MiB later.
-Marked cells and the cached-prefix first FETCH move from fill 4 to fill 3, with their mark or prefix still spanning that start.
+Marked cells and the cached-prefix first FETCH sit at the start of fill 3, with their mark or prefix spanning it.
 Before injecting, a cell checks the preceding fill lines: a time stop or a start offset different from the plan withholds the fault and records UNKNOWN instead of injecting in another state.
 A failed per-row fill's `audit projection fill` line holds the redaction state the pure projection kept where the error left it (`audit.Projection.RedactionState`): whether the current scalar's match bounds are ready, their start and end offsets, the number of bounded known-shape searches and the last search's origin, and a separate count of actual anchored regexp trials.
 The search and trial observations contain only offsets and counts, never scalar bytes.
