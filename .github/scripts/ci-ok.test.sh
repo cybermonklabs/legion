@@ -628,9 +628,9 @@ check "keeps it a failure" \
 # plan left a required target unselected, the producer did not run, or the plan step refused the
 # plan and so failed the producer and the caller with it. With no configured group the job has
 # nothing to run then; a job with one is held to the whole rule.
-# The memory-guard case-proof consumer is the other: its plan step also skips a failed `changes`,
-# so the general rule does not admit it, and it is recognized by its own evaluator, proof,
-# dependency and plan condition (case_proof_consumer below). It waits for its producer, but reads
+# The memory-guard and held-merge-close case-proof consumers also skip a failed `changes`,
+# so the general rule does not admit them, and they are recognized by their evaluator, proof,
+# dependency and plan condition (proof_job below). They wait for their producer, but read
 # its artifacts through the shared evaluator rather than running tests again or only forwarding a
 # result.
 # gate_facts <caller> <legs job> <removed job> [<workflows directory>]: one line of facts read off
@@ -638,7 +638,7 @@ check "keeps it a failure" \
 # the file whose `if:` is anything but a test of its own units' presence in `bazel_units` (each a
 # CONFIGURED_GROUP or CONFIGURED_GROUP_<n> of the job's env:) beside, at most, the caller's
 # fail-open term and its validated placement guard or projection, stable proof jobs and the
-# memory-guard consumer apart, whether the removed job is still in it, and the check runs of the
+# guarded-plan consumers apart, whether the removed job is still in it, and the check runs of the
 # legs job's first two legs. A workflows directory given is a scratch checkout's, which holds no
 # placement policy, so no job of it is held.
 gate_facts() {
@@ -646,7 +646,7 @@ gate_facts() {
 import json, pathlib, re, sys, yaml
 scripts = sys.argv.pop(1)
 sys.path.insert(0, scripts)
-from ci_ok_classes import pull_request_held_back
+from ci_ok_classes import _needs, pull_request_held_back
 from workflow_expressions import Evaluator, resolved_matrix
 from workflow_conditions import condition_text, enclosed, top_level_conjuncts
 root, caller, legs, removed = pathlib.Path(sys.argv[1]).resolve(), *sys.argv[2:]
@@ -705,23 +705,35 @@ def stable_proof(job):
     needs = job.get("needs") or []
     return (bool(read) and read[1] in ([needs] if isinstance(needs, str) else needs)
             and plans(read[1], read[2], evaluation))
-def case_proof_consumer(job, condition):
-    if (caller != "daemon-go" or units(job) or job.get("needs") != "daemon-go-legs"
-            or condition != "!cancelled() && needs.daemon-go-legs.outputs.memory_guard_kill_retry == 'planned'"):
+PLANNED = re.compile(r"!cancelled\(\) && needs\.([\w-]+)\.outputs\.([\w-]+) == 'planned'")
+CI_UNIT_RESULT = "./.github/actions/ci-unit-result"
+def proof_job(job, condition):
+    match = PLANNED.fullmatch(condition)
+    if not match or _needs(job) != [match[1]] or not isinstance(called.get(match[1]), dict) or units(job):
         return False
     steps = job.get("steps") or []
-    readers = [step for step in steps if step.get("uses") == "./.github/actions/ci-unit-result"]
-    return (len(readers) == 1 and readers[0].get("with") == {
-        "proof": "memory-guard-kill-retry",
-        "changes": "${{ inputs.ci-ok-changes }}",
-        "result": "${{ needs.daemon-go-legs.result }}",
-    } and all(step.get("uses") == "./.github/actions/ci-unit-result"
-              or str(step.get("uses", "")).startswith("actions/checkout@") for step in steps))
+    readers = [step.get("with") or {} for step in steps
+               if isinstance(step, dict) and step.get("uses") == CI_UNIT_RESULT]
+    producer = called[match[1]]
+    state = re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.outputs\.state \}\}", str((producer.get("outputs") or {}).get(match[2], "")))
+    plans = [step.get("with") or {} for step in producer.get("steps") or []
+             if isinstance(step, dict) and state and step.get("id") == state[1]
+             and step.get("uses") == CI_UNIT_RESULT
+             and condition_text(step.get("if", "")) == (
+                 "!cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success'")]
+    return (len(readers) == 1 and bool(readers[0].get("proof")) and len(plans) == 1
+            and plans[0].get("mode") == "plan" and readers[0] == {
+                "proof": plans[0].get("proof"),
+                "changes": "${{ inputs.ci-ok-changes }}",
+                "result": f"${{{{ needs.{match[1]}.result }}}}",
+            } and all(isinstance(step, dict) and (
+                step.get("uses") == CI_UNIT_RESULT
+                or str(step.get("uses", "")).startswith("actions/checkout@")) for step in steps))
 def own_if(job_id, job):
     if stable_proof(job):
         return False
     condition = condition_text(job.get("if", ""))
-    if not condition or case_proof_consumer(job, condition):
+    if not condition or proof_job(job, condition):
         return False
     if job_id in holds:
         if holds[job_id] is None:
@@ -811,7 +823,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "every gate but a stable proof job's or the memory-guard evidence consumer's preserves its source units or the exact validated placement guard/projection" \
+  check "every gate preserves its source units or the exact validated placement guard/projection; only stable proof jobs and the identified guarded-plan consumers may gate on their producer's plan" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'

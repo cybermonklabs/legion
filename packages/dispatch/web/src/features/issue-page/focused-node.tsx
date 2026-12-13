@@ -92,3 +92,21 @@ export function useLastFocusedNodeId(): string | undefined {
 export function useSetFocusedNode(): (node: FocusedNode | undefined) => void {
   return useContext(SetFocusedNodeContext);
 }
+
+let keptSlotBlurCount = 0;
+
+/** Blurs a kept slot's element without releasing the page's focused node, while native
+ *  `focusout` listeners still hear the blur. */
+export function blurForKeptSlot(element: HTMLElement): void {
+  try {
+    keptSlotBlurCount += 1;
+    element.blur();
+  } finally {
+    keptSlotBlurCount -= 1;
+  }
+}
+
+/** Whether a kept slot's blur (`blurForKeptSlot`) is under way. */
+export function isBlurringKeptSlot(): boolean {
+  return keptSlotBlurCount > 0;
+}
