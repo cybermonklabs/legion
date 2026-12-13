@@ -123,17 +123,21 @@ func dispatchEnvelopeEventID(data []byte) (int64, bool) {
 	return dispatchEventNumber(envelope.EventID)
 }
 
-// newestDispatchID is the Dispatch event id of the newest Dispatch message the stream holds (0 for
-// none, or a read that fails): the cursor a consumer's first epoch starts at.
-func (c *Consumers) newestDispatchID(ctx context.Context, stream jetstream.Stream) int64 {
+// newestDispatchID is the Dispatch event id of the newest Dispatch message the stream holds that
+// names one (0 for none, or a read that fails): the cursor a consumer's first epoch starts at. A
+// message that names no event, Dispatch's announcement of a fleet start, is passed over to the one
+// before it (dispatchBefore), as the repair's read of the newest does (newestPastGap).
+func (c *Consumers) newestDispatchID(ctx context.Context) int64 {
 	reading, cancel := context.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	message, err := stream.GetLastMsgForSubject(reading, "notifications.dispatch.>")
-	if err != nil {
-		return 0
+	message, err := c.stream.GetLastMsgForSubject(reading, dispatchSubjects)
+	for err == nil && message != nil {
+		if id, ok := dispatchEnvelopeEventID(message.Data); ok {
+			return id
+		}
+		message, err = c.dispatchBefore(reading, 1, message.Sequence)
 	}
-	id, _ := dispatchEnvelopeEventID(message.Data)
-	return id
+	return 0
 }
 
 // createConsumer creates d's durable again, after the epoch that measures where it starts. The
@@ -208,7 +212,7 @@ func (c *Consumers) measureEpoch(ctx context.Context, d *durable, fresh jetstrea
 			epoch.CheckpointTime = c.spec.Now()
 		}
 		if d.kind == dispatchDurable {
-			epoch.CheckpointDispatchID = c.newestDispatchID(ctx, fresh)
+			epoch.CheckpointDispatchID = c.newestDispatchID(ctx)
 		}
 		return epoch
 	}

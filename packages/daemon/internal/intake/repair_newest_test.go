@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // storedAtStream is a stream whose messages read as stored at the time stored names for their
@@ -343,4 +344,33 @@ func containsAll(text string, parts []string) bool {
 		}
 	}
 	return true
+}
+
+// A consumer's first epoch takes as its cursor the id of the last Dispatch message the stream holds
+// that names an event, not 0 when Dispatch's announcement of a fleet start, which names none, ends
+// the stream: with 0 the epoch would take the no-cursor path (the boot's listing and catch-up) if
+// it lost its durable before its first checkpoint. Events 1 to 3 reach the stream, then two
+// announcements, before the consumer is first made; its first epoch's cursor is event 3.
+func TestAConsumersFirstCursorIsTheLastEventBeforeAFleetStartsAnnouncement(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.publishEvents(t, "CAPTURE-3", 1, 3)
+	for n := range 2 {
+		publish(t, r.js, "notifications.dispatch.server.started", fmt.Appendf(nil, `{"event_id":"dispatch-server-started-0123abc-%d"}`, n))
+	}
+	r.open(t)
+	var epochs int
+	var cursor *int64
+	testwait.Eventually(t, "the consumer's first epoch is recorded", func() bool {
+		err := r.pool.QueryRow(t.Context(), `select count(*) over (), checkpoint_dispatch_id from intake_epochs where consumer = $1 order by epoch desc limit 1`,
+			r.name).Scan(&epochs, &cursor)
+		return err == nil
+	})
+	if epochs != 1 || cursor == nil || *cursor != 3 {
+		got := "none"
+		if cursor != nil {
+			got = fmt.Sprint(*cursor)
+		}
+		t.Fatalf("the consumer has %d epochs, the first's cursor %s; want one, its cursor event 3, the last before the announcements", epochs, got)
+	}
 }

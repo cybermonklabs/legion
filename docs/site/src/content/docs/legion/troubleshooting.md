@@ -3225,7 +3225,9 @@ tells nothing: that completion decides the issue.
     record, which `legion intake replay` takes once Dispatch answers. The
     fetch starts again when the gap resolves. A consumer whose epoch knows no
     Dispatch event (one carried from the release before epochs were kept, or the first epoch of
-    one created on a stream with no Dispatch message) cannot be repaired from the log: intake
+    one created on a stream with no Dispatch message that names an event: a fleet start's
+    announcement names none, and the first cursor is the last message before it that names one)
+    cannot be repaired from the log: intake
     stops with `workflow intake
     stopped: the Dispatch consumer <name> lost stream range <from>-<to> (<reason>) with no
     Dispatch event cursor: …`, and the daemon's restart lists every issue and runs its catch-up,

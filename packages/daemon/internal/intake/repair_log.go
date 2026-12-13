@@ -233,15 +233,15 @@ func (c *Consumers) readNewestPastGap(ctx context.Context, epoch record.IntakeEp
 const dispatchSubjects = "notifications.dispatch.>"
 
 // nextDispatchMessage is the first Dispatch message the stream holds at or after stream sequence
-// seq, through `through`; nil for none. Asking by subject passes over the sequences of other
-// messages and of messages the stream no longer holds.
+// seq, through `through`; nil for none (firstStoredAfter, whose read by subject passes over the
+// sequences of other messages and of messages the stream no longer holds).
 func (c *Consumers) nextDispatchMessage(ctx context.Context, seq, through uint64) (*jetstream.RawStreamMsg, error) {
-	message, err := c.stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(dispatchSubjects))
-	if errors.Is(err, jetstream.ErrMsgNotFound) || (err == nil && message.Sequence > through) {
-		return nil, nil
-	}
+	message, err := c.firstStoredAfter(ctx, []string{dispatchSubjects}, seq-1)
 	if err != nil {
 		return nil, fmt.Errorf("read the Dispatch message at or after stream sequence %d: %w", seq, err)
+	}
+	if message == nil || message.Sequence > through {
+		return nil, nil
 	}
 	return message, nil
 }
