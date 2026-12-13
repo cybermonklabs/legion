@@ -320,7 +320,15 @@ export function remarkServerRefusals(
   // `elementCount` is a hook read by the patched tokenizers; the upstream extension type omits it.
   const syntax = data as { micromarkExtensions?: unknown[] };
   syntax.micromarkExtensions ??= [];
-  syntax.micromarkExtensions.push(elementCountExtension);
+  syntax.micromarkExtensions.push(elementCountExtension, {
+    blockNestingRefusal: {
+      null: [
+        (_at: number, line: number) => {
+          throw readRefusal(`line ${line}: a block opens past the block bound`, "nesting");
+        },
+      ],
+    },
+  });
   data.fromMarkdownExtensions ??= [];
   data.fromMarkdownExtensions.push({
     parseContext(tree: object, parser: ParseContext): undefined {

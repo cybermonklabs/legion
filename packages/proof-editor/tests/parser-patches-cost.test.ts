@@ -37,8 +37,9 @@ import { expect, test } from "bun:test";
 import process from "node:process";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { thematicBreak } from "micromark-core-commonmark";
-import type { Construct, Effects, Point, TokenizeContext } from "micromark-util-types";
+import { ParserState } from "@milkdown/transformer";
+import { list, thematicBreak } from "micromark-core-commonmark";
+import type { Code, Construct, Effects, Point, State, TokenizeContext } from "micromark-util-types";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -505,6 +506,32 @@ test("@milkdown/transformer: a parse lists the schema's node and mark types once
   expect(listings - before).toBe(0);
 });
 
+test("@milkdown/transformer: a parse visits its children without flattening a new array per node", async () => {
+  const proof = await createHeadlessProof();
+  const state = new ParserState(proof.schema as never);
+  const children = Array.from({ length: 2000 }, () => ({
+    type: "paragraph",
+    children: [{ type: "text", value: "x" }],
+  }));
+  const flatten = Array.prototype.flat;
+  let copies = 0;
+  Array.prototype.flat = function (this: unknown[], depth?: number) {
+    copies++;
+    return flatten.call(this, depth);
+  } as typeof Array.prototype.flat;
+  let doc: ProseMirrorNode;
+  try {
+    state.next({ type: "root", children } as never);
+    doc = state.toDoc() as unknown as ProseMirrorNode;
+  } finally {
+    Array.prototype.flat = flatten;
+  }
+  expect(doc.childCount).toBe(2000);
+  expect(doc.textContent).toBe("x".repeat(2000));
+  expect(copies).toBe(0);
+  expect(() => new ParserState(proof.schema as never).next({ type: "unknown" } as never)).toThrow();
+});
+
 test("@milkdown/transformer: a write lists the schema's node and mark types once, not once for each node it writes", async () => {
   const proof = await createHeadlessProof();
   let listings = 0;
@@ -674,3 +701,99 @@ test.each([640, 2_560])(
     expect(retained).toBeLessThan(items / 4);
   }
 );
+
+test("micromark: a deep list reuses one continuation attempt across blank lines", () => {
+  const continuation = list.continuation;
+  if (continuation === undefined) throw new Error("native list construct has no continuation");
+  const tokenize = continuation.tokenize;
+  const blankOks = new Set<State>();
+  let blankCalls = 0;
+  continuation.tokenize = function (effects, ok, nok) {
+    const inner = tokenize.call(this, effects, ok, nok);
+    return (code: Code) => {
+      if (code === null || code === -5 || code === -4 || code === -3) {
+        blankCalls++;
+        blankOks.add(ok);
+      }
+      return inner(code);
+    };
+  };
+  try {
+    let markdown = "";
+    for (let level = 0; level < 10; level++) markdown += `${"  ".repeat(level)}- a\n`;
+    markdown += `${"\n".repeat(200)}${"  ".repeat(9)}- b\n`;
+    const root = unified().use(remarkParse).parse(markdown) as unknown as MdastNode;
+    expect(blankCalls).toBeGreaterThanOrEqual(2_000);
+    expect(blankOks.size).toBe(1);
+    let deepest: MdastNode | undefined = root.children?.[0];
+    for (let level = 1; level < 10; level++) deepest = deepest?.children?.[0]?.children?.[1];
+    expect(deepest?.type).toBe("list");
+    expect(deepest?.children?.length).toBe(2);
+  } finally {
+    continuation.tokenize = tokenize;
+  }
+});
+
+function expectAllocationList(tree: unknown, items: number): void {
+  expect(tree).toMatchObject({
+    type: "root",
+    children: [
+      {
+        type: "list",
+        ordered: false,
+        children: Array.from({ length: items }, () => ({
+          type: "listItem",
+          children: [{ type: "paragraph", children: [{ type: "text", value: "x" }] }],
+        })),
+      },
+    ],
+  });
+}
+
+test("unist-util-visit-parents: visiting ordinary lists does not name a new function for every node", () => {
+  const processor = unified().use(remarkParse).use(remarkGfm).freeze();
+  const items = 2_048;
+  const define = Object.defineProperty;
+  let names = 0;
+  let tree: unknown;
+  Object.defineProperty = (target, key, descriptor) => {
+    if (typeof target === "function" && key === "name") names++;
+    return define(target, key, descriptor);
+  };
+  try {
+    tree = processor.parse("- x\n".repeat(items));
+  } finally {
+    Object.defineProperty = define;
+  }
+  expectAllocationList(tree, items);
+  expect(names).toBeLessThan(items / 4);
+});
+
+test("mdast-util-find-and-replace: singleton content does not need one sibling-index map per node", () => {
+  const processor = unified().use(remarkParse).use(remarkGfm).freeze();
+  const items = 2_048;
+  const set = Map.prototype.set;
+  const seen = new WeakSet<object>();
+  let maps = 0;
+  let tree: unknown;
+  Map.prototype.set = function (key, value) {
+    if (
+      typeof key === "object" &&
+      key !== null &&
+      typeof key.type === "string" &&
+      typeof value === "number" &&
+      !seen.has(this)
+    ) {
+      seen.add(this);
+      maps++;
+    }
+    return set.call(this, key, value);
+  };
+  try {
+    tree = processor.parse("- x\n".repeat(items));
+  } finally {
+    Map.prototype.set = set;
+  }
+  expectAllocationList(tree, items);
+  expect(maps).toBeLessThan(items / 4);
+});
