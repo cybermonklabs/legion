@@ -9,6 +9,7 @@
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
+import { indexIn } from "./hard-break-before-html.js";
 
 // mdast's node types as the handlers take them; this package does not depend on @types/mdast.
 type Parent = NonNullable<Parameters<Handle>[1]>;
@@ -26,13 +27,21 @@ const URI_AUTOLINK = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:[!-;=?-~\u0080-\uffff]*$/;
 const EMAIL_AT_START = /^[\w+.-]+@[\w-]+(?:\.[\w-]+)+/;
 const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/g;
 
-function bareEmail(readSyntax: ReadSyntax, node: Link, parent: Parent | undefined): boolean {
+const bareSpellings = Symbol("bare email spellings");
+type EmailState = State & { [bareSpellings]?: Map<string, boolean> };
+
+function bareEmail(
+  readSyntax: ReadSyntax,
+  node: Link,
+  parent: Parent | undefined,
+  state: State
+): boolean {
   const child = node.children[0];
   if (parent === undefined || node.title || node.children.length !== 1 || child?.type !== "text")
     return false;
   if (`mailto:${child.value}` !== node.url || !EMAIL_AUTOLINK.test(child.value)) return false;
   const siblings = parent.children as readonly { type: string; value?: string }[];
-  const index = siblings.indexOf(node);
+  const index = indexIn(parent, node, state);
   const prior = siblings[index - 1];
   const next = siblings[index + 1];
   if (prior !== undefined && prior.type !== "text") return false;
@@ -40,6 +49,16 @@ function bareEmail(readSyntax: ReadSyntax, node: Link, parent: Parent | undefine
   const before = prior?.value ?? "";
   const after = next?.value ?? "";
   if (EMAIL_AT_START.test(after) && (prior === undefined || !/[\w/]$/.test(before))) return true;
+  // A writer state belongs to one write. Its memo holds no entry past that write, while the
+  // link's peek and handler, and repeated copies with the same neighbours, share its answer.
+  let answers = (state as EmailState)[bareSpellings];
+  if (answers === undefined) {
+    answers = new Map();
+    (state as EmailState)[bareSpellings] = answers;
+  }
+  const key = JSON.stringify([before, child.value, after]);
+  const known = answers.get(key);
+  if (known !== undefined) return known;
   const readsAsLink = (address: string, escaped: boolean): boolean => {
     const left = escaped ? before.replace(ASCII_PUNCTUATION, "\\$&") : before;
     const right = escaped ? after.replace(ASCII_PUNCTUATION, "\\$&") : after;
@@ -62,11 +81,12 @@ function bareEmail(readSyntax: ReadSyntax, node: Link, parent: Parent | undefine
   };
   // The writer escapes only some neighbouring punctuation; require the bare spelling to read
   // back with neighbours both raw and fully escaped before replacing a valid angle spelling.
-  return (
+  const bare =
     !readsAsLink(`<${child.value}>`, false) &&
     readsAsLink(child.value, false) &&
-    readsAsLink(child.value, true)
-  );
+    readsAsLink(child.value, true);
+  answers.set(key, bare);
+  return bare;
 }
 
 /** Whether upstream would write `node` in angle brackets that the reader reads as no link
@@ -116,7 +136,7 @@ export function autolinkHandlers(readSyntax: ReadSyntax) {
         : ownText(text, textParent, textState, textInfo);
     try {
       const child = node.children[0];
-      if (bareEmail(readSyntax, node, parent) && child?.type === "text")
+      if (bareEmail(readSyntax, node, parent, state) && child?.type === "text")
         return ownText(child, node, state, info);
       return bracketingPipes(node, state, () => defaultHandlers.link(node, parent, state, info));
     } finally {
@@ -125,7 +145,8 @@ export function autolinkHandlers(readSyntax: ReadSyntax) {
   };
   linkHandler.peek = (node: Link, parent: Parent | undefined, state: State): string => {
     const child = node.children[0];
-    if (bareEmail(readSyntax, node, parent) && child?.type === "text") return child.value.charAt(0);
+    if (bareEmail(readSyntax, node, parent, state) && child?.type === "text")
+      return child.value.charAt(0);
     return bracketingPipes(node, state, () => defaultHandlers.link.peek(node, parent, state));
   };
   return { link: linkHandler };
