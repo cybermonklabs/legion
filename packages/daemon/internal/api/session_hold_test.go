@@ -78,6 +78,14 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 			registered := h.registered(holderBoot, "ses_holder")
 			h.readyAt(holder, "ses_holder", registered)
 			tc.leave(h, holder, registered)
+			// The holder's exit or suspension revokes its enrollment on a goroutine of its machine
+			// (supervise's revoke). Wait for that call to reach the broker, so the count
+			// wantSessionRefused reads holds only the refused registration's own calls.
+			m, ok := h.supervisor.Machine(holder)
+			if !ok {
+				t.Fatalf("no machine for the holder %s", holder)
+			}
+			m.Wait()
 
 			taker, takerBoot := h.podRole("LEGION-901", claim.RoleTester, 1)
 			h.wantSessionRefused(broker, taker, takerBoot, "ses_holder", holder)
