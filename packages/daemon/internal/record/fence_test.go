@@ -20,7 +20,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -211,8 +210,9 @@ func fenceVerdict(err error, passes bool) string {
 }
 
 // A transaction that holds tree keys writes the rows of the trees it holds, and the write fence
-// refuses (LGT01) a row of any other tree, a row moved from a held tree to another, and a row of an
-// exclusive table, in each class: tree, issue (by issue and by issue_key), claim and pull request.
+// refuses (LGT01) a row of any other tree, a row moved from a held tree to another or from another
+// to a held one (an update's old row is judged as its new one is), and a row of an exclusive
+// table, in each class: tree, issue (by issue and by issue_key), claim and pull request.
 // A row of an open table, and an outbox row of a state kind, pass. Under None() no tree is held, so
 // a row of A is refused. With nothing taken the fence is unset, and a row of B passes: that is every
 // transaction of the daemon until facts take tree scopes. The control drops issues_tree_fence in the
@@ -232,6 +232,7 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"tree: a new row of B", &trees, []string{`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('B-2', 'B', 'TEST', 'b', 'implementing', 1, 'in_progress', 'B', 1)`}, false},
 		{"tree: a row moved from A to B", &trees, []string{`update claims set tree = 'B' where token = 'claim-a'`}, false},
+		{"tree: a row moved from B to A", &trees, []string{`update claims set tree = 'A' where token = 'claim-b'`}, false},
 		{"issue: a row of A", &trees, []string{`insert into issue_holds (issue, held_at) values ('A-1', now())`}, true},
 		{"issue: a row of B", &trees, []string{`insert into issue_holds (issue, held_at) values ('B-1', now())`}, false},
 		{"issue: a row moved from A to B", &trees, []string{`insert into issue_holds (issue, held_at) values ('A-1', now())`,
@@ -270,15 +271,24 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 }
 
 // cascadeSeed adds, to fenceSeed's trees, a capability of each claim and a hold of each issue
-// (each a child row whose foreign key cascades from its parent), issue A-2 of tree A holding a
-// slot (a row of the exclusive class that cascades from its issue), and an outbox row of C-1,
-// an issue with no record (the outbox has no key to issues).
+// (each a child row whose foreign key cascades from its parent), design news A-1's holder was told
+// and a delivery inherited (design_news_inherited cascades from design_news_told, which cascades
+// from issues: two levels), a settled head of A's pull request (its key cascades on the pull
+// request's update and delete), issue A-2 of tree A holding a slot (a row of the exclusive class
+// that cascades from its issue), and an outbox row of C-1, an issue with no record (the outbox
+// has no key to issues).
 const cascadeSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('A-2', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1);
 insert into slots (issue, index, admitted_at) values ('A-2', 0, now());
 insert into claim_capabilities (claim_token, generation, incarnation, locator, measured_at, reported_at, report) values
 	('claim-a', 1, 'i', '{}', now(), now(), '{}'), ('claim-b', 1, 'i', '{}', now(), now(), '{}');
 insert into issue_holds (issue, held_at) values ('A-1', now()), ('B-1', now());
+insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at) values ('claim-a', 'd-1', 't', now());
+insert into design_news_told (issue, audience, agent) values ('A-1', 'holder', 'agent-a');
+insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
+	values ('A-1', 'holder', 'agent-a', 'claim-a', now(), '{}');
+insert into pull_request_settled_heads (kind, position, head, fence, repo, number)
+	values ('pull_request', 0, 'h', '{}', 'acme/widgets', 1);
 insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'C-1', '{}', 0, now(), '')`
 
 // orphanTable is a scratch table of the issue class whose cascading key to issues is added NOT
@@ -313,15 +323,19 @@ func cascadeVerdict(err error, write cascadeWrite) string {
 	return ""
 }
 
-// A delete of an issue or a claim of a held tree passes with the rows its foreign keys cascade to:
-// their triggers run after the parent is gone, and a row of a validated, immediate ON DELETE
-// CASCADE key to its parent passes there, because the parent's own trigger judges the parent.
-// So the same delete under a scope that does not hold the parent's tree is refused, on the
-// parent's trigger. A slot that cascades from its issue is of the exclusive class and is refused.
-// An outbox row of an issue with no record is refused: the outbox has no key to issues. An orphan
-// of a key added NOT VALID is refused on its own delete. The control replaces legion_tree_fence,
-// in the write's own transaction, with its text less the cascade clause: each held-tree cascade
-// is then refused, so the verdicts this test asserts fail.
+// A delete of an issue or a claim of a held tree passes with the rows its foreign keys cascade to,
+// one level or two: their triggers run after their parent is gone, and a row whose tree the
+// trigger cannot find passes where a validated, immediate ON DELETE CASCADE key over its class
+// columns leads to a fenced table (legion_fence_cascades), because that parent row's own trigger
+// judged it in the same statement. So the same delete under a scope that does not hold the
+// parent's tree is refused, on the parent's trigger. A slot that cascades from its issue is of the
+// exclusive class and is refused. An outbox row of an issue with no record is refused: the outbox
+// has no key to issues. An orphan of a key added NOT VALID is refused on its own delete. A rename
+// of A's pull request is refused on its settled head, whose key cascades the update: the head's
+// old row names a pull request the rename has moved, and the rule takes deletes only, so a rename
+// under a tree scope falls back to exclusive (the rename pass runs exclusive). The control
+// replaces legion_fence_cascades, in the write's own transaction, with one that answers false:
+// each held-tree cascade is then refused, so the verdicts this test asserts fail.
 func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -332,12 +346,14 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 	a, b := treelock.ForTrees("A"), treelock.ForTrees("B")
 	writes := []cascadeWrite{
 		{name: "a claim of A, under A", scope: a, write: `delete from claims where token = 'claim-a'`, passes: true, cascades: true},
-		{name: "an issue of A, under A", scope: a, write: `delete from issues where key = 'A-1'`, passes: true, cascades: true},
+		{name: "an issue of A, its design news two levels down, under A", scope: a, write: `delete from issues where key = 'A-1'`, passes: true, cascades: true},
+		{name: "a pull request of A, under A", scope: a, write: `delete from pull_requests where number = 1`, passes: true, cascades: true},
 		{name: "a claim of A, under B", scope: b, write: `delete from claims where token = 'claim-a'`, refuser: "claims"},
 		{name: "an issue of A, under B", scope: b, write: `delete from issues where key = 'A-1'`, refuser: "issues"},
 		{name: "an issue of A holding a slot, under A", scope: a, write: `delete from issues where key = 'A-2'`, refuser: "slots"},
 		{name: "an outbox row of an issue with no record, under A", scope: a, write: `delete from outbox where issue = 'C-1'`, refuser: "outbox"},
 		{name: "an orphan of a key added NOT VALID, under A", scope: a, prepare: orphanTable, write: `delete from fence_orphans`, refuser: "fence_orphans"},
+		{name: "a pull request of A renamed, under A", scope: a, write: `update pull_requests set repo = 'acme/gadgets' where number = 1`, refuser: "pull_request_settled_heads"},
 	}
 	for _, write := range writes {
 		if verdict := cascadeVerdict(writeUnder(ctx, st, &write.scope, write.prepare, write.write), write); verdict != "" {
@@ -345,23 +361,18 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		}
 	}
 
-	var function string
-	if err := st.Pool().QueryRow(ctx, `select pg_get_functiondef('legion_tree_fence'::regproc)`).Scan(&function); err != nil {
-		t.Fatal(err)
-	}
-	start := strings.Index(function, "if tree is null and tg_op = 'DELETE'")
-	end := strings.Index(function[max(start, 0):], "end if;")
-	if start < 0 || end < 0 {
-		t.Fatalf("legion_tree_fence holds no cascade clause to take out for the control:\n%s", function)
-	}
-	without := function[:start] + function[start+end+len("end if;"):]
+	const noCascades = `create or replace function legion_fence_cascades(relid oid, columns text[]) returns boolean
+		language sql stable as 'select false'`
 	for _, write := range writes {
 		if !write.cascades {
 			continue
 		}
-		err := writeUnder(ctx, st, &write.scope, without, write.write)
+		err := writeUnder(ctx, st, &write.scope, noCascades, write.write)
+		if err != nil && strings.HasPrefix(err.Error(), "prepare:") {
+			t.Fatalf("control: replace legion_fence_cascades: %v", err)
+		}
 		if cascadeVerdict(err, write) == "" {
-			t.Errorf("control: with the cascade clause taken out, %s still reads as passing (%v): the test cannot see the clause", write.name, err)
+			t.Errorf("control: with legion_fence_cascades answering false, %s still reads as passing (%v): the test cannot see the rule", write.name, err)
 		}
 	}
 }
@@ -395,36 +406,10 @@ var projectReadAllowed = map[string]string{
 	"internal/record readMergeSchema":                          "a read of the catalog, which names issues and pull_requests to to_regclass and reads no row",
 }
 
-// keyPredicate is a text's predicate that binds a row of a tree-state table to a key the statement
-// is given: one of the key columns compared, either way round, to a parameter or to any() of one.
-var keyPredicate = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_$])(?:[a-z_][a-z0-9_]*\.)?(?:key|issue|tree|token|claim|claim_token|id|issue_key|artifact_id)\s*=\s*(?:any\s*\(\s*)?\$[0-9]+` +
-	`|\$[0-9]+\s*=\s*(?:[a-z_][a-z0-9_]*\.)?(?:key|issue|tree|token|claim|claim_token|id|issue_key|artifact_id)(?:[^a-z0-9_]|$)`)
-
-// repoPredicate and repoPartPredicate are a pull request's key: its repository, compared to a
-// parameter (or lower() of one), with its number or branch compared to a parameter.
-var (
-	repoPredicate     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(?:lower\s*\(\s*)?(?:[a-z_][a-z0-9_]*\.)?repo\s*\)?\s*=\s*(?:lower\s*\(\s*)?\$[0-9]+`)
-	repoPartPredicate = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(?:[a-z_][a-z0-9_]*\.)?(?:number|branch)\s*=\s*(?:any\s*\(\s*)?\$[0-9]+`)
-)
-
-// isProjectRead is whether text, a statement the walk lists for a tree-state table, reads that
-// state project-wide: a statement whose top-level command is a SELECT, a WITH's among them, that
-// binds no key predicate. A WITH whose top-level command is an INSERT, an UPDATE or a DELETE is a
-// write, which the write fence holds. The command is PostgreSQL's parser's, of the text with each
-// part the walk could not read ({label}) as a number.
-func isProjectRead(text string) (bool, error) {
-	parsed, err := pg_query.Parse(claimwalk.Unread.ReplaceAllString(text, "0"))
-	if err != nil {
-		return false, err
-	}
-	if statements := parsed.GetStmts(); len(statements) != 1 || statements[0].GetStmt().GetSelectStmt() == nil {
-		return false, nil
-	}
-	if keyPredicate.MatchString(text) {
-		return false, nil
-	}
-	return !repoPredicate.MatchString(text) || !repoPartPredicate.MatchString(text), nil
-}
+// keyColumns are the columns whose comparison to a parameter binds a read of tree state to the rows
+// of the key it names (isProjectRead). A read bound by another column is a project read to the
+// classifier: give it the guard, or add its column here where the column names one key's rows.
+var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id"}
 
 // treeStateTables are the tables of the tree, issue, claim and pull_request fence classes.
 func treeStateTables() []string {
@@ -598,10 +583,44 @@ func walkName(function *ast.FuncDecl) string {
 	}
 }
 
-// guardedByProjectRead is whether body's first statement is the read fence's guard, which returns
-// the fence's refusal before anything is read: `if err := treelock.ProjectRead(ctx); err != nil {
-// return …, err }`.
-func guardedByProjectRead(body *ast.BlockStmt) bool {
+// guardedRead is whether function guards its read on the context the read runs under: the first
+// statement of each function literal it holds that takes a context, as a transaction it opens runs
+// its body (`func(ctx context.Context, tx pgx.Tx) error`), is the guard on that literal's context;
+// a function with no such literal guards on its own context as its first statement.
+func guardedRead(function *ast.FuncDecl) bool {
+	guarded, scoped := true, false
+	ast.Inspect(function.Body, func(node ast.Node) bool {
+		if literal, ok := node.(*ast.FuncLit); ok {
+			if context := contextParam(literal.Type); context != "" {
+				scoped = true
+				guarded = guarded && guardedByProjectRead(literal.Body, context)
+			}
+		}
+		return true
+	})
+	if scoped {
+		return guarded
+	}
+	context := contextParam(function.Type)
+	return context != "" && guardedByProjectRead(function.Body, context)
+}
+
+// contextParam is the name of function's context.Context parameter, or "".
+func contextParam(function *ast.FuncType) string {
+	for _, field := range function.Params.List {
+		selector, ok := field.Type.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != "Context" || !isIdent(selector.X, "context") || len(field.Names) != 1 {
+			continue
+		}
+		return field.Names[0].Name
+	}
+	return ""
+}
+
+// guardedByProjectRead is whether body's first statement is the read fence's guard on context,
+// which returns the fence's refusal before anything is read: `if err :=
+// treelock.ProjectRead(context); err != nil { return …, err }`.
+func guardedByProjectRead(body *ast.BlockStmt, context string) bool {
 	if body == nil || len(body.List) == 0 {
 		return false
 	}
@@ -615,7 +634,7 @@ func guardedByProjectRead(body *ast.BlockStmt) bool {
 	}
 	name, ok := assign.Lhs[0].(*ast.Ident)
 	call, isCall := assign.Rhs[0].(*ast.CallExpr)
-	if !ok || !isCall || !isTreelockCall(call, "ProjectRead") {
+	if !ok || !isCall || !isTreelockCall(call, "ProjectRead") || len(call.Args) != 1 || !isIdent(call.Args[0], context) {
 		return false
 	}
 	condition, ok := guard.Cond.(*ast.BinaryExpr)
@@ -645,30 +664,28 @@ func isIdent(expression ast.Expr, name string) bool {
 func callsTreelock(node ast.Node, name string) bool {
 	found := false
 	ast.Inspect(node, func(node ast.Node) bool {
-		if call, ok := node.(*ast.CallExpr); ok {
-			if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == name {
-				if pkg, ok := selector.X.(*ast.Ident); ok && pkg.Name == "treelock" {
-					found = true
-				}
-			}
+		if call, ok := node.(*ast.CallExpr); ok && isTreelockCall(call, name) {
+			found = true
 		}
 		return !found
 	})
 	return found
 }
 
-// fencedByName are the functions the plan names as project reads of tree state that the walk does
-// not class as one, so they are fenced by name: ControllerNoticePending, whose issue term
-// ($4 = ” or issue = $4) binds no issue for a project-wide wake, and ReadLineFacts and
-// ReadLineFactsUnder, which read through Store calls that the walk names instead.
-var fencedByName = []string{
-	"internal/record Postgres.ControllerNoticePending", "internal/record ReadLineFacts", "internal/record ReadLineFactsUnder",
+// fencedByName are the project reads of tree state the walk cannot class, fenced by name with the
+// reason the walk cannot see them.
+var fencedByName = map[string]string{
+	"internal/record ReadLineFacts":      "reads through Store calls, which the walk names instead",
+	"internal/record ReadLineFactsUnder": "reads through Store calls, which the walk names instead",
+	"internal/record Postgres.TreeTold": "reads design_news_told_in, a SQL function the walk does not see into, whose body reads " +
+		"every confirmed delivery's carried news in the database (design_news_standing) to answer for one tree",
 }
 
 // listedFencedReads are the other functions the plan names as project reads of tree state, which
 // the walk must class as such or the list has lost one: the plan's ten and the seven a review
 // found, less those fenced by name.
 var listedFencedReads = []string{
+	"internal/record Postgres.ControllerNoticePending",
 	"internal/record Postgres.Issues", "internal/record Postgres.LiveIssues", "internal/record Postgres.QueuedRootsUnder",
 	"internal/record Postgres.SlottedIssues", "internal/record Postgres.OpenPullRequestsOnBase", "internal/record Postgres.Slots",
 	"internal/record HeldTodoWake", "internal/record Postgres.OpenPullRequests", "internal/record Postgres.HolderClaims",
@@ -688,6 +705,10 @@ func fencedFunctions(records *Postgres) map[string]func(ctx context.Context, tx 
 		},
 		"ReadLineFactsUnder": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := ReadLineFactsUnder(ctx, tx, records, "TEST", nil, nil, SlotRule{})
+			return err
+		},
+		"RenameCandidates": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := RenameCandidates(ctx, tx, "TEST", "acme/widgets", nil)
 			return err
 		},
 		"ResetGatesAfterEarlierRelease": func(ctx context.Context, tx pgx.Tx) error {
@@ -776,9 +797,9 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			fenced[key] = texts
 		}
 	}
-	for _, key := range fencedByName {
+	for key, reason := range fencedByName {
 		if _, ok := fenced[key]; !ok {
-			fenced[key] = []string{"(fenced by name)"}
+			fenced[key] = []string{"(fenced by name: " + reason + ")"}
 		}
 	}
 	functions := sourceFunctions(t, root)
@@ -788,8 +809,8 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Errorf("%s reads tree state project-wide (%q), and the test finds no declaration of it to read", key, fenced[key])
 			continue
 		}
-		if !guardedByProjectRead(function.Body) {
-			t.Errorf("%s reads tree state project-wide (%q), and its first statement is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", key, fenced[key])
+		if !guardedRead(function) {
+			t.Errorf("%s reads tree state project-wide (%q), and the first statement of the code that reads, under the context it reads under, is not `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`. Give it the guard, or, where the statement binds one key's rows by a column keyColumns lacks (%v), add the column there", key, fenced[key], keyColumns)
 		}
 	}
 	for _, key := range listedFencedReads {
@@ -837,24 +858,38 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 
 // The guard check reads the guard's whole shape: a first statement that calls treelock.ProjectRead
 // and drops its answer, returns something else than its error, or comes after another statement
-// reads as no guard. The control is that the guard every fenced function holds reads as one.
-func TestTheGuardCheckReadsTheGuardsWholeShape(t *testing.T) {
+// reads as no guard. The guard must be on the context the read runs under: where the function reads
+// in a transaction it opens, as `s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error { … })`,
+// the read runs under the literal's context, which carries the transaction's held record, so the
+// guard is the literal's first statement, on its context; a guard on the caller's context reads a
+// record no take of this read's transaction writes (Review9278 planted that one, and its read ran
+// under ForTrees("A") unrefused). The control is that the guard every fenced function holds reads as
+// one, in either place.
+func TestTheGuardIsOnTheContextTheReadRunsUnder(t *testing.T) {
 	t.Parallel()
+	const guard = "if err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, err\n}\n"
 	for _, planted := range []struct {
-		name, body string
-		guarded    bool
+		name, source string
+		guarded      bool
 	}{
-		{"the guard", "if err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, err\n}\nreturn nil, nil", true},
-		{"an answer dropped", "_ = treelock.ProjectRead(ctx)\nreturn nil, nil", false},
-		{"another error returned", "if err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, nil\n}\nreturn nil, nil", false},
-		{"another call", "if err := treelock.Ensure(ctx, tx); err != nil {\n\treturn nil, err\n}\nreturn nil, nil", false},
-		{"the guard second", "read(ctx)\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, err\n}\nreturn nil, nil", false},
+		{"the guard", "func f(ctx context.Context) (any, error) {\n" + guard + "return nil, nil\n}", true},
+		{"an answer dropped", "func f(ctx context.Context) (any, error) {\n_ = treelock.ProjectRead(ctx)\nreturn nil, nil\n}", false},
+		{"another error returned", "func f(ctx context.Context) (any, error) {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn nil, nil\n}\nreturn nil, nil\n}", false},
+		{"another call", "func f(ctx context.Context) (any, error) {\nif err := treelock.Ensure(ctx, tx); err != nil {\n\treturn nil, err\n}\nreturn nil, nil\n}", false},
+		{"the guard second", "func f(ctx context.Context) (any, error) {\nread(ctx)\n" + guard + "return nil, nil\n}", false},
+		{"another context", "func f(ctx context.Context, other context.Context) (any, error) {\nif err := treelock.ProjectRead(other); err != nil {\n\treturn nil, err\n}\nreturn nil, nil\n}", false},
+		{"the guard on the caller's context, the read in a transaction", "func f(ctx context.Context) (any, error) {\n" + guard +
+			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\n_, err := tx.Exec(ctx, q)\nreturn err\n})\n}", false},
+		{"the guard first in the transaction", "func f(ctx context.Context) (any, error) {\n" +
+			"return nil, s.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(ctx, q)\nreturn err\n})\n}", true},
+		{"the transaction's guard on the caller's context", "func f(ctx context.Context) (any, error) {\n" +
+			"return nil, s.transact(ctx, func(read context.Context, tx pgx.Tx) error {\nif err := treelock.ProjectRead(ctx); err != nil {\n\treturn err\n}\n_, err := tx.Exec(read, q)\nreturn err\n})\n}", false},
 	} {
-		file, err := parser.ParseFile(token.NewFileSet(), "planted.go", "package planted\nfunc f() (any, error) {\n"+planted.body+"\n}\n", 0)
+		file, err := parser.ParseFile(token.NewFileSet(), "planted.go", "package planted\n"+planted.source+"\n", 0)
 		if err != nil {
 			t.Fatalf("%s: %v", planted.name, err)
 		}
-		if got := guardedByProjectRead(file.Decls[0].(*ast.FuncDecl).Body); got != planted.guarded {
+		if got := guardedRead(file.Decls[0].(*ast.FuncDecl)); got != planted.guarded {
 			t.Errorf("%s reads as guarded %v, want %v", planted.name, got, planted.guarded)
 		}
 	}

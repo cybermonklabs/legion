@@ -247,11 +247,11 @@ func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop,
 // that runs again, is not the resume's to launch. held's project is its Dispatch key, as the stops
 // and the issues table hold it.
 func (s *Store) OwedLaunchesWithNoIssueRecord(ctx context.Context, held Pause) ([]claim.Token, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	var tokens []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select distinct s.claim from project_pause_stops s
 			join claims c on c.token = s.claim
 			where s.project = $1 and (s.pause_id = $2 or s.ended_at >= $3) and s.ended_as = $4 and s.launch_owed

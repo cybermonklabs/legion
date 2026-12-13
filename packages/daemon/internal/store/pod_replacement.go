@@ -107,11 +107,11 @@ func scanReplacements(rows pgx.Rows) ([]PodReplacement, error) {
 // PodReplacements is every record of a replacement of project's issue pods that stands, oldest
 // first.
 func (s *Store) PodReplacements(ctx context.Context, project string) ([]PodReplacement, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	var standing []PodReplacement
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select `+replacementColumns+`
 			from pod_replacements where project = $1 order by written_at, operation`, project)
 		if err != nil {
