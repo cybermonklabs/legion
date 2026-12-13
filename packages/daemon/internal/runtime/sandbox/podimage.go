@@ -14,6 +14,7 @@ import (
 var (
 	_ runtime.IssuePodReader    = (*Runtime)(nil)
 	_ runtime.IssueVolumeReader = (*Runtime)(nil)
+	_ runtime.WorkerImageReader = (*Runtime)(nil)
 )
 
 // IssuePodImage says which image the pod of issue's Sandbox runs, read from the pod the runtime's

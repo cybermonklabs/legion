@@ -3667,10 +3667,13 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
 		return err
 	}
-	if m.deps.WorkerImage != nil {
-		image, err := m.deps.WorkerImage(ctx, m.claim.Issue)
-		if err != nil {
-			return err
+	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.deps.WorkerEvent != nil && m.claim.Issue != "" {
+		image, found := reader.WorkerImageReference(m.claim.Issue)
+		if !found {
+			// The agent's plugin takes a refused registration as an outage and never sends it
+			// again, so a missed read costs the launch event its image rather than the launch.
+			m.log.Warn("supervise: the worker image of the registering process was not read; its launch names none",
+				"issue", m.claim.Issue, "session", r.Session)
 		}
 		m.claim.SessionRun.WorkerImage = image
 	}

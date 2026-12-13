@@ -3,15 +3,7 @@ import * as api from "./legion-api";
 import * as subjects from "./subject";
 
 test("worker events use their own subject and carry each lifecycle kind", () => {
-  const workerSubject = (subjects as Record<string, unknown>).legionWorkerSubject;
-  expect(typeof workerSubject).toBe("function");
-  expect((workerSubject as (token: string) => string)("legion")).toBe(
-    "notifications.legion.legion.worker"
-  );
-  const schema = (api as Record<string, unknown>).legionWorkerMessage as
-    | { parse(value: unknown): unknown }
-    | undefined;
-  expect(schema).toBeDefined();
+  expect(subjects.legionWorkerSubject("legion")).toBe("notifications.legion.legion.worker");
   const message = {
     project: "LEGION",
     run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
@@ -35,6 +27,13 @@ test("worker events use their own subject and carry each lifecycle kind", () => 
         session: "s1",
         outcome: "sent",
       },
+      {
+        kind: "prompt_refused",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        reason: "agent_busy",
+      },
       { kind: "release", issue: "LEGION-1", role: "implementer", session: "s1", pod: "pod1" },
       { kind: "end", issue: "LEGION-1", role: "implementer", session: "s1" },
       {
@@ -50,7 +49,7 @@ test("worker events use their own subject and carry each lifecycle kind", () => 
       },
     ],
   };
-  expect(schema?.parse(message)).toEqual(message);
+  expect(api.legionWorkerMessage.parse(message)).toEqual(message);
 });
 
 test("a tmux launch carries no image", () => {
@@ -143,4 +142,24 @@ test("prompt results require an outcome", () => {
       }).success
     ).toBe(true);
   }
+});
+
+test("a prompt refused after its acknowledgement names why", () => {
+  const refused = {
+    kind: "prompt_refused",
+    issue: "LEGION-1",
+    role: "implementer",
+    session: "s1",
+    reason: "agent_busy",
+  };
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [refused],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(true);
+  expect(
+    api.legionWorkerMessage.safeParse({ ...message, events: [{ ...refused, reason: "" }] }).success
+  ).toBe(false);
 });

@@ -2,18 +2,24 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestWorkerEventOutboxPublishesOnWorkerSubject(t *testing.T) {
@@ -44,15 +50,17 @@ func TestWorkerEventsGolden(t *testing.T) {
 	resume := launch
 	resume.Start, resume.Resumes, resume.Image = "resume", "session-1", "worker:v1"
 	prompt := identity
-	prompt.Kind, prompt.Reason = "prompt", "phase task"
+	prompt.Kind, prompt.Reason = "prompt", "implementing phase task"
 	result := identity
 	result.Kind, result.Outcome = "prompt_result", "sent"
+	refused := identity
+	refused.Kind, refused.Reason = "prompt_refused", "agent_busy"
 	release := identity
 	release.Kind, release.Pod = "release", "pod-1"
 	end := identity
 	end.Kind = "end"
 	payload := record.WorkerEvent{Project: "LEGION", Run: stateTestRun, At: at,
-		Events: []record.WorkerEventItem{launch, prompt, result, release, end, resume}}
+		Events: []record.WorkerEventItem{launch, prompt, result, refused, release, end, resume}}
 	row, err := record.NewOutboxRow("LEGION", payload, at)
 	if err != nil {
 		t.Fatal(err)
@@ -85,17 +93,60 @@ func TestWorkerEventQueuesOnTheProjectsOutbox(t *testing.T) {
 	}
 }
 
-func TestWorkerEventRecordingKeepsTheReleaseBound(t *testing.T) {
+// A worker row the listener refuses however often it is sent ends, logged, and the project's next
+// worker row goes out: the lane runs a project's worker rows in their order (record's
+// outboxInOrder), so a refused row left to retry would hold every later event behind it for ever.
+func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	t.Parallel()
-	base := time.Now()
-	st := &store.Store{}
-	runner := &outbox{now: func() time.Time { return base.Add(workflow.WakeHeldForRelease) }, supervisor: &supervisor{store: st}}
-	decision := store.ReleaseDecision{MarkedAt: base}
-	if !runner.recordGivenUp(decision) {
-		t.Fatal("control: release without worker events should give up at the bound")
+	r := newStateRig(t)
+	w := &workflowRuntime{records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	ctx := context.Background()
+	queue := func(session string) {
+		t.Helper()
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return w.queueWorkerEvent(ctx, tx, supervise.WorkerEvent{Kind: supervise.WorkerEventEnd, Issue: "LEGION-1", Role: "implementer", Session: session})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	st.PublishWorkerEvents("LEGION", nil, nil)
-	if !runner.recordGivenUp(decision) {
-		t.Fatal("worker event recording changed the release bound")
+	drain := func() {
+		t.Helper()
+		if drained, _ := r.runner.drain(store.ForConcurrentWorker(ctx), "LEGION", []record.OutboxKind{record.OutboxKindWorkerEvent}); !drained {
+			t.Fatalf("the worker lane did not drain; log:\n%s", r.logged.String())
+		}
+	}
+	r.publisher.refuseWith(fmt.Errorf("publish notice to %s: listener returned 413 Request Entity Too Large: %w", notify.WorkerTopic("legion"),
+		notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "bus: the message is too large: nats: maximum payload exceeded"}))
+	queue("refused-session")
+	drain()
+	r.publisher.refuseWith(nil)
+	queue("next-session")
+	drain()
+	var left int
+	if err := r.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'worker_event'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("worker rows left = %d (%v), want none: the refused row finished and the next one sent", left, err)
+	}
+	sent := r.publisher.publishes()
+	last, ok := sent[len(sent)-1].payload.(record.WorkerEvent)
+	if !ok || last.Events[0].Session != "next-session" {
+		t.Fatalf("the last worker publish = %#v, want the next session's end", sent[len(sent)-1])
+	}
+	if refused := strings.Count(r.logged.String(), "outbox worker event refused by the listener and dropped"); refused != 1 {
+		t.Fatalf("logged %d refusals of a worker event, want one; log:\n%s", refused, r.logged.String())
+	}
+}
+
+// A start a wake queued reaches the claim's machine with the wake's kind and detail as its
+// delivery's reason (wakeReason), which the worker lane's prompt event names. The implementer holds
+// no task, as it holds none while its issue waits on its children.
+func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
+	t.Parallel()
+	rig := newIdleRigIn(t, phase.AwaitingChildren)
+	enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
+		Role: claim.RoleImplementer, Generation: 1, Task: "the checks of head1 failed", WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build"},
+		time.Now().UTC()))
+	rig.runRow(t, string(record.OutboxKindSupervise), "start")
+	if pending := rig.machine.Claim().Pending; pending == nil || pending.Reason != "wake checks: head1 failed build" {
+		t.Fatalf("the implementer's task = %+v, want it to carry the wake's kind and detail as its reason", pending)
 	}
 }

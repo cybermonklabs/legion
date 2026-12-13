@@ -753,7 +753,7 @@ func TestAnIdleReleasePublishesTheReleasedPodAndSession(t *testing.T) {
 	rig := newIdleRig(t)
 	rig.w.stateRun = stateTestRun
 	rig.rt.ScriptIssuePod(rig.issue.Key, releasedPodUID)
-	rig.st.PublishWorkerEvents("LEGION", rig.w.queueWorkerEvent, nil)
+	rig.st.PublishWorkerEvents(rig.w.queueWorkerEvent)
 	rig.w.releaseIdlePod(context.Background(), rig.issue.Key)
 	rig.drain(t)
 	publisher := rig.runner.notices.(*outboxPublisher)

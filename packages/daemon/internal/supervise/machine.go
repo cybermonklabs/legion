@@ -1467,7 +1467,6 @@ type Deps struct {
 	Timeouts      Timeouts
 	WorkerEvent   func(context.Context, WorkerEvent) error
 	WorkerRelease string
-	WorkerImage   func(context.Context, string) (string, error)
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -2299,6 +2298,9 @@ type Machine struct {
 	// also marks that prompt's sending record answered, so fenceOutcome drops a later
 	// acknowledgement before acked and takeAck see it. It is memory only.
 	resulted string
+	// lastPrompt is the prompt the worker lane last recorded for this machine (startSend), which a
+	// refusal after its acknowledgement records as refused (notePromptRefused). It is memory only.
+	lastPrompt sentPrompt
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
 	// ran with no provider error — the task that result completed, under whichever id the task held
 	// then. resulted names the prompt, which can be an earlier prompt of the task whose wait for its
@@ -2738,6 +2740,10 @@ type sending struct {
 	id         string
 	generation uint64
 	resulted   bool
+	// refused is the worker lane's record of this prompt refused after its acknowledgement, held
+	// until the send's outcome reaches the machine, which comes after the send recorded the
+	// prompt's result (notePromptRefused, fenceOutcome).
+	refused *WorkerEvent
 }
 
 // awaitedPrompt is one prompt of the pending task whose frame the daemon wrote and whose result Oh
@@ -4291,6 +4297,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamLateRefusal:
+		m.notePromptRefused(ctx, ev)
 		// A refusal naming the prompt that set the mark always reaches the table. One naming the
 		// pending id, or a prompt of the pending task still outstanding, does when its connection
 		// sent that prompt, or when it takes back a task a turn not its own confirmed
@@ -4410,6 +4417,9 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
 	resulted := own && m.send.resulted
 	if own {
+		if refused := m.send.refused; refused != nil {
+			m.recordWorkerEvent(ctx, *refused)
+		}
 		m.send = nil
 	}
 	p := m.claim.Pending

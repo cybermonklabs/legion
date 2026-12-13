@@ -361,13 +361,15 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // writes the row without reading it first (upsertClaim) and queues nothing. A write that changes
 // none queues nothing either. A write of a claim of another project's issue queues no publication
 // and no release, since only that project's daemon runs a row keyed by its issue
-// (queuesRoleHolders, queuesLeftSessionRelease).
+// (queuesRoleHolders, queuesLeftSessionRelease); it queues its worker events, whose rows are keyed
+// by this daemon's project (queuesWorker).
 // A write that queued a row wakes that row's lane once tx commits, as the hook of tx's commit
-// (wakeRoleHolders, wakeLeftSessionRelease, PublishState's and PublishWorkerEvents' wakes): no caller
-// wakes it. Every claim write goes through here — PutClaim, PutClaimAndDelivery, RetireDelivery,
-// ReleaseHolds, AdmitClaim, and the pause's stop through PutClaimTx and PutClaimAndDeliveryTx — so
-// whichever decision makes a write, the store holds the change and what it queued together, or
-// neither, and each row it queued is woken once for the commit that queued it.
+// (wakeRoleHolders, wakeLeftSessionRelease, PublishState's wake), or, for a worker event, as the
+// queue's own write does (PublishWorkerEvents): no caller wakes it. Every claim write goes through
+// here — PutClaim, PutClaimAndDelivery, RetireDelivery, ReleaseHolds, AdmitClaim, and the pause's
+// stop through PutClaimTx and PutClaimAndDeliveryTx — so whichever decision makes a write, the
+// store holds the change and what it queued together, or neither, and each row it queued is woken
+// once for the commit that queued it.
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)

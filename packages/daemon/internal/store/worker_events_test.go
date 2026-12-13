@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func TestEndingAProcessQueuesItsEventWithTheClaimWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	fail := true
-	s.PublishWorkerEvents(stateProject, func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
 		if fail {
 			return errors.New("outbox unavailable")
 		}
@@ -36,7 +37,7 @@ func TestEndingAProcessQueuesItsEventWithTheClaimWrite(t *testing.T) {
 			return err
 		}
 		return record.NewStore().Enqueue(ctx, tx, row)
-	}, nil)
+	})
 	c.State, c.Locator = supervise.StateSuspended, nil
 	if err := s.PutClaim(ctx, c); err == nil {
 		t.Fatal("claim write succeeded although its end event could not be queued")
@@ -73,10 +74,10 @@ func TestRegisteringAProcessQueuesOneLaunchEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	var events []supervise.WorkerEvent
-	s.PublishWorkerEvents(stateProject, func(_ context.Context, _ pgx.Tx, item supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, item supervise.WorkerEvent) error {
 		events = append(events, item)
 		return nil
-	}, nil)
+	})
 	c.State, c.Session = supervise.StateRegistered, "session-2"
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
@@ -114,10 +115,10 @@ func TestAProcessStartedBeforeTheUpgradeCanRegisterWithoutInventingALaunch(t *te
 		t.Fatal(err)
 	}
 	events := 0
-	s.PublishWorkerEvents(stateProject, func(context.Context, pgx.Tx, supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(context.Context, pgx.Tx, supervise.WorkerEvent) error {
 		events++
 		return errors.New("a prior release has no launch metadata")
-	}, nil)
+	})
 	c.State, c.Session = supervise.StateRegistered, "session-3"
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatalf("register the earlier process: %v", err)
@@ -138,10 +139,10 @@ func TestRegistrationBeforeHelloStillQueuesItsLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	var events []supervise.WorkerEvent
-	s.PublishWorkerEvents(stateProject, func(_ context.Context, _ pgx.Tx, item supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, item supervise.WorkerEvent) error {
 		events = append(events, item)
 		return nil
-	}, nil)
+	})
 	c.State, c.Session = supervise.StateRegistered, "session-4"
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
@@ -151,6 +152,79 @@ func TestRegistrationBeforeHelloStillQueuesItsLaunch(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].Kind != "launch" || events[0].Session != c.Session {
 		t.Fatalf("launch events = %+v, want exactly one for registration before hello", events)
+	}
+}
+
+// The daemon keys every worker row by its own project and runs a claim of another project's issue
+// that the operator spawned, so that claim's launch and end are queued as its own issue's are.
+func TestAClaimOfAnotherProjectsIssueQueuesItsLaunchAndEnd(t *testing.T) {
+	t.Parallel()
+	for _, issue := range []string{"LEGION-901", "INFRA-901"} {
+		t.Run(issue, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			s := migratedStore(t)
+			c := stateClaim(t, issue, claim.RoleImplementer, supervise.StateShimConnected)
+			c.SessionRun.WorkerModel, c.SessionRun.WorkerRelease = "@default", "v1"
+			c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: c.Token, Incarnation: "12:38", Tmux: &runtime.TmuxLocator{Window: "w", Pane: "p"}}
+			if err := s.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			var events []string
+			s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event supervise.WorkerEvent) error {
+				events = append(events, event.Kind+":"+event.Issue)
+				return nil
+			})
+			c.State, c.Session = supervise.StateRegistered, "session-901"
+			if err := s.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			c.State, c.Locator = supervise.StateSuspended, nil
+			if err := s.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"launch:" + issue, "end:" + issue}; !slices.Equal(events, want) {
+				t.Fatalf("worker events = %v, want %v", events, want)
+			}
+		})
+	}
+}
+
+// A resumed process that dies before it registers ran no session the lane saw it launch, so the
+// lane carries one end for the process that registered and then the launch of the resume that did.
+func TestAResumeThatDiesBeforeItRegistersQueuesNoSecondEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedStore(t)
+	c := stateClaim(t, "LEGION-305", claim.RoleImplementer, supervise.StateReady)
+	locator := func(incarnation string) *runtime.Locator {
+		return &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: c.Token, Incarnation: incarnation, Tmux: &runtime.TmuxLocator{Window: "w", Pane: "p"}}
+	}
+	c.Session, c.Locator = "session-5", locator("12:40")
+	c.SessionRun.WorkerModel, c.SessionRun.WorkerRelease = "@default", "v1"
+	if err := s.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event supervise.WorkerEvent) error {
+		events = append(events, event.Kind+":"+event.Session)
+		return nil
+	})
+	writes := []func(){
+		func() { c.State, c.Locator = supervise.StateSuspended, nil },
+		func() { c.State, c.Generation, c.Locator = supervise.StateLaunching, 2, locator("12:41") },
+		func() { c.Locator = nil },
+		func() { c.State, c.Generation, c.Locator = supervise.StateShimConnected, 3, locator("12:42") },
+		func() { c.State = supervise.StateRegistered },
+	}
+	for _, write := range writes {
+		write()
+		if err := s.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"end:session-5", "launch:session-5"}; !slices.Equal(events, want) {
+		t.Fatalf("worker events = %v, want %v", events, want)
 	}
 }
 
@@ -166,10 +240,10 @@ func TestRecordedReleaseKeepsSessionForgottenAfterSuspension(t *testing.T) {
 		t.Fatal(err)
 	}
 	var events []supervise.WorkerEvent
-	s.PublishWorkerEvents("LEGION", func(_ context.Context, _ pgx.Tx, event supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event supervise.WorkerEvent) error {
 		events = append(events, event)
 		return nil
-	}, nil)
+	})
 	_, boundary, _ := releaseRoleThroughTheStore(t, s, rootIssue, claim.RoleImplementer)
 	c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
 	if err := s.PutClaim(ctx, c); err != nil {
@@ -261,7 +335,7 @@ func TestReleaseEventQueueFailureRollsBackAndRetryQueuesOnce(t *testing.T) {
 	ctx := context.Background()
 	s, c, boundary, rel := releaseEventFixture(t)
 	fail := true
-	s.PublishWorkerEvents("LEGION", func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
 		if err := enqueueReleaseEvent(ctx, tx, item); err != nil {
 			return err
 		}
@@ -269,7 +343,7 @@ func TestReleaseEventQueueFailureRollsBackAndRetryQueuesOnce(t *testing.T) {
 			return errors.New("failure after enqueue")
 		}
 		return nil
-	}, nil)
+	})
 	suspendReleaseEventClaim(t, s, c, boundary)
 	if _, _, err := s.RecordPodRelease(ctx, rel); err == nil {
 		t.Fatal("release record succeeded after the event queue failed")
@@ -297,7 +371,7 @@ func TestReleaseEventQueueFailureRollsBackAndRetryQueuesOnce(t *testing.T) {
 func TestReleaseEventUsesImplicitlyNamedMark(t *testing.T) {
 	t.Parallel()
 	s, c, boundary, rel := releaseEventFixture(t)
-	s.PublishWorkerEvents("LEGION", enqueueReleaseEvent, nil)
+	s.PublishWorkerEvents(enqueueReleaseEvent)
 	suspendReleaseEventClaim(t, s, c, boundary)
 	rel.Release = 0
 	if _, wrote, err := s.RecordPodRelease(context.Background(), rel); err != nil || !wrote {
@@ -311,7 +385,7 @@ func TestOldReleaseWithoutSessionSnapshotDoesNotInventAnEvent(t *testing.T) {
 	s, c, boundary, rel := releaseEventFixture(t)
 	// The old daemon suspended this claim before worker-session snapshots existed.
 	suspendReleaseEventClaim(t, s, c, boundary)
-	s.PublishWorkerEvents("LEGION", enqueueReleaseEvent, nil)
+	s.PublishWorkerEvents(enqueueReleaseEvent)
 	if _, wrote, err := s.RecordPodRelease(context.Background(), rel); err != nil || !wrote {
 		t.Fatalf("record old release: wrote %t, err %v", wrote, err)
 	}
@@ -321,7 +395,7 @@ func TestOldReleaseWithoutSessionSnapshotDoesNotInventAnEvent(t *testing.T) {
 func TestUnrecordedReleaseDoesNotQueueAnEvent(t *testing.T) {
 	t.Parallel()
 	s, c, boundary, rel := releaseEventFixture(t)
-	s.PublishWorkerEvents("LEGION", enqueueReleaseEvent, nil)
+	s.PublishWorkerEvents(enqueueReleaseEvent)
 	suspendReleaseEventClaim(t, s, c, boundary)
 	recorded, err := s.SettleUnrecordedRelease(context.Background(), "legion", rootIssue, rel.Release, time.Now().UTC(), nil)
 	if err != nil || recorded {
@@ -341,7 +415,7 @@ func TestConcurrentForgetKeepsTheSuspendedReleaseSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s, c, boundary, rel := releaseEventFixture(t)
-	s.PublishWorkerEvents("LEGION", enqueueReleaseEvent, nil)
+	s.PublishWorkerEvents(enqueueReleaseEvent)
 	tx, err := s.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)

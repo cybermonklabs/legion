@@ -4445,32 +4445,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case WorkerEvent:
-		if value.Project == "" || value.Run == "" || value.At.IsZero() || len(value.Events) == 0 {
-			return fmt.Errorf("worker event requires project, run, time and events")
-		}
-		for _, event := range value.Events {
-			if event.Issue == "" || event.Role == "" || event.Session == "" {
-				return fmt.Errorf("worker event requires issue, role and session")
-			}
-			switch event.Kind {
-			case "launch":
-				if event.Release == "" ||
-					(event.Start != "fresh" && event.Start != "resume") ||
-					(event.Start == "resume") != (event.Resumes != "") {
-					return fmt.Errorf("worker launch requires its release and a fresh or resumed session")
-				}
-			case "prompt":
-				if event.Reason == "" {
-					return fmt.Errorf("worker prompt requires its reason")
-				}
-			case "prompt_result":
-				if event.Outcome == "" {
-					return fmt.Errorf("worker prompt result requires its outcome")
-				}
-			case "release", "end":
-			default:
-				return fmt.Errorf("unknown worker event kind %q", event.Kind)
-			}
+		if err := value.validate(); err != nil {
+			return err
 		}
 	case CheckWakeDue:
 		if value.Look <= 0 {

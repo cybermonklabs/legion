@@ -403,6 +403,7 @@ var rebuildFields = map[string]string{
 	"outstanding":            built,
 	"answeredBusy":           built,
 	"resulted":               built,
+	"lastPrompt":             "kept: the worker lane holds the prompt this process recorded last, which a refusal after the rebuild still refuses (notePromptRefused)",
 	"ranTask":                built,
 	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":            built + ": reread reapplies any later invalidation after rebuilding",

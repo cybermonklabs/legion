@@ -2476,6 +2476,11 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // delivery's, the pending delivery's News is what it carries. Its acknowledgement records that
 // news with the prompt (acked), and a turn taken for the task's while the send is in flight
 // credits the same (turnAnswers).
+//
+// With worker events on (Deps.WorkerEvent), the send records the prompt on the worker lane after
+// the adoption and before the prompt, and its result once the send returns (recordPromptResult). A
+// prompt the lane could not record is not sent: the outcome is that failure (refused), so no
+// prompt reaches a worker that the lane does not hold.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
@@ -2493,8 +2498,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	recordsPrompt := m.deps.WorkerEvent != nil && m.claim.Issue != "" && m.claim.Session != ""
 	var workerEvent WorkerEvent
 	if recordsPrompt {
-		workerEvent = WorkerEvent{Kind: "prompt", Issue: m.claim.Issue, Role: string(m.claim.Role),
-			Session: m.claim.Session, Reason: d.promptReason()}
+		workerEvent = WorkerEvent{Kind: WorkerEventPrompt, Issue: m.claim.Issue, Role: string(m.claim.Role),
+			Session: m.claim.Session, Reason: d.promptReason(m.claim.Role)}
+		m.lastPrompt = sentPrompt{id: d.ID, conn: conn.Sequence(), event: workerEvent}
 	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
@@ -2538,16 +2544,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 			err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
 			if recordsPrompt {
-				result := workerEvent
-				result.Kind, result.Reason, result.Outcome = "prompt_result", "", "sent"
-				if errors.Is(err, runtime.ErrPromptRefused) {
-					result.Outcome = "refused"
-				} else if err != nil {
-					result.Outcome = err.Error()
-				}
-				if resultErr := m.deps.WorkerEvent(working, result); resultErr != nil {
-					m.log.Error("supervise: recording prompt result", "delivery", d.ID, "error", resultErr)
-				}
+				m.recordPromptResult(working, workerEvent, err)
 			}
 		}
 		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Started: started}

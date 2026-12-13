@@ -191,10 +191,7 @@ func TestWorkerImageReferenceIsTheRunningPodImage(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
-	reader, ok := any(g.r).(interface{ WorkerImageReference(string) (string, bool) })
-	if !ok {
-		t.Fatal("runtime cannot read the worker image reference")
-	}
+	var reader runtime.WorkerImageReader = g.r
 	name := loc.Sandbox.Name
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		for i := range p.Spec.Containers {

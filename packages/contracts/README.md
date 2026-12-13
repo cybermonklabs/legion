@@ -63,10 +63,12 @@ Change the source and regenerate; never edit these by hand.
 The daemon publishes worker events on `notifications.legion.<token>.worker`.
 The payload names the project, daemon run, event time and an array of events.
 Launches name the issue, role, session, requested model selector and daemon release.
-A pod launch also names its worker image; a tmux launch has no image.
+A pod launch also names its worker image; a tmux launch, and a pod launch whose image the daemon could not read, has none.
 Resumed launches name the session resumed.
-Each prompt records the decision to send and its reason.
+Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.
 A separate prompt result records `sent`, `refused`, or the send error after the call returns.
+A worker that refuses a prompt after it accepted it, as a busy answer does, adds a `prompt_refused` with the refusal's code after that result, and the daemon sends the task again.
+A prompt was delivered when its result is `sent` and no `prompt_refused` follows it before the session's next prompt.
 A prompt without a result has an unknown outcome.
 Releases name the pod, and ends name the session.
 An empty pod name means the runtime could not read its identity.

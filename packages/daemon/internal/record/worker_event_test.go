@@ -86,3 +86,27 @@ func TestPromptResultRetainsOutcomeInOutbox(t *testing.T) {
 		t.Fatal("prompt result without outcome was accepted")
 	}
 }
+
+func TestPromptRefusedRetainsItsReasonInOutbox(t *testing.T) {
+	now := time.Now()
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []WorkerEventItem{{
+		Kind: "prompt_refused", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Reason: "agent_busy",
+	}}}
+	row, err := NewOutboxRow("LEGION", event, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var message struct {
+		Events []map[string]any `json:"events"`
+	}
+	if err := json.Unmarshal(row.Payload, &message); err != nil {
+		t.Fatal(err)
+	}
+	if len(message.Events) != 1 || message.Events[0]["kind"] != "prompt_refused" || message.Events[0]["reason"] != "agent_busy" {
+		t.Fatalf("stored events = %+v", message.Events)
+	}
+	event.Events[0].Reason = ""
+	if _, err := NewOutboxRow("LEGION", event, now); err == nil {
+		t.Fatal("a refused prompt without its reason was accepted")
+	}
+}

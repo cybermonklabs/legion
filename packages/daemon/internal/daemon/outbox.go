@@ -826,6 +826,13 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Error("outbox state event refused by the listener and dropped; its events reach Dispatch at the next whole read of the project",
 				"row", row.ID, "project", row.Issue, "seq", row.StateSeq, "kind", row.Kind, "error", cause)
 		}
+	case record.WorkerEvent:
+		// Nobody is told, and the line is what says the events are lost. The row is finished so it
+		// no longer holds the project's later worker events behind it (record's outboxInOrder).
+		told = func() {
+			r.log.Error("outbox worker event refused by the listener and dropped",
+				"row", row.ID, "project", row.Issue, "kind", row.Kind, "error", cause)
+		}
 	case record.StepRecord:
 		// Nobody is told: no architect can change an issue Dispatch does not have, a body it will
 		// never take, a writer its route refuses or an id of another issue, and the work the
@@ -1217,15 +1224,16 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 			return false
 		}
 		return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound)
-	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
+	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot, record.OutboxKindWorkerEvent:
 		// Permanent where the listener answers the same message the same way however often it is
 		// sent: its own NATS grant denies the subject (notify.ErrPublishDenied), which ends a
 		// notice too, or it refuses the message itself, a field, the topic or a size NATS does not
 		// take (notify.ErrMessageRefused). The state lane publishes in sequence order
-		// (record.LaneState), so such a row would hold every later state event of the project
-		// behind it for ever. Every other failure — the listener, NATS or the stream down or full,
-		// a bearer the listener does not take — ends with an outage or an operator's repair, and
-		// the row retries on its backoff, keeping its sequence.
+		// (record.LaneState), and the worker lane in its project's row order (record's
+		// outboxInOrder), so such a row would hold every later event of the project behind it for
+		// ever. Every other failure — the listener, NATS or the stream down or full, a bearer the
+		// listener does not take — ends with an outage or an operator's repair, and the row
+		// retries on its backoff, keeping its place.
 		var denied notify.ErrPublishDenied
 		var refused notify.ErrMessageRefused
 		return errors.As(err, &denied) || errors.As(err, &refused)
@@ -3956,6 +3964,19 @@ func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.Outbox
 	return nil
 }
 
+// wakeReason is the reason the worker lane gives a start a wake queued (supervise.Delivery.Reason):
+// the wake's kind and its detail, "" for a start no wake queued, whose reason its delivery gives.
+func wakeReason(kind, detail string) string {
+	switch {
+	case kind == "":
+		return ""
+	case detail == "":
+		return "wake " + kind
+	default:
+		return "wake " + kind + ": " + detail
+	}
+}
+
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
@@ -4417,18 +4438,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
-			reason := ""
-			if payload.WakeKind != "" {
-				reason = "wake " + payload.WakeKind
-				if payload.WakeDetail != "" {
-					reason += ": " + payload.WakeDetail
-				}
-			}
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
-				ID: id, Row: row.ID, Reason: reason, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
+				ID: id, Row: row.ID, Reason: wakeReason(payload.WakeKind, payload.WakeDetail), Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
 				StartAt: startAt}
 			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
 				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&

@@ -455,6 +455,11 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // take, a cancel or a record that waits for that row has written no resume and no start yet. The
 // teardown's delete of the mark (ClearIssueRelease) waits for a take's share lock, as every delete
 // of a locked row does.
+// A write of a claim the release suspended (supervise.Claim.Released) locks the claim's row
+// (lockedClaim) and then writes the mark's row, where it keeps the session the release suspended
+// for the release's record (queueClaimWorker). The one transaction above that holds the mark when
+// it writes a claim's row is the pause's stop, which is the claim write of that claim's own machine
+// (supervise.Deps.PauseStopped), so no other write of the same claim runs beside it.
 //
 // Every wake but the stop's owed launch takes a third lock after the mark and the pause's row,
 // before it reads which pause stopped the role (PauseOfWake): the pause hold that stands on the

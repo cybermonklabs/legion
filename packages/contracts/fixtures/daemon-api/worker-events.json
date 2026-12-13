@@ -17,7 +17,7 @@
       "issue": "LEGION-1",
       "role": "implementer",
       "session": "session-1",
-      "reason": "phase task"
+      "reason": "implementing phase task"
     },
     {
       "kind": "prompt_result",
@@ -25,6 +25,13 @@
       "role": "implementer",
       "session": "session-1",
       "outcome": "sent"
+    },
+    {
+      "kind": "prompt_refused",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "reason": "agent_busy"
     },
     {
       "kind": "release",
