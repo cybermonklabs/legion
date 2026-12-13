@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   compareParity,
+  expectedCandidate,
   negativeControl,
   type ParitySnapshot,
 } from "../acceptance/inbox-thread-parity-compare";
@@ -76,6 +77,14 @@ describe("the Inbox parity comparison", () => {
 
   test("does not require the repair when comparing two base recordings", () => {
     expect(compareParity(base, structuredClone(base), "base")).toEqual([]);
+  });
+
+  test("rejects a legacy reference that would change an already drawn New mark", () => {
+    const incoherent = structuredClone(base);
+    const selected = incoherent.records[1]?.surface?.turns[0];
+    if (selected === undefined) throw new Error("missing legacy turn");
+    selected.unread = true;
+    expect(() => expectedCandidate(incoherent)).toThrow("legacy reference");
   });
 
   for (const control of [

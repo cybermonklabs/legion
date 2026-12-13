@@ -98,11 +98,23 @@ export function expectedCandidate(base: ParitySnapshot): ParitySnapshot {
       const source = sources.get(record.legacy.source)?.surface;
       if (source === undefined || record.surface === undefined)
         throw new Error(`legacy source missing: ${record.key}`);
+      const drawn = record.surface.turns;
       record.surface.turns = source.turns.filter((turn) =>
         record.legacy?.members.includes(turn.id)
       );
       if (record.surface.turns.length !== record.legacy.members.length)
         throw new Error(`legacy members missing from reference surface: ${record.key}`);
+      for (const turn of drawn) {
+        const changed: string[] = [];
+        differences(
+          turn,
+          record.surface.turns.find((recovered) => recovered.id === turn.id),
+          `${record.key}.turn.${turn.id}`,
+          changed
+        );
+        if (changed.length > 0)
+          throw new Error(`legacy reference changes an already drawn turn: ${changed.join("; ")}`);
+      }
       record.surface.folds = record.surface.turns.slice(1, -2).some((turn) => !turn.unread)
         ? [{ name: "Show fewer replies", expanded: true }]
         : [];

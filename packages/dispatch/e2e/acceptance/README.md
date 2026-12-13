@@ -511,7 +511,8 @@ difference, or a live update later than the recorded base update under equal del
 It exits 2 on missing or malformed input. The only content exceptions are the selected
 legacy subtree's recovered turns and its resulting normal fold, and reply-block fields
 equal to that reader's focused API answer. The legacy expectation comes from the base's
-expanded canonical thread; it admits no ancestor or other branch.
+expanded canonical thread under the legacy row's read mark. A reference that changes an
+already drawn turn is rejected; it admits no ancestor or other branch.
 
 For each negative control, run the comparison with `--control=<name> <output.json>` after
 the two input paths. This writes the faulty candidate snapshot and must exit 1. The names
