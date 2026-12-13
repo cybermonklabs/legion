@@ -1360,8 +1360,8 @@ exports_files(
         "//packages/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
-        "//packages/envoy/internal/dispatch/mergebot:__pkg__",
         "//packages/envoy/infra:__pkg__",
+        "//packages/envoy/internal/dispatch/mergebot:__pkg__",
     ],
 )
 
