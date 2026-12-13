@@ -282,7 +282,8 @@ const (
 //     (checkAtNewestMerge). A before_merge check that names branches and has no subject at the
 //     final head of the merge it proves (CheckMerge) counts by its state at the final head of the
 //     pull request on its branches that merged last, once every pull request on its branches has
-//     merged (checkAtMergeHead). A check that does not count makes the read Unread and is not
+//     merged, and where it carries ci_repo only if that head is in the merge's repository
+//     (checkAtMergeHead). A check that does not count makes the read Unread and is not
 //     listed, since its state is of another merge, or work on its branches is still open.
 //     Each check that counts and does not pass is listed with its state (CloseCheckOf).
 //   - Unapproved compares the approved version's check blocks with the current ones
@@ -415,9 +416,10 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //   - A before_merge check: an ordinary-read not_yet_due answer remains deferred, even beside a
 //     diagnostic read at the newest merge's final head. A check that names branches is fresh only
 //     once every subject has merged, then uses its subject at the final head of the merge it
-//     proves or the one that merged last. Every other check uses its subject at that head in that
-//     merge's repository, else, for the recorded merge alone, the check in atMergeHead, whose
-//     named basis must hold that head (checkAtMergeHead).
+//     proves or the one that merged last, which must be in that merge's repository where the
+//     check carries ci_repo. Every other check uses its subject at that head in that merge's
+//     repository, else, for the recorded merge alone, the check in atMergeHead, whose named basis
+//     must hold that head (checkAtMergeHead).
 //
 // A check of another class is not fresh.
 func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
@@ -514,14 +516,15 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 // Otherwise the close uses the subject whose basis is that head in that repository, with its
 // answer, reason, results and commit. A branch-scoped check with no subject there uses its first
 // subject, which Dispatch names alone once none of its pull requests is open: the final head of
-// the one that merged last. Dispatch's aggregate no answer omits its subject's reason, results and
-// commit, so using that aggregate would lose a fail that must start the next change. A check
-// whose branches match no pull request has no subject and keeps Dispatch's
-// no_pull_request_on_branches answer. A due check with neither branches nor a subject at that head
-// uses the diagnostic read (atMergeHead), and only where the merge it proves is the recorded one,
-// the one head that read is made at: a pass of another repository's head cannot replace the
-// recorded primary proof. The close read makes that read for a check that carries no ci_repo
-// alone (ReadAtMergeHead).
+// the one that merged last. A check that carries ci_repo uses that subject only where it is in
+// the merge's repository, and is otherwise not fresh. Dispatch's aggregate no answer omits its
+// subject's reason, results and commit, so using that aggregate would lose a fail that must start
+// the next change. A check whose branches match no pull request has no subject and keeps
+// Dispatch's no_pull_request_on_branches answer. A due check with neither branches nor a subject
+// at that head uses the diagnostic read (atMergeHead), and only where the merge it proves is the
+// recorded one, the one head that read is made at: a pass of another repository's head cannot
+// replace the recorded primary proof. The close read makes that read for a check that carries no
+// ci_repo alone (ReadAtMergeHead).
 //
 // It answers false where no read holds the head the check is read at, and where the merge it
 // proves is not known or has no final head, as before the first merge.
