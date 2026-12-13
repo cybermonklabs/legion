@@ -527,18 +527,33 @@ interface Writing {
   readonly failures: Failure[];
 }
 
-/** Writings of `leaves` with Milkdown's nesting, with the guarded one (`guardedOrder`), and with
- *  links inside the delimiter marks. A link's brackets let a delimiter open before, or close
- *  after, its words instead of right beside a raw control character. Splitting the link around
- *  that mark keeps the same link over the same characters. Fewer failing runs comes first;
- *  Milkdown's order wins a tie, then the guarded order. */
+/** Writings of `leaves` with Milkdown's nesting, with the guarded one (`guardedOrder`), with
+ *  links inside the delimiter marks, and with delimiter marks that cross a raw-control boundary
+ *  nested inside the marks that open or close at that boundary (`splitAroundControl`). A link's
+ *  brackets or a split enclosing mark's delimiter run (such as `~~`) lets a run that would
+ *  otherwise stand beside U+0085 open or close beside punctuation instead, while keeping the
+ *  split mark continuous in the reader. Fewer failing runs comes first; Milkdown's order wins a
+ *  tie, then the guarded order. */
 function writingsOf(leaves: readonly Leaf[]): Writing[] {
   const guarded = guardedOrder(leaves);
   const linksInside: Nesting = (leaf, index, open) =>
     guarded(leaf, index, open).sort(
       (one, other) => Number(one.node.type === "link") - Number(other.node.type === "link")
     );
-  return [milkdownOrder, guarded, linksInside]
+  const splitAroundControl: Nesting = (leaf, index, open) => {
+    const base = guarded(leaf, index, open);
+    const crosses = (mark: Mark): boolean => {
+      const [from, to] = markSpan(leaves, mark.node.type, index);
+      const atStart = from < index && besideRawControl(leaves, index);
+      const atEnd = index < to && index + 1 < leaves.length && besideRawControl(leaves, index + 1);
+      return atStart || atEnd;
+    };
+    return [...base].sort(
+      (one, other) =>
+        Number(crosses(one)) - Number(crosses(other)) || base.indexOf(one) - base.indexOf(other)
+    );
+  };
+  return [milkdownOrder, guarded, linksInside, splitAroundControl]
     .map((nesting) => {
       const children = build(leaves, nesting);
       return { children, failures: failingRuns(asWritten(children)) };
