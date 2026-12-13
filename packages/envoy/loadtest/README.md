@@ -980,7 +980,7 @@ It needs no ordinary seed, but Dispatch must be running (`stack.sh reset`).
 On a root without a seed, an empty template is enough for that reset, since Dispatch migrates its database at start:
 create it with the stack's own `psql`, `-h 127.0.0.1 -p <stack.json ports.postgres> -U postgres -c 'create database dispatch_seed'`.
 `-project` gives its project key (default `ELM`); `-sizes` is a comma-separated list of document sizes, each from 1 to 1,048,576 bytes.
-Its generator writes headings and long prose paragraphs through `pmdoc`'s writer, calibrating its estimate down so the Markdown it writes stays at or below the requested size.
+Its generator writes headings and long prose paragraphs through `pmdoc`'s writer, calibrating its estimate down until the Markdown is at most the requested size, then lengthens its last paragraph so the Markdown is exactly that size.
 Prose reaches the 1 MiB byte limit within the 65,536-element document cap; a mebibyte of the ordinary seed's tables makes more elements and is refused `413 CAP_EXCEEDED`, as B and H both refuse it.
 The output records the exact size and SHA-256 of each generated input.
 It refuses an output directory that already holds either result file.
