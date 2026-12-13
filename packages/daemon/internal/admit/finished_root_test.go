@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"reflect"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -199,6 +201,7 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 			const root, child, artifact = "LEGION-208", "LEGION-209", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
 			until := fixedNow.Add(time.Hour)
 			parent := root
+			var reviewedClaim claim.Token
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
 				puts := []error{
@@ -212,7 +215,43 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 					records.RaiseTold(context.Background(), tx, child, record.AudienceHolder, "", []record.NewsItem{{Step: record.DesignStepSpec, To: 1}}, fixedNow),
 				}
 				if tc.reviewed != "" {
-					puts = append(puts, records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: "reviewer-claim", ReviewedHead: tc.reviewed}))
+					at := fixedNow.Add(-time.Hour)
+					run, err := recordtest.SeedEntry(context.Background(), tx, records, child, claim.RoleReviewer,
+						record.RunEntry{Entry: 1, Task: "Review the previous change."}, at)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err := records.EndRun(context.Background(), tx, run.Ref, tc.reviewed); err != nil {
+						t.Fatal(err)
+					}
+					kept := run.Kept
+					historical := kept
+					historical.EndedAt, historical.EndCommit = new(at.Add(time.Second)), new(tc.reviewed)
+					historical.Session, historical.Result = new("carried-review-session"), new(string(workflow.ResultFailed))
+					body, err := json.Marshal(historical)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.Exec(context.Background(), `update step_starts set record = $7
+						where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+						run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
+						t.Fatal(err)
+					}
+					reviewedClaim = run.Claim
+					puts = append(puts, records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer,
+						Claim: reviewedClaim, StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(), ReviewedHead: tc.reviewed,
+						Decision: &record.ReviewDecision{State: "changes_requested", Head: tc.reviewed,
+							Body: fmt.Sprintf("Changes needed.\n\n<!-- legion: {\"session\":\"carried-review-session\",\"phase\":\"review\",\"head\":%q,\"entry\":\"1\"} -->", tc.reviewed)}}))
+					at = fixedNow
+					_, err = records.StartRun(context.Background(), tx, run.Ref.Task(), run.Ref.Place().TaskPlace(),
+						record.RunStart{Claim: reviewedClaim, StartedAt: at, Entry: record.RunEntry{Entry: 2, Task: "Review the change."},
+							Record: func(ref record.StepRef) record.StepRecord {
+								kept.ID, kept.StartedAt = workflow.StepID(child, 1, ref.Place(), ref.Starts()), &at
+								return kept
+							}})
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
 				for _, put := range puts {
 					if put != nil {
@@ -302,6 +341,9 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 			}
 			if tc.reviewed != "" {
 				row := phaseRow(t, pool, child, claim.RoleReviewer)
+				if got := row.Reviews[reviewedClaim]; got != (record.ReviewRead{Head: tc.reviewed, Entry: 1}) {
+					t.Errorf("the carried review history = %+v, want %s's reviewed commit %s at its original entry 1", row.Reviews, reviewedClaim, tc.reviewed)
+				}
 				if row.ReviewedHead != tc.reviewed {
 					t.Errorf("the carried reviewer's row reads the reviewed commit %q, want %s: the carry keeps the phase rows", row.ReviewedHead, tc.reviewed)
 				}
@@ -310,6 +352,191 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 					t.Fatalf("the promoted reviewer's starts = %+v, want one whose task names %q", starts, want)
 				}
 			}
+		})
+	}
+}
+
+func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		aReviewed  bool
+		bReviewed  bool
+		wantCredit bool
+	}{
+		{name: "one proven task among several", aReviewed: true, wantCredit: true},
+		{name: "two proven scopes are ambiguous", aReviewed: true, bReviewed: true},
+		{name: "no proven historical scope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			records := record.NewStore()
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+			const root, child = "LEGION-208", "LEGION-209"
+			const head = "1111111111111111111111111111111111111111"
+			const otherHead = "2222222222222222222222222222222222222222"
+			const role claim.Role = "critic"
+			ownerA, ownerB := agentToken(t, child, "p"), agentToken(t, child, "q")
+			until, parent := fixedNow.Add(time.Hour), root
+			inTx(t, pool, func(tx pgx.Tx) {
+				version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "carried-plan",
+					Source: record.PlanSourceOwner, GivenBy: architectToken(t, root), GivenAt: fixedNow.Add(-time.Hour)}
+				tasks := []record.PlanTask{
+					{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work a.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+					{Issue: child, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work b.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+					{Issue: child, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Join a and b.", Needs: []string{"a", "b"},
+						Merges: true, State: record.TaskWaiting},
+				}
+				steps := []record.PlanStep{
+					{Issue: child, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
+					{Issue: child, Generation: 1, Task: "a", Position: 2, Role: string(role), Type: "review", Agent: "p"},
+					{Issue: child, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"},
+					{Issue: child, Generation: 1, Task: "b", Position: 2, Role: string(role), Type: "review", Agent: "q"},
+					{Issue: child, Generation: 1, Task: "m", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-m"},
+				}
+				for _, err := range []error{
+					seedPut(ctx, tx, records, record.Issue{Key: root, Tree: root, Project: testProject, Title: root,
+						Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+						Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					records.PutIssue(ctx, tx, record.Issue{Key: child, Tree: root, Project: testProject, Title: child, Parent: &parent,
+						Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
+					records.PutPlan(ctx, tx, version, tasks, steps),
+					records.PutPlanRoles(ctx, tx, child, 1, 1, []record.PlanRole{{Issue: child, Generation: 1, Role: string(role),
+						PlanVersion: 1, Type: "review", Prompt: "Review the task."}}),
+					records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "carried-spec", LatestVersion: 2, ApprovedVersion: new(2)}),
+					records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
+				} {
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i, seed := range []struct {
+					task     string
+					owner    claim.Token
+					reviewed bool
+				}{{"a", ownerA, tc.aReviewed}, {"b", ownerB, tc.bReviewed}} {
+					task := storedTaskID(t, tx, records, child, 1, seed.task)
+					place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+					if _, err := records.AssignTaskBranch(ctx, tx, task); err != nil {
+						t.Fatal(err)
+					}
+					kept := record.StepRecord{Task: seed.task, Step: place.Position, Kind: place.Kind, Role: string(role),
+						Type: "review", Agent: string(seed.owner), Generation: 1}
+					at := fixedNow.Add(-time.Hour)
+					historical, err := records.StartRun(ctx, tx, task, place,
+						record.RunStart{Claim: seed.owner, StartedAt: at, Entry: record.RunEntry{Entry: int64(i + 1), Task: "Review " + seed.task + "."},
+							Record: func(ref record.StepRef) record.StepRecord {
+								kept.ID, kept.StartedAt = workflow.StepID(child, 1, ref.Place(), ref.Starts()), &at
+								return kept
+							}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					readHead := otherHead
+					if seed.reviewed {
+						readHead = head
+					}
+					if _, _, err := records.EndRun(ctx, tx, historical.Ref, readHead); err != nil {
+						t.Fatal(err)
+					}
+					ended := historical.Kept
+					ended.EndedAt, ended.EndCommit = new(at.Add(time.Second)), new(readHead)
+					ended.Session, ended.Result = new("session-"+seed.task), new(string(workflow.ResultPassed))
+					body, err := json.Marshal(ended)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.Exec(ctx, `update step_starts set record = $7
+						where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+						historical.Ref.Issue(), int64(historical.Ref.Generation()), seed.task, historical.Ref.Kind(),
+						historical.Ref.Position(), historical.Ref.Starts(), body); err != nil {
+						t.Fatal(err)
+					}
+					at = fixedNow
+					if _, err := records.StartRun(ctx, tx, task, place,
+						record.RunStart{Claim: seed.owner, StartedAt: at, Entry: record.RunEntry{Entry: int64(i + 10), Task: "Continue " + seed.task + "."},
+							Record: func(ref record.StepRef) record.StepRecord {
+								kept.ID, kept.StartedAt = workflow.StepID(child, 1, ref.Place(), ref.Starts()), &at
+								return kept
+							}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				standing, err := records.Issue(ctx, tx, child)
+				if err != nil || standing == nil {
+					t.Fatalf("read the child after seeding its runs: %+v, %v", standing, err)
+				}
+				if err := seedIssueAt(ctx, tx, records, *standing, phase.Step); err != nil {
+					t.Fatal(err)
+				}
+				alias := record.PhaseRow{Issue: child, Role: role, Claim: ownerB, ReviewedHead: head,
+					Pass: 7, Rounds: 9, HandoffCommit: "current-b", HandoffRecord: "record-b", HandoffVersion: 1, Summary: "task b only"}
+				if err := records.PutPhase(ctx, tx, alias); err != nil {
+					t.Fatal(err)
+				}
+				standing, err = records.Issue(ctx, tx, child)
+				if err != nil || standing == nil {
+					t.Fatalf("read the child before preserving history: %+v, %v", standing, err)
+				}
+				if err := engine.PrepareCarriedReviewHistory(ctx, tx, *standing); err != nil {
+					t.Fatal(err)
+				}
+				rows, err := records.Phases(ctx, tx, child)
+				if err != nil {
+					t.Fatal(err)
+				}
+				aliasKept, credited := false, false
+				for _, row := range rows {
+					if row.Role != role {
+						continue
+					}
+					if row.StepTask == "" {
+						aliasKept = row.Claim == alias.Claim && row.Pass == alias.Pass && row.Rounds == alias.Rounds &&
+							row.HandoffCommit == alias.HandoffCommit && row.HandoffRecord == alias.HandoffRecord &&
+							row.HandoffVersion == alias.HandoffVersion && row.Summary == alias.Summary && len(row.Reviews) == 0
+					} else if len(row.Reviews) != 0 {
+						credited = row.StepTask == "a" && row.StepPlace == 2 && len(row.Reviews) == 1 &&
+							row.Reviews[ownerA] == (record.ReviewRead{Head: head, Entry: 1})
+						if row.Claim != "" || row.Pass != 0 || row.Rounds != 0 || row.HandoffRecord != "" || row.Summary != "" {
+							t.Errorf("filing the historical review moved current alias metadata onto task a: %+v", row)
+						}
+					}
+				}
+				if !aliasKept || credited != tc.wantCredit {
+					t.Fatalf("history fold kept alias %t, credited %t, want true/%t: %+v", aliasKept, credited, tc.wantCredit, rows)
+				}
+			})
+			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2,
+				Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+			if got := issue(t, pool, child); got.Generation != 2 || got.Tree != child {
+				t.Fatalf("the legacy alias prevented carry: %+v", got)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				rows, err := records.Phases(ctx, tx, child)
+				if err != nil {
+					t.Fatal(err)
+				}
+				credited := false
+				for _, row := range rows {
+					if row.Role != role {
+						continue
+					}
+					if row.StepTask == "a" {
+						credited = row.Reviews[ownerA] == (record.ReviewRead{Head: head, Entry: 1})
+					} else if len(row.Reviews) != 0 {
+						t.Errorf("another task inherited task a's historical review: %+v", row)
+					}
+				}
+				if credited != tc.wantCredit {
+					t.Fatalf("the carried task retained historical credit %t, want %t: %+v", credited, tc.wantCredit, rows)
+				}
+			})
 		})
 	}
 }
