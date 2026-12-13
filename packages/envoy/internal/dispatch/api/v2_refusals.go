@@ -33,6 +33,10 @@ var (
 	reasonMissingRefusal         = apicode.Refusal{Condition: apicode.ReasonMissing, Code: apicode.ReasonRequired}
 	// queryProjectMalformedRefusal is the refusal of a project filter whose value is no project key.
 	queryProjectMalformedRefusal = apicode.Refusal{Condition: apicode.QueryProjectMalformed, Code: apicode.InvalidProject}
+	// documentDeletedRefusal is the 410 ARTIFACT_DELETED of a read or a write of a document its
+	// delete marked, or of an upload under the name or the slug that document holds
+	// (artifactDeletedError), which every /api/v2 row that answers it declares.
+	documentDeletedRefusal = apicode.Refusal{Condition: apicode.DocumentDeleted, Code: apicode.ArtifactDeleted}
 )
 
 // envoyListenerRefusals are the refusals of a route that needs the Envoy listener's list of
@@ -127,12 +131,12 @@ func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // anchorRefusals are the refusals of the anchor a comment or an ask writes on a document
 // (resolveAnchor), after more, the route's own: a quote the document does not hold or holds in
-// several places, a mark_id it does not hold when the wait ends, and marks past the document's
-// size bound. The ambiguous quote's body
+// several places, a mark_id it does not hold when the wait ends, marks past the document's size
+// bound, and a document its delete marked (loadAnchorArtifact). The ambiguous quote's body
 // is anchorRefusalAnswers'.
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return documentRefusals(append(more, targetMissingRefusal, quoteAmbiguousRefusal, documentPastSizeBoundRefusal,
-		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing})...)
+		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing}, documentDeletedRefusal)...)
 }
 
 // anchorRefusalAnswers are the refusal bodies richer than {code, error} of a write that anchors
@@ -155,8 +159,9 @@ var (
 // more, the route's own: those of the comment writeComment writes - its body and its members, a
 // reply member it does not take, its mentions, the document the anchor names, a delivery route
 // that moved under it, marks past the document's size bound, a retired document that takes no new
-// text, and what the document service answers (documentRefusals) - and those of its versioned
-// anchor: one malformed, its version missing, and its version or its place not holding the quote.
+// text, a deleted document (loadAnchorArtifact), and what the document service answers
+// (documentRefusals) - and those of its versioned anchor: one malformed, its version missing,
+// and its version or its place not holding the quote.
 // It answers no refusal of a reply, since it takes none, and none of the comments routes' anchor
 // (anchorRefusals), whose quote it does not resolve.
 func quotedCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -166,7 +171,7 @@ func quotedCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
 		versionMissingRefusal, quotePlaceMissingRefusal, quotePlaceNotUniqueRefusal, versionLacksQuoteRefusal,
-		retiredDocumentWriteRefusal,
+		retiredDocumentWriteRefusal, documentDeletedRefusal,
 	}, more...)...)
 }
 
