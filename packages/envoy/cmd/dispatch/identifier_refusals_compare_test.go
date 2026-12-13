@@ -111,14 +111,15 @@ type identifierBindingRecord struct {
 }
 
 type identifierObservedAnswer struct {
-	Method     string
-	Status     int
-	Header     http.Header
-	Body       []byte
-	Window     identifierTimeWindow
-	ServerTime time.Time
-	Storage    map[string]string
-	Effects    map[string]int64
+	Method      string
+	Status      int
+	Header      http.Header
+	Body        []byte
+	Window      identifierTimeWindow
+	ServerTime  time.Time
+	BuildCommit string
+	Storage     map[string]string
+	Effects     map[string]int64
 }
 
 // identifierCompatibilityRule models an approved positive W-to-B contract (WB-1..WB-8).
@@ -173,6 +174,7 @@ type identifierComparisonConfig struct {
 	ImmutablePaths    map[string]bool
 	CompatRules       []identifierCompatibilityRule
 	R4Permissions     []identifierR4Permission
+	DeriveETag        func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
 	IgnoreStorageKeys map[string]bool
 }
 
@@ -302,6 +304,28 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 				}
 			}
 			continue
+		case "Etag":
+			if lPresent != rPresent {
+				res.Differences = append(res.Differences, fmt.Sprintf("%s presence mismatch: left=%v right=%v", path, lPresent, rPresent))
+				continue
+			}
+			if !lPresent {
+				continue
+			}
+			if slices.Equal(lVals, rVals) && cfg.DeriveETag == nil {
+				continue
+			}
+			wantLeft, wantRight, source := deriveExpectedETags(left, right, cfg, bodyEqual)
+			if wantLeft != "" && wantRight != "" && len(lVals) == 1 && len(rVals) == 1 && lVals[0] == wantLeft && rVals[0] == wantRight {
+				if !slices.Equal(lVals, rVals) {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{
+						Path: path, Kind: "derived-etag", Source: source,
+					})
+				}
+				continue
+			}
+			res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch (wantLeft=%q wantRight=%q): left=%v right=%v", path, wantLeft, wantRight, lVals, rVals))
+			continue
 		case "Vary":
 			if slices.Equal(lVals, rVals) && lPresent == rPresent {
 				continue
@@ -381,6 +405,36 @@ func compareIdentifierHeaderTokens(path string, left, right []string, binder *id
 		}
 	}
 	return records, len(records) > 0
+}
+
+// computeBodyETag matches internal/dispatch/api/conditional_reads.go:339-340 (taggingWriter.finish).
+func computeBodyETag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// computeListETag matches internal/dispatch/api/list_answers.go:264-268 (server.listETag):
+// prefixBytes is the caller's exact pre-suffix hash input (e.g. commentListETag, issueCommentsV2ETag,
+// artifactCommentsV2ETag, eventFeedETag, eventFeedV2ETag, referencesETag, or writePastListAnswer).
+func computeListETag(prefixBytes []byte, trees bool, parserVersion int, buildCommit string) string {
+	h := sha256.New()
+	_, _ = h.Write(prefixBytes)
+	_, _ = fmt.Fprintf(h, "trees=%t\nparser=%d\nbuild=%q\n", trees, parserVersion, buildCommit)
+	return `"` + hex.EncodeToString(h.Sum(nil)) + `"`
+}
+
+func deriveExpectedETags(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual bool) (wantLeft, wantRight, source string) {
+	if cfg.DeriveETag != nil {
+		if !bodyEqual {
+			return "", "", ""
+		}
+		return cfg.DeriveETag(left, right)
+	}
+	if bodyEqual && !strings.EqualFold(left.Method, http.MethodHead) && !strings.EqualFold(right.Method, http.MethodHead) &&
+		len(left.Body) > 0 && len(right.Body) > 0 {
+		return computeBodyETag(left.Body), computeBodyETag(right.Body), "compared-body-sha256"
+	}
+	return "", "", ""
 }
 
 func headerValuesCanonical(h http.Header, canonical string) ([]string, bool) {
@@ -1580,6 +1634,59 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		}
 		if res := compareIdentifierAnswers(headObs(leftTime, "-1", nil), headObs(rightTime, "-1", nil), identifierComparisonConfig{Mode: compareBToH}); res.Equal {
 			t.Fatal("negative HEAD Content-Length must fail")
+		}
+	})
+
+	t.Run("derived-etag-checks-exact-recomputation-for-body-and-list-etags", func(t *testing.T) {
+		lt := baseTime.Add(120 * time.Millisecond)
+		rt := baseTime.Add(340 * time.Millisecond)
+		leftBody := fmt.Sprintf("{\"created_at\":%q}\n", lt.Format(time.RFC3339Nano))
+		rightBody := fmt.Sprintf("{\"created_at\":%q}\n", rt.Format(time.RFC3339Nano))
+		left := makeObs(leftBody, leftTime, nil)
+		right := makeObs(rightBody, rightTime, nil)
+		left.Header.Set("ETag", computeBodyETag([]byte(leftBody)))
+		right.Header.Set("ETag", computeBodyETag([]byte(rightBody)))
+		cfg := identifierComparisonConfig{
+			Mode: compareBToH,
+			TimestampPaths: map[string]identifierTimestampBinding{
+				"$.created_at": {SourceColumn: "issues.created_at", LeftExpected: lt, RightExpected: rt},
+			},
+		}
+		res := compareIdentifierAnswers(left, right, cfg)
+		if !res.Equal {
+			t.Fatalf("body-derived ETags over bound bodies must pass: %v", res.Differences)
+		}
+		if !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+			return b.Path == "header:Etag" && b.Kind == "derived-etag"
+		}) {
+			t.Fatal("derived ETag must be audited")
+		}
+
+		// Arbitrary well-formed ETag must fail.
+		badRight := makeObs(rightBody, rightTime, nil)
+		badRight.Header.Set("ETag", `"deadbeef"`)
+		if res := compareIdentifierAnswers(left, badRight, cfg); res.Equal {
+			t.Fatal("arbitrary well-formed ETag not matching exact recomputation must fail")
+		}
+
+		// Exact listETag recomputation across different BuildCommits (GET or HEAD) passes only when matching.
+		leftList := makeObs(leftBody, leftTime, nil)
+		rightList := makeObs(rightBody, rightTime, nil)
+		leftList.BuildCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		rightList.BuildCommit = "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
+		prefix := []byte("version=v2\nissue=IDRF-1\ncreated=100\nfilter=\nwatermark=1\nlast_seq=1\nlimit=50\noffset=0\n")
+		leftList.Header.Set("ETag", computeListETag(prefix, false, 9, leftList.BuildCommit))
+		rightList.Header.Set("ETag", computeListETag(prefix, false, 9, rightList.BuildCommit))
+		listCfg := cfg
+		listCfg.DeriveETag = func(l, r identifierObservedAnswer) (string, string, string) {
+			return computeListETag(prefix, false, 9, l.BuildCommit), computeListETag(prefix, false, 9, r.BuildCommit), "listETag"
+		}
+		if res := compareIdentifierAnswers(leftList, rightList, listCfg); !res.Equal {
+			t.Fatalf("exact listETag recomputation across commits must pass: %v", res.Differences)
+		}
+		rightList.Header.Set("ETag", computeListETag(prefix, false, 9, leftList.BuildCommit))
+		if res := compareIdentifierAnswers(leftList, rightList, listCfg); res.Equal {
+			t.Fatal("listETag recomputed with wrong build commit must fail")
 		}
 	})
 

@@ -162,6 +162,7 @@ type identifierBuiltRequest struct {
 	TimestampPaths       map[string]identifierTimestampBinding
 	R4Permissions        []identifierR4Permission
 	WToHCompatRules      []identifierCompatibilityRule
+	DeriveETag           func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
 	AfterWarningWrite    func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
 	AfterComparison      func(t *testing.T, req *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder)
 	AfterWToHComparison  func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
@@ -1931,9 +1932,27 @@ func (h *identifierRefusalsHarness) warningReadStack(t *testing.T) *identifierRo
 		owner.Cleanup(pool.Close)
 		h.warningReadDB = pool
 	}
-	cp := *h.Warning
-	cp.Pool = h.warningReadDB
-	return &cp
+	return &identifierRoleStack{
+		Role:         h.Warning.Role,
+		Input:        h.Warning.Input,
+		Rig:          h.Warning.Rig,
+		DatabaseURL:  h.Warning.DatabaseURL,
+		Pool:         h.warningReadDB,
+		NATSServer:   h.Warning.NATSServer,
+		NATSURL:      h.Warning.NATSURL,
+		Listener:     h.Warning.Listener,
+		Probes:       h.Warning.Probes,
+		Process:      h.Warning.Process,
+		BinarySHA:    h.Warning.BinarySHA,
+		Health:       h.Warning.Health,
+		FrontDoor:    h.Warning.FrontDoor,
+		HTTPClient:   h.Warning.HTTPClient,
+		DirectHTTP:   h.Warning.DirectHTTP,
+		Creds:        h.Warning.Creds,
+		natsDisabled: h.Warning.natsDisabled,
+		stopped:      h.Warning.stopped,
+		startupDur:   h.Warning.startupDur,
+	}
 }
 
 func TestIdentifierRefusalsLive(t *testing.T) {
@@ -2050,7 +2069,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						if err != nil {
 							t.Fatalf("parse W logs: %v", err)
 						}
-						h.recordWarningAnswer(id, form, identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win})
+						h.recordWarningAnswer(id, form, identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit})
 
 						if !applicable {
 							h.Coverage.recordWarningNotApplicable(id, spec.CanonicalForm)
@@ -2065,16 +2084,25 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								t.Fatalf("W %s %s (%s, class=%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, spec.Class, ans.status, spec.WarningStatus, string(ans.body))
 							}
 							if spec.WarningCode != "" {
-								rb, err := parseRefusalBody(ans.body)
-								if err != nil {
-									t.Fatalf("W %s (%s): warningCode refusal body invalid: %v", id, form, err)
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									if len(ans.body) != 0 {
+										t.Fatalf("W %s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ans.body))
+									}
+									assertWarningLogCount(t, "W", id, form, logs, req)
+									t.Logf("observed warning-build/%s/%s HEAD refused on W as %d (expected code=%s; noControl=%s)",
+										id, form, ans.status, spec.WarningCode, entry.NoControl)
+								} else {
+									rb, err := parseRefusalBody(ans.body)
+									if err != nil {
+										t.Fatalf("W %s (%s): warningCode refusal body invalid: %v", id, form, err)
+									}
+									if rb.Code != spec.WarningCode {
+										t.Fatalf("W %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
+									}
+									assertWarningLogCount(t, "W", id, form, logs, req)
+									t.Logf("observed warning-build/%s/%s refused on W as %d %s (not accepted/stored; noControl=%s)",
+										id, form, ans.status, rb.Code, entry.NoControl)
 								}
-								if rb.Code != spec.WarningCode {
-									t.Fatalf("W %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
-								}
-								assertWarningLogCount(t, "W", id, form, logs, req)
-								t.Logf("observed warning-build/%s/%s refused on W as %d %s (not accepted/stored; noControl=%s)",
-									id, form, ans.status, rb.Code, entry.NoControl)
 							} else {
 								assertWarningLogCount(t, "W", id, form, logs, req)
 							}
@@ -2082,7 +2110,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							if ans.status != spec.Compat.Status {
 								t.Fatalf("W %s %s (%s, compat): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.Compat.Status, string(ans.body))
 							}
-							if spec.Compat.Code != "" {
+							if strings.EqualFold(req.Method, http.MethodHead) {
+								if len(ans.body) != 0 {
+									t.Fatalf("W %s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ans.body))
+								}
+							} else if spec.Compat.Code != "" {
 								rb, err := parseRefusalBody(ans.body)
 								if err != nil {
 									t.Fatalf("W %s (%s): compat refusal body invalid: %v", id, form, err)
@@ -2196,17 +2228,23 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if ans.status != spec.HeadStatus {
 									t.Errorf("%s %s (%s, class=%s): status=%d, want refusal status %d", req.Method, req.Path, form, spec.Class, ans.status, spec.HeadStatus)
 								}
-								rb, parseErr := parseRefusalBody(ans.body)
-								if parseErr != nil {
-									t.Errorf("%s (%s): response is not a valid refusal body: %v", id, form, parseErr)
-								} else {
-									if rb.Code != spec.HeadCode {
-										t.Errorf("%s (%s): refusal code=%q, want %q", id, form, rb.Code, spec.HeadCode)
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									if len(ans.body) != 0 {
+										t.Errorf("%s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ans.body))
 									}
-									fieldWord := inventoryFieldWord(spec.RefusalField)
-									lowErr := strings.ToLower(rb.Error)
-									if !strings.Contains(lowErr, strings.ToLower(fieldWord)) || !strings.Contains(lowErr, "lone carriage return") || !strings.Contains(lowErr, "remove") {
-										t.Errorf("%s (%s): refusal error must name field %q, say 'lone carriage return' and say 'remove'", id, form, fieldWord)
+								} else {
+									rb, parseErr := parseRefusalBody(ans.body)
+									if parseErr != nil {
+										t.Errorf("%s (%s): response is not a valid refusal body: %v", id, form, parseErr)
+									} else {
+										if rb.Code != spec.HeadCode {
+											t.Errorf("%s (%s): refusal code=%q, want %q", id, form, rb.Code, spec.HeadCode)
+										}
+										fieldWord := inventoryFieldWord(spec.RefusalField)
+										lowErr := strings.ToLower(rb.Error)
+										if !strings.Contains(lowErr, strings.ToLower(fieldWord)) || !strings.Contains(lowErr, "lone carriage return") || !strings.Contains(lowErr, "remove") {
+											t.Errorf("%s (%s): refusal error must name field %q, say 'lone carriage return' and say 'remove'", id, form, fieldWord)
+										}
 									}
 								}
 								if req.IdempotencyKey != "" && ans.header.Get("Idempotency-Key") != "" {
@@ -2231,14 +2269,20 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
 									}
 									if spec.WarningCode != "" {
-										rb, parseErr := parseRefusalBody(ansBase.body)
-										if parseErr != nil {
-											t.Errorf("B %s (%s): warningCode refusal body invalid: %v", id, form, parseErr)
-										} else if rb.Code != spec.WarningCode {
-											t.Errorf("B %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
+										if strings.EqualFold(baseReq.Method, http.MethodHead) {
+											if len(ansBase.body) != 0 {
+												t.Errorf("B %s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ansBase.body))
+											}
 										} else {
-											t.Logf("observed B/%s/%s refused as %d %s (not accepted/stored; noControl=%s)",
-												id, form, ansBase.status, rb.Code, entry.NoControl)
+											rb, parseErr := parseRefusalBody(ansBase.body)
+											if parseErr != nil {
+												t.Errorf("B %s (%s): warningCode refusal body invalid: %v", id, form, parseErr)
+											} else if rb.Code != spec.WarningCode {
+												t.Errorf("B %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
+											} else {
+												t.Logf("observed B/%s/%s refused as %d %s (not accepted/stored; noControl=%s)",
+													id, form, ansBase.status, rb.Code, entry.NoControl)
+											}
 										}
 									}
 									baseLogs, err := parseDispatchLogOutput([]byte(strings.Join(baseLogsRaw, "\n")))
@@ -2257,7 +2301,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if ansHead.status != spec.Compat.Status {
 									t.Errorf("%s %s (%s, compat): status=%d, want %d", req.Method, req.Path, form, ansHead.status, spec.Compat.Status)
 								}
-								if spec.Compat.Code != "" {
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									if len(ansHead.body) != 0 {
+										t.Errorf("%s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ansHead.body))
+									}
+								} else if spec.Compat.Code != "" {
 									rb, parseErr := parseRefusalBody(ansHead.body)
 									if parseErr != nil {
 										t.Errorf("%s (%s, compat): refusal body invalid: %v", id, form, parseErr)
@@ -2289,14 +2337,15 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										req.AfterComparison(t, &req, targetBase, targetHead, ansBase, ansHead, binder)
 									}
 									cmpRes := compareIdentifierAnswers(
-										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase},
-										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead},
+										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit},
+										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit},
 										identifierComparisonConfig{
 											Mode:           compareBToH,
 											IDBinder:       binder,
 											IDPaths:        req.IDPaths,
 											TimestampPaths: req.TimestampPaths,
 											R4Permissions:  req.R4Permissions,
+											DeriveETag:     req.DeriveETag,
 										},
 									)
 									if !cmpRes.Equal {
@@ -2316,7 +2365,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									t.Errorf("%s (%s) on %s: %s form emitted %d identifier warnings, want 0", id, form, targetHead.Role, form, len(headLogs.Warnings))
 								}
 
-								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead}
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit}
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
@@ -2333,7 +2382,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										req.AfterComparison(t, &req, targetBase, targetHead, ansBase, ansHead, binder)
 									}
 									cmpRes := compareIdentifierAnswers(
-										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase},
+										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit},
 										headObs,
 										identifierComparisonConfig{
 											Mode:           compareBToH,
@@ -2341,6 +2390,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 											IDPaths:        req.IDPaths,
 											TimestampPaths: req.TimestampPaths,
 											R4Permissions:  req.R4Permissions,
+											DeriveETag:     req.DeriveETag,
 										},
 									)
 									if !cmpRes.Equal {
@@ -2361,6 +2411,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 											TimestampPaths: req.TimestampPaths,
 											CompatRules:    req.WToHCompatRules,
 											R4Permissions:  req.R4Permissions,
+											DeriveETag:     req.DeriveETag,
 										})
 										if !wCmp.Equal {
 											t.Errorf("%s (%s) W-to-H comparison failed:\n  %s", id, form, strings.Join(wCmp.Differences, "\n  "))
