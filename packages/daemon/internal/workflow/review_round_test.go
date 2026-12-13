@@ -76,7 +76,8 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 //
 // The resume task made because the stored text is empty (a clear emptied it, and no entry was
 // raised since) names no entry, `none`, since no review of that entry moves the commit. A task of
-// any other role names neither (TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry).
+// any other of Legion's roles names neither (TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry).
+// A review step of a role of the deployment names its commit alone (namingTheReviewRound).
 func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 	t.Parallel()
 	const withCommit, withNone = "a row with a commit", "a row with none"
@@ -110,7 +111,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				pool, _, _ := reviewRoundTwoNaming(t, noCommit)
 				for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 					if task := entryOf(t, pool, "LEGION-208", role).Entry.Task; task == "" || strings.Contains(task, reviewround.EntryLabel) || strings.Contains(task, reviewround.CommitLabel) {
-						t.Fatalf("the %s's run holds the task %q, want round 2's task with no sentence of the review round: only the reviewer is told them", role, task)
+						t.Fatalf("the %s's run holds the task %q, want round 2's task with no sentence of the review round: of Legion's roles only the reviewer is told them", role, task)
 					}
 				}
 				return pool, ""
@@ -550,14 +551,13 @@ func wakesTheReviewerInRoundTwo(kind string) func(t *testing.T) (*pgxpool.Pool, 
 //
 // namingTheReviewRound gives each task of the reviewer those two sentences, in each phase, `none`
 // where its row holds no commit or its run no entry's task and `none` for both outside reviewing,
-// and gives them to no other role. The controls are its three other cases: a woken role that is
-// not the reviewer, given the wake's task alone; a woken reviewer whose row and run the
-// generation's clear left with no commit and no task (Engine.ClearGeneration); and a woken
+// and gives them to no other of Legion's roles. The controls are its three other cases: a woken
+// role that is not the reviewer, given the wake's task alone; a woken reviewer whose row and run
+// the generation's clear left with no commit and no task (Engine.ClearGeneration); and a woken
 // reviewer whose issue has left reviewing, whose row and run still hold both, whose wake is
 // delivered once the issue is back in reviewing. The last two end with ` Last reviewed commit:
-// none. Review entry: none.`, and the start row of each of the three carries the fact the claim's
-// send reads, so a wake queued outside reviewing is sent as it stands, ending with the daemon's
-// sentences.
+// none. Review entry: none.`, and the start row of each carries the fact the claim's send reads,
+// so a wake queued outside reviewing is sent as it stands, ending with the daemon's sentences.
 func TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 	t.Parallel()
 	for _, kind := range wakeKinds {

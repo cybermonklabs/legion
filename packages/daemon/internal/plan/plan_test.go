@@ -136,8 +136,8 @@ func TestALineOfATaskThatDoesNotMergeEndsAtItsLastStep(t *testing.T) {
 	}
 }
 
-// Each role of a step in this release is one of Legion's five, with the type and the phase of
-// today's line that it runs as.
+// Each of Legion's own roles of a step is one of five, with the type of work it does and the phase
+// it runs as.
 func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 	want := map[string]RoleDef{
 		"planner":     {Name: "planner", Type: TypePlanning, Phase: phase.Planning},
@@ -173,6 +173,11 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	want := []phase.Phase{phase.Implementing, phase.Step, phase.Reviewing, phase.Retro, phase.Merging}
 	if got := Line(steps, true); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Line(implementer checker reviewer) = %v, want %v", got, want)
+	}
+	steps, _ = ParseSteps("implementer checker linter")
+	want = []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
+	if got := Line(steps, true); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Line(implementer checker linter) = %v, want %v", got, want)
 	}
 }
 
@@ -320,16 +325,12 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-// CanMoveBack holds every pair except moves into the once-only end phases and
-// pairs of step, which this release's public plan checks do not take.
+// CanMoveBack holds every pair except moves into the once-only end phases.
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
-		"retro-merging",
-		"step-planning", "step-implementing", "step-testing", "step-reviewing", "step-accepting", "step-retro", "step-merging",
-		"planning-step", "implementing-step", "testing-step", "reviewing-step", "accepting-step", "retro-step", "merging-step",
-		"step-step",
+		"retro-merging", "step-retro", "step-merging",
 	}
 	for _, pair := range phase.MovePairs() {
 		from, to, _ := phase.ParsePair(pair)
@@ -339,7 +340,8 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 		}
 	}
 	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
-		{phase.Implementing, phase.Reviewing}, {phase.Implementing, phase.Implementing}} {
+		{phase.Implementing, phase.Reviewing}, {phase.Implementing, phase.Implementing},
+		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step}} {
 		if !CanMoveBack(move[0], move[1]) {
 			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
 		}

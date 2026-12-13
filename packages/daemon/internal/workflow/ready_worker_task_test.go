@@ -580,12 +580,13 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			seedReadyTasks(t, pool, root, stepPlace(1))
 			a := seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer")
 			b := seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer-2")
+			aEntry := int64(1)
 			bEntry := max(int64(2), tc.entry)
 			seedRunAt(t, pool, root.Key, root.Generation, stepPlace(1).StepPlace("a"),
-				a, record.RunEntry{Entry: 1, Task: "Do a."}, stepClock, true)
+				a, record.RunEntry{Entry: aEntry, Task: "Do a."}, stepClock, true)
 			seedRunAt(t, pool, root.Key, root.Generation, stepPlace(1).StepPlace("b"),
 				b, record.RunEntry{Entry: bEntry, Task: "Do b."}, stepClock, true)
-			seedGivenEntry(t, pool, a, 1)
+			seedGivenEntry(t, pool, a, aEntry)
 			seedGivenEntry(t, pool, b, bEntry)
 			ask := ownTaskAsk(phase.Implementing)
 			seedReadyAsks(t, pool, root.Key, ask)
@@ -617,10 +618,14 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			}
 			assertOtherTaskAsItStood(t, pool, tc.agent, before, ask)
 			starts := startsSince(t, pool, root.Key, mark)
+			wantEntry := aEntry
+			if tc.task == "b" {
+				wantEntry = bEntry
+			}
 			if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].PlanTask != tc.task || !starts[0].ResumeTask ||
-				starts[0].Entry != 0 || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, tc.agent) {
-				t.Fatalf("the ready of %s queued the starts %+v, want one resume start of task %s's step under %s's claim, at no entry",
-					tc.agent, starts, tc.task, tc.agent)
+				!starts[0].ResendEntry || starts[0].Entry != wantEntry || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, tc.agent) {
+				t.Fatalf("the ready of %s queued the starts %+v, want one resume start of task %s's step under %s's claim, at queued entry %d, resent (ResendEntry true)",
+					tc.agent, starts, tc.task, tc.agent, wantEntry)
 			}
 		})
 	}
@@ -637,6 +642,7 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Testing)
 			agents := map[string][]claim.Agent{"a": {"impl-a", "test-a"}, "b": {"impl-b", "test-b"}}
+			entries := map[string]int64{"a": 2, "b": 1}
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"implementer", "tester"}, agents: agents["a"], state: record.TaskWaiting},
 				planTask{id: "b", steps: []string{"implementer", "tester"}, agents: agents["b"], state: record.TaskWaiting},
@@ -647,12 +653,12 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			// role's highest entry (record.RoleEntryRun) and b's does not.
 			for i := range 2 {
 				seedRunAt(t, pool, root.Key, root.Generation, stepPlace(i+1).StepPlace("b"), agentClaim(t, root.Key, agents["b"][i]),
-					record.RunEntry{Entry: 1}, stepClock.Add(time.Duration(2*i)*time.Second), i == 1)
+					record.RunEntry{Entry: entries["b"]}, stepClock.Add(time.Duration(2*i)*time.Second), i == 1)
 				seedRunAt(t, pool, root.Key, root.Generation, stepPlace(i+1).StepPlace("a"), agentClaim(t, root.Key, agents["a"][i]),
-					record.RunEntry{Entry: 2}, stepClock.Add(time.Duration(2*i+1)*time.Second), i == 1)
+					record.RunEntry{Entry: entries["a"]}, stepClock.Add(time.Duration(2*i+1)*time.Second), i == 1)
 			}
-			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-a"), 2)
-			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-b"), 1)
+			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-a"), entries["a"])
+			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-b"), entries["b"])
 			ask := ownTaskAsk(phase.Testing)
 			seedReadyAsks(t, pool, root.Key, ask)
 			standAsRows(t, pool, root.Key)
@@ -677,9 +683,9 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			assertOtherTaskAsItStood(t, pool, agent, before, ask)
 			starts := startsSince(t, pool, root.Key, mark)
 			if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].PlanTask != tc.task || !starts[0].ResumeTask ||
-				starts[0].Entry != 0 || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, agent) {
-				t.Errorf("the ready of %s queued the starts %+v, want one resume start of task %s's tester step under %s's claim, at no entry",
-					agent, starts, tc.task, agent)
+				!starts[0].ResendEntry || starts[0].Entry != entries[tc.task] || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, agent) {
+				t.Errorf("the ready of %s queued the starts %+v, want one resume start of task %s's tester step under %s's claim, at queued entry %d, resent (ResendEntry true)",
+					agent, starts, tc.task, agent, entries[tc.task])
 			}
 		})
 	}

@@ -110,12 +110,12 @@ func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) strin
 // The task each agent of an owner's plan is told opens with its working copy line, then, after a
 // line break, its continue line, then names its task and its step in it, each step of the task in
 // order and the report of each earlier step, and, last of what the task composes, the task's text
-// inside a fence. In this walk, the reviewer's two round sentences follow the fence, and the
-// reviewer of the task `implementer reviewer` reads the implementer's report. The retro and the
-// merger, which run no step, are told the task and its steps, and read the runs of the steps from
-// Dispatch; the review's approval, the pass of the task's last step, starts both, the retro as a
-// task of no phase beside the merge. The retro is told the task's text last too, as a step is, and
-// the merger is told none.
+// inside a fence. In this walk, the reviewer's two round sentences follow the fence (a review
+// step's one sentence of its commit follows its fence too), and the reviewer of the task
+// `implementer reviewer` reads the implementer's report. The retro and the merger, which run no
+// step, are told the task and its steps, and read the runs of the steps from Dispatch; the review's
+// approval, the pass of the task's last step, starts both, the retro as a task of no phase beside
+// the merge. The retro is told the task's text last too, as a step is, and the merger is told none.
 func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -635,7 +635,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
 	// The reviewer's run stands on entry 3 and holds its task (roundEntry), and its row holds the
 	// commit the daemon recorded.
-	reviewer := record.Run{Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
+	reviewer := record.Run{Role: claim.RoleReviewer, Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
 	round := reviewedPartOf(daemons) + reviewEntryPartOf(3)
 	for name, composed := range map[string]string{
 		"a start":  task(issue, at, handoff, "the reviewer asked again"),
@@ -862,7 +862,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					work, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, false)
+					work, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
 					return err
 				})
 				return work
@@ -893,7 +893,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, run.Entry.Entry)
 					}
 					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
-					returned, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, false)
+					returned, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
 					if err != nil {
 						return err
 					}
@@ -989,12 +989,12 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		once, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, false)
+		once, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false)
 		if err != nil {
 			return err
 		}
 		held.Task = once
-		if twice, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, false); err != nil {
+		if twice, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, childrenReturn{}, false); err != nil {
 			return err
 		}
 		if sent, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, once); err != nil {

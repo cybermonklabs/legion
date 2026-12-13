@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -36,13 +37,12 @@ func TestThePodWaitHeldNoticeNamesTwoHeldAgentsOfOneRoleApart(t *testing.T) {
 	if want := []string{"implementer (suspended)", "implementer-2 (suspended)"}; !slices.Equal(byOperator, want) {
 		t.Errorf("heldSuspensions names %q as the operator's, want %q: each held agent named by its slot", byOperator, want)
 	}
-	got := podWaitHeldWords("LEGION-208", []pods.PodWait{{Role: claim.RoleImplementer, Slot: "implementer-2"}}, byOperator, byController, 10*time.Minute)
-	want := "implementer-2 of LEGION-208 cannot start. The pod of LEGION-208 cannot start implementer-2, and no role runs in it: " +
-		"the pod was made without the agent's slot, before the deployment defined the role of its step, " +
-		"or by an earlier daemon that cannot give it a task's own branch. " +
+	got := podWaitHeldWords("LEGION-208", []podWaiter{{role: claim.RoleImplementer, slot: "implementer-2",
+		lack: startLack{PodLack: runtime.PodLack{Slot: true}}}}, byOperator, byController, 10*time.Minute)
+	want := "implementer of LEGION-208 cannot start. The pod of LEGION-208 was made without implementer-2, the slot of the claim's agent, and no role runs in it. " +
 		"The daemon removes such a pod when it has had no activity for 10 minutes, but not while the operator or the controller holds a claim of it. " +
 		"The operator suspended implementer (suspended), implementer-2 (suspended). " +
-		"Resume or stop that claim. Then the daemon replaces or removes the pod, and implementer-2 start in a new pod."
+		"Resume or stop that claim. Then the daemon replaces or removes the pod, and implementer start in a new pod."
 	if got != want {
 		t.Errorf("notice = %q, want %q", got, want)
 	}

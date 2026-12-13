@@ -121,6 +121,24 @@ func TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun(t *testing.T
 		if held := rig.claimOf(claim.RoleImplementer); held.Role != claim.RoleImplementer {
 			t.Fatalf("the key's claim holds the role %s while its start waits, want the implementer's still", held.Role)
 		}
+		waiting, err := rig.s.startsWaitingForPod(rig.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		starts := waiting[podUpdateIssue]
+		if len(starts) != 1 {
+			t.Fatalf("waiting starts = %+v, want the tester's credential wait", starts)
+		}
+		dated := waitBegan(rig.s.runtime, rig.sup, podUpdateIssue, podUpdatePod, nil, starts)
+		named := rig.s.waitingRoles(podUpdateIssue, podUpdatePod, nil, starts)
+		if !dated.Equal(starts[0].Since) || len(named) != 1 || !named[0].lack.Credential ||
+			named[0].role != claim.RoleTester || named[0].slot != claim.Agent(claim.RoleImplementer) {
+			t.Fatalf("wait date = %s and named waits = %+v, want the same tester's credential wait dated %s",
+				dated, named, starts[0].Since)
+		}
+		if made := podMadeList(named); made != "before its launcher could safely change implementer to tester" {
+			t.Errorf("the named wait says %q, want the observed credential-wait cause", made)
+		}
 
 		rig.tick()
 		want := credentialWaitReason(claim.RoleTester, claim.Agent(claim.RoleImplementer), podUpdatePod)

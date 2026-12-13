@@ -143,10 +143,11 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 				t.Fatal(err)
 			}
 		}
+		step, _ := record.StepAt(steps[row.StepTask], place)
 		run, err := records.StartRun(t.Context(), tx, task.ID, place, record.RunStart{Claim: token, StartedAt: at,
 			Entry: record.RunEntry{Entry: row.Entry, Task: row.EntryTask}, Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()), Task: row.StepTask,
-					Kind: kind, Step: row.StepPlace, Generation: kept.Generation, Agent: string(token), StartedAt: &at}
+					Kind: kind, Step: row.StepPlace, Role: string(row.Role), Type: string(step.Type), Generation: kept.Generation, Agent: string(token), StartedAt: &at}
 			}})
 		if err != nil {
 			t.Fatal(err)

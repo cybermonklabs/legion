@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // hooksKey is `hooks`, the key every refusal of it names, each with the position of the hook in
@@ -170,10 +169,11 @@ func readHookEvery(value *yaml.Node, field string) (int, error) {
 }
 
 // readHookRoles is a hook's `roles`: the roles its words are put in front of, at least one, each
-// a Legion role of an issue. A name outside the role grammar (roleWordShape) is refused by its
-// place alone (roleEntryAt), never as written; a name of the grammar that is no Legion role, the
-// controller among them, is named. The architect is refused: the daemon's own wake to an
-// architect is a notice it writes itself, and a hook writes none.
+// a name of the role grammar (roleWordShape), which checkDeploymentRoleKeys holds to a role a hook
+// takes once every key is read. A name outside the grammar is refused by its place alone
+// (roleEntryAt), never as written; every other name of the grammar, including the controller, the
+// sub-owner and pod names, is left to checkDeploymentRoleKeys. The architect is refused here: the
+// daemon's own wake to an architect is a notice it writes itself, and a hook writes none.
 func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 	key := field + ".roles"
 	if value == nil {
@@ -192,9 +192,6 @@ func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 			return nil, roleEntryAt(key, index, "a role's name is")
 		}
 		role := claim.Role(name)
-		if !slices.Contains(claim.Roles, role) {
-			return nil, fmt.Errorf("%s names %q, which is not a Legion role (%s)", key, name, runtime.JoinRoles(claim.Roles))
-		}
 		if role == claim.RoleArchitect {
 			return nil, &hookRoleRefusal{field: key, role: role}
 		}
@@ -216,10 +213,10 @@ func (r *hookRoleRefusal) Error() string {
 }
 
 // readHookMoves reads pairs of MovePairs that some task can make as a move back.
-// Self-pairs of step phases count: one role can stand at two steps. An unknown word
-// is refused by its place, never printed; a known pair no line makes back is refused
-// with plan.MoveBackRefusal's reason. An absent key or `any` selects all moves.
-// An explicit empty list is refused, since it selects nothing.
+// Self-pairs of step phases count: one role can stand at two steps, and deployment
+// roles share phase.Step. An unknown word is refused by its place, never printed;
+// a known pair no line makes back is refused with plan.MoveBackRefusal's reason.
+// An absent key or `any` selects all moves. An explicit empty list selects nothing and is refused.
 func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	key := field + ".moves"
 	if value == nil {

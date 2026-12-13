@@ -162,6 +162,9 @@ func TestMovePairsTakeTheStepPairs(t *testing.T) {
 			t.Fatalf("IsMovePair(%s, %s) = %t, want %t", tc.from, tc.to, got, tc.want)
 		}
 	}
+	if from, to, ok := ParsePair("step-step"); !ok || from != Step || to != Step {
+		t.Fatalf("ParsePair(step-step) = %q, %q, %t, want step, step, true", from, to, ok)
+	}
 	pairs[0] = "rubbish"
 	if MovePairs()[0] == "rubbish" {
 		t.Fatal("MovePairs returned the stored slice, which a caller can overwrite")

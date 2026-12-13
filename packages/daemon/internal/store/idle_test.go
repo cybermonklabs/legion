@@ -771,7 +771,7 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 				paused  ReleaseCancelPause
 				missing []string
 			}{
-				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: implementingWorkers},
+				{name: "no GetsBackstop", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers},
 					missing: []string{getsBackstopRule}},
 				{name: "no OpenWorkers", paused: ReleaseCancelPause{At: at, Backstop: time.Hour, GetsBackstop: getsBackstop},
 					missing: []string{openWorkerRule}},
@@ -811,7 +811,7 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 
 			// The control: the same act with both rules records the implementer stopped by the
 			// pause, holds the pod and arms the implementer's backstop an hour after the cancel.
-			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: implementingWorkers,
+			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers,
 				GetsBackstop: getsBackstop})
 			if err != nil || cancelled.Pause != pause.ID || cancelled.Declined != act.declines ||
 				!slices.Equal(cancelled.Stopped, []claim.Role{claim.RoleImplementer}) {
@@ -1564,12 +1564,10 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 
 // The store's rule for a start that waits for its admission slot (slotWaitingStart, read by the
 // idle view and by WaitsForItsSlot) repeats record's outboxInOrder, which holds such a start back
-// until the slot comes. The two must agree about one row encoded as the workflow writes it, or the
-// idle rule holds the pod of an issue waiting in the line again, or releases a pod under a start
-// that is due. For a start marked to wait: without a slot the outbox lists no due start, the idle
-// view reads nothing waiting, and the issue waits for its slot; with a slot the start is due, the
-// view reads it as waiting, and the issue no longer waits. An ordinary start, whose payload carries
-// no `needsSlot`, is due, holds the pod and makes no wait, whether a slot stands or not.
+// until the slot comes. For a current start marked to wait: without a slot the outbox lists no
+// due start, the idle view reads nothing waiting, and the issue waits for its slot. With a slot
+// the start is due, the idle view reads it as waiting, and the issue no longer waits.
+// An ordinary start holds the pod and makes no slot wait, whether a slot stands or not.
 func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1627,6 +1625,39 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			check(true)
+		})
+	}
+}
+
+// A queued start of an earlier custom step must not silence a backstop merely because its phase
+// still reads step. Only the claim of the task's current open run can make the issue wait.
+func TestASlotWaitIgnoresTheCustomStepTheTaskHasLeft(t *testing.T) {
+	t.Parallel()
+	const checker, linter = claim.Role("checker"), claim.Role("linter")
+	const token claim.Token = "legion-legion-legion-208-linter"
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTreeOnRuns(t, st, linter, rootRun{task: "a", claim: token, open: true})
+	records := record.NewStore()
+	slotRecords := podRecords(t, st)
+	for _, role := range []claim.Role{checker, linter} {
+		inTx(t, st, func(tx pgx.Tx) error {
+			row, err := record.NewOutboxRow(rootIssue, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: role,
+				Generation: 1, Phase: phase.Step, PlanTask: "a", Task: "Continue.", NeedsSlot: true}, time.Now())
+			if err != nil {
+				return err
+			}
+			if err := records.Enqueue(ctx, tx, row); err != nil {
+				return err
+			}
+			waits, err := slotRecords.WaitsForItsSlot(ctx, tx, rootIssue)
+			if err != nil {
+				return err
+			}
+			if want := role == linter; waits != want {
+				t.Fatalf("after queuing %s at the linter's open run, waits for its slot = %t, want %t", role, waits, want)
+			}
+			return nil
 		})
 	}
 }

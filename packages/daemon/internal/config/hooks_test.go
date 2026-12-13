@@ -91,9 +91,9 @@ func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 // TestLoadRefuses is one line: every refusal of a single hook names it `hooks[0]`.
 func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings + "]\n" }
 
-// Hooks take moves of any supported line, including step-phase self-pairs.
+// Hooks take moves of any supported line, including deployment steps and step-phase self-pairs.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
-	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "testing-testing"} {
+	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "testing-testing", "step-implementing", "implementing-step", "step-step"} {
 		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
 		if err != nil {
 			t.Fatalf("Load(moves: [%s]): %v", move, err)
@@ -109,31 +109,35 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 	}
 }
 
-// The loader follows the plan's move policy for every known pair; plan tests hold that policy.
+// No task can return into its once-only end phases, but deployment steps and repeated roles can return.
 func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
+	noLine := []string{
+		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
+		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
+		"retro-merging", "step-retro", "step-merging",
+	}
 	loaded := 0
 	for _, move := range phase.MovePairs() {
-		from, to, _ := phase.ParsePair(move)
 		_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
-		if why := plan.MoveBackRefusal(from, to); why != "" {
-			want := fmt.Sprintf(`hooks[0].moves names %q, which no task's line makes as a move back, so the hook would never fire: %s`, move, why)
-			if err == nil || err.Error() != want {
-				t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)
+		if !slices.Contains(noLine, move) {
+			loaded++
+			if err != nil {
+				t.Errorf("Load(moves: [%s]): %v, want the move back loaded", move, err)
 			}
 			continue
 		}
-		if err != nil {
-			t.Errorf("Load(moves: [%s]): %v, want the move back loaded", move, err)
+		why := "retro and merging end every line, in that order"
+		want := fmt.Sprintf(`hooks[0].moves names %q, which no task's line makes as a move back, so the hook would never fire: %s`, move, why)
+		if err == nil || err.Error() != want {
+			t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)
 		}
-		loaded++
 	}
-	if loaded != 36 {
-		t.Errorf("%d pairs were read as moves back, want 36", loaded)
+	if loaded != 49 {
+		t.Errorf("%d pairs were read as moves back, want 49", loaded)
 	}
 }
 
-// Each move is a subtest of its own, named by the move, so that a case that fails stops only that
-// case and every later case still runs under the same fault.
+// Each move is a subtest of its own, so a failing case does not stop the later cases.
 func TestAHookNamingAMoveBackOfARoleAtTwoStepsLoads(t *testing.T) {
 	d := plan.Deployment{Roles: plan.BuiltinRoles()}
 	for _, tc := range []struct{ move, steps string }{

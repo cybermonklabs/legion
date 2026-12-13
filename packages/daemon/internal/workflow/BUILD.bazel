@@ -377,6 +377,7 @@ go_test(
         "return_counts_test.go",
         "review_agent_test.go",
         "review_partial_read_test.go",
+        "review_range_deployment_test.go",
         "review_range_plan_test.go",
         "review_range_reset_test.go",
         "review_range_tasks_test.go",

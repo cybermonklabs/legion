@@ -131,7 +131,7 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 }
 
 // A start of the reviewer that names no round of its own (a wake, a start for news) is told the
-// round of its own task (ReviewerTask): where claims go by task, the reviewed commit and the entry
+// round of its own task (RoundTask): where claims go by task, the reviewed commit and the entry
 // of the reviewer's row where that task stands, at the phase that task stands in; never the
 // reviewer's row now, which is the row of whichever task's reviewer entered last, nor the phase
 // the issue stands in, which is the phase of whichever running task comes first in today's order.
@@ -146,7 +146,7 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 // one task, whose reviewer's row now is the row of a step a later version took off a's line.
 //
 // The fault it catches is a round selected for the role across tasks at the issue's phase.
-// The control is reviewerTaskOnPlan selecting record.RoleEntryRun from EntryRuns instead of its
+// The control is roundTaskOnPlan selecting record.RoleEntryRun from EntryRuns instead of its
 // RunOfEntry/RunOfClaim/task selector, then using standing.Phase instead of the selected scope's
 // phase: a's starts name b's head-b and entry 2, and a's wake while b tests names no round.
 func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
@@ -178,9 +178,9 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
-			got, err := ReviewerTask(context.Background(), nil, taskRecordsAt(t, issue, stored, rows), roundKey, &tc.start)
+			got, err := RoundTask(context.Background(), nil, taskRecordsAt(t, issue, stored, rows), roundKey, &tc.start)
 			if err != nil {
-				t.Fatalf("ReviewerTask: %v", err)
+				t.Fatalf("RoundTask: %v", err)
 			}
 			if want := tc.start.Task + tc.round; got != want {
 				t.Errorf("the reviewer of %s standing in %s is told %q, want %q", roundKey, issue.Phase, got, want)
@@ -209,12 +209,96 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 				running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer", Agent: "reviewer", At: 3}}
 			}
 			issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, tc.stored != nil, running)
-			got, err := ReviewerTask(context.Background(), nil, taskRecordsAt(t, issue, tc.stored, tc.rows), roundKey, &own)
+			got, err := RoundTask(context.Background(), nil, taskRecordsAt(t, issue, tc.stored, tc.rows), roundKey, &own)
 			if err != nil {
-				t.Fatalf("ReviewerTask: %v", err)
+				t.Fatalf("RoundTask: %v", err)
 			}
 			if want := wake + tc.round; got != want {
 				t.Errorf("the reviewer of %s is told %q, want %q, as before", roundKey, got, want)
+			}
+		})
+	}
+}
+
+// A custom review step reads the commit from the stored run selected by claim, task and entry, and
+// from that run's recorded type. Another task's report row, a later plan type, or an already named
+// task must not add a sentence.
+func TestADeploymentReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
+	t.Parallel()
+	const work = "Review the task."
+	for _, tc := range []struct {
+		name        string
+		bAt         int
+		start       record.SuperviseRequest
+		testing     bool
+		planChanged bool
+		want        string
+	}{
+		{name: "the first claim", bAt: 3,
+			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), Task: work},
+			want:  work + reviewedPartOf(stepCommitX)},
+		{name: "the second claim", bAt: 3,
+			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), Task: work},
+			want:  work + reviewedPartOf(stepCommitY)},
+		{name: "news of the first task while the second tests", bAt: 2,
+			start: record.SuperviseRequest{Role: "critic", PlanTask: "a", News: true, Task: work},
+			want:  work + reviewedPartOf(stepCommitX)},
+		{name: "the second task left its review step", bAt: 2,
+			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), Task: work},
+			want:  work},
+		{name: "a claim and entry of another task", bAt: 3,
+			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), PlanTask: "b", Entry: 1, Task: work},
+			want:  work},
+		{name: "a stored testing type names no review", bAt: 3, testing: true,
+			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), Task: work},
+			want:  work},
+		{name: "a review run keeps its type after the plan changes", bAt: 3, planChanged: true,
+			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), Task: work},
+			want:  work + reviewedPartOf(stepCommitX)},
+		{name: "a testing run does not become a review", bAt: 3, testing: true, planChanged: true,
+			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), Task: work},
+			want:  work},
+		{name: "an already named task", bAt: 3,
+			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"),
+				Task: work + reviewedPartOf(stepCommitX), RoundNamed: true},
+			want: work + reviewedPartOf(stepCommitX)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue, stored := roundIssue(t, 3, tc.bAt)
+			for _, steps := range stored.Steps {
+				steps[2].Role = "critic"
+				if tc.testing {
+					steps[2].Type = "testing"
+				}
+			}
+			issue.Phase, issue.Hold = issuePhaseOfTasks(walksOf(roundKey, stored))
+			for i := range issue.Running {
+				if issue.Running[i].Role == claim.RoleReviewer {
+					issue.Running[i].Role, issue.Running[i].Phase = "critic", phase.Step
+				}
+			}
+			rows := []record.PhaseRow{
+				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), StepTask: "a", StepPlace: 3,
+					Entry: 1, EntryTask: work, ReviewedHead: stepCommitX},
+				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), StepTask: "b", StepPlace: 3,
+					Entry: 2, EntryTask: work, ReviewedHead: stepCommitY},
+			}
+			records := taskRecordsAt(t, issue, stored, rows)
+			if tc.planChanged {
+				for _, steps := range records.plan.Steps {
+					if tc.testing {
+						steps[2].Type = "review"
+					} else {
+						steps[2].Type = "testing"
+					}
+				}
+			}
+			got, err := RoundTask(t.Context(), nil, records, roundKey, &tc.start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("the selected custom run's task = %q, want %q", got, tc.want)
 			}
 		})
 	}

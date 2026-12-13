@@ -519,7 +519,7 @@ type NoticeKind string
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
-// worker's own summary and, beside it, the verdict it gave (the tester's pass or fail). A
+// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 type Notice struct {
@@ -1171,13 +1171,16 @@ func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
 	return stated
 }
 
-// CatchUpIssue is one issue of the tree as a catch-up lists it.
+// CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
+// issue's step where it stands at step (Issue.WorkerAt), a role the deployment defines, which the
+// phase alone does not name; it is absent at every other phase.
 type CatchUpIssue struct {
-	Key    string      `json:"key"`
-	Parent string      `json:"parent,omitempty"`
-	Title  string      `json:"title"`
-	Phase  phase.Phase `json:"phase"`
-	Status string      `json:"status"`
+	Key      string      `json:"key"`
+	Parent   string      `json:"parent,omitempty"`
+	Title    string      `json:"title"`
+	Phase    phase.Phase `json:"phase"`
+	StepRole claim.Role  `json:"stepRole,omitempty"`
+	Status   string      `json:"status"`
 }
 
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
@@ -1305,18 +1308,14 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
-// A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
-// of the start's claim or before the deployment defined the role of its step (the outbox's
-// roleWaitsForItsPod), or one whose launcher of the slot of a claim the start gives another role
-// starts a child before its gh files hold the new role's credential or readies a child by its slot
-// (reroleWaitsForCredential), where something holds back what
-// would end that wait: the idle rule keeps the pod because a suspension the operator or the
-// controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
-// that hold); or no claim records the pod, no update round is open over it and no pause's hold
-// keeps it, so no round can open, and the deployment's idle release is off or a decline of the
-// pod stands (told once per wait by the start's fence). Its Role is the first waiting role, and
-// its Reason what the controller is told, in words built from structured fields alone. It tells
-// nobody to delete the pod: the pod's disk can hold work a role did not push.
+// A pod-wait-held notice names an issue whose pod a start or claim's launch waits for: its slot,
+// role or task branch is missing, or the slot's launcher cannot safely change the claim's role.
+// Something holds back the update round or release that would end that wait: a suspension the
+// operator or controller holds, a pause's hold, a decline of the pod, a project limit on update
+// rounds, or disabled idle release where no claim owns the pod. The idle rule tells once per hold
+// streak, the start's fence once per wait, and the walk once per holder. Its Role is the first
+// waiting role, and its Reason is built from structured fields alone. It tells nobody to delete
+// the pod: its disk can hold work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
@@ -1663,8 +1662,8 @@ type SuperviseRequest struct {
 	// either way; what the mark decides is when the worker comes back with it. While the hold
 	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
 	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
-	// the issue's pod for the start (idleWaitingRow). What such a start means for a backstop is
-	// the store's PodRecords.WaitsForItsSlot's to say.
+	// the issue's pod for the start (idleWaitingRow). Whether such a start silences a backstop uses
+	// the same task/run fence as admission (store.PodRecords.WaitsForItsSlot).
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task
@@ -1917,14 +1916,12 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It refuses another project's claim before an executor acts on it.
+// (SuperviseClaimNamed). claim.ResolveSlot is the shared resolution and project check, which
+// refuses a named claim of another project before any executor path acts on it. The record
+// cannot know that project at enqueue. project is the project's token.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
-	if r.Claim != "" {
-		if p, ok := r.Claim.Project(); !ok || p != project {
-			return "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", r.Claim, project)
-		}
-	}
-	return ClaimOrOwn(project, issue, r.Role, r.Claim)
+	token, _, err := claim.ResolveSlot(project, issue, r.Role, r.Claim)
+	return token, err
 }
 
 // ClaimOrOwn is the claim a row or fact of role on issue that names named stands for: named, else
@@ -1932,10 +1929,8 @@ func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
 // which a row or fact written before it named claims stands for as well. project is the project's
 // token.
 func ClaimOrOwn(project, issue string, role claim.Role, named claim.Token) (claim.Token, error) {
-	if named != "" {
-		return named, nil
-	}
-	return claim.NewToken(project, issue, role)
+	token, _, err := claim.ResolveSlot(project, issue, role, named)
+	return token, err
 }
 
 // ClaimIssue is the issue a named claim (SuperviseRequest.Claim) must belong to: the issue its

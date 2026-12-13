@@ -29,7 +29,7 @@ import (
 // nothing else.
 type Type string
 
-// The types Legion's list starts with; a deployment adds its own in a later release.
+// The types Legion's list starts with; a deployment adds its own in its `role_types`.
 const (
 	TypeDesign         Type = "design"
 	TypePlanning       Type = "planning"
@@ -186,8 +186,9 @@ func neededIDs(tasks []Task) map[string]bool {
 	return needed
 }
 
-// RoleDef is a role a step can name: its name, its type, and the phase of today's line it runs as
-// in this release, where each step is a phase.
+// RoleDef is a role a step can name: its name, its type, and, for Legion's own roles of a step,
+// the phase it runs as (RunsAs). How a step runs is decided by its role's name alone, so a role
+// of the deployment leaves Phase empty and runs as phase.Step.
 type RoleDef struct {
 	Name  string
 	Type  Type
@@ -210,12 +211,13 @@ type Plan struct {
 	RoleBlocks []string
 }
 
-// Deployment is what the deployment gives a plan: the roles a step can name, by name. In this
-// release that is BuiltinRoles alone.
+// Deployment is what the deployment gives a plan: the roles a step can name, by name, which are
+// Legion's own (BuiltinRoles) and each role the deployment's settings define.
 type Deployment struct{ Roles map[string]RoleDef }
 
-// Defines says whether a step of the deployment can name role: whether its table (Roles) holds
-// it, which in this release holds Legion's own step roles alone (BuiltinRoles).
+// Defines says whether a step of the deployment can name role: one of Legion's own step roles or a
+// role its settings define. A role it does not define is one a daemon restarted without, whose
+// step no role may start (the workflow's Walk.lostAt) and whose claim no message reaches.
 func (d Deployment) Defines(role string) bool {
 	_, defined := d.Roles[role]
 	return defined
@@ -242,10 +244,10 @@ type Element struct {
 	Names []string
 }
 
-// BuiltinRoles is Legion's own roles of a step, each with its type and the phase it runs as: the
-// planner, the implementer, the tester, the reviewer and acceptance, the owner's reading of the
-// finished work. The architect, the merger and the controller are no roles of a step. The answer
-// is a fresh map, so a caller that changes it leaves the next caller's answer whole.
+// BuiltinRoles is Legion's own roles of a step, each with its type: the planner, the implementer,
+// the tester, the reviewer and acceptance, the owner's reading of the finished work. The
+// architect, the merger and the controller are no roles of a step. The answer is a fresh map, so a
+// caller that changes it leaves the next caller's answer whole.
 func BuiltinRoles() map[string]RoleDef {
 	roles := make(map[string]RoleDef, len(builtinRoles))
 	for _, role := range builtinRoles {
@@ -254,24 +256,29 @@ func BuiltinRoles() map[string]RoleDef {
 	return roles
 }
 
-// BuiltinRoleNames is the names of BuiltinRoles in byte order, the order builtinRoles lists them
-// in. The answer is the caller's own.
+// BuiltinRoleNames is the names of BuiltinRoles in byte order. The answer is the caller's own.
 func BuiltinRoleNames() []string {
 	names := make([]string, 0, len(builtinRoles))
 	for _, role := range builtinRoles {
 		names = append(names, role.Name)
 	}
+	slices.Sort(names)
 	return names
 }
 
-// builtinRoles is BuiltinRoles, listed by name in byte order (BuiltinRoleNames). No other reader
-// reads the order: a task names its steps in any order (Supported).
+// BuiltinRolesInOrder is BuiltinRoles in the order of today's line, the order an architect is told
+// them in. The answer is a fresh slice, so a caller that changes it leaves the next caller's answer
+// whole.
+func BuiltinRolesInOrder() []RoleDef { return slices.Clone(builtinRoles) }
+
+// builtinRoles is BuiltinRoles, listed in the order of today's line (BuiltinRolesInOrder). No
+// check reads the order: a task names its steps in any order (Supported).
 var builtinRoles = []RoleDef{
-	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
-	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
 	{Name: "planner", Type: TypePlanning, Phase: phase.Planning},
-	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
+	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
 	{Name: "tester", Type: TypeTesting, Phase: phase.Testing},
+	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
+	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
 }
 
 // RunsAs is the phase a step of role runs as: each of Legion's five roles of a step the phase
@@ -370,8 +377,9 @@ func Line(steps []Step, merges bool) []phase.Phase {
 }
 
 // CanMoveBack says whether some task Refusals takes moves back from from to to on its Line.
-// It reads all tasks of at most mostEnumeratedSteps, including repeated roles and keys.
-// A later implementer can therefore return to an earlier reviewer or implementer step.
+// It reads tasks of at most mostEnumeratedSteps, including repeated roles and keys.
+// Two deployment roles stand for every role that runs as phase.Step, including step-step.
+// A later implementer can return to an earlier reviewer or implementer step.
 // The config loader takes a hook's moves from this set and explains other pairs with MoveBackRefusal.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
@@ -430,10 +438,16 @@ func movesBackOf(most int) map[string]bool {
 // Keys affect whether Refusals takes a task, not the phase a step runs as.
 var stepKeys = []string{"", "owner", "a"}
 
-// eachTakenTask enumerates tasks the public plan checks take, using Legion's roles:
-// register_plan and default_steps take no deployment role yet.
+// eachTakenTask includes deployment roles because their steps share phase.Step regardless of name.
 func eachTakenTask(most int, take func([]Step)) {
-	d := Deployment{Roles: BuiltinRoles()}
+	roles := slices.Clone(builtinRoles)
+	for _, name := range []string{"deployment-a", "deployment-b"} {
+		roles = append(roles, RoleDef{Name: name, Type: TypeTesting})
+	}
+	d := Deployment{Roles: map[string]RoleDef{}}
+	for _, role := range roles {
+		d.Roles[role.Name] = role
+	}
 	var choose func([]Step)
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
@@ -443,7 +457,7 @@ func eachTakenTask(most int, take func([]Step)) {
 		if len(steps) == most {
 			return
 		}
-		for _, role := range builtinRoles {
+		for _, role := range roles {
 			for _, key := range stepKeys {
 				choose(append(slices.Clone(steps), Step{Role: role.Name, Key: key}))
 			}

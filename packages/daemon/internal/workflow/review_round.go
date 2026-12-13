@@ -20,7 +20,8 @@ import (
 // is raised. Outside reviewing they name `none` for both: a wake queued there is no task of the
 // round, and the outbox can deliver it after the issue is back in reviewing, since a wake names no
 // phase (wakeRow). The entry's sentence is the task's last, the shape the reviewer reads it in.
-// For any other role it is task as it is.
+// A custom review step names only its previous reviewed commit, when known; its verdict does not
+// submit a GitHub review and needs no entry sentence.
 //
 // The two sentences are the task's last two whatever the row holds, so no text of the task can
 // stand where one of the daemon's sentences stands: a retry's reason or a title that ends with the
@@ -31,7 +32,7 @@ import (
 //
 // It is one of the two places the sentences enter a task, and its two callers are the places every
 // reviewer's task this release composes passes: the queue, for every task it queues (queuedRow,
-// through ReviewerTask, which the daemon's start of a reviewer queued for news alone reads too),
+// through RoundTask, which the daemon's start of a role queued for news alone reads too),
 // and the raise of an entry, which stores its task through it (enter). The other is the claim's
 // send of a task no such queue named (supervise's Delivery.message), which names `none` for both.
 // So the reviewer reads the difference from the commit to the head, or the whole change for
@@ -45,6 +46,9 @@ import (
 // the record holds exactly what the worker is sent.
 func namingTheReviewRound(task string, role claim.Role, at phase.Phase, reviewed string, entry int64) string {
 	if role != claim.RoleReviewer {
+		if at == phase.Step && claim.IsDeploymentRole(role) && reviewround.IsHead(reviewed) {
+			return task + reviewround.CommitSentence(reviewed)
+		}
 		return task
 	}
 	if at != phase.Reviewing {
@@ -85,4 +89,13 @@ func roundEntry(run record.Run) int64 {
 // change the round or range this task receives.
 func taskReviewer(s TaskScope, rows []record.PhaseRow) (phase.Phase, record.PhaseRow) {
 	return s.at(), phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer)
+}
+
+// NamesTheRound says whether namingTheReviewRound can add a sentence to a task of role: the
+// reviewer's, and a role the deployment defines, whose review step names its commit. So a stored
+// task of such a role is marked as named (record.SuperviseRequest.RoundNamed), the queue names
+// the others (queuedRow), and the daemon's start executor names such a start queued for news alone
+// (its newsForStart).
+func NamesTheRound(role claim.Role) bool {
+	return role == claim.RoleReviewer || claim.IsDeploymentRole(role)
 }

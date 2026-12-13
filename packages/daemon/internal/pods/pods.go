@@ -238,10 +238,19 @@ type IdleRoot struct {
 	Answered       bool
 }
 
+// PodWaitingStart identifies each waiting launch by role, claim slot and task branch.
+// Two agents of one role and two branches on one slot remain distinct.
+type PodWaitingStart struct {
+	Role   claim.Role
+	Slot   claim.Agent
+	Branch string
+}
+
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits for the
 // issue's live pod: it lacks the slot or role (roleWaitsForItsPod), task-branch adoption
 // (taskBranchWaitsForItsPod), or a launcher that can change the slot's claim's role safely
 // (reroleWaitsForCredential, runtime.DriftCredentialWait). Operators read it there.
+// Every daemon reader tests awaits_pod_since (StartWaitsForPodSQL), never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, for one of the
@@ -252,7 +261,7 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // says the row waits so, from when.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
-// view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
+// view, for its Waiting and its WaitingStarts, and the release's boundary and teardown
 // (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
 // (record.Postgres.StartsWaitingForPodSince). It lives here because store and record import neither
 // each other, and both import this package.
@@ -260,17 +269,14 @@ func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
 
-// StepRoleSQL is the role of the step an issue stands at, over key and generation, SQL expressions
-// of the issue's key and of its run's generation, read from the issue's step-run rows
-// (step_starts): the role the run's step runs as (RunRoleSQL), which the run stores, of the open
-// run of a step (kind 'step') of that generation, the first in task id order, since a held task's
-// run stays open while its hold stands; else the latest run of the step a stopped task stands at
-// (plan_tasks.state 'stopped', at its place), whose run its stop ended, since a stopped task keeps
-// its place; and the empty string where the generation holds no such run: no act yet, a step that
-// waits for its agent, whose run its delivered start opens (nothing of it has started, as the
-// issue's running steps leave it out, RunningColumn), its retro or its merge. The subquery finds
-// one row at most whatever the plan's count of tasks. A later version of the plan that puts
-// another role at the run's place, or takes its step off the line, leaves the run's role as it is.
+// StepRoleSQL is the role of the custom step an issue stands at, over key and generation, SQL
+// expressions of the issue's key and generation, read from its step-run rows (step_starts). Only
+// a run whose stored role runs as phase.Step participates: a built-in step of another task can
+// precede it in task id order without replacing the role the issue serves at step.
+// It reads the first open custom-step run in task id order, including a held task's open run,
+// else the latest run of the custom step a stopped task stands at. A step waiting for its agent
+// has no run until its start is delivered. The subquery finds at most one row, and a later plan
+// version that changes or removes the step leaves the stored run's role unchanged.
 //
 // It is the one function of that role, and both its readers embed this text: the issue's own read,
 // which computes the role the state route serves (record's observedStepRoleColumn,
@@ -280,6 +286,7 @@ func StartWaitsForPodSQL(row string) string {
 func StepRoleSQL(key, generation string) string {
 	return `coalesce((select ` + RunRoleSQL("r") + ` from step_starts r
 		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
+		and (case ` + RunRoleSQL("r") + string(stepRolePhasesSQL) + `) = 'step'
 		and (r.run = 'open' or exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
 			and t.task = r.task and t.state = 'stopped' and t.running_kind = 'step' and t.position = r.place))
 		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
@@ -574,15 +581,14 @@ type IdleView struct {
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
 	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod
 	// (StartWaitsForPodSQL, whose causes StartWaitsForPodPrefix names) is no such delivery either:
-	// the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule reads only
+	// the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads only
 	// whether there is one, so the store reads only that.
 	Waiting bool
-	// Each waiting start is named by its claim's slot, so two agents of one role are distinct.
-	// StartsWaitingForPod lists the starts that wait for the issue's pod (an outbox start row
-	// StartWaitsForPodSQL holds, for one of the causes Waiting names): only the pod's update round
-	// or its release lets them start. Starts are distinct by slot and ordered by when their outbox
-	// rows were queued.
-	StartsWaitingForPod []PodWait
+	// WaitingStarts are the starts that wait for the issue's pod, each role, slot and task branch
+	// once, in the order their rows were queued (PodWaitingStart). Only the pod's update round or
+	// release lets them start. The release of a pod no claim owns reads them for its notice of a
+	// held wait, naming what the runtime observes rather than inferring a cause from the wait.
+	WaitingStarts []PodWaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
@@ -944,8 +950,3 @@ func (d IdleDecline) checked() time.Time {
 	return d.CheckedAt
 }
 
-// PodWait is a start that waits for its issue's pod, named by its step's role and claim's slot.
-type PodWait struct {
-	Role claim.Role
-	Slot claim.Agent
-}

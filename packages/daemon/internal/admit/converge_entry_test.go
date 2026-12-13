@@ -37,8 +37,7 @@ type convergeRow struct {
 	// flip changes the one field this row is about into the shape that is sent the work. It is
 	// required of a row that is not started and is never set on one that is.
 	flip func(*convergeRow)
-	// stands is the phase the member is in, which names the role that works it
-	// (record.TodaysRole).
+	// stands selects the phase of this fixture's default-line step.
 	stands phase.Phase
 	// lingers records the root as a park left it: phase done at a status that is not todo, with
 	// a linger deadline ahead.

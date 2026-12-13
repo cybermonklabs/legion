@@ -35,7 +35,7 @@ import (
 const (
 	StatusClean        = 0 // the write is clean
 	StatusSetupFailure = 2 // a check could not run or finish, or a 404 for the destination
-	StatusRefused      = 3 // the write names something private
+	StatusRefused      = 3 // the write was refused
 	checkWantsStdin    = 4 // the gh call reads standard input; buffer it and ask again
 )
 

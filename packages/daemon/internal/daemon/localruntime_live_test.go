@@ -161,7 +161,8 @@ type localRuntime struct {
 	// makes it, tells its pane it as XDG_STATE_HOME, and ends what the pane's generation left
 	// under it once the pane's process group has ended (endRoleProcesses). The rig keeps one for
 	// each claim (rigRoleStateHome).
-	stateHome func(stateDir string, token claim.Token) string
+	stateHome    func(stateDir string, token claim.Token) string
+	workspaceDir func(issue string) string
 
 	mu      sync.Mutex
 	panes   map[claim.Token]*localPane
@@ -587,6 +588,9 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 // workDir is the working directory of every pane of issue, which launch makes: the roles of one
 // issue share it, as they share the issue's jj workspace in a pod.
 func (r *localRuntime) workDir(issue string) string {
+	if r.workspaceDir != nil && issue != "" {
+		return r.workspaceDir(issue)
+	}
 	return filepath.Join(r.stateDir, "workspaces", issue)
 }
 

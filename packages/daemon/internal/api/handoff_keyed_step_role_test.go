@@ -149,7 +149,7 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 		t.Fatalf("the stored run's completing role = %s, want reviewer", role)
 	}
 	run := position.roleEntry(role)
-	generation, entry, _ := claimServes(c, *position.issue, position.phase, role, run.Entry.Entry)
+	generation, entry, _ := position.claimServes(c, role, run.Entry.Entry)
 	if generation != 1 || entry != 2 {
 		t.Errorf("the completion serves generation %d entry %d, want generation 1 entry 2", generation, entry)
 	}

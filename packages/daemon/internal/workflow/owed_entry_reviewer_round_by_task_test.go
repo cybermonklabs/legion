@@ -18,7 +18,7 @@ import (
 // The send of an owed entry whose run stores no task gives a reviewer its phase's resume task
 // naming the round of its own step's task (sendOwedEntry, namingReviewRun), at the phase that
 // task's canonical scope stands in (TaskScope.at), as a reviewer's start queued without its round
-// names it (ReviewerTask). Its reviewed head is read from the task's own report and its entry
+// names it (RoundTask). Its reviewed head is read from the task's own report and its entry
 // from the stored run, never at the issue's phase, which is the phase of whichever running task
 // comes first in today's order. On roundKey's plan (roundIssue), a's reviewer's row stands on
 // entry 2 with no stored task and head-a reviewed, and b's
