@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The helpers below read one of this package's statements the way a plan test reads it: as the
@@ -160,7 +161,7 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "analyze "+strings.Join(names, ", ")); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, "analyze "+strings.Join(names, ", ")); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 }

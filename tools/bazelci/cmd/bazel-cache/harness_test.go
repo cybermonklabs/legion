@@ -594,7 +594,7 @@ func (h *harness) entry(name string) (*bucket.ActionResult, bucketfake.Object) {
 }
 
 // requirePass fails unless the bucket's entry at name is a pass that holds the fixture's bytes and
-// carries the tag the lifecycle rules match.
+// carries the tag the upload sets on each object of a pass, legion-expire=yes.
 func (h *harness) requirePass(name string, want []byte) bucketfake.Object {
 	h.t.Helper()
 	a, o := h.entry(name)

@@ -119,6 +119,21 @@ func (a *Admission) lastStands(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return err == nil && counted && writes == last.writes, err
 }
 
+// standingRead is the pass's last read where it still stands in tx (lastStands), and a fresh read
+// of the project (readPass) otherwise: a pass that follows a judgement of the same records in its
+// own transaction, with nothing a judgement reads written between — a rank read's pass after the
+// check of its answer (applyRankRead) — reads them no second time.
+func (a *Admission) standingRead(ctx context.Context, tx pgx.Tx) (passRead, error) {
+	stands, err := a.lastStands(ctx, tx)
+	if err != nil {
+		return passRead{}, err
+	}
+	if stands {
+		return a.last.passRead, nil
+	}
+	return a.readPass(ctx, tx)
+}
+
 // admission is the admission judgement of j under cap (blockers.AdmissionOf): the block and its
 // parts, read from j alone.
 func (j *passJudgement) admission(cap int) blockers.AdmissionJudgement {

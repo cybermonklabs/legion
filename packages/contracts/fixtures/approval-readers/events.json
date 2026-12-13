@@ -1,0 +1,205 @@
+{
+  "own_approved": {
+    "id": 1,
+    "issue_key": "READER-1",
+    "artifact_id": null,
+    "project": "READER",
+    "seq": 1,
+    "type": "artifact.approved",
+    "actor": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "notify": true,
+    "created_at": "2000-01-01T00:00:03Z",
+    "payload": {
+      "kind": "person",
+      "name": "spec.md",
+      "actor": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "ask_id": null,
+      "reason": null,
+      "version": 1,
+      "artifact_id": "00000000-0000-4000-8000-000000000002",
+      "content_sha256": "d362b0407b79aad0937525e4245c69ff1b7d7a9be38bde926a18cfef4ab959e6",
+      "carries_version": null,
+      "content_sha256_source": "insert"
+    }
+  },
+  "carried_approved": {
+    "id": 2,
+    "issue_key": "READER-1",
+    "artifact_id": null,
+    "project": "READER",
+    "seq": 3,
+    "type": "artifact.approved",
+    "actor": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "notify": true,
+    "created_at": "2000-01-01T00:00:08Z",
+    "payload": {
+      "kind": "person",
+      "name": "notes.md",
+      "actor": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "ask_id": null,
+      "reason": "Carried forward from the approval of version 1: this version's text is that version's, unchanged.",
+      "version": 3,
+      "artifact_id": "00000000-0000-4000-8000-000000000004",
+      "content_sha256": "087b6ac3dfa554309f1f2f19234c9b131c64c7ea037653170ab0d6ee9fbe01db",
+      "carries_version": 1,
+      "content_sha256_source": "insert"
+    }
+  },
+  "plan_review_approved": {
+    "id": 4,
+    "issue_key": "READER-1",
+    "artifact_id": null,
+    "project": "READER",
+    "seq": 5,
+    "type": "artifact.approved",
+    "actor": {
+      "kind": "session",
+      "id": "session-0123456789abcdef"
+    },
+    "notify": false,
+    "created_at": "2000-01-01T00:00:11Z",
+    "payload": {
+      "kind": "plan_review",
+      "name": "plan.md",
+      "actor": {
+        "id": "session-0123456789abcdef",
+        "kind": "session"
+      },
+      "ask_id": null,
+      "reason": null,
+      "version": 1,
+      "artifact_id": "00000000-0000-4000-8000-000000000006",
+      "content_sha256": "40c9f6da7ea56d0ae851a7114f073945adaf8903e44383452f4111abcdb86a5d",
+      "carries_version": null,
+      "content_sha256_source": "insert"
+    }
+  },
+  "changes_requested": {
+    "id": 5,
+    "issue_key": "READER-1",
+    "artifact_id": null,
+    "project": "READER",
+    "seq": 7,
+    "type": "artifact.changes_requested",
+    "actor": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "notify": true,
+    "created_at": "2000-01-01T00:00:16Z",
+    "payload": {
+      "kind": "person",
+      "name": "changes.md",
+      "actor": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "ask_id": null,
+      "reason": "Name the rollback path.",
+      "version": 1,
+      "artifact_id": "00000000-0000-4000-8000-000000000009",
+      "content_sha256": "fb41441efb7443577d7572ad66ce7ca8234d4436b69d3b9ebc72d4991df04e8f",
+      "carries_version": null,
+      "content_sha256_source": "insert"
+    }
+  },
+  "carried_version": {
+    "id": 3,
+    "issue_key": "READER-1",
+    "artifact_id": null,
+    "project": "READER",
+    "seq": 4,
+    "type": "artifact.version",
+    "actor": {
+      "kind": "session",
+      "id": "session-0123456789abcdef"
+    },
+    "notify": false,
+    "created_at": "2000-01-01T00:00:08Z",
+    "payload": {
+      "name": "notes.md",
+      "version": {
+        "size": 84,
+        "named": false,
+        "number": 3,
+        "authors": [
+          {
+            "id": "session-0123456789abcdef",
+            "kind": "session"
+          }
+        ],
+        "summary": null,
+        "created_at": "2000-01-01T00:00:08Z"
+      },
+      "artifact_id": "00000000-0000-4000-8000-000000000004"
+    }
+  },
+  "draft_created": {
+    "id": 7,
+    "issue_key": "READER-1",
+    "artifact_id": null,
+    "project": "READER",
+    "seq": 8,
+    "type": "artifact.created",
+    "actor": {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    },
+    "notify": true,
+    "created_at": "2000-01-01T00:00:20Z",
+    "payload": {
+      "artifact": {
+        "id": "00000000-0000-4000-8000-000000000012",
+        "kind": "doc",
+        "name": "draft.md",
+        "slug": "draft-md",
+        "primary": false,
+        "project": "READER",
+        "ref_key": "READER-1/draft-md",
+        "versions": [
+          {
+            "size": 29,
+            "named": false,
+            "number": 1,
+            "authors": [
+              {
+                "id": "alice",
+                "kind": "user",
+                "proven": true
+              }
+            ],
+            "summary": null,
+            "created_at": "2000-01-01T00:00:20Z"
+          }
+        ],
+        "issue_key": "READER-1",
+        "created_at": "2000-01-01T00:00:21Z",
+        "created_by": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "session_id": null
+      }
+    }
+  }
+}

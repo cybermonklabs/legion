@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -69,6 +70,9 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
+	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
+	// route, never to the controller; without a topic they are logged as undelivered.
+	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
@@ -233,6 +237,12 @@ type workflowRuntime struct {
 	// admission pass.
 	lingerWake *lingerWake
 	rankWake   chan struct{}
+	// owedPasses carries each owe and each committed pass admission reports (admit's pass rule,
+	// Admission.Apply) to the daemon's one timer for the owed admission pass (wakeForOwedPasses);
+	// openWorkflow registers it with the admission. owedRest is the floor of the rest that timer
+	// keeps after the last pass (overrides.owedRest), zero being owedPassRest; a test lowers it.
+	owedPasses *owedPassTimer
+	owedRest   time.Duration
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
@@ -255,6 +265,11 @@ type workflowRuntime struct {
 	// the asked-for one as (repositories.serving), so a name recorded before a configured rename's
 	// transfer is read on the installation that holds the repository now.
 	defaultBranches *defaultBranches
+	// roleFiles reads a repository's role file, `.legion/roles/<role>.md`, for a launch:
+	// a worker's at its issue's recorded default branch and the controller's from the project's
+	// default repository (repositoryRoles), which the plan lends the launch's specs and the
+	// controller secret route.
+	roleFiles *repositoryRoles
 	// repositories is the repository state: what GitHub answered for each repository the daemon
 	// prepared, and the repositories the live records name. installs answers each App's
 	// installation on a repository (prepareName). followRequested counts the follows asked for
@@ -902,6 +917,14 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
 	w.defaultBranches.onHold = w.heldThroughLimit
+	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, log)
+	// The alert route is made before any GitHub call, so a deployment whose alert topic names no
+	// topic stops here, before the boot spends anything.
+	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	w.alerts = alerts
 	log.Info("legion workflow boot stage", "stage", "appauth")
 	// One policy and one clock for every wait of the start for GitHub's rate limit: the App logins
 	// read, then the key proof (appCallBounds.rateLimits).
@@ -971,6 +994,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// pass reports only with the state events on, which the boot turns on after this.
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
+	// Every fact that owes an admission pass, every catch-up release and every committed pass tell
+	// the daemon's one timer for the owed pass, which applies it once the rest after the last pass
+	// has passed (wakeForOwedPasses, which run starts). It is registered before any fact applies,
+	// so it hears the boot's own passes.
+	w.owedPasses = newOwedPassTimer()
+	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
 	// The chain and why its order is load-bearing are admit.Handlers'. Neither decider could write
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
@@ -1667,41 +1696,31 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	return admission
 }
 
-// engineWorkspaceDir is the directory the runtime cfg names starts an issue's role process in,
+// engineWorkspaceDir is the issue workspace the runtime cfg names tells every role process of an
+// issue as LEGION_WORKSPACE, and the directory every role process but the reviewer's starts in,
 // which every task the engine composes names (workflow.Config.WorkspaceDir) and every send of a
-// worker's task names again (workingCopy): for every role but the reviewer, each runtime's own
-// function that places the workspace, sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir
-// under the state directory under tmux; for the reviewer, its own clone of the issue
-// (workspace.ReviewLocation) under the root each runtime keeps it under, sandbox.TreeRoot on the
-// issue's volume and the state directory on the daemon's host, since the reviewer works there and
-// no other role does. It is asked for the issue key, the repository it is handed and the role: at
-// a composing the repository the issue's record holds and the phase's worker
-// (workflow.WorkingCopy), and at a send the one the claim's process works
-// (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
-// claim's role. A task on a branch of its own asks it for the name of its working copy,
-// <KEY>.<part>, in place of the key: every role, the reviewer included, gets that name's directory
-// beside the issue's workspace, in the same directory of workspaces (workspace.Location), because
-// the reviewer's adoption of a task's branch takes that task's working copy in the issue's clone
-// and nothing is built on the reviewer's own clone. A record that holds no repository, or one that
+// worker's task names again (workingCopy): each runtime's own function that places the workspace,
+// sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir under the state directory under
+// tmux. It is asked for the issue key and the repository it is handed: at a composing the
+// repository the issue's record holds (workflow.WorkingCopy), and at a send the one the claim's
+// process works (supervise.Claim.WorkingRepository), the zero Repository for a launch that named
+// none. A task on a branch of its own asks it for the name of its working copy, <KEY>.<part>, in
+// place of the key, and gets that name's directory beside the issue's workspace, in the same
+// directory of workspaces (workspace.Location). A record that holds no repository, or one that
 // does not parse, is not asked of the runtime: no launch of it reaches the runtime
 // (specs.workerSpawnSpec refuses it), so its task names the branch alone. The runtime answers the
 // zero Repository as its launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`,
 // and the Sandbox runtime refuses it (workspace.Location). A repository the runtime refuses names
 // no directory, and the task names the branch alone.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
-	root := cfg.StateDir
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
-		root, place = sandbox.TreeRoot, sandbox.WorkspaceDir
+		place = sandbox.WorkspaceDir
 	}
-	return func(key string, repo ghrepo.Repository, role claim.Role) string {
+	return func(key string, repo ghrepo.Repository) string {
 		dir, err := place(repo, key)
-		_, part, ok := claim.BranchTask(claim.IssueBranch(key))
-		if err == nil && role == claim.RoleReviewer && !repo.IsZero() && (!ok || part == "") {
-			dir, err = workspace.ReviewLocation(root, repo, key)
-		}
 		if err != nil {
 			return ""
 		}
@@ -1783,9 +1802,13 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
 	// notice wakes its outbox lane through the records' own lane wake once it commits.
+	// The GitHub consumer sends each failed watched run to the alert route, including cancellations
+	// with no newer replacement (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced).
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
+		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
+		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
+		NakDelay: time.Second, Logger: w.log,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
@@ -2354,7 +2377,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository, c.Role)
+	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -2362,7 +2385,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository, c.Role)
+	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
 	if own == carried.Task {
 		return task, d.News, nil
 	}
@@ -2585,6 +2608,13 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// takes the lock every fact applies under: a read of the live records for the repository
 	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
 	// writes end as a fact does (intake.OpenSettlers), before it commits.
+	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
+	// another fact takes its turn.
+	turn, err := w.pool.FactTurn(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)
+	}
+	defer turn()
 	var refused []string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
@@ -2747,15 +2777,14 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
-// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings the
-// one there to head, the head the launch gives the reviewer, at every reviewer launch
-// (outbox.ensureReviewClone), through the outbox, which orders it with every other provision of
-// the shared clone it is made from.
-func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error {
+// ensureReviewObjects fills an issue workspace's shared object store with a tmux reviewer launch's
+// two commits through the outbox (outbox.ensureReviewObjects), which orders it with every other
+// provision of the shared clone, as ensureWorkspace does.
+func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
-		return fmt.Errorf("provision the review clone of %s: the workflow's outbox is not attached yet", issue)
+		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)
 	}
-	return w.outbox.ensureReviewClone(ctx, issue, repo, defaultBranch, head)
+	return w.outbox.ensureReviewObjects(ctx, issue, repo, git, base, head)
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
@@ -2884,11 +2913,11 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // supervisor's own (supervise.WakePace, the rate and the burst the machines are held to), which
 // the outbox reads through that supervisor where it writes the line (wakeRan); the pacer both
 // lanes wait in — the workflow's catch-up through its catchUpPacing, the machines at their gate —
-// was built before either of them (run). The outbox's two reads of one pull
-// request, the merge-queue read and the second read of a conflicting head, read GitHub through
-// this runtime's own read of a pull request, apply its answer as every read of this runtime does,
-// the base's rules read with it on a conflicting answer, and wait this runtime's wait before they
-// read again (readPullRequest, applyMergeability, mergeStateWait); a second read whose last
+// was built before either of them (run). The outbox's merge-queue read uses this runtime's
+// head-bound read and mergeability callback. Its conflict confirm follows an open newer head,
+// prepares the whole answer, records a merged answer, or applies its mergeability
+// (readPullRequest, followHead, readMergeabilityAnswer, applyMergeabilityAnswer). Both rows wait
+// this runtime's wait before another attempt (mergeStateWait); a conflict confirm whose last
 // attempt read no answer hands the head to this runtime's merge-state reader to follow
 // (queueMergeStateFollow). The outbox's branch create runs the private-name rules boot compiled
 // (privateNameRules). All are set before the records' wake can reach the outbox
@@ -2909,10 +2938,14 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
+	w.outbox.followHead = w.followHead
+	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
 	w.outbox.openPullRequestsOn, w.outbox.heardSpelling = w.openPullRequestsOn, w.heardSpelling
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
+	w.outbox.gitOrigin = supervision.cfg.GitOrigin
+	w.outbox.alerts = w.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep
@@ -3502,6 +3535,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+		w.wakeForOwedPasses(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
 		w.readDeliveryRank(store.ForConcurrentWorker(running))
 		return nil
 	})
@@ -3665,11 +3702,19 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 			w.log.Warn("admission: a hold has not released", "waiting", waiting.Round(time.Second),
 				"target", w.admission.Target(), "ack_floor", position.AckFloorStream)
 		}
-		hold := w.admission.Holds()
+		hold, target := w.admission.Holds(), w.admission.Target()
+		// A position short of the target releases nothing, yet admission's release runs a whole pass
+		// on it (Admission.release). The ack floor moves at almost every tick while a backlog drains,
+		// so applying each such reading would run one pass after another for the whole hold and
+		// starve the consumer the hold waits for. Only a reached position is applied; the passes the
+		// line owes meanwhile run as every other fact's do.
+		if !position.Reached(target) {
+			continue
+		}
 		if haveLast && position == last && hold == lastHold {
 			continue
 		}
-		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, w.admission.Target(), position.AckFloorStream, position.Idle)
+		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.Idle)
 		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...); err != nil {
 			w.log.Warn("apply Dispatch consumer position failed", "error", err)
 			continue

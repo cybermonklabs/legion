@@ -227,6 +227,21 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		})
 	}
 
+	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
+	// production's size.
+	const budget = 20
+	scaled, err := ScaledPoolSizes(budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withBudget, err := Open(context.Background(), withPoolSize.String(), WithPoolBudget(budget))
+	if err == nil {
+		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
+	}
+	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceiling is %d.", scaled.Shared)) {
+		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
+	}
+
 	// The refusal is specific: the same connection string without the parameter still opens.
 	store, err := Open(context.Background(), base)
 	if err != nil {
@@ -316,6 +331,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_grammar_owed",
 		"refs_forms_owed",
 		"refs_store_forms_owed",
+		"refs_result_forms_owed",
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
@@ -373,6 +389,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_grammar_owed_enqueued",
 		"refs_forms_owed_enqueued",
 		"refs_store_forms_owed_enqueued",
+		"refs_result_forms_owed_enqueued",
 		"refs_decisions_forms_owed_enqueued",
 		"refs_decisions_forms_seed_owed_enqueued",
 		"comment_blocks_node_id",
@@ -1295,6 +1312,12 @@ type templateLadder struct {
 	// applying, when it is not nil, runs on the building test's goroutine just before a build
 	// applies each migration: a test's hook to hold a build open. The package's ladder has none.
 	applying func(t *testing.T, migration pgmigrate.Migration)
+	// atHead, when it is not nil, runs on the template of latestVersion once its migrations are
+	// applied, before it is published: the package's ladder builds the search indexes there, as a
+	// boot does after its migrations on a table this small (Store.BuildSearchIndexes), so a test
+	// at the head reads a database as a booted server left it. A template of an earlier version
+	// holds none, as that release's boot left it.
+	atHead func(t *testing.T, database *Store)
 
 	// mu guards the fields below and nothing else.
 	mu sync.Mutex
@@ -1324,10 +1347,19 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 	}
 }
 
-// migratedTemplates is the package's ladder, over the shipped set. openMigratedTestStore clones
-// one of its templates for each test that starts from a migrated schema. TestMain drops its
-// templates (dropAll).
-var migratedTemplates = newTemplateLadder(shippedMigrations)
+// migratedTemplates is the package's ladder, over the shipped set, whose head template holds the
+// search indexes (atHead). openMigratedTestStore clones one of its templates for each test that
+// starts from a migrated schema. TestMain drops its templates (dropAll).
+var migratedTemplates = func() *templateLadder {
+	ladder := newTemplateLadder(shippedMigrations)
+	ladder.atHead = func(t *testing.T, database *Store) {
+		t.Helper()
+		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
+			t.Fatalf("build the search indexes on the head template: %v", err)
+		}
+	}
+	return ladder
+}()
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
@@ -1422,6 +1454,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			l.applying(t, migration)
 		}
 	})
+	if l.atHead != nil && rung.version == latestVersion {
+		l.atHead(t, database)
+	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()

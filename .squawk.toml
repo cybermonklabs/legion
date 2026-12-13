@@ -19,6 +19,7 @@ excluded_rules = [
   # ExecNonTransactional sets the concurrent build or drop's own lock_timeout.
   "require-lock-timeout",
   # Pin sets transaction-local statement_timeout at five minutes. A migration can change it
-  # with SET LOCAL. Concurrent builds and drops intentionally have no runner-set statement bound.
+  # with SET LOCAL. A concurrent build runs with no statement bound and is refused if it declares
+  # one; ExecNonTransactional runs a concurrent drop under its declared bound or ten minutes.
   "require-statement-timeout",
 ]

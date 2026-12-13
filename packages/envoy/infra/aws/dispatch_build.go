@@ -63,10 +63,7 @@ func (b *dispatchBuild) tags(suffix string) pulumi.StringMap {
 
 // keptPolicies orders a child after the operator's secretPolicies.
 func (b *dispatchBuild) keptPolicies() pulumi.ResourceOption {
-	if b.args.SecretPolicies == nil {
-		return pulumi.DependsOn(nil)
-	}
-	return pulumi.DependsOnInputs(b.args.SecretPolicies.ToStringArrayOutput().ApplyT(func([]string) []pulumi.Resource { return nil }).(pulumi.ResourceArrayOutput))
+	return afterPolicies(b.args.SecretPolicies)
 }
 
 // build registers every child, in the order each needs the ones before it.
@@ -189,36 +186,20 @@ func (b *dispatchBuild) newTaskGroup() error {
 // Each rule joins groupRules, so a task that reaches the peer, as the bootstrap reaches the
 // database on 5432, starts only once both directions are open.
 func (b *dispatchBuild) peerRules(key string, peer pulumi.StringInput, port int, ingressName string) error {
-	if ingressName == "" {
-		ingressName = b.s.logical(key + "-ingress-task")
-	}
-	ingress, err := ec2.NewSecurityGroupRule(b.ctx, ingressName, b.ruleArgs("ingress", peer, b.taskGroup, port), b.child...)
-	if err != nil {
-		return err
-	}
-	b.groupRules = append(b.groupRules, ingress)
-	if port == 443 {
-		return nil
-	}
-	return b.groupRule("task-egress-"+key, "egress", b.taskGroup, peer, port)
+	rules, err := newPeerRules(b.ctx, b.s.name, b.taskGroup, key, peer, port, ingressName, b.child)
+	b.groupRules = append(b.groupRules, rules...)
+	return err
 }
 
 // groupRule registers <name>-<part>, a TCP rule of direction on group for port, to or from source,
 // and adds it to groupRules.
 func (b *dispatchBuild) groupRule(part, direction string, group, source pulumi.StringInput, port int) error {
-	rule, err := ec2.NewSecurityGroupRule(b.ctx, b.s.logical(part), b.ruleArgs(direction, group, source, port), b.child...)
+	rule, err := newGroupRule(b.ctx, b.s.logical(part), direction, group, source, port, b.child)
 	if err != nil {
 		return err
 	}
 	b.groupRules = append(b.groupRules, rule)
 	return nil
-}
-
-func (b *dispatchBuild) ruleArgs(direction string, group, source pulumi.StringInput, port int) *ec2.SecurityGroupRuleArgs {
-	return &ec2.SecurityGroupRuleArgs{
-		Type: pulumi.String(direction), SecurityGroupId: group, SourceSecurityGroupId: source,
-		FromPort: pulumi.Int(port), ToPort: pulumi.Int(port), Protocol: pulumi.String("tcp"),
-	}
 }
 
 // newRoles registers the execution roles whose secrets' policies name them before anything that

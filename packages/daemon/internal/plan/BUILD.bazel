@@ -32,10 +32,12 @@ go_test(
         "ownership_test.go",
         "place_test.go",
         "plan_test.go",
+        "rig_refusals_test.go",
         "slug_test.go",
         "validate_test.go",
         "words_test.go",
     ],
+    data = ["//packages/contracts:fixtures/whole-plan-refusals.json"],  # keep
     embed = [":plan"],
     deps = [
         "//packages/daemon/internal/claim",

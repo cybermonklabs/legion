@@ -264,6 +264,10 @@ func LockLegionObservations() Take {
 
 func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
 
+func LockSearchIndexBuild() Take {
+	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
+}
+
 func LockConditionalEditQueue(artifact string) Take {
 	return take(&ConditionalEditQueue, Exclusive, Transaction, artifact, ConditionalEditQueueNamespace, artifact)
 }
@@ -387,6 +391,11 @@ func closeResults(results pgx.BatchResults, err error) error {
 
 func (t Take) Try(ctx context.Context, q RowQuerier) (bool, error) {
 	return t.try(ctx, q, time.Time{})
+}
+
+// TryInExecMode avoids retaining a prepared statement on a disposable connection.
+func (t Take) TryInExecMode(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	return t.try(ctx, conn, time.Time{}, pgx.QueryExecModeExec)
 }
 
 // PollTry tries once in a caller's polling loop, which owns its schedule and logs, on conn with

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The nodes the reads under test are taken on. probe is one node among thousands, whose own
@@ -190,7 +191,7 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	// The planner reads row counts and column statistics off the catalog, and a table just
 	// filled has neither until it is analysed; without this every plan below is built for a
 	// table Postgres still believes is empty.
-	if _, err := pool.Exec(ctx, `analyze graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_tuples`); err != nil {
 		t.Fatalf("analyze the tuple log: %v", err)
 	}
 	rows := requirePlanSeedSize(t, ctx, pool)

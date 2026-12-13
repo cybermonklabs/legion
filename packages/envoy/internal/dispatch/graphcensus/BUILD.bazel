@@ -57,6 +57,8 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "backfill_address_bound_test.go",
+        "backfill_analyze_bound_test.go",
+        "backfill_ask_event_reads_plan_test.go",
         "backfill_backoff_test.go",
         "backfill_block_rows_materialized_test.go",
         "backfill_comment_cause_test.go",
@@ -67,6 +69,7 @@ go_test(
         "backfill_marked_test.go",
         "backfill_preventions_test.go",
         "backfill_projects_test.go",
+        "backfill_references_published_test.go",
         "backfill_roles_test.go",
         "backfill_runs_test.go",
         "backfill_sessions_test.go",
@@ -154,10 +157,12 @@ go_test(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
     ],
 )

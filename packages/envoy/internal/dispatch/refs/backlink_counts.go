@@ -756,6 +756,7 @@ var backlinkArms = map[string][]backlinkArm{
 	},
 	graphstore.KindLensBlock: {lensStandsOn},
 	graphstore.KindRisk:      {lensStandsOn},
+	ResultNodeKind:           {lensStandsOn},
 	// A run's interaction node is pointed at by the changed_by_run tuple of each node a write made
 	// for the run changed (changedByRun), an arm of the store alone. Its own authored_by points
 	// away from it, at its author, whose count holds it (authoredByReasoning).

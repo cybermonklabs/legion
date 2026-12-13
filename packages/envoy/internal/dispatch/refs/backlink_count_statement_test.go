@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var issueCountBuffers = map[string]float64{"custom": 8_000, "generic": 22_000}
@@ -78,7 +79,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			select 'comment', md5(n::text || '-' || k), 'issue', 'OTHER-' || n
 			from generate_series(1, 10000) n cross join generate_series(1, 2) k`},
 	})
-	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 
@@ -227,8 +228,10 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 	})
 	// The statistics every read below is planned under, taken while the store holds no block, and
 	// kept: with autovacuum off on the tables the blocks land in, nothing analyzes them again.
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
 	for _, statement := range []string{
-		`analyze`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
 		`alter table block_refs set (autovacuum_enabled = false)`,

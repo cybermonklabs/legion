@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -161,7 +162,7 @@ func TestTheHeldBlockRefReadProbesEachRowsBlockNode(t *testing.T) {
 	if _, err := pool.Exec(ctx, `alter table graph_nodes set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("keep autovacuum from analyzing graph_nodes during the test: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `analyze graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_nodes`); err != nil {
 		t.Fatalf("analyze graph_nodes before the block nodes: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
@@ -283,11 +284,13 @@ func seedWalkPlan(t *testing.T, pool *store.Pool, documents int) {
 			select d.artifact_id, d.block_id, d.node_id, 'issue', a.issue_key, 'mentions', 1
 			from document_blocks d join artifacts a on a.id = d.artifact_id
 			where a.project_key = 'BWK'`, nil},
-		{"analyze the walked tables", `analyze document_blocks, block_refs, artifacts, issues`, nil},
 	} {
 		if _, err := pool.Exec(ctx, step.sql, step.args...); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
 		}
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze document_blocks, block_refs, artifacts, issues`); err != nil {
+		t.Fatalf("analyze the walked tables: %v", err)
 	}
 }
 

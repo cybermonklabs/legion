@@ -42,7 +42,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/api/inbox_dismiss.go":          {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":             {"inboxReadLockThreads", "lockInboxThreads"},
 	"internal/dispatch/api/message_delivery.go":       {"lockDeliveredMessage", "lockWithdrawnMessages"},
-	"internal/dispatch/api/own_dismiss.go":            {"ownAgentDismissalLockRoot", "queueOwnAgentDismissalRootLock"},
+	"internal/dispatch/api/own_dismiss.go":            {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
 	"internal/dispatch/api/reply_blocks.go":           {"queueReplyParentMessageLock"},
 	"internal/dispatch/docs/settlement.go":            {"lockSettlementFence"},
 	"internal/dispatch/graphcensus/backfill_asks.go":  {"askRowsLock", "lockOwedAsks"},

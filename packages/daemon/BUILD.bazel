@@ -62,6 +62,7 @@ step_test(
         "//packages/pi-envoy:tree",
         "//packages/pi-legion:context_tree",
         "//packages/pi-shared:tree",
+        "//scripts:bundled-dependencies.ts",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",
         "//scripts:go-third-party-notices.sh",
@@ -259,6 +260,7 @@ filegroup(
         ":all_files",
         "//packages/daemon/cmd/legion:all_files",
         "//packages/daemon/internal/admit:all_files",
+        "//packages/daemon/internal/alertline:all_files",
         "//packages/daemon/internal/api:all_files",
         "//packages/daemon/internal/apifixture:all_files",
         "//packages/daemon/internal/appauth:all_files",
@@ -342,6 +344,7 @@ filegroup(
         "//packages/daemon/internal/stateevent:all_files",
         "//packages/daemon/internal/store:all_files",
         "//packages/daemon/internal/store/migrations:all_files",
+        "//packages/daemon/internal/store/noticelog:all_files",
         "//packages/daemon/internal/store/storetext:all_files",
         "//packages/daemon/internal/stream:all_files",
         "//packages/daemon/internal/subreaper:all_files",
@@ -393,6 +396,7 @@ filegroup(
         ":context_files",
         "//packages/daemon/cmd/legion:context_files",
         "//packages/daemon/internal/admit:context_files",
+        "//packages/daemon/internal/alertline:context_files",
         "//packages/daemon/internal/api:context_files",
         "//packages/daemon/internal/apifixture:context_files",
         "//packages/daemon/internal/appauth:context_files",
@@ -476,6 +480,7 @@ filegroup(
         "//packages/daemon/internal/stateevent:context_files",
         "//packages/daemon/internal/store:context_files",
         "//packages/daemon/internal/store/migrations:context_files",
+        "//packages/daemon/internal/store/noticelog:context_files",
         "//packages/daemon/internal/store/storetext:context_files",
         "//packages/daemon/internal/stream:context_files",
         "//packages/daemon/internal/subreaper:context_files",
@@ -543,9 +548,10 @@ exports_files(
 )
 
 # The daemon's legion, which .github/scripts/check-private-names-port.test.sh,
-# //.github/ci/jobs:lint_release_paths_steps, and the tests of internal/leakguard,
-# internal/runtime/sandbox, internal/runtime/tmux and internal/stream build with the host go
-# (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile none of it.
+# //.github/ci/jobs:lint_release_paths_steps, packages/pi-legion's rebuild tests, and the tests of
+# internal/leakguard, internal/runtime/sandbox, internal/runtime/tmux and internal/stream build
+# with the host go (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile
+# none of it.
 # keep
 go_srcs(
     name = "legion_go_srcs",
@@ -556,6 +562,7 @@ go_srcs(
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/runtime/tmux:__pkg__",
         "//packages/daemon/internal/stream:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )
@@ -595,4 +602,11 @@ go_srcs(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workflow",
     ],
+)
+
+# The guides' layout target reads this package's architecture.
+# keep
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )

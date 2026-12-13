@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The sessions of the answers fixture. answersReader is the session whose read the tests hold:
@@ -213,7 +214,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.items = f.writeItems()
 	f.writeNoise()
 	f.send()
-	if _, err := f.database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, f.database.Pool, `vacuum (analyze)`); err != nil {
 		f.t.Fatalf("vacuum and analyze the fixture: %v", err)
 	}
 	answersWritten = f.answersValues

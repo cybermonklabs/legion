@@ -132,6 +132,7 @@ const (
 	ProcessRegistryKey             int64 = 0x4450524F43524547
 	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
 	ObservationsLockKey            int32 = 6901
+	SearchIndexLockKey             int64 = 0x5352434849445842
 	MigrationKey                   int64 = 8150001
 	SessionOwnerName                     = "dispatch-session-owner"
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
@@ -195,6 +196,8 @@ const (
 	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
+	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`
+	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
 	// pullRequestLinkReadKey is a pull request's link-read key, over the repository $1 and a
 	// relation pr(number) that the statement around it binds.
 	pullRequestLinkReadKey  = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
@@ -458,6 +461,13 @@ var (
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, searchItemsSQL}},
 	}
+	SearchIndexBuild = Row{
+		Name: "search-index-build", Key: single(literal(SearchIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The build of the search_items indexes, including the drop of an INVALID leftover before rebuilding it.",
+		Why:           "Every process builds the same collection of indexes; a second build must neither race a build nor drop the INVALID index it is still building, even after its caller stops.",
+		KeyCapturedAt: "6881c83adf4f3c77fe5773b62c60240f3eed3a33",
+		Statements:    []Statement{{Tried, Session, searchIndexBuildSQL}}, unlockSQL: searchIndexBuildUnlock,
+	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "A pull request's owed link read against the write of its head: the head write and the park of owed link reads each take it before they read the owed row, so one commits before the other reads it.",
@@ -496,7 +506,7 @@ var Rows = []*Row{
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
-	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

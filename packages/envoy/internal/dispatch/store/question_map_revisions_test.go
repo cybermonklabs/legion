@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The three question-map revision tables and the version stamp table.
@@ -1677,7 +1678,9 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	}
 	unvacuumedProbe, unvacuumed := measure()
 	requireBounded("after 200 bumps with no vacuum", unvacuumedProbe, unvacuumed)
-	execSQL(t, ctx, pool, "vacuum the table", `vacuum question_document_revisions`)
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `vacuum question_document_revisions`); err != nil {
+		t.Fatalf("vacuum the table: %v", err)
+	}
 	vacuumedProbe, vacuumed := measure()
 	requireBounded("after a vacuum", vacuumedProbe, vacuumed)
 	t.Logf("buffers of the candidate scan of a bump: %d after 200 bumps with no vacuum, %d after a vacuum", unvacuumed.candidateBuffers, vacuumed.candidateBuffers)

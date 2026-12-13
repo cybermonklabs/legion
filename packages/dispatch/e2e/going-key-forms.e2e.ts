@@ -1,6 +1,7 @@
 /** @stack real each form of a key is resolved by the server, and the row reads the rows it
  *  answers */
 import { createIssue, createProject } from "./api";
+import { searchable } from "./search";
 import { setNextIssueNumber } from "./seed";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -23,7 +24,10 @@ async function seedProject(project: string): Promise<string> {
   await createProject({ key: project, name: `${project} work` });
   await setNextIssueNumber(project, 1042);
   const target = await createIssue({ project, title: targetTitle });
-  await createIssue({ project, title: decoyTitle });
+  const decoy = await createIssue({ project, title: decoyTitle });
+  // The search finds the decoy by its words, so it is searchable before a row types the number.
+  // The issue the key names is read from the issues themselves.
+  await searchable("1042", "issue", decoy.key);
   return target.key;
 }
 

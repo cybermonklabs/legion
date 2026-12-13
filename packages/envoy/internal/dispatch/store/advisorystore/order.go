@@ -510,6 +510,7 @@ var Order = []string{
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
 	SearchItems.Name,
+	SearchIndexBuild.Name,
 	MergeWindowPostBudget.Name,
 	SearchCoverageCounts.Name,
 	FilesBackfill.Name,

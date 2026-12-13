@@ -419,4 +419,9 @@ select pg_advisory_xact_lock(hashtext('lens-kind:' || :'lens_kind')) \g /dev/nul
 \echo '# captured at 5e25760c (internal/dispatch/graphstore/lens_catalogue.go:84)'
 select 'lens-kind', 'exclusive', 'transaction', 'id=' || :'lens_kind', * from fixture_advisory_locks;
 rollback;
+
+select pg_try_advisory_lock(0x5352434849445842) \g /dev/null
+\echo '# captured at 6881c83adf4f3c77fe5773b62c60240f3eed3a33 (internal/dispatch/store/search_indexes.go:171,252)'
+select 'search-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
 \endif

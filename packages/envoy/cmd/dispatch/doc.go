@@ -352,7 +352,7 @@
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
-// (store.RoleStatementTimeout). Migration 20261210092044_role_statement_timeout sets this default
+// (store.RoleStatementTimeout). Migration 20261211205958_role_statement_timeout sets this default
 // for the role the server runs as, in the database it runs in (alter role … in database … set). It
 // reaches every session of that role in that database, in every process, that starts after the
 // migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
@@ -391,19 +391,24 @@
 // bound off); a second declaration.
 // A migration can also set SET LOCAL statement_timeout in its SQL, where lint and review see it.
 //
-// A non-transactional migration's concurrent index build or drop, and the drop of a build's
-// leftover, use the same statement bound: the migration's declared bound, else
+// A non-transactional migration's concurrent index drop uses the migration's declared bound, else
 // pgmigrate.IndexBuildStatementTimeout, twice pgmigrate.IndexBuildLockTimeout (ten minutes).
-// buildStatementTimeout in internal/pgmigrate/nontransactional.go selects this bound. Either bound
-// is set session-local beside lock_timeout and restored on return. A statement that outlasts its
-// bound fails with SQLSTATE 57014, prefixed with the migration's file name.
+// buildStatementTimeout in internal/pgmigrate/nontransactional.go selects this bound. It is set
+// session-local beside lock_timeout and restored on return. A drop that outlasts it fails with
+// SQLSTATE 57014, prefixed with the migration's file name. A concurrent index build, and the drop
+// of a build's leftover before it, run with statement_timeout and transaction_timeout at 0
+// (indexBuildSettings in internal/pgmigrate/lock.go): a bound that ends a build before it commits
+// leaves the index INVALID, so the role's default does not end it, and the loader and the runner
+// refuse a build migration that declares a bound, naming it, before anything of it runs.
+// lock_timeout still bounds each of the build's waits.
 //
 // Nothing stops a build or drop at the Deployment's 600-second progress deadline: the deploy's
-// apply reports a roll whose build or drop runs past it as failed, but the build or drop continues
-// until its statement_timeout. If that bound is longer than what is left of the app container's
-// 30-minute startup probe (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// infra/gcp/dispatch_kube.go), the probe may end the container first. The backend then runs the
-// statement on to its bound, since pgx closes the connection and sends no cancel.
+// apply reports a roll whose build or drop runs past it as failed, but a drop continues until its
+// statement_timeout, and a build until it ends. Where that is longer than what is left of the app
+// container's 30-minute startup probe (dispatchAppStartupPeriodSeconds ×
+// dispatchAppStartupFailures in infra/gcp/dispatch_kube.go), the probe may end the container
+// first. The backend then runs the statement on, since pgx closes the connection and sends no
+// cancel.
 //
 // # Statements with bounds of their own
 //
@@ -439,6 +444,14 @@
 //   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go):
 //     priorityReadQuery; priorityReadIssuesQuery while the fields fill is incomplete; and
 //     priorityReadWalkQuery while the membership fill is incomplete or at a cut.
+//
+// One statement that no Query Insights row names keeps a bound of its own as well:
+//
+//   - 5 min, walkedColumnsAnalysisTimeout: the census backfill's analyze of the columns its walks
+//     read their rows by (graphcensus/backfill.go, analyzeWalkedColumns), the migration runner's
+//     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
+//     Nothing has measured it at production's size, and a backfill that fails costs more than a
+//     slow analysis.
 //
 // Not every statement that production measured past 20 s keeps a bound of its own. Twelve rows of
 // production's pg_stat_statements measured at 30 to 64 s, and its row of 4,809,105 calls with a
@@ -492,8 +505,8 @@
 //     project's rank allocation, a root's spec terms, a person's marks, the row of the message a
 //     delivery is accepted on (lockDeliveredMessage), the rows of the messages a stop withdraws
 //     (lockWithdrawnMessages), the row of the parent a reply names a block of
-//     (queueReplyParentMessageLock) and the root of the Agent thread a person's own reply dismisses
-//     (queueOwnAgentDismissalRootLock). Also the Inbox's rows, under its own 10 s: the Agent
+//     (queueReplyParentMessageLock) and the root of the Agent thread a person's own reply marks
+//     read (queueOwnAgentReplyRootLock). Also the Inbox's rows, under its own 10 s: the Agent
 //     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
 //     and the caller's threads (lockInboxThreads).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's

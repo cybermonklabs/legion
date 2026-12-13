@@ -968,18 +968,18 @@ func TestTheGateRefusesAMissingEnvoyBeforeTheMissingSkills(t *testing.T) {
 	f := newFakeOmp(t, "yes-no-envoy")
 	gate, _ := gateUnder(t, f, contractCurrent)
 	gate.roleReferences = promptrefs.New()
-	gate.roleReferences.Text("roles/implementer.md", []byte("Read skill://dispatch before you file anything.\n"))
+	gate.roleReferences.Text("roles/implementer.md", []byte("Read skill://using-dispatch before you file anything.\n"))
 
 	err := gate.verify(context.Background())
 
 	if err == nil || !strings.Contains(err.Error(), "but no pi-envoy is: install the @sjawhar/pi-envoy release") {
 		t.Fatalf("err = %v, want the missing-pi-envoy refusal", err)
 	}
-	if strings.Contains(err.Error(), "dispatch") {
-		t.Errorf("err = %v, which names the skill dispatch, a remedy behind the missing plugin's", err)
+	if strings.Contains(err.Error(), "using-dispatch") {
+		t.Errorf("err = %v, which names the skill using-dispatch, a remedy behind the missing plugin's", err)
 	}
-	if skills := f.read(t, "env.1"); envlisting.Vars(skills)["LEGION_PROMPT_SKILLS"] != "dispatch" {
-		t.Errorf("the load probe was not asked for the skill dispatch:\n%s", skills)
+	if skills := f.read(t, "env.1"); envlisting.Vars(skills)["LEGION_PROMPT_SKILLS"] != "using-dispatch" {
+		t.Errorf("the load probe was not asked for the skill using-dispatch:\n%s", skills)
 	}
 }
 

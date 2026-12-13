@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
@@ -450,7 +451,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d)},
 	}
 	for _, database := range databases {
-		if _, err := database.world.database.Pool.Exec(ctx, "analyze"); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.world.database.Pool, "analyze"); err != nil {
 			t.Fatalf("analyze %s: %v", database.name, err)
 		}
 	}

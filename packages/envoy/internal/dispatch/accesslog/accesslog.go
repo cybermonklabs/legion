@@ -201,7 +201,12 @@ func (c callerFacts) lineFields() (kind, id, credential string) {
 // waits for a pooled connection, as db_wait_ms (that tracer again), and its reads of the
 // listener's session list, as roster_wait_ms (api's readRouteRoster). They add through the
 // request's context (TimingOf), so work run on another context - the server's lifetime, a
-// background worker's, a context Detached masks - adds nothing to the line. Each add is atomic:
+// background worker's, a context Detached masks - adds nothing to the line. That work is the
+// listener fetch behind roster_wait_ms and its write of the stored copy (api's readRouteRoster),
+// the work a request hands to the background, which is a broadcast's delivery, a question's
+// answering run and the store of display trees (api's detachedFrom, each on a context that
+// masks the request's line), and a websocket's heartbeat checks of its caller (api's
+// whileCallerResolves). Each add is atomic:
 // statements a request runs side by side each add their own time, so db_ms can pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.

@@ -233,6 +233,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockLegionObservations()
 	case &SearchItems:
 		return LockSearchItems()
+	case &SearchIndexBuild:
+		return LockSearchIndexBuild()
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
@@ -378,7 +380,13 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			rows.Close()
 			must(t, rows.Err())
 		case statement.Mode == Tried:
-			granted, err := take.Try(ctx, q)
+			var granted bool
+			var err error
+			if row == &SearchIndexBuild {
+				granted, err = take.TryInExecMode(ctx, conn)
+			} else {
+				granted, err = take.Try(ctx, q)
+			}
 			must(t, err)
 			if !granted {
 				t.Fatal("uncontended try did not grant")

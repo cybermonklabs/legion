@@ -55,8 +55,8 @@ func goBuildLegion(dir, binary, ldflags string) error {
 	return nil
 }
 
-// legionLinkFlags is what every `legion` these tests build links, legionBuild's and each build of a
-// test's own that links more beside it: leakguardtest.LegionLinkFlags, with these tests' paths.
+// legionLinkFlags returns the flags for legionBuild's binary using
+// leakguardtest.LegionLinkFlags with these tests' paths.
 // It links leakguardtest.NoCurl as its guards' curl (leakguardtest.NoCurlLinked), as TestMain
 // gives this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
 // guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
@@ -73,9 +73,7 @@ func goBuildLegion(dir, binary, ldflags string) error {
 // It also links in this test binary's deadline (programbound's linkedDeadline, from
 // testDeadlineEnv), so each wait the built binary bounds on a program it starts takes what is left
 // of that deadline, as this binary's own runs as `legion` do; under -timeout 0 it links none, and
-// the product's bounds hold. A build that links more appends its own -X to these, in one -ldflags,
-// since go build takes only the last, and an -X of a name already here wins, the linker taking
-// the last -X of a name (prepushLegion).
+// the product's bounds hold.
 func legionLinkFlags() string {
 	deadline, _ := os.LookupEnv(testDeadlineEnv)
 	return leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck, deadline)
@@ -107,6 +105,7 @@ var legionCommands = [][]string{
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
+	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"merge-history-report"},
 	{"tree-waits"},
 }
@@ -121,7 +120,7 @@ var legionHidden = [][]string{
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
-	{"leak-check"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
+	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 
 // The conformance case's two lists are newRoot's commands, split by Hidden, cobra's own help and

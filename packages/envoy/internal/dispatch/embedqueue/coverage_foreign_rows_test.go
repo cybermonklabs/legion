@@ -258,7 +258,7 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	}
 	// A plan is chosen on the table's statistics, which a table just filled has none of until it
 	// is analyzed; the vacuum marks its pages all-visible, as autovacuum has production's.
-	mustExec(t, database.Pool, `vacuum analyze embeddings`)
+	mustMaintain(t, database.Pool, `vacuum analyze embeddings`)
 
 	if readForeignRows(t, database.Pool, foreignRowsMainStatement, coverageKinds, configuredIdentity) ||
 		readForeignRows(t, database.Pool, foreignRows, configuredIdentity) {

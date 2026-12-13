@@ -74,6 +74,11 @@ import (
 // (workflow's basePush), which is how a step asks for a read without changing what the round is.
 const mergeWaitBase = "main"
 
+// mergeWaitBaseTip is the commit mergeWaitBase stands at, which GitHub's answer of every pull
+// request names as its base: a full commit SHA, as GitHub's is, since a reviewer's launch reads
+// its base from that answer and refuses any shorter spelling (readReviewBase).
+const mergeWaitBaseTip = "5a0c3e1f7b9d2468ace013579bdf2468ace13579"
+
 // The two heads the proof drives: the head the round is approved at, and the head a push moves it
 // to. They are full commit SHAs because a review the review App submits decides a round only when
 // the head its Legion footer names is the pull request's current head, and the daemon reads no
@@ -890,7 +895,7 @@ func (g *mergeWaitGitHub) answer(w http.ResponseWriter, path string) bool {
 			g.write(w, map[string]any{
 				"number": number, "state": "open", "mergeable": pull.mergeable, "mergeable_state": pull.state,
 				"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
-				"base":       map[string]string{"ref": mergeWaitBase},
+				"base":       map[string]string{"ref": mergeWaitBase, "sha": mergeWaitBaseTip},
 				"head":       map[string]string{"ref": pull.branch, "sha": pull.sha},
 			})
 			return true

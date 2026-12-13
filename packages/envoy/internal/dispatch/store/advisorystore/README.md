@@ -94,6 +94,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `delivery-change-log`
 - `legion-observations`
 - `search-items`
+- `search-index-build`
 - `merge-window-post-budget`
 - `search-coverage-counts`
 - `files-backfill`

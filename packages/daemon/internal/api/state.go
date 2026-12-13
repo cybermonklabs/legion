@@ -1095,9 +1095,10 @@ type Issue struct {
 	Assignments []AssignmentView `json:"assignments,omitempty"`
 	// PodHold is the standing hold of the issue's pod: why the idle rule keeps that pod running
 	// past the idle period, from when, until which pass, and what holds it (PodHoldView). It is
-	// the streak of store's pod_holds that no pass has ended, read in this state's own snapshot
-	// (store.StandingPodHoldsTx). Absent for an issue whose pod no hold stands on: a pod the rule
-	// has not held, one it released, and one whose streak a later pass ended. Absent from every
+	// the streak of store's pod_holds that no pass has ended, read in the response's snapshot
+	// (store.StandingPodHoldsTx for state, store.StandingPodHoldTx for a record). Absent for an
+	// issue whose pod no hold stands on: a pod the rule has not held, one it released, and one
+	// whose streak a later pass ended. Absent from every
 	// issue of the body the route serves a caller below podHoldContract (shapeIssue,
 	// withoutPodHold).
 	PodHold *PodHoldView `json:"podHold,omitempty"`
@@ -1498,6 +1499,14 @@ type ClaimView struct {
 	// cause word the launch chooses, and this key says which check refused it, from the first
 	// refused try on.
 	LeakCheckCause string `json:"leakCheckCause,omitempty"`
+	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`, as
+	// the claim_launches row of the highest generation that holds one names it
+	// (supervise.Claim.LaunchProfile), and absent where that row names none, a launch of the
+	// release before the profile, or the claim has no launch recorded. It is the launch's, written
+	// when the launch was recorded, never inferred at the read, so a reader places a
+	// session on the role catalog it was started on, the root architect's and the controller's
+	// among them, whose runs no step record covers.
+	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 
 // ClaimFailureView is the failure record a claim carries as a claim view shows it: Cause is the
@@ -1593,6 +1602,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		UpdateHead:        c.UpdateHead,
 		UpdateReasons:     c.UpdateReasons,
 		ProviderErrorRun:  c.ProviderErrorRun,
+		LaunchProfile:     c.LaunchProfile,
 		PendingTask:       PendingTaskViewOf(c.Pending),
 		// What the daemon last saw this claim's agent do, which the stall backstop and an
 		// operator read alike; nil for a claim whose agent has not stepped (StepViewOf).

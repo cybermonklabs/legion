@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The blocks each of the issue's own documents holds and the blocks each linking document holds in
@@ -228,7 +229,10 @@ func seedLinkedIntoIssue(t *testing.T, ownDocuments, linkingDocuments int) linke
 	served := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["jit"] = "off"
 	})
-	handler, _, _, registered := newRegisteredTestServer(t, testServerOptions{store: served})
+	// The server reads an issue's references under production's bound, referencesClosureBound, in
+	// place of the test servers' own (testServerOptions' referencesBound):
+	// TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks holds the route's reads to it.
+	handler, _, _, registered := newRegisteredTestServer(t, testServerOptions{store: served, referencesBound: referencesClosureBound})
 	var jit string
 	if err := served.Pool.QueryRow(ctx, `select current_setting('jit')`).Scan(&jit); err != nil || jit != "off" {
 		t.Fatalf("the server's sessions read jit = %q (%v), want off", jit, err)
@@ -298,7 +302,7 @@ func seedLinkedIntoIssue(t *testing.T, ownDocuments, linkingDocuments int) linke
 	seeded := time.Now()
 	seedDocumentCopies(t, served, ownTemplate, ownCopies)
 	seedDocumentCopies(t, served, linkingTemplate, linkingCopies)
-	if _, err := served.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, served.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze the seeded database: %v", err)
 	}
 	var ownBlocks, linksInto int

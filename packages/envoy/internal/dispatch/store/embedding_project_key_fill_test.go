@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The log lines one pass of the fill writes, named here so a test reads the same strings the
@@ -354,7 +355,7 @@ func TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan(t *testing.T) {
 	database, _ := openFillTestStore(t, embeddingProjectKeyPlanRows)
 	// A plan is chosen on the statistics of the table, and a table just filled by a test has
 	// none until it is analysed.
-	if _, err := database.Pool.Exec(ctx, "analyze embeddings"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyse the rows the plans are read over: %v", err)
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
@@ -421,7 +422,7 @@ func TestTheEmbeddingProjectKeyBatchKeepsItsIndexConditionWhenPlannedWithoutTheC
 	t.Parallel()
 	ctx := context.Background()
 	database, _ := openFillTestStore(t, embeddingProjectKeyPlanRows)
-	if _, err := database.Pool.Exec(ctx, "analyze embeddings"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyse the rows the plan is read over: %v", err)
 	}
 	connection, err := database.Pool.Acquire(ctx)

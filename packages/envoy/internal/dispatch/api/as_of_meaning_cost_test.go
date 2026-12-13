@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The environment of TestAsOfMeaningCostOnASyntheticCorpus: the database it builds the corpus in
@@ -297,7 +298,12 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the synthetic corpus's database: %v", err)
 	}
-	steps := []string{fmt.Sprintf("migration %v", time.Since(started).Round(time.Millisecond))}
+	// The present searches the test times read the search indexes, which a boot builds after its
+	// migrations (store.BuildSearchIndexes).
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes on the synthetic corpus's database: %v", err)
+	}
+	steps := []string{fmt.Sprintf("migration and search indexes %v", time.Since(started).Round(time.Millisecond))}
 
 	var embedded, logged, indexed bool
 	if err := database.Pool.QueryRow(ctx, `
@@ -537,7 +543,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	if err != nil {
 		t.Fatalf("record the destinations of the answers: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.events`); err != nil {
 		t.Fatalf("vacuum the events: %v", err)
 	}
 	t.Logf("recorded the topic of the session that opened each ask as the published destination of its answer (%d events)",
@@ -546,7 +552,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 
 	started = time.Now()
 	fillTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest)))
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.search_text_versions`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.search_text_versions`); err != nil {
 		t.Fatalf("vacuum the keyword table: %v", err)
 	}
 	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
@@ -630,7 +636,7 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
 	}
 	started := time.Now()
-	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.embeddings`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.embeddings`); err != nil {
 		t.Fatalf("vacuum embeddings: %v", err)
 	}
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))

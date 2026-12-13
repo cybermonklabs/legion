@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "model",
-    srcs = ["model.go"],
+    srcs = [
+        "model.go",
+        "write_recipients.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -18,6 +21,7 @@ go_test(
     srcs = [
         "actor_proven_test.go",
         "anchor_test.go",
+        "approval_wire_test.go",
         "canonical_login_test.go",
         "command_line_test.go",
         "event_body_test.go",

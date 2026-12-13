@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The seed of TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot: materializedIssues
@@ -182,10 +183,12 @@ func seedMaterializedWalk(t *testing.T, pool *store.Pool) {
 			       jsonb_build_object('artifact_id', a.id::text, 'version', jsonb_build_object('number', 3)), false
 			from artifacts a join issues i on i.key = a.issue_key
 			where a.project_key = 'BMT'`, []any{materializedIssues}},
-		{"analyze the seeded tables", `analyze events, document_blocks, artifacts, issues`, nil},
 	} {
 		if _, err := pool.Exec(ctx, step.sql, step.args...); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
 		}
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events, document_blocks, artifacts, issues`); err != nil {
+		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 }

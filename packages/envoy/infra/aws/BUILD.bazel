@@ -21,13 +21,22 @@ go_library(
         "network.go",
         "oncetask.go",
         "role.go",
+        "secretsbroker.go",
+        "secretsbroker_iam.go",
+        "secretsbroker_service.go",
+        "secretsbroker_storage.go",
         "securitygroup.go",
         "seeds.go",
+        "taskparts.go",
         "token.go",
         "topic.go",
         "webhooklistener.go",
     ],
-    embedsrcs = ["dispatch_bootstrap.sh.tmpl"],
+    embedsrcs = [
+        "dispatch_bootstrap.sh.tmpl",
+        "rds-global-bundle.pem",
+        "secretsbroker_bootstrap.sql",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/aws",
     visibility = ["//visibility:public"],
     deps = [
@@ -68,11 +77,18 @@ go_test(
         "natsservice_defaults_test.go",
         "natsservice_test.go",
         "oncetask_test.go",
+        "rdsbundle_test.go",
+        "secretsbroker_defaults_test.go",
+        "secretsbroker_oracle_test.go",
         "seeds_test.go",
+        "taskparts_test.go",
         "webhooklistener_defaults_test.go",
         "webhooklistener_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # TestTheComponentsBundleIsTheImagesBundle compares the embedded bundle with the image's.
+        "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+    ],
     embed = [":aws"],
     deps = [
         "//packages/envoy/infra/aws/rendering",

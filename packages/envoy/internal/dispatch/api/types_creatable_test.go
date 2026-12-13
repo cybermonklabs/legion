@@ -74,10 +74,11 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 	return kind, address
 }
 
-// The decision and reading types and ask's shaped attribute are creatable from this build's block
-// schema version, 15, the version of the build that writes their nodes, which the test reads from
-// the installed manifest (pmdoc.SchemaVersion) rather than as a literal, and one write brings all
-// three in with their nodes. An agent's upload of the spec gives the answered ask a shaped to a
+// The decision and reading types and ask's shaped attribute are creatable from block schema version
+// 15 (typesCreatableSince), the version of the first build that writes their nodes, and this build,
+// at a version no lower, creates them; one write brings all three in with their nodes. The version
+// is a literal because a later schema version, such as 16's plan_task attributes, leaves it at 15.
+// An agent's upload of the spec gives the answered ask a shaped to a
 // requirement and adds a decision shaping the same requirement, holding a reading. The write is
 // accepted, and with no block-index reconcile started the decision's node and the reading's carry
 // their own types' supertags, the reading states its part_of to the decision, and the requirement
@@ -85,15 +86,18 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 // carries the event that wrote the version, so the write itself wrote them.
 func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	t.Parallel()
-	creatable := pmdoc.SchemaVersion()
+	const typesCreatableSince = 15
+	if built := pmdoc.SchemaVersion(); built < typesCreatableSince {
+		t.Fatalf("this build's block schema version is %d, below %d, the version that creates the decision and reading types", built, typesCreatableSince)
+	}
 	for _, element := range []pmdoc.Element{
 		{Kind: pmdoc.TypedBlockElement, Name: "decision"},
 		{Kind: pmdoc.TypedBlockElement, Name: "reading"},
 		{Kind: pmdoc.AttributeElement, Block: "ask", Name: "shaped"},
 	} {
-		if versions, declared := element.Versions(); !declared || versions.CreatableSince != creatable {
-			t.Fatalf("the installed manifest declares %s %t, creatable from version %d; want it declared and creatable from version %d, this build's own, the version of the build that writes its nodes",
-				element, declared, versions.CreatableSince, creatable)
+		if versions, declared := element.Versions(); !declared || versions.CreatableSince != typesCreatableSince {
+			t.Fatalf("the installed manifest declares %s %t, creatable from version %d; want it declared and creatable from version %d, the version of the first build that writes its nodes",
+				element, declared, versions.CreatableSince, typesCreatableSince)
 		}
 	}
 

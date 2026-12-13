@@ -81,7 +81,8 @@ export async function fileWorldIssue<Part extends string>(
   };
 }
 
-/** Read a route on the run's scratch Dispatch as the agent. */
+/** `GET route` on the run's scratch Dispatch as the agent bearer, its JSON answer; a refusal
+ * names the route and Dispatch's answer. */
 export function agentGet<T>(route: string): Promise<T> {
   const dispatch = new ProductionDispatch(
     { url: baseUrl, credential: bearerCredential(e2eAgentToken) },

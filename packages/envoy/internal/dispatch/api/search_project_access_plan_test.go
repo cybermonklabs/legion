@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // planCorpusGrowingTables are the tables of the plan corpus that grow with the data: a statement
@@ -111,22 +112,8 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 			select '%s', %s, %s, i.project_key, e.id, %d, e.created_at, %s, 'row', x.search from %s join events e on e.issue_key = %s and e.seq = %d
 			 where i.number between 2 and 601 on conflict do nothing`, row.kind, id, owner, row.seq, body, from, owner, row.seq))
 	}
-	// This corpus maintenance precedes the measured requests. A disposable session lifts
-	// the role's default for VACUUM without changing any pooled connection's bound.
-	ctx := context.Background()
-	connection, err := f.database.Pool.Dedicated(ctx, "project-access-plan-vacuum")
-	if err != nil {
-		t.Fatalf("open the plan corpus vacuum connection: %v", err)
-	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = connection.Close(closeCtx)
-	}()
-	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
-		t.Fatalf("turn off the plan corpus vacuum timeout: %v", err)
-	}
-	if _, err := connection.Exec(ctx, `vacuum analyze`); err != nil {
+	// This corpus maintenance precedes the measured requests.
+	if err := testdb.ExecSetupMaintenance(context.Background(), f.database.Pool, `vacuum analyze`); err != nil {
 		t.Fatalf("seed vacuum and analyze the plan corpus: %v", err)
 	}
 }
@@ -148,15 +135,19 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	statements := searchKinds(0).statements()
 	versions := store.TextVersions{Cut: databaseCut(t, f.database).Time()}
 	who := model.Actor{Kind: "user", ID: "alice"}
-	search := func(name, sql string, scope func(*searchParameters), meaning bool) planCorpusStatement {
+	search := func(name, sql string, scope func(*searchParameters), meaning, present bool) planCorpusStatement {
 		parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
 		if scope != nil {
 			scope(&parameters)
 		}
+		arguments := searchQueryArguments(parameters)
 		if meaning {
-			return planCorpusStatement{name, sql, searchMeaningQueryArguments(parameters, queryVector(), identity)}
+			arguments = searchMeaningQueryArguments(parameters, queryVector(), identity)
 		}
-		return planCorpusStatement{name, sql, searchQueryArguments(parameters)}
+		if present {
+			arguments = presentSearchArguments(t, context.Background(), f.database, parameters, arguments)
+		}
+		return planCorpusStatement{name, sql, arguments}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
 	several := func(p *searchParameters) { p.projects = severalProjects }
@@ -188,17 +179,17 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		return bound
 	}
 	list := []planCorpusStatement{
-		search("keyword", statements.keyword, nil, false),
-		search("keywordSeveral", statements.keywordSeveral, several, false),
-		search("keywordUntil", statements.keywordUntil, until, false),
-		search("keywordSeveralUntil", statements.keywordSeveralUntil, severalUntil, false),
-		search("meaningEvery", statements.meaningEvery, nil, true),
-		search("meaningScoped", statements.meaningScoped, one, true),
-		search("meaningJoined", statements.meaningJoined, one, true),
-		search("meaningSeveral", statements.meaningSeveral, several, true),
-		search("meaningSeveralJoined", statements.meaningSeveralJoined, several, true),
-		search("meaningJoinedUntil", statements.meaningJoinedUntil, until, true),
-		search("meaningSeveralJoinedUntil", statements.meaningSeveralJoinedUntil, severalUntil, true),
+		search("keyword", statements.keyword, nil, false, true),
+		search("keywordSeveral", statements.keywordSeveral, several, false, true),
+		search("keywordUntil", statements.keywordUntil, until, false, true),
+		search("keywordSeveralUntil", statements.keywordSeveralUntil, severalUntil, false, true),
+		search("meaningEvery", statements.meaningEvery, nil, true, true),
+		search("meaningScoped", statements.meaningScoped, one, true, true),
+		search("meaningJoined", statements.meaningJoined, one, true, true),
+		search("meaningSeveral", statements.meaningSeveral, several, true, true),
+		search("meaningSeveralJoined", statements.meaningSeveralJoined, several, true, true),
+		search("meaningJoinedUntil", statements.meaningJoinedUntil, until, true, true),
+		search("meaningSeveralJoinedUntil", statements.meaningSeveralJoinedUntil, severalUntil, true, true),
 		related("relatedKeyword", relatedKeywordQuery, "OPEN", false, false),
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
 		related("relatedMeaning", relatedMeaningQuery, "", true, false),
@@ -215,14 +206,14 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 			suffix, filter = "Ranked", nil
 		}
 		list = append(list,
-			search("pastKeyword"+suffix, cut(searchAsOfQuery(versions, ranked, 0)), filter, false),
-			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0)), filter, true),
+			search("pastKeyword"+suffix, cut(searchAsOfQuery(versions, ranked, 0)), filter, false, false),
+			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0)), filter, true, false),
 			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningScopedQuery(versions, ranked, 0)), func(p *searchParameters) {
 				one(p)
 				if filter != nil {
 					filter(p)
 				}
-			}, true),
+			}, true, false),
 		)
 	}
 	return list
