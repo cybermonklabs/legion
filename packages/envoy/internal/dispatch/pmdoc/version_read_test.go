@@ -314,6 +314,9 @@ func TestWriteEngineSpellings(t *testing.T) {
 		Blocks   []spelledBlock `json:"blocks"`
 	}
 	inputs := spellingInputs(t, *engineSpellingsCorpus)
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(inputs)), func(name string) bool { return strings.HasPrefix(name, "corpus ") }) {
+		t.Fatalf("the corpus %s holds no .md text: the fixture would leave out every corpus version", *engineSpellingsCorpus)
+	}
 	var versions []spelledVersion
 	for _, name := range slices.Sorted(maps.Keys(inputs)) {
 		tree, err := ParseRenderingWithBlockIDs(inputs[name], spellingIDs())
