@@ -359,6 +359,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/dispatch-marks.ts` exports `parseAttributes`, so that module reads a span's kind with that reader's own attribute parse.
     `src/lib-headless.ts`'s comments on `parseMarkdown` and `parseSyntax` say such a span reads as raw HTML, and that a refusal of the build alone does not reach `parseSyntax`.
 
+93. The stored-text display's block-HTML line-feed trim.
+    `src/lib-headless.ts` reads `displayHTML` per call from `EngineReadOptions` (`ReadPolicy` and `buildProcessor`) and passes it to the one parse list (59), without adding an assembly.
+    The server sets it only for `DisplayLatest` and `DisplayVersion`; `DisplayBody`, non-display `readOnly`/`live` callers and the live editor leave it unset.
+    The HTML block drawing of `./html-blocks` leaves terminal `\n` characters out of those atoms without changing the tokenizer or its source positions.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

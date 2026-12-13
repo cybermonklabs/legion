@@ -63,13 +63,21 @@ const phrasingParents: Record<string, true> = { paragraph: true, heading: true, 
  * line as the inline HTML it is, draws the tag alone. Only the first line's indentation goes; a
  * later line's belongs to the block's text.
  */
-function drawHtmlBlocks(nodes: MdastNode[]): void {
+function drawHtmlBlocks(nodes: MdastNode[], displayHTML: boolean): void {
   for (const [index, node] of nodes.entries()) {
     if (node.type === "html") {
-      const tag = { ...node, value: (node.value ?? "").replace(/^[ \t]+/, "") };
+      let value = (node.value ?? "").replace(/^[ \t]+/, "");
+      if (displayHTML) {
+        // A block of HTML's terminal line feeds end its syntax, not its value; trailing spaces,
+        // tabs and inner line feeds are the author's.
+        let end = value.length;
+        while (end > 0 && value.charCodeAt(end - 1) === 10) end--;
+        if (end !== value.length) value = value.slice(0, end);
+      }
+      const tag = { ...node, value };
       nodes[index] = { type: "paragraph", children: [tag], position: node.position };
     } else if (node.children !== undefined && phrasingParents[node.type] !== true) {
-      drawHtmlBlocks(node.children);
+      drawHtmlBlocks(node.children, displayHTML);
     }
   }
 }
@@ -86,11 +94,10 @@ function drawHtmlBlocks(nodes: MdastNode[]): void {
  * drawn by this engine from the bytes as written, and those bytes are written by any person or
  * agent, so `<div>` on a line of its own has to draw (#2507).
  *
- * Wrapping the node keeps the block's text exactly as micromark read it, one `html` node per
- * block however many lines it spans, so the paragraph serializes back to the same markdown; it
- * keeps the container around it; and it leaves both the copied construct (./html-flow) and the
- * schema alone. `remarkUnfitTypedBlocks` (./typed-block-drawing) is the precedent: a node the
- * schema cannot hold is made drawable before the parse reaches it, rather than refused.
+ * A live Markdown import keeps the block's text exactly as micromark read it. A stored-text
+ * display keeps the block's terminal line ending out of its inline atom: that ending closes
+ * the block's syntax, not its authored value. Both keep one `html` node per block, its container,
+ * and the source positions the typed-block drawing reads.
  *
  * Where it is registered is load-bearing at both ends. It runs after the mark plugins, since a
  * record mark covering whole blocks is written as a `<span …>` line and a `</span>` line, two
@@ -101,8 +108,8 @@ function drawHtmlBlocks(nodes: MdastNode[]): void {
  * rule where an inline `html` node does not, so a `:::callout` holding a block of HTML stays the
  * typed block it is.
  */
-export function remarkHtmlBlockParagraphs() {
+export function remarkHtmlBlockParagraphs(options: { readonly displayHTML?: boolean } = {}) {
   return (tree: MdastNode): void => {
-    if (tree.children !== undefined) drawHtmlBlocks(tree.children);
+    if (tree.children !== undefined) drawHtmlBlocks(tree.children, options.displayHTML === true);
   };
 }

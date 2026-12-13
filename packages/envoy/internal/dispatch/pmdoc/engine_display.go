@@ -25,12 +25,14 @@ func displayPolicy(mode DisplayMode) mdengine.ReadPolicy {
 		SoftBreaks:  mdengine.SoftBreaksSpace,
 		RawHTML:     mdengine.RawHTMLRefuse,
 		TypedBlocks: mdengine.TypedBlocksReadOnly,
+		DisplayHTML: true,
 	}
 	switch mode {
 	case DisplayVersion:
 		policy.TypedBlocks = typedBlocksLive
 	case DisplayBody:
 		policy.RawHTML = mdengine.RawHTMLText
+		policy.DisplayHTML = false
 	}
 	return policy
 }
