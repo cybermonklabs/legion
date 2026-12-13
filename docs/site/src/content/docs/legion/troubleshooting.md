@@ -101,6 +101,21 @@ so the daemon serves no repository until an issue names one`, which is no fault.
 serves, the daemon prepares each repository its records name, beside the boot: it reads both role
 Apps' installations on it, its name and default branch, and Dispatch's webhook App on it.
 
+The worker image probe runs beside the listing, root catch-up and cutover repair.
+After those repairs, the `legion workflow boot stage` line with `stage: consumers` names the start of durable intake.
+It does not mean the daemon is Ready: intake can acknowledge facts while the image probe is still pending.
+Until the probe passes, no claim is restored, no claim timer runs, no repository-cache pod is requested and no hello is admitted.
+The pending probe has no capability report; a controller tick reports its image and pool observations as unchecked.
+
+After the verdict passes, supervision restores claims and reconciles orphan processes.
+Intake and subscription repair continue beside the settle, which restores held catch-ups and replays stored launch and terminal facts.
+Each replayed fact has its own connection, transaction and fact-turn bounds; the number of unapplied facts is not a deadline for the whole settle.
+Hellos and relaunches, the outbox, the API and Ready wait for the settle to finish.
+A restored claim's boot and registration watches begin when the hello gate opens, not while its hello is held.
+The `legion daemon started` line and then stage `api` mark the end of that wait.
+A wake received during an unfinished idle release is recorded with its pending effect and acknowledged; its outbox row waits for the release, without holding up later source events.
+
+
 - **A GitHub App's key is refused.** `prove the <role> App's key by reading its installations: …`:
   GitHub refused the App-level read of that App's installations, so the App's key or its id is
   wrong, or GitHub refuses the App. Correct the App's `app_id` or its key under `github_apps` in
