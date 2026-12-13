@@ -344,32 +344,49 @@ func TestAPromptRefusedAfterItsAcknowledgementIsRecordedBeforeTheResend(t *testi
 
 // A refusal the machine reads while the refused prompt's send is still in flight is recorded after
 // that send records the prompt's result, so the result never follows the refusal it is the
-// prompt of.
+// prompt of; and it is recorded so when the process is let go before the send returns, which
+// forgets the send.
 func TestARefusalReadDuringItsSendIsRecordedAfterTheResult(t *testing.T) {
-	h := newBareHarness(t)
-	events := promptEvents(h)
-	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	gated := newGatedConn()
-	h.conns.Register(h.token, gated)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"}); err != nil {
-		t.Fatal(err)
-	}
-	refused := waitFor(t, "the blocked prompt", gated.entered)
-	gated.SetStreaming(false)
-	if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: h.token, DeliveryID: refused, Error: "agent busy",
-		Outcome: runtime.OutcomeAgentBusy, ConnSequence: gated.Sequence()}); err != nil {
-		t.Fatal(err)
-	}
-	gated.release <- struct{}{}
-	h.m.Wait()
-	want := []string{"prompt:operator task", "prompt_result:sent", "prompt_refused:agent_busy"}
-	if got := events(); len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
-		t.Fatalf("worker events = %v, want them to begin %v", got, want)
+	for _, tc := range []struct {
+		name  string
+		letGo bool
+	}{
+		{name: "the send returns", letGo: false},
+		{name: "the process is let go before the send returns", letGo: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			events := promptEvents(h)
+			c := queuedClaim()
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateReady)
+			gated := newGatedConn()
+			h.conns.Register(h.token, gated)
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"}); err != nil {
+				t.Fatal(err)
+			}
+			refused := waitFor(t, "the blocked prompt", gated.entered)
+			gated.SetStreaming(false)
+			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: h.token, DeliveryID: refused, Error: "agent busy",
+				Outcome: runtime.OutcomeAgentBusy, ConnSequence: gated.Sequence()}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.letGo {
+				died := RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}
+				if err := h.m.Handle(h.ctx, died); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gated.release <- struct{}{}
+			h.m.Wait()
+			want := []string{"prompt:operator task", "prompt_result:sent", "prompt_refused:agent_busy"}
+			if got := events(); len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+				t.Fatalf("worker events = %v, want them to begin %v", got, want)
+			}
+		})
 	}
 }
 

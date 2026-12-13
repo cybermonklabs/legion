@@ -43,6 +43,12 @@ type sentPrompt struct {
 	event WorkerEvent
 }
 
+// heldRefusal is a prompt_refused event held for the send of delivery id (Machine.forgottenRefusal).
+type heldRefusal struct {
+	id    string
+	event WorkerEvent
+}
+
 // promptReason is why the daemon sends this task to role. A start the outbox queued names its
 // wake (the daemon's wakeReason), and the operator's task names itself; every other task names
 // what the delivery holds, and a start that holds none of it is the role's start, the tree's start
@@ -110,6 +116,29 @@ func (m *Machine) notePromptRefused(ctx context.Context, r StreamLateRefusal) {
 		return
 	}
 	m.recordWorkerEvent(ctx, refused)
+}
+
+// keepRefusalOf keeps the refusal send held when the machine forgets send (forgetSend): the send's
+// goroutine still records the prompt's result and then hands the machine its outcome, which
+// records the refusal after that result (recordForgottenRefusal).
+func (m *Machine) keepRefusalOf(send *sending) {
+	if send != nil && send.refused != nil {
+		m.forgottenRefusal = &heldRefusal{id: send.id, event: *send.refused}
+	}
+}
+
+// recordForgottenRefusal records the refusal kept from a forgotten send of delivery id once that
+// send's outcome arrives, unless the lane has recorded a prompt since, which the refusal would
+// then read as refusing.
+func (m *Machine) recordForgottenRefusal(ctx context.Context, id string) {
+	held := m.forgottenRefusal
+	if held == nil || held.id != id {
+		return
+	}
+	m.forgottenRefusal = nil
+	if m.lastPrompt.id == "" {
+		m.recordWorkerEvent(ctx, held.event)
+	}
 }
 
 // recordWorkerEvent queues a worker event whose loss leaves the lane short of one fact and

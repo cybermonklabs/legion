@@ -4,7 +4,7 @@ import * as subjects from "./subject";
 
 test("worker events use their own subject and carry each lifecycle kind", () => {
   expect(subjects.legionWorkerSubject("legion")).toBe("notifications.legion.legion.worker");
-  const message = {
+  const message: api.LegionWorkerMessage = {
     project: "LEGION",
     run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
     at: "2026-01-01T00:00:00Z",

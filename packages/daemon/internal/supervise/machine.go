@@ -2301,6 +2301,10 @@ type Machine struct {
 	// lastPrompt is the prompt the worker lane last recorded for this machine (startSend), which a
 	// refusal after its acknowledgement records as refused (notePromptRefused). It is memory only.
 	lastPrompt sentPrompt
+	// forgottenRefusal is the refusal a send in flight held when the machine forgot that send
+	// (forgetSend), recorded once that send's outcome reaches the machine (recordForgottenRefusal).
+	// It is memory only.
+	forgottenRefusal *heldRefusal
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
 	// ran with no provider error — the task that result completed, under whichever id the task held
 	// then. resulted names the prompt, which can be an earlier prompt of the task whose wait for its
@@ -4422,6 +4426,7 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		}
 		m.send = nil
 	}
+	m.recordForgottenRefusal(ctx, deliveryID)
 	p := m.claim.Pending
 	ran := p != nil && p.ID == deliveryID && !p.ConfirmedAt.IsZero() && p.Ran
 	if !resulted && !ran && generation == m.claim.Generation && pendingID(p) == deliveryID {
@@ -7411,6 +7416,7 @@ func (m *Machine) disarmAll() {
 // forgetSend drops everything the machine knew about talking to the agent it had: a new process,
 // or none, has no memory of the old one's prompts.
 func (m *Machine) forgetSend() {
+	m.keepRefusalOf(m.send)
 	m.send, m.helloDuringSend, m.askFirst, m.heldSend = nil, false, false, ""
 }
 
