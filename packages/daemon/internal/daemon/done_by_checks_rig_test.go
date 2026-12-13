@@ -31,7 +31,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -652,7 +654,28 @@ func (r *doneByChecksRig) publishPullAs(number int, action, event string) string
 	if !held {
 		r.t.Fatalf("GitHub holds no pull request #%d to publish %s of", number, action)
 	}
-	return publishRigPull(&r.liveProof, pull.rigGitHubPull, doneByChecksTitle, action, event)
+	if pull.prose == nil {
+		return publishRigPull(&r.liveProof, pull.rigGitHubPull, doneByChecksTitle, action, event)
+	}
+	fields := map[string]string{
+		"action": action, "kind": "pr", "repo": pull.repository, "number": strconv.Itoa(pull.number), "title": pull.prose.title,
+		"url": pull.url(), "body": pull.prose.body, "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
+		"head_repo": pull.repository, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
+		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
+	}
+	if action == "synchronize" && pull.before != "" {
+		fields["before"] = pull.before
+	}
+	if pull.merged {
+		fields["merge_commit_sha"], fields["merged_by"] = pull.merge, stepRecordsPerson
+		fields["merged_at"] = pull.mergedAt.UTC().Format(time.RFC3339)
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	subject := fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number)
+	return r.publish(subject, "github", event, string(payload))
 }
 
 // record records verdict of doneByChecksCheck at commit (recordCheck).
@@ -1449,6 +1472,23 @@ type doneByChecksGitHubOptions struct {
 type doneByChecksPullRequest struct {
 	rigGitHubPull
 	removals []doneByChecksRemoval
+	prose    *doneByChecksPullProse
+}
+
+type doneByChecksPullProse struct {
+	title, body string
+}
+
+// PR prose can change attribution without rewriting the commits that its first read saw.
+func (g *doneByChecksGitHub) setPullProse(number int, title, body string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pull, held := g.pulls[number]
+	if !held {
+		g.t.Fatalf("set the prose of missing pull request #%d", number)
+	}
+	pull.prose = &doneByChecksPullProse{title: title, body: body}
+	pull.updatedAt = time.Now().UTC()
 }
 
 // doneByChecksRemoval is one removal from the merge queue, as GitHub's timeline answers it.
@@ -1650,6 +1690,9 @@ func (g *doneByChecksGitHub) thePullRequest(r *http.Request) (doneByChecksPullRe
 // The caller holds g.mu while reading the refs.
 func (g *doneByChecksGitHub) pullAnswer(pull *doneByChecksPullRequest) map[string]any {
 	answer := pull.answer(g.options.pullTitle, g.options.pullLabels)
+	if pull.prose != nil {
+		answer["title"], answer["body"] = pull.prose.title, pull.prose.body
+	}
 	answer["base"].(map[string]any)["sha"] = g.refs[pull.base]
 	return answer
 }

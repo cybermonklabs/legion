@@ -590,6 +590,7 @@ go_test(
         "natsseed_test.go",
         "nested_acquire_test.go",
         "news_only_task_retry_test.go",
+        "next_change_diagnosis_test.go",
         "next_change_write_rig_test.go",
         "next_change_write_scratch_dispatch_test.go",
         "no_repository_scratch_dispatch_test.go",
