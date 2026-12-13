@@ -1296,6 +1296,47 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
       );
     });
   }
+
+  for (const later of ["emphasis", "no marks"] as const) {
+    test(`a later local stored-mark choice outside an emptied preparation survives settling now (${mode.undo}, ${later})`, async () => {
+      await withTwoEditors(
+        COMPOSITION_SEED,
+        async (room) => {
+          const { alice, aliceHandle } = room;
+          tighten(room);
+          const before = alice.state.doc;
+          const original = htmlAt(before);
+          const { emphasis, strong } = alice.state.schema.marks;
+          select(alice, original.pos);
+          alice.dispatch(alice.state.tr.setStoredMarks([strong!.create()]));
+          theReaderComposes(alice);
+          laterInput(() => compositionWords(alice, "Words"));
+          laterInput(() => compositionWords(alice, ""));
+          expect(alice.state.storedMarks?.map((mark) => mark.type.name)).toEqual(["strong"]);
+
+          const chosen = later === "emphasis" ? [emphasis!.create()] : null;
+          alice.dispatch(
+            alice.state.tr
+              .setSelection(
+                TextSelection.create(alice.state.doc, endOfText(alice.state.doc, "Other"))
+              )
+              .setStoredMarks(chosen)
+          );
+          readingTheDom(() => aliceHandle.settleCompositionNow());
+
+          expect(aliceHandle.whenCompositionEnds()).toBeUndefined();
+          expect(aliceHandle.whenEmptyPreparationEnds()).toBeUndefined();
+          expect(alice.state.doc.firstChild!.firstChild!.toJSON()).toEqual(
+            before.firstChild!.firstChild!.toJSON()
+          );
+          expect(alice.state.storedMarks?.map((mark) => mark.toJSON()) ?? null).toEqual(
+            chosen?.map((mark) => mark.toJSON()) ?? null
+          );
+        },
+        { ...mode, proofMarks: false }
+      );
+    });
+  }
 }
 
 const EARLIER_SPREAD_TIMINGS = [

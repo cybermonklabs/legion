@@ -50,8 +50,9 @@ interface PreparationIdentity {
   readonly id: string;
   readonly source: Node;
   readonly storedMarks: readonly Mark[] | null;
-  /** The stored marks after the reader's last local input in the preparation, undefined before
-   *  any: settlement reads them, since a peer's redraw resets the live stored marks to null. */
+  /** The stored marks after the reader's last local input in the preparation or explicit choice
+   *  of stored marks anywhere, undefined before either: settlement reads them, since a peer's
+   *  redraw resets the live stored marks to null. */
   inputMarks?: readonly Mark[] | null;
   element?: Y.XmlElement;
   current?: { readonly doc: Node; readonly pos: number };
@@ -615,11 +616,7 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
           root.getMeta(ySyncPluginKey) === undefined
         ) {
           const preparation = preparationOf(after.doc, active);
-          if (
-            preparation &&
-            (preparation.node.content.size > 0 ||
-              (tr.storedMarksSet && after.selection.$from.parent === preparation.node))
-          ) {
+          if (preparation && (preparation.node.content.size > 0 || tr.storedMarksSet)) {
             active.preparation.inputMarks = after.storedMarks;
           }
         }
