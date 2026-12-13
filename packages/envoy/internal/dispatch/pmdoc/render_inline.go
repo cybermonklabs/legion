@@ -1572,6 +1572,11 @@ func (r *renderer) withLineSlots(node *Node) string {
 // reader reads as the character, where it drops a U+FEFF written as itself.
 const leadingMarkReference = "&#xFEFF;"
 
+// leadingMarkReferences are each reference the renderer writes for a U+FEFF of a text where it
+// would be the rendering's first character: leadingMarkReference, and, beside an attention run of
+// a document holding a formula, the decimal reference its flanking writes (flankFirst).
+var leadingMarkReferences = []string{leadingMarkReference, numericEntity('\uFEFF')}
+
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
 	// One switch decides a text's kind, so a text that holds no line slot pays nothing for them.
 	value := node.Text

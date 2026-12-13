@@ -353,10 +353,11 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //   - G10 no kept block whose old bytes start with a U+FEFF of its text moves into the first place
 //     or out of it - an old block other than the first that the change leaves first and whose
 //     bytes start with the character itself, or the old first block, behind a block now, while
-//     markdown starts with the reference `&#xFEFF;` (leadingMarkReference): the renderer writes
-//     that character as the reference where it would be the rendering's first character and as
-//     itself elsewhere (writeInlineText), so such a block's kept bytes are not what a whole render
-//     writes in its new place.
+//     markdown starts with a reference to it (leadingMarkReferences): the renderer writes that
+//     character as a reference where it would be the rendering's first character, `&#xFEFF;`
+//     (writeInlineText) or, beside an attention run of a document holding a formula, `&#65279;`
+//     (flankFirst), and as itself elsewhere, so such a block's kept bytes are not what a whole
+//     render writes in its new place.
 //
 // Why the rest of what a renderer carries across blocks is exact:
 //   - The bytes of a block do not depend on the bytes of the blocks before it, and depend on
@@ -512,19 +513,21 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 // whose old bytes start with a U+FEFF of its text into the first place or out of it (G10): an old
 // block other than the first that the change leaves first and whose bytes in markdown start with
 // the character itself, or the old first block, which the change leaves behind a block, where
-// markdown starts with leadingMarkReference. Only the first block of a kept run can move so, since
-// the first place and the old first block each start a run. It reads markdown and l alone, so a
-// change that declines reads and renders no block.
+// markdown starts with one of leadingMarkReferences. Only the first block of a kept run can move
+// so, since the first place and the old first block each start a run. It reads markdown and l
+// alone, so a change that declines reads and renders no block.
 func (l *Layout) movesALeadingMark(markdown string, runs []BlockRun) bool {
 	old, index := 0, 0
 	for _, run := range runs {
 		if run.Edit == BlockKept && (index == 0) != (old == 0) {
-			mark := text.ByteOrderMark
+			marks := []string{text.ByteOrderMark}
 			if old == 0 {
-				mark = leadingMarkReference
+				marks = leadingMarkReferences
 			}
-			if strings.HasPrefix(markdown[l.start(old):], mark) {
-				return true
+			for _, mark := range marks {
+				if strings.HasPrefix(markdown[l.start(old):], mark) {
+					return true
+				}
 			}
 		}
 		switch run.Edit {
