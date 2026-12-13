@@ -17,10 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -41,9 +45,6 @@ func TestR1RigDaemonAPIProxySmokeLive(t *testing.T) {
 	r := startRig(t, rigOptions{
 		script: "scripts/e2e/daemon-wait-fast.sh", model: rigModelStandin,
 		listenerSessionAge: age, daemonAPIProxy: true, sandboxLocators: true,
-		bootOverrides: func(o *overrides) {
-			o.beforeServingLatched = func(context.Context) { boots <- struct{}{} }
-		},
 	})
 	health := r.listenerHealth()
 	actualAge, ageErr := time.ParseDuration(fmt.Sprint(health["session_max_age"]))
@@ -68,6 +69,20 @@ func TestR1RigDaemonAPIProxySmokeLive(t *testing.T) {
 		rigSeed{issue: key, phase: phase.Implementing, role: claim.RoleImplementer, task: rigSmokeTask},
 		rigSeed{issue: other, phase: phase.Testing, role: claim.RoleTester, task: rigSmokeTask},
 	)
+	pull := &reviewRangeIssue{key: key, number: 1, first: headCommit(key, "review head")}
+	github := newReviewRangeGitHub(t, pull)
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
+			State: record.PullRequestOpen, Issue: key, Repo: liveRepo, Number: pull.number,
+			Branch: claim.IssueBranch(key), HeadSHA: pull.first, Base: "main", Failing: []string{},
+		})
+	}); err != nil {
+		t.Fatalf("record the reviewer's pull request: %v", err)
+	}
+	r.opts.bootOverrides = func(o *overrides) {
+		o.githubAPI = github.url
+		o.beforeServingLatched = func(context.Context) { boots <- struct{}{} }
+	}
 	r.admitLaunching(key, claim.RoleReviewer)
 	writePrompt(t, r.cfg, reviewer)
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon

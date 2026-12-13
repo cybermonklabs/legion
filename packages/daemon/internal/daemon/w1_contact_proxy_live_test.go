@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type w1APIAction string
@@ -86,6 +88,7 @@ type w1ContactProxy struct {
 	server         *httptest.Server
 	transport      *http.Transport
 	closed         chan struct{}
+	cancel         context.CancelFunc
 	once           sync.Once
 
 	mu        sync.Mutex
@@ -112,9 +115,12 @@ func newW1ContactProxy(t *testing.T, upstream, evidence string) *w1ContactProxy 
 		_ = file.Close()
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
 	server := httptest.NewUnstartedServer(p)
 	_ = server.Listener.Close()
 	server.Listener = listener
+	server.Config.BaseContext = func(net.Listener) context.Context { return ctx }
 	server.Start()
 	p.server, p.base = server, server.URL
 	t.Cleanup(func() {
@@ -262,6 +268,7 @@ func (p *w1ContactProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	p.record(id, func(*w1APIExchange) {})
 	action, proceed := p.boundary(req.Context(), id, w1APIRequest)
 	if !proceed {
+		w1AbortAnswer(w)
 		return
 	}
 	if action == w1APIHold && rule.release != nil {
@@ -270,9 +277,11 @@ func (p *w1ContactProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		case <-rule.release:
 		case <-req.Context().Done():
 			p.record(id, func(record *w1APIExchange) { record.Answer, record.AnswerAt = "cancelled", time.Now() })
+			w1AbortAnswer(w)
 			return
 		case <-p.closed:
 			p.record(id, func(record *w1APIExchange) { record.Answer, record.AnswerAt = "cancelled", time.Now() })
+			w1AbortAnswer(w)
 			return
 		}
 	}
@@ -301,6 +310,7 @@ func (p *w1ContactProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	})
 	action, proceed = p.boundary(req.Context(), id, w1APIUpstream)
 	if !proceed {
+		w1AbortAnswer(w)
 		return
 	}
 	if action == w1APIDropAnswer {
@@ -342,6 +352,8 @@ func w1AbortAnswer(w http.ResponseWriter) {
 func (p *w1ContactProxy) close() {
 	p.once.Do(func() {
 		close(p.closed)
+		p.cancel()
+		p.server.CloseClientConnections()
 		p.server.Close()
 		p.transport.CloseIdleConnections()
 		p.mu.Lock()
@@ -350,4 +362,84 @@ func (p *w1ContactProxy) close() {
 			p.writeErr = err
 		}
 	})
+}
+
+func TestR1ContactProxyCloseCancelsOwnedRequests(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"request", "hold", "upstream", "headers", "body"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			reached := make(chan struct{})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if stage != "headers" && stage != "body" {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				if stage == "body" {
+					w.Header().Set("Content-Length", "1")
+					w.WriteHeader(http.StatusOK)
+					_ = http.NewResponseController(w).Flush()
+				}
+				close(reached)
+				<-req.Context().Done()
+			}))
+			t.Cleanup(upstream.Close)
+			proxy := newW1ContactProxy(t, upstream.URL, t.TempDir())
+			var gate *w1APIGate
+			switch stage {
+			case "request":
+				gate = proxy.arm("worker", "/healthz", w1APIRequest, w1APIForward)
+			case "hold":
+				proxy.set("worker", "/healthz", w1APIHold)
+				gate = proxy.arm("worker", "/healthz", w1APIRequest, w1APIHold)
+			case "upstream":
+				gate = proxy.arm("worker", "/healthz", w1APIUpstream, w1APIForward)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, proxy.workerURL("worker")+"/healthz", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := &http.Transport{}
+			defer transport.CloseIdleConnections()
+			answer := make(chan error, 1)
+			go func() {
+				response, err := (&http.Client{Transport: transport}).Do(request)
+				if err == nil {
+					_, err = io.Copy(io.Discard, response.Body)
+					_ = response.Body.Close()
+				}
+				answer <- err
+			}()
+			if gate != nil {
+				testwait.Receive(t, "the proxy reaches its "+stage+" gate", gate.reached)
+				if stage == "hold" {
+					gate.resume()
+					testwait.Eventually(t, "the proxy holds the request unapplied", func() bool {
+						records := proxy.records()
+						return len(records) == 1 && records[0].Answer == "held-unapplied"
+					})
+				}
+			} else {
+				testwait.Receive(t, "the upstream holds its "+stage, reached)
+				if stage == "body" {
+					testwait.Eventually(t, "the proxy receives the held upstream body", func() bool {
+						records := proxy.records()
+						return len(records) == 1 && records[0].UpstreamStatus == http.StatusOK
+					})
+				}
+			}
+			closed := make(chan struct{})
+			go func() {
+				proxy.close()
+				close(closed)
+			}()
+			testwait.ReceiveWithin(t, 5*time.Second, "the daemon API proxy closes",
+				"shutdown must cancel requests owned by the proxy rather than wait for their clients", closed)
+			if err := testwait.Receive(t, "the cancelled proxy request ends", answer); err == nil {
+				t.Fatal("proxy shutdown returned a successful response to a held request")
+			}
+		})
+	}
 }

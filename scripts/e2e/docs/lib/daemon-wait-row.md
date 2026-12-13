@@ -16,6 +16,9 @@ Set `TMPDIR`, or `RUNNER_TEMP` when `TMPDIR` is absent, outside the checkout.
 Outside GitHub Actions, scratch must also be outside `/tmp` and home.
 Hosted runs use the runner's temporary directory.
 The helper removes only its own temporary directory.
+Before removal, cleanup makes only directories in that tree owner-writable so Go's read-only module-cache directories can be removed.
+It does not follow symlinks or change regular-file modes, so linked checkout dependencies and shared caches stay untouched.
+Cleanup keeps a failing proof's exit status and reports its own failures; a cleanup failure makes an otherwise successful run fail.
 Unset Go, Bun and XDG cache paths default beneath that directory.
 Evidence remains after exit.
 

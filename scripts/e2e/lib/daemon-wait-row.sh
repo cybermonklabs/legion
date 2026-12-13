@@ -183,7 +183,8 @@ daemon_wait_fast() {
     go -C "$daemon_wait_source/packages/daemon" test "./internal/$package" -run '^TestR1' -count=1 -timeout=15m -v \
       2>&1 | tee "$daemon_wait_evidence/go-$package.log"
   done
-  go -C "$daemon_wait_source/packages/daemon" test ./internal/daemon -run '^TestR1AdvertisedHealthProbe' -count=1 -timeout=10m -v \
+  go -C "$daemon_wait_source/packages/daemon" test -tags=e2e ./internal/daemon \
+    -run '^(TestR1AdvertisedHealthProbe|TestR1ContactProxyCloseCancelsOwnedRequests)$' -count=1 -timeout=10m -v \
     2>&1 | tee "$daemon_wait_evidence/go-probe.log"
   if [ -z "${LEGION_TEST_CLAUDE:-}" ]; then
     pin=$(<"$daemon_wait_source/.claude-code-pin")
@@ -201,6 +202,15 @@ daemon_wait_fast() {
     2>&1 | tee "$daemon_wait_evidence/reader-tests.log"
   daemon_wait_reader_smoke
   daemon_wait_live "$daemon_wait_source" "$daemon_wait_evidence/rig" TestR1RigDaemonAPIProxySmokeLive smoke
+}
+
+daemon_wait_cleanup() {
+  local status=$?
+  if ! find -P "$daemon_wait_cleanup_directory" -type d -exec chmod u+w -- {} + ||
+    ! rm -rf -- "$daemon_wait_cleanup_directory"; then
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
 }
 
 daemon_wait_row() {
@@ -300,7 +310,7 @@ daemon_wait_row() {
   daemon_wait_evidence=$(cd "$daemon_wait_evidence" && pwd -P)
   daemon_wait_work=$(mktemp -d "$TMPDIR/$daemon_wait_slug.XXXXXXXX")
   daemon_wait_cleanup_directory=$daemon_wait_work
-  trap 'rm -rf -- "$daemon_wait_cleanup_directory"' EXIT
+  trap daemon_wait_cleanup EXIT
   export GOCACHE="${GOCACHE:-$daemon_wait_work/cache/go-build}"
   export GOMODCACHE="${GOMODCACHE:-$daemon_wait_work/cache/go-mod}"
   export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$daemon_wait_work/cache}"
