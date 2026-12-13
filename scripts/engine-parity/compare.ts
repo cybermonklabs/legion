@@ -49,6 +49,7 @@ import { jsonlWriter, records } from "./jsonl.ts";
 import { type FieldAnswer, listSpacing } from "./list-spacing.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
 import { serve } from "./serve.ts";
+import { snippetFence } from "./snippet-fence.ts";
 import { tableRowLine } from "./table-row-line.ts";
 
 const { values } = parseArgs({
@@ -1076,6 +1077,14 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
       };
       const spacing = listSpacing(fieldsOf(reference), fieldsOf(candidate));
       if (spacing) result.listSpacing = spacing;
+      const fence = snippetFence(
+        input.md,
+        reference.facts?.code_ranges?.value,
+        candidate.facts?.code_ranges?.value,
+        reference.facts?.snippet_fence_hits?.value,
+        candidate.facts?.snippet_fence_hits?.value
+      );
+      if (fence) result.snippetFence = fence;
     }
     const outcomes = compareRecord(input, reference, candidate);
     if (input.md !== undefined && specReference) {

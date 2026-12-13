@@ -26,6 +26,7 @@ import {
 } from "./html-paragraph.ts";
 import { type HeadAnswer, LIST_SPACING_CLASS, type MainAnswer } from "./list-spacing.ts";
 import { BOUNDARY_MARKS, type BoundaryRange } from "./nel-boundary.ts";
+import { SNIPPET_FENCE_CLASS, type SnippetFence } from "./snippet-fence.ts";
 import { TABLE_ROW_LINE_CLASS, type TableRowLine } from "./table-row-line.ts";
 
 /** a, b and c are the spec's kinds; "pending" is a spelling difference counted apart from (a) and
@@ -58,6 +59,8 @@ export interface RecordResult {
   dataProof?: { reading: DataProof; kinds: ("authored" | "flagged" | "approved")[] };
   /** An empty list item followed by a blank line inside another list item: each field's answer. */
   listSpacing?: [string, MainAnswer, HeadAnswer][];
+  /** A code block main's code reader misses and the head's reads, with its search hits. */
+  snippetFence?: SnippetFence;
   blockCuts?: BlockCuts;
 }
 
@@ -122,6 +125,19 @@ export class Counts {
   dataProofOutcomes: Record<string, number> = {};
   listSpacingTexts: Record<string, number> = {};
   listSpacingFields: Record<string, number> = {};
+  snippetFence: Record<
+    string,
+    {
+      texts: number;
+      inClass: number;
+      afterHtml: number;
+      hits: number;
+      framing: number;
+      other: number;
+      outsideHits: number;
+      outsideDiffer: number;
+    }
+  > = {};
   blockCuts: Record<string, BlockCuts & { texts: number; trailingWhitespaceTexts: number }> = {};
   autolink: Record<string, Record<string, Presence>> = {
     [AUTOLINK_BREAK_CLASS]: {},
@@ -180,6 +196,31 @@ export class Counts {
       for (const [field, kind] of result.outcomes) {
         const key = `${group}\t${field}\t${kind}`;
         this.dataProofOutcomes[key] = (this.dataProofOutcomes[key] ?? 0) + 1;
+      }
+    }
+    if (result.snippetFence) {
+      this.snippetFence[group] ??= {
+        texts: 0,
+        inClass: 0,
+        afterHtml: 0,
+        hits: 0,
+        framing: 0,
+        other: 0,
+        outsideHits: 0,
+        outsideDiffer: 0,
+      };
+      const row = this.snippetFence[group];
+      const fence = result.snippetFence;
+      row.texts++;
+      if (fence.inClass) {
+        row.inClass++;
+        if (fence.afterHtml) row.afterHtml++;
+        row.hits += fence.hits;
+        row.framing += fence.framing;
+        row.other += fence.other;
+      } else {
+        row.outsideHits += fence.hits;
+        row.outsideDiffer += fence.framing + fence.other;
       }
     }
     if (result.nel) this.addTrees(group, result);
@@ -300,6 +341,19 @@ export class Counts {
       for (const [group, texts] of byKey(this.listSpacingTexts)) lines.push(`${group}\t${texts}`);
       lines.push("", "input class\tfield\tmain\thead\ttexts");
       for (const [key, texts] of byKey(this.listSpacingFields)) lines.push(`${key}\t${texts}`);
+    }
+    if (Object.keys(this.snippetFence).length > 0) {
+      lines.push(
+        "",
+        `${SNIPPET_FENCE_CLASS}: a code block the head's code reader reads and main's misses, and its search snippets`,
+        "input class\ttexts compared\tin the class\tafter a line opening with <\thits\t" +
+          "differ by framing alone\tdiffer otherwise\thits outside the class\tdiffering outside the class"
+      );
+      for (const [group, row] of byKey(this.snippetFence)) {
+        lines.push(
+          `${group}\t${row.texts}\t${row.inClass}\t${row.afterHtml}\t${row.hits}\t${row.framing}\t${row.other}\t${row.outsideHits}\t${row.outsideDiffer}`
+        );
+      }
     }
     if (!this.browser) return lines;
     const presenceRow = (group: string, counts: Presence) =>

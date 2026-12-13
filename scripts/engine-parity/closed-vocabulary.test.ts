@@ -14,6 +14,7 @@ import { htmlAfterBreak } from "./html-after-break.ts";
 import { tagAlone } from "./html-paragraph.ts";
 import { listSpacing } from "./list-spacing.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
+import { framingOnly, snippetFence } from "./snippet-fence.ts";
 import { tableRowLine } from "./table-row-line.ts";
 import { URL_END_CANDIDATES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
@@ -394,6 +395,50 @@ describe("the data-proof class", () => {
   });
 });
 
+describe("the snippet-fence class", () => {
+  // fragment_test.go's two rows: a fenced block after a closed HTML comment block, which main's
+  // code reader misses, and each build's answer for the search hit inside it.
+  const rowOne = {
+    main: "`\uE000y\uE001-z` one two three",
+    head: "```\n`\uE000y\uE001-z` one two three and the rest of the line",
+  };
+  const rowTwo = {
+    main: "```\n\n| col |\n| --- |\n| `a\\|b` \uE000zqai\uE001 w1 |\n\n```",
+    head: "```\n| col |\n| --- |\n| `a\\|b` \uE000zqai\uE001 w1 |",
+  };
+  const markdown = "<!-- a note\n\n```--> closes it\n\n```\n`y-z` one two three\n```\n";
+  const block = { Start: markdown.indexOf("```\n`y"), End: markdown.length, Block: true };
+
+  test("answers that differ by code-block framing alone are told from other differences", () => {
+    expect(framingOnly(rowOne.main, rowOne.head)).toBe(true);
+    expect(framingOnly(rowTwo.main, rowTwo.head)).toBe(true);
+    expect(framingOnly("a \uE000b\uE001 c", "d \uE000e\uE001 f")).toBe(false);
+  });
+
+  test("a block the head reads and main misses is counted with its hits", () => {
+    expect(
+      snippetFence(
+        markdown,
+        [],
+        [block],
+        [{ Line: 6, Answer: rowOne.main }],
+        [{ Line: 6, Answer: rowOne.head }]
+      )
+    ).toEqual({ inClass: true, afterHtml: true, hits: 1, framing: 1, other: 0 });
+  });
+
+  test("a block both read, or a text whose facts one side lacks, is not in the class", () => {
+    expect(snippetFence(markdown, [block], [block], [], [])).toEqual({
+      inClass: false,
+      afterHtml: false,
+      hits: 0,
+      framing: 0,
+      other: 0,
+    });
+    expect(snippetFence(markdown, undefined, [block], [], [])).toBeUndefined();
+  });
+});
+
 describe("a counts-only report", () => {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "engine-parity-test."));
   const id = `comment:${WORDS[0]}-0001`;
@@ -407,6 +452,23 @@ describe("a counts-only report", () => {
   const replacementID = "comment:replacement-0009";
   const listID = "comment:list-0010";
   const proofID = "comment:proof-0011";
+  const fenceID = "comment:fence-0012";
+  const fenceMarkdown = "<!-- a note\n\n```--> closes it\n\n```\n`y-z` one two three\n```\n";
+  const fenceBlock = {
+    Start: fenceMarkdown.indexOf("```\n`y"),
+    End: fenceMarkdown.length,
+    Block: true,
+  };
+  const fenceTree = paragraph(text("note"));
+  const fenceRecord = (ranges: unknown[], answer: string) => ({
+    id: fenceID,
+    source,
+    reads: { parse: { tree: fenceTree } },
+    facts: {
+      code_ranges: { value: ranges },
+      snippet_fence_hits: { value: [{ Line: 6, Answer: answer }] },
+    },
+  });
   const source = "production:comment";
   const jsonl = (name: string, values: unknown[]) => {
     const path = join(scratch, name);
@@ -513,6 +575,7 @@ describe("a counts-only report", () => {
     { id: replacementID, source, md: "Intro.\n\n<br>\n" },
     { id: listID, source, md: "- t\n\n  -\n\n  para\n" },
     { id: proofID, source, md: '<span data-proof="authored" data-by="human:a">Zed</span>\n' },
+    { id: fenceID, source, md: fenceMarkdown },
   ]);
   const reference = jsonl("base.jsonl", [
     {
@@ -536,6 +599,7 @@ describe("a counts-only report", () => {
     replacementRecord,
     listReference,
     proofHtml,
+    fenceRecord([], "`\uE000y\uE001-z` one two three"),
   ]);
   const candidate = jsonl("head.jsonl", [
     {
@@ -566,6 +630,7 @@ describe("a counts-only report", () => {
     replacementRecord,
     listCandidate,
     proofHtml,
+    fenceRecord([fenceBlock], "```\n`\uE000y\uE001-z` one two three"),
   ]);
   const browser = jsonl("browser.jsonl", [
     { id, source, reads: { parse: { tree: paragraph(text(TEXT)) } } },
@@ -576,6 +641,7 @@ describe("a counts-only report", () => {
     replacementRecord,
     { id: listID, source, reads: { parse: { tree: listTree } } },
     proofMark,
+    { id: fenceID, source, reads: { parse: { tree: fenceTree } } },
   ]);
   const replacementReference = jsonl("replacement-reference.jsonl", [
     { id: "html-replacement", edit: { refusal: { types: ["*docs.ErrInvalidOp"], field: "with" } } },
@@ -620,7 +686,17 @@ describe("a counts-only report", () => {
 
   test("it prints no word of the texts, no id and no message", () => {
     for (const word of WORDS) expect(output.toLowerCase()).not.toContain(word.toLowerCase());
-    for (const inputID of [id, boundaryID, markerID, plainID, breakID, quoteID, listID, proofID]) {
+    for (const inputID of [
+      id,
+      boundaryID,
+      markerID,
+      plainID,
+      breakID,
+      quoteID,
+      listID,
+      proofID,
+      fenceID,
+    ]) {
       expect(output).not.toContain(inputID);
     }
     expect(output).not.toContain("span");
@@ -696,5 +772,14 @@ describe("a counts-only report", () => {
       )
     ).toBe("production:comment\t1\t1\t0\t0\t0\t1\t0\t0");
     expect(lines).toContain("production:comment\tread:parse\tequal\t1");
+  });
+
+  test("it counts the code block main's code reader misses and its differing snippets", () => {
+    expect(
+      rowUnder(
+        "code-block-after-html-block: a code block the head's code reader reads and main's " +
+          "misses, and its search snippets"
+      )
+    ).toBe("production:comment\t1\t1\t1\t1\t1\t0\t0\t0");
   });
 });

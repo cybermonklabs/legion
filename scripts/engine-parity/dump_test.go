@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"syscall"
@@ -41,6 +42,20 @@ var parityReaders = map[string]func(markdown string) (*Node, error){}
 
 // parityFacts answer one source fact of Markdown each.
 var parityFacts = map[string]func(markdown string) (any, error){}
+
+// parityResult calls fn with args and answers its first result, or its last where that is a
+// non-nil error, so a fact whose function gained an error result at one revision compiles at both.
+func parityResult(fn any, args ...any) (any, error) {
+	in := make([]reflect.Value, len(args))
+	for index, arg := range args {
+		in[index] = reflect.ValueOf(arg)
+	}
+	out := reflect.ValueOf(fn).Call(in)
+	if last := out[len(out)-1]; len(out) > 1 && last.Type() == reflect.TypeOf((*error)(nil)).Elem() && !last.IsNil() {
+		return nil, last.Interface().(error)
+	}
+	return out[0].Interface(), nil
+}
 
 // parityRender writes a tree as Markdown; parityWriteFacts answer what a writing records beside
 // its bytes (block offsets, layout).
