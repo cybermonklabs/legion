@@ -7,6 +7,7 @@ import {
   findTranscript,
   followTranscript,
   latestTurnCwd,
+  transcriptCaughtUp,
   transcriptEvents,
 } from "../src/codex/codex-transcript"
 
@@ -191,6 +192,36 @@ describe("followTranscript", () => {
     } finally {
       follower.stop()
     }
+  })
+})
+
+describe("transcriptCaughtUp", () => {
+  test("with no transcript followed, the wait runs out and the frame is deferred", async () => {
+    const started = performance.now()
+    await expect(transcriptCaughtUp(undefined, new AbortController().signal, 50)).rejects.toThrow(
+      "the Codex transcript is still being read",
+    )
+    expect(performance.now() - started).toBeGreaterThanOrEqual(45)
+  })
+
+  test("a followed transcript that reads through its snapshot ends the wait", async () => {
+    const path = join(directory, "caught-up.jsonl")
+    writeFileSync(path, "first\n")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line))
+    try {
+      await transcriptCaughtUp(follower, new AbortController().signal, 5_000)
+      expect(lines).toEqual(["first"])
+    } finally {
+      follower.stop()
+    }
+  })
+
+  test("a stop ends the wait at once, as an abort and not as a slow read", async () => {
+    const stopping = new AbortController()
+    const waiting = transcriptCaughtUp(undefined, stopping.signal, 60_000)
+    stopping.abort()
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" })
   })
 })
 

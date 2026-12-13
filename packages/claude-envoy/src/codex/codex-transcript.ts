@@ -1,6 +1,7 @@
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { dispatchMessageId } from "./codex-message-id"
 import { threadIdShape } from "./codex-thread-id"
 
@@ -207,6 +208,32 @@ export interface TranscriptFollower {
   /** Reads through a size snapshot taken after this call, even when another read is in flight.
    *  A missing file waits for a later poll. Stop releases pending reads without reading more. */
   read(signal?: AbortSignal): Promise<void>
+}
+
+/**
+ * Waits up to `ms` for `follower` to read through a fresh snapshot of its transcript, and throws
+ * when the wait runs out or `stopping` aborts. With no follower nothing can show a frame's row,
+ * so the wait runs out as a slow read's does.
+ */
+export async function transcriptCaughtUp(
+  follower: TranscriptFollower | undefined,
+  stopping: AbortSignal,
+  ms: number,
+): Promise<void> {
+  stopping.throwIfAborted()
+  const timer = new AbortController()
+  const signal = AbortSignal.any([stopping, timer.signal])
+  const read = follower?.read(signal).then(() => true)
+  try {
+    const caughtUp = await Promise.race([
+      ...(read === undefined ? [] : [read]),
+      delay(ms, false, { signal }),
+    ])
+    if (!caughtUp) throw new Error("the Codex transcript is still being read")
+    stopping.throwIfAborted()
+  } finally {
+    timer.abort()
+  }
 }
 
 const TRANSCRIPT_POLL_MS = 500

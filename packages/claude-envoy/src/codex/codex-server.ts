@@ -116,6 +116,7 @@ import {
   followTranscript,
   latestTurnCwd,
   type TranscriptFollower,
+  transcriptCaughtUp,
   transcriptEvents,
 } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
@@ -1484,25 +1485,10 @@ function startCodexThreadRuntime(
       warn,
     })
     delivery = codexDelivery
-    /** Defers an unready frame without accepting it or substituting a fallback card. */
-    const nativeReady = async (): Promise<void> => {
-      stopping.signal.throwIfAborted()
-      const timer = new AbortController()
-      const signal = AbortSignal.any([stopping.signal, timer.signal])
-      // With no transcript followed yet nothing can show a frame's row, so the wait runs out as
-      // a slow read's does, unlike main's synchronize, which treats no follower as read.
-      const read = follower?.read(signal).then(() => true)
-      try {
-        const caughtUp = await Promise.race([
-          ...(read === undefined ? [] : [read]),
-          delay(TRANSCRIPT_CATCH_UP_MS, false, { signal }),
-        ])
-        if (!caughtUp) throw new Error("the Codex transcript is still being read")
-        stopping.signal.throwIfAborted()
-      } finally {
-        timer.abort()
-      }
-    }
+    /** Defers an unready frame without accepting it or substituting a fallback card. Unlike
+     *  synchronize, which treats no follower as read, it waits for a followed transcript. */
+    const nativeReady = (): Promise<void> =>
+      transcriptCaughtUp(follower, stopping.signal, TRANSCRIPT_CATCH_UP_MS)
     const deliver = codexDelivery.deliver
     // An end the watcher saw before the delivery existed.
     if (recordEnded) codexDelivery.sessionEnded()
