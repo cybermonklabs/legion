@@ -98,9 +98,9 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 			f := newPodWorkspace(t)
 			f.run(f.clone, "jj", "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "false")
 			tc.work(f)
-			visible := workFixture{t: t, home: f.home, clone: f.clone, ws: f.ws}
 			for _, dir := range []string{f.ws, f.clone} {
-				head := f.run(dir, "jj", "log", "-R", dir, "-r", "@", "--no-graph", "-T", "commit_id")
+				visible := workFixture{t: t, home: f.home, clone: f.clone, ws: dir}
+				head := visible.commit("@")
 				visible.requireVisibleHead(head, "the case's working-copy head in "+dir)
 				t.Logf("visible head %s in %s", head, dir)
 			}
