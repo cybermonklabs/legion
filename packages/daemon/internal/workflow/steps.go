@@ -840,7 +840,7 @@ func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Iss
 		}
 		var switched uint64
 		var previous string
-		if start.StartTotals != nil {
+		if false {
 			if start.StartTotals.Generation >= launch {
 				continue
 			}
@@ -851,9 +851,6 @@ func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Iss
 		} else {
 			// An upgraded run kept no launch bounds. Only its claim's current launch can
 			// split it; replaying an older row must not invent an earlier boundary.
-			if launches.Generation != launch {
-				continue
-			}
 			for _, row := range launches.Launches {
 				if row.Generation < launch {
 					previous = row.Profile
