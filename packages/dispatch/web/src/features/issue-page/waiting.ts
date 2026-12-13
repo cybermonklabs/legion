@@ -189,23 +189,36 @@ export function useWaitingWalk({
   return box;
 }
 
+/** Whether the address draws Dashboard: Dashboard's own address or the issue's bare one, with no
+ *  node beside it, since an address that names a node draws the outline. */
+function useOnDashboard(): boolean {
+  const { hash, pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  const address = route === undefined ? undefined : issueAddress(route, search, hash, undefined);
+  return address?.preset === "dashboard" && address.target === undefined;
+}
+
+/** Drops a press of the header's count whose focus is owed where the address leaves Dashboard,
+ *  and as the header goes (`useWaitingPress`); it draws nothing. */
+export function WaitingPressHold(): null {
+  const onDashboard = useOnDashboard();
+  useEffect(() => {
+    if (!onDashboard) settle();
+  }, [onDashboard]);
+  useEffect(() => settle, []);
+  return null;
+}
+
 /**
  * The press of the header's count, for the issue `issueKey`: where Dashboard is what the address
  * draws, it asks the Dashboard drawn to walk (`useWaitingWalk`), or holds the press for the
  * Dashboard that is still being fetched; anywhere else it holds the press and pushes Dashboard's
  * explicit address. A press held while the address leaves Dashboard, or while the page is left, is
- * dropped, so it is never the reader's after they moved on.
+ * dropped (`WaitingPressHold`), so it is never the reader's after they moved on.
  */
 export function useWaitingPress(issueKey: string): () => void {
   const navigate = useNavigate();
-  const { hash, pathname, search } = useLocation();
-  const route = parseIssuePath(pathname, search);
-  const address = route === undefined ? undefined : issueAddress(route, search, hash, undefined);
-  const onDashboard = address?.preset === "dashboard" && address.target === undefined;
-  useEffect(() => {
-    if (!onDashboard) settle();
-  }, [onDashboard]);
-  useEffect(() => settle, []);
+  const onDashboard = useOnDashboard();
   return () => {
     if (!onDashboard) {
       owe();
