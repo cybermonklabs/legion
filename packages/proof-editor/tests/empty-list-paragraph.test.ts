@@ -120,6 +120,32 @@ async function expectWritersKeep(
   );
 }
 
+for (const markdown of [
+  "- a\n",
+  "- a\n- b\n",
+  "- Alpha\n- - - Bravo\n",
+  "- [ ] first\n- [x] second\n",
+  "- > Quoted\n",
+  "- Parent\n- > Quoted text\n",
+  "- ```\n  code\n  ```\n",
+]) {
+  test(`canonical list spelling survives both writers: ${JSON.stringify(markdown)}`, async () => {
+    const engine = await createHeadlessProof({ blockId: null });
+    const doc = engine.parseMarkdown(markdown);
+    expect(engine.serializeMarkdown(doc)).toBe(markdown);
+    expect(exactTree(engine.parseMarkdown(markdown).toJSON())).toEqual(exactTree(doc.toJSON()));
+    await withMarksEditor(
+      markdown,
+      ({ handle }) => {
+        const saved = handle.getMarkdown();
+        expect(saved).toBe(markdown);
+        expect(exactTree(engine.parseMarkdown(saved).toJSON())).toEqual(exactTree(doc.toJSON()));
+      },
+      { proofMarks: false }
+    );
+  });
+}
+
 for (const [markdown, emptyMarker] of [
   ["- Before\n- Target\n", /Target\n[-*+][ \t]*\n?$/],
   ["9. Before\n10. Target\n", /Target\n\d+\.[ \t]*\n?$/],
