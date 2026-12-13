@@ -2629,6 +2629,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Response members.**
   A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.
   A member is removed only once no page or command still serving reads it.
+  Keyed array and bodiless answers retain their unnegotiated status, headers and exact body bytes in `request_keys`, so an older server that replays those columns verbatim still answers a bare array or an empty `204`.
+  Recipient negotiation belongs to the server answering the request, not to the key's identity (Keyed writes, below).
 
 - **Stored documents.**
   Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
@@ -3517,6 +3519,29 @@ The migration guardrails ("Migration guardrails" below) are unchanged by that ru
 CI lints each added migration with Squawk, and the runner keeps its lock timeouts and retries.
 Transactional migrations also run under a five-minute statement timeout.
 The rule in brief is `internal/dispatch/store/README.md`, beside the migrations directory rather than in it, since the loader below refuses a set holding a file named anything else.
+
+**Keyed answers and recipient negotiation.**
+Migration `20261212234329_request_key_wire_answers` adds a function and a trigger, with no table, column or constraint change.
+It repairs rows marked `Dispatch-Canonical-Write-Value`, moving their `write_recipients` JSON into the existing private header namespace `successor value write recipients`.
+Both this build and rollback build `6cece6d2631cdcae657df24b08c873a9acc6e08d` remove that space-bearing namespace before copying public headers.
+The older build treats its unknown suffix as an unused successor-path value; it cannot become a response header or fill any declared successor path.
+The public columns then hold the original answer: status `204` and an empty, non-null body for a bodiless success, or the original status and bare JSON value followed by one line feed.
+The repair reads the envelope as PostgreSQL `json`, not `jsonb`, so extracting its value preserves member order, number spelling and escapes.
+The envelope producer used `WriteJSON`'s single-line encoder, whose one final line feed the repair restores.
+The repair removes the internal marker and `Preference-Applied`, removes the JSON content type of a restored `204`, and keeps existing `Vary` members while adding `Accept-Encoding`, `Dispatch-Trees` and `Prefer` once.
+The first two members must be stored because the rollback reader replaces the `Vary` its outer response layers set.
+
+The same transaction installs a `BEFORE INSERT OR UPDATE OF status, headers, response` trigger and repairs every marked row.
+A post-rebuild process settling an in-flight answer during or after that transaction therefore writes the compatible shape too, even after every fixed process stops.
+Unmarked legacy rows are untouched.
+The migration changes no digest, key, attempt, recovery point, commit mark, lease or creation time, deletes no key and runs no application write.
+Keep the function and trigger installed on image rollback; no database rollback or newer rollback target is required.
+The migration takes the normal migration lock and statement timeouts and briefly holds off writes to `request_keys` while installing the trigger and repairing marked rows; reads continue.
+
+A marked row with invalid JSON or missing value or recipient metadata refuses the migration rather than inventing an answer.
+A null `response` already means the former build discarded an answer larger than its kept-answer limit.
+Those bytes and recipients cannot be recovered from the key; the repair leaves the body null and the existing `ANSWER_NOT_KEPT` recovery contract in place, under its restored status.
+The caller must read the committed resource, not repeat the write under another key.
 
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
@@ -7098,6 +7123,43 @@ The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route 
 A key is 1 to 128 letters, digits, `.`, `_`, `:` and `-`, bare or double-quoted, and belongs to the caller who sent it:
 a person's canonical login (from the dashboard or through a personal token), a CI job's run for its results token (`ci-run:<repository>#<check run>`, since the person its result entry names sent nothing), a service token's subject, or the shared agent token.
 Dispatch keeps each key's answer for 24 hours (`request_keys`, migration `0137`; the maintenance sweep deletes older rows, Background loops above).
+
+For an array or bodiless success, `Prefer: return=representation; include="dispatch-recipients"` asks this build for an object whose `value` is the original answer and whose `write_recipients` names its audience.
+A negotiated `204` becomes `200` with `value: null`.
+Without that preference, the status and body are unchanged, including an array's final newline.
+Object answers keep their existing optional `write_recipients` member without requiring the preference.
+Changing `Prefer` on a retry neither changes the fingerprint nor runs the handler again.
+This build merges `Prefer` into `Vary` once without replacing existing members, and never answers `Dispatch-Canonical-Write-Value`.
+
+For keyed arrays and `204`s, the public stored answer is always the unnegotiated one, whichever preference the first caller sent.
+The audience is kept separately in the existing private header metadata namespace and re-resolved from its stored event ids for a preferred replay.
+An older build ignores the preference and that metadata and replays the compatible public columns.
+This build also accepts untouched legacy rows: an unpreferred retry keeps their exact bytes, while a preferred retry of an array or `204` reports an unknown audience because those rows recorded none.
+Migration `20261212234329_request_key_wire_answers` repairs already-written recipient envelopes and concurrent writers of that format (Database migrations, above).
+
+`TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback` extends the existing `twobuild` process harness with the fixed rollback reader.
+It seeds legacy and already-enveloped keys before this build migrates and exercises both replay directions on one database.
+While both builds are live, it simulates a post-migration envelope-format settlement through SQL, then stops this build and checks old-only replay and new writes.
+It does not race the migration's installation or simulate an envelope settlement after the fixed process stops.
+The `204` route removes an ask follower; the array route imports an architecture source through the shared GitHub fake server.
+The test compares exact response bytes, status, content type, preference, key and replay headers, successor links and `Vary`, and counts each write's side effect once.
+The supplied failure capture is the negative control; this proof does not run the unfixed newer build.
+After pushing a committed checkout, build the pinned rollback input and run the named proof on the remote-test runner, not in an issue pod:
+
+```sh
+packages/envoy/scripts/build-dispatch-build.sh --commit 6cece6d2631cdcae657df24b08c873a9acc6e08d --out "$TMPDIR/dispatch-retry-rollback"
+cd packages/envoy
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_RETRY_ROLLBACK_BUILD="$TMPDIR/dispatch-retry-rollback" go test -tags twobuild ./cmd/dispatch -run '^TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback$' -count=1 -v -timeout=15m
+```
+
+The runner needs that exact old Git object and the build script's release-floor tag, the pushed repair checkout and its Bun dependencies, Go, Bun, NATS, and an isolated test Postgres server with Dispatch's extensions.
+A shallow checkout must fetch the history joining its head to the rollback commit and release-floor tag; fetching those two objects alone does not establish their ancestry.
+Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that test server; the command passes it through Dispatch's `DISPATCH_TEST_DATABASE_URL`.
+Never use the sessions database or a production database.
+The build script accepts an already-complete build of the same commit.
+The test skips when `DISPATCH_RETRY_ROLLBACK_BUILD` is unset and refuses a different commit.
+The ordinary `dispatch-two-builds` Go unit supplies that pinned build through the existing build script and shared build cache, so the test runs whenever that unit is reached.
+Expected successful verbose output includes `rollback 6cece6d2631cdcae657df24b08c873a9acc6e08d: 20 intents retained exact 204/array bytes` and the named test's `PASS`.
 
 A keyed handler runs independently of its client's cancellation and is counted in the server's background wait.
 The request-key layer's deadlines, leases and takeover rules are defined in [`request_keys.go`](../../internal/dispatch/api/request_keys.go).
