@@ -42,9 +42,7 @@ const unreadDirectRepliesCTE = `
 	direct_roots as (
 		select id as root_id, substr(target, length('session:') + 1) as session_id
 		from messages
-		where issue_key is null and in_reply_to is null and target like 'session:%'
-		  and author->>'kind' = 'user' and lower(author->>'id') = $1
-		  and ($3::text is null or target = 'session:' || $3::text)
+		where ` + unreadDirectRootFilter + `
 	),
 	direct_thread as (
 		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
@@ -52,7 +50,42 @@ const unreadDirectRepliesCTE = `
 		union all
 		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
 		from messages m join direct_thread on m.in_reply_to = direct_thread.id
+	),` + unreadDirectRepliesOfThreads
+
+// unreadDirectRepliesOfRootCTE is unreadDirectRepliesCTE for the one root $4 names, so that a read
+// of one conversation reads no other: direct_roots holds that root alone, where it passes the
+// same filter, and the walk below it ends in the same two relations. Its parameters are
+// unreadDirectRepliesCTE's, then the root.
+//
+// Each OFFSET 0 holds Postgres to one key. With the filter beside `id = $4`, Postgres read
+// messages_direct_roots, every root this viewer sent the session, to keep the one $4 names; and a
+// join at each depth of the walk can hash every message instead, as loadMessageReplyChains says.
+const unreadDirectRepliesOfRootCTE = `
+	direct_roots as (
+		select id as root_id, substr(target, length('session:') + 1) as session_id
+		from (select * from messages where id = $4::uuid offset 0) messages
+		where ` + unreadDirectRootFilter + `
 	),
+	direct_thread as (
+		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
+		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
+		union all
+		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
+		from direct_thread
+		join lateral (
+			select id, author, created_at from messages where in_reply_to = direct_thread.id offset 0
+		) m on true
+	),` + unreadDirectRepliesOfThreads
+
+// unreadDirectRootFilter is a root this viewer targeted at the session: issue-less, targeted at a
+// session, and written by the viewer as a person.
+const unreadDirectRootFilter = `issue_key is null and in_reply_to is null and target like 'session:%'
+		  and author->>'kind' = 'user' and lower(author->>'id') = $1
+		  and ($3::text is null or target = 'session:' || $3::text)`
+
+// unreadDirectRepliesOfThreads is the end of both forms: direct_thread's replies, read against
+// the viewer's marks.
+const unreadDirectRepliesOfThreads = `
 	-- $1 (canonical) keys user_agent_read and $2 (raw) keys user_agent_state: the deliberate
 	-- asymmetry between 0048's convention and 0033's, which nothing here is free to swap. Swapping
 	-- them is caught by TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin alone.

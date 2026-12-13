@@ -61,13 +61,22 @@ func TestAgentConversationRootOutsideTheWindowKeepsItsCurrentReaderState(t *test
 func TestAgentConversationRootMatchesTheListForEachActingReader(t *testing.T) {
 	t.Parallel()
 	handler, _, root, reply, _ := directConversationFrom(t, "alice")
-	reply("A reply only its sender has unread.")
+	// The sender's unread rests on the follow-up alone, so the focused read's walk must reach a
+	// reply below the first depth.
+	read := decodeBody[model.Message](t, reply("A reply its sender has read."))
+	reply("A follow-up under it, which only its sender has unread.")
+	if marked := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
+		"read_replies": []string{read.ID},
+	}, "alice"); marked.Code != http.StatusOK {
+		t.Fatalf("mark the first reply read: %d %s", marked.Code, marked.Body.String())
+	}
 	path := "/api/v1/agents/s1/messages"
 	wants := make(map[string][]agentConversationRead)
 	for _, login := range []string{"alice", "bob"} {
 		wants[login] = decodeBody[[]agentConversationRead](t, dispatchRequest(t, handler, http.MethodGet, path, nil, login))
 	}
-	if len(wants["alice"]) != 1 || !wants["alice"][0].Unread || wants["alice"][0].Message.SendRequestKey == nil ||
+	if len(wants["alice"]) != 1 || !wants["alice"][0].Unread || len(wants["alice"][0].Replies) != 2 ||
+		wants["alice"][0].Message.SendRequestKey == nil ||
 		len(wants["bob"]) != 1 || wants["bob"][0].Unread || wants["bob"][0].Message.SendRequestKey != nil {
 		t.Fatalf("reader-shaping fixture: %#v", wants)
 	}

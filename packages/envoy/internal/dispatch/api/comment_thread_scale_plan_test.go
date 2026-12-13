@@ -340,17 +340,21 @@ func checkThreadScaleTrees(t *testing.T, handler http.Handler, read threadScaleR
 	t.Helper()
 	response := treesRequest(t, handler, read.target, true)
 	read.answer(t, read.name+" with display trees", response, size)
-	answer := decodeBody[threadScaleThread](t, response)
+	requireThreadScaleTrees(t, read.name, size, decodeBody[threadScaleThread](t, response))
+}
+
+func requireThreadScaleTrees(t *testing.T, name string, size threadScaleSize, answer threadScaleThread) {
+	t.Helper()
 	selected := answer.Comment
 	if selected == nil {
 		selected = answer.Message
 	}
 	if selected == nil {
-		t.Fatalf("%s at %s with display trees answered no selected post", read.name, size.name)
+		t.Fatalf("%s at %s with display trees answered no selected post", name, size.name)
 	}
 	for _, post := range append(answer.Replies, *selected) {
 		if post.Body != "" && (len(post.BodyTree) == 0 || string(post.BodyTree) == "null") {
-			t.Errorf("%s at %s with display trees: post %s carries no body_tree", read.name, size.name, post.ID)
+			t.Errorf("%s at %s with display trees: post %s carries no body_tree", name, size.name, post.ID)
 		}
 	}
 }

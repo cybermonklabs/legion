@@ -1379,15 +1379,17 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// A selected conversation can leave the activity window when its replies are marked
-		// read. Keep the list's membership and reader shaping without applying its window.
-		query = `with recursive ` + unreadDirectRepliesCTE + `
+		// read. Keep the list's membership and reader shaping without applying its window. Both
+		// subqueries name the root by $4 rather than by the row, so Postgres reads each by the
+		// root's key once instead of hashing every unread reply or delivery of the session.
+		query = `with recursive ` + unreadDirectRepliesOfRootCTE + `
 			select ` + messageColumns + `,
-			       exists (select 1 from unread_direct_replies unread where unread.root_id = messages.id) as unread
+			       exists (select 1 from unread_direct_replies) as unread
 			from messages
 			where id = $4::uuid and in_reply_to is null
 			  and (target = 'session:' || $3::text
 			       or exists (select 1 from message_deliveries d
-			                  where d.message_id = messages.id and d.session_id = $3::text))
+			                  where d.message_id = $4::uuid and d.session_id = $3::text))
 		`
 		args = append(args, root.String())
 	}
