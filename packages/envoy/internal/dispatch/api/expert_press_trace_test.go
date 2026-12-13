@@ -76,12 +76,14 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// An answer whose question still cites what it cited queues no reconciliation of the
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
+	// The ask GET reads its inbound count and its parts' ids in one batch, after the setting that
+	// takes the count's generic plan (attachAskReadFields).
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             12,
+		"bearer-get-ask":             10,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
 		"cookie-post-answer":         35,
@@ -92,8 +94,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressAskReply:          36,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             10,
+		"bearer-get-ask":             8,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
 		"cookie-post-answer":         11,

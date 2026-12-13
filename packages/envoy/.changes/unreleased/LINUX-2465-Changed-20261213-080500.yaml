@@ -8,5 +8,7 @@ body: |-
   answer is the same, byte for byte, once inflated; the compressed bytes are one gzip stream of
   several deflate pieces. The display trees, the kept list answers and the kept lists are each
   bounded by a sixteenth of the process's memory limit (its Go memory limit, else its cgroup's
-  `memory.max`), between 64 MiB and 1 GiB; they were each held to 64 MiB.
+  `memory.max`), between 64 MiB and 1 GiB; they were each held to 64 MiB. `GET /api/v1/asks/{id}`
+  reads the ask's inbound count and its parts' ids in one round trip, and takes the count's generic
+  plan from a connection's first read instead of planning it afresh for each of the first five.
 time: 2026-12-13T08:05:00Z
