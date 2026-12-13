@@ -121,9 +121,9 @@ const containerDirective: Handle = (node, parent, state, info) => {
 /** The largest number a list item's marker holds: CommonMark reads at most nine digits. */
 const LARGEST_ORDERED = 999_999_999;
 
-/** Keep two nested empty list markers on one line after a table in a tight item, so they need
- *  no blank line that would spread the item. This applies to one empty sublist only: three
- *  bullet markers on one line could become a `* * *` thematic break. */
+/** Older server readers take a bare marker after a table as another table row and refuse it, so
+ *  keep two nested empty list markers on one line. This applies to one empty sublist only:
+ *  three bullet markers on one line could become a `* * *` thematic break. */
 function sublistOnMarkerLineAfterTable(
   node: Parameters<typeof defaultHandlers.list>[0]
 ): Parameters<typeof defaultHandlers.list>[0] {
