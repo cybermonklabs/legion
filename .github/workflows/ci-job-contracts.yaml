@@ -10,7 +10,6 @@ name: CI job contracts
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache

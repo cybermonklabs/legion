@@ -62,6 +62,15 @@ body: |-
   The tool register owns the merge-bot shadow Go output. The copy inventory follows each
   existing tool callback through inserted tools and the shared Kubernetes test-account
   decoder through its move, without changing the scan or history rules.
+  The archived-build receipt checks cover both registered contract generation and older
+  release manifests. The status-write decoder keeps its own copy obligations after the
+  body decoder splits from it. Bazel contract procedures and writer-cache guidance live
+  with their canonical contract and cache documentation.
+  The copy inventory records partial message-input, issue-event and reference-target readers
+  under their own contracts and distinguishes NATS consumer-list and CI evidence fields from
+  incidental Dispatch and block-schema matches.
+  GitHub's commit-comparison status reader keeps its identity when a merge-base reader adds
+  another declaration with the same symbol.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command

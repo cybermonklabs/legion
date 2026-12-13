@@ -6,8 +6,7 @@ requested legs, and a proof declared in .github/ci/stable-proofs.json judges its
 after that unit's evaluation; .github/actions/ci-unit-result runs both as steps of a workflow job.
 Each leg's invocation.json names the run, plan and attempt that produced it, so a leg that passed in
 an earlier attempt of the plan's run still counts after a rerun of the failed jobs. plan exits
-non-zero only for a refused plan, and evaluate exits 0 only for proven. For each result's meaning,
-see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
+non-zero only for a refused plan, and evaluate exits 0 only for proven.
 """
 
 import argparse

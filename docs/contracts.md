@@ -336,7 +336,7 @@ They fail, naming the file, where the committed file differs from the step's out
   No Go listing is filtered or accepted after it changes.
   Copied files retain the stamp's original `written_at_ns`; a changed file key still requires hashing its bytes, as in the preload and Vite plugin.
   Package scripts still run the command; direct Bun targets retain its ordered `before` hook.
-  The full `contracts / check` target checks the pristine checkout before generation, then runs every root command test; a later invocation runs the independent Go decoder (`.github/ci-notes/ci.md`, "Contracts in the Bazel graph").
+  The full `contracts / check` target checks the pristine checkout before generation, then runs every root command test; a later invocation runs the independent Go decoder ([Contracts in the Bazel graph](#contracts-in-the-bazel-graph)).
   An image builds the outputs in the stage that runs the package script, which therefore holds Go and the register (`packages/envoy/docker/Dockerfile`'s web stage, `packages/daemon/docker/worker.Dockerfile`'s plugin stage).
 
 - `bun run contracts:check` runs the same steps into a scratch directory, compiling Go through `go -overlay` so a compile reads the regenerated files rather than the committed copies, and fails naming each committed output that differs (`scripts/contracts/run.ts#checkContracts`).
@@ -344,6 +344,38 @@ They fail, naming the file, where the committed file differs from the step's out
 
 - A `bun test` whose `bunfig.toml` names `packages/contracts/scripts/stamp-preload.ts` (the root's, and each package's whose tests read an output), and the dashboard's `vite build`, fail at once when an output is missing or the stamp no longer matches an input or an output, naming `bun run contracts` and each path that differs (`packages/contracts/scripts/contracts-stamp.ts#assertContractsFresh`).
   While the register's files, its listing, and the register reader with the pins of its parsers hold what the stamp records, the check takes the register's entries from the stamp and parses no register file; otherwise it parses the register and names what it names from that.
+
+## Contracts in the Bazel graph
+
+`//:contracts_generation_inputs` declares the root command, register, generators, preloads, pins, effective root Go workspace and source-only emitter closure.
+`//packages/contracts:generated` runs that command once as a Bazel action and publishes every registered output with its stamp as one tree artifact.
+The action uses `bazel/bun/runner.sh` with a declared source manifest, an isolated copy and the normal pinned Bun install.
+It passes the target-configuration `//packages/envoy/cmd/dispatch:dispatch` binary to the write command, sharing its Bazel compile cache with the service build and Go tests.
+The binary's reuse and failure rules are in [The commands](#the-commands).
+The action has `no-sandbox` and `requires-network`, since source discovery and generators still need host Go and module inputs, and fallback compilation uses the host build cache.
+The CI action environment forwards only the host PATH and the same named Go paths and proxy as the copied tests.
+Those environment values participate in the action key.
+CI installs the pinned host Go version; the action assumes that installation does not change in place during a run.
+The action does not hash undeclared host binaries.
+The write command separately checks the actual generator executables before reusing a stamp, so an unexpected replacement regenerates instead of serving stale outputs, but can lose the shared action's reuse.
+Copied Bun consumers that declare the generation or fixture inputs receive this tree through `bazel/bun/defs.bzl`.
+The runner places it in each copy before its package script or ordered `GENERATE_CONTRACTS` hook runs.
+That invocation checks the stamp and runs no generator when the inputs and outputs still match.
+The stamp keeps its original `written_at_ns` when copied; files whose metadata changed are hashed again.
+`//:contracts_generation_listing_inputs` shares the complete source populations of the watched Go directories, including child-package entries, so extra test and BUILD files in a consumer do not invalidate an otherwise identical listing.
+The stamp still refuses any changed listing; the compile closure remains an independent source-only declaration, not a compilation or a generated output.
+Installed dependencies and `bun install` generate nothing.
+
+The package unit `contracts/contracts` remains separate from the full root-check unit `contracts/check`.
+The latter runs `//scripts:bun_test_contracts_command` in the real checkout, with its complete Git index, tracked and unignored source population, landing-base ref and immutable comparison objects.
+It receives no generated-tree dependency and no runner overlay.
+Its ordered preparation runs `bun run contracts:check` before writing anything, then `bun run contracts`.
+Its final command runs every root command test with `--parallel=4` and JUnit reporting.
+The job and this target retain their 15-minute bound.
+The independent fixture Go decoder runs through `//.github/ci/jobs:contracts_gotypes`, in a separate later workflow-unit invocation with `GOWORK=off`, `-count=1` and gotestsum events.
+Target-list order supplies no execution ordering.
+`.github/workflows/ci-job-contracts.yaml` holds these two ordered action invocations, and `.github/ci/configurations.json` owns their targets and flags.
+The job points `origin/main` at the landing base through `.github/scripts/edited-migrations-base.sh --require-ancestor`, then fetches the exact comparison commits that `scripts/contracts/comparison-sources.ts` reads from the metadata.
 
 ## The generated layout
 
