@@ -24,10 +24,15 @@ func TestAChildWaitReusesStoredEntryTextByStepType(t *testing.T) {
 		at     phase.Phase
 		suffix string
 		reuse  bool
+		// untyped strips the step type from the run's kept record, as a run the release before
+		// recorded keeps it.
+		untyped bool
 	}{
 		{name: "deployment testing", role: "checker", typ: plan.TypeTesting, at: phase.Step, reuse: true},
 		{name: "deployment review", role: "checker", typ: plan.TypeReview, at: phase.Step, suffix: reviewround.CommitSentence(stepCommitW)},
 		{name: "built-in reviewer", role: claim.RoleReviewer, typ: plan.TypeReview, at: phase.Reviewing, suffix: reviewround.Sentences(stepCommitW, 3)},
+		{name: "built-in reviewer with no stored type", role: claim.RoleReviewer, typ: plan.TypeReview, at: phase.Reviewing,
+			suffix: reviewround.Sentences(stepCommitW, 3), untyped: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -40,8 +45,16 @@ func TestAChildWaitReusesStoredEntryTextByStepType(t *testing.T) {
 			seedAt(t, pool, root, tc.at)
 			stored := reason + tc.suffix
 			run := seedEntry(t, pool, root.Key, tc.role, record.RunEntry{Entry: 3, Task: stored}, stepClock)
-			if run.Mark != record.RunOpen || plan.Type(run.Kept.Type) != tc.typ || run.Entry.Task != stored {
-				t.Fatalf("the seeded run = %+v, want an open %s run holding %q", run, tc.typ, stored)
+			kept := tc.typ
+			if tc.untyped {
+				if _, err := pool.Exec(t.Context(), `update step_starts set record = record - 'type'
+					where issue = $1 and role = $2 and run = 'open'`, root.Key, string(tc.role)); err != nil {
+					t.Fatalf("strip the stored type of the %s's run: %v", tc.role, err)
+				}
+				run, kept = claimRunOf(t, pool, root.Key, root.Generation, run.Claim), ""
+			}
+			if run.Mark != record.RunOpen || plan.Type(run.Kept.Type) != kept || run.Entry.Task != stored {
+				t.Fatalf("the seeded run = %+v, want an open run of stored type %q holding %q", run, kept, stored)
 			}
 			if given, ok := run.GivenFor(root.Generation); ok {
 				t.Fatalf("the seeded run was given %q, want no composed task for generation %d", given, root.Generation)
