@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -230,7 +231,8 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // At a cut the page also ends at the newest event id at the cut (newestEventIDAtTheCut). The wait
 // for the horizon runs with no cut: it reads no table as it stood at the cut, and where the
 // horizon observes through the shared pool, which binds each statement under a cut, the begin of
-// its observation would be refused.
+// its observation would be refused. A reader who does not see every project reads past the
+// events the masks leave out (readVisibleEventPage), so a short page is the last up to the cap.
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -260,7 +262,12 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		}
 		through = min(through, newest)
 	}
-	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
+	var events []model.Event
+	if readsAsTheOwner(r.Context()) {
+		events, err = s.readEventsAfterID(r.Context(), who, after, through, limit)
+	} else {
+		events, err = s.readVisibleEventPage(r.Context(), who, `e.id > $1 and e.id <= $2`, []any{after, through}, eventWalk{order: byID, limit: limit})
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -358,12 +365,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 			order by e.seq asc
 		`, arguments...)
 	}
-	viewer, viewed := store.ViewerFrom(ctx)
-	if viewed && !viewer.SeesEveryProject() {
-		read := ownerEventsRead{
-			sort: querySort{Descending: options.descending},
-			page: pageQuery{Limit: options.limit},
-		}
+	if !readsAsTheOwner(ctx) {
 		arguments := []any{ownerValue}
 		where := predicate
 		if options.descending {
@@ -376,7 +378,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 			arguments = append(arguments, options.after)
 		}
 		exclude, arguments := options.excludeTypesCondition(arguments...)
-		return s.readRestrictedEventPage(ctx, who, read, where+exclude, arguments)
+		return s.readVisibleEventPage(ctx, who, where+exclude, arguments, eventWalk{order: bySeq, descending: options.descending, limit: options.limit})
 	}
 	if options.descending {
 		if options.hasBefore {
@@ -577,6 +579,66 @@ func (s *server) prepareEventRows(ctx context.Context, pool *store.Pool, who mod
 	}
 	masked, _, err = s.maskIssueEvents(ctx, pool, masked, changed)
 	return masked, err
+}
+
+// eventOrder is a column an event log is paged by, and each event's value of it.
+type eventOrder struct {
+	column string
+	of     func(model.Event) int64
+}
+
+var (
+	bySeq = eventOrder{column: "e.seq", of: func(event model.Event) int64 { return int64(event.Seq) }}
+	byID  = eventOrder{column: "e.id", of: func(event model.Event) int64 { return event.ID }}
+)
+
+// eventWalk is how readVisibleEventPage pages: by order, descending or not, at most limit events
+// after the first skip the reader would be answered.
+type eventWalk struct {
+	order      eventOrder
+	descending bool
+	limit      int
+	skip       int
+}
+
+// readVisibleEventPage reads one page of the events where selects for a reader whose masks
+// (prepareEventRows) can leave events out of the rows read. It reads limit rows at a time, each
+// read past the last row examined before it, and keeps the visible events after the first skip
+// of them until the page holds limit or a read comes back short. So a short page is the last of
+// where's range, and an offset or a cursor at the page's last event counts only answered events:
+// a page full in the middle of a read leaves the rest of that read to the next page.
+func (s *server) readVisibleEventPage(ctx context.Context, who model.Actor, where string, arguments []any, walk eventWalk) ([]model.Event, error) {
+	comparison, direction, edge := ">", "asc", int64(0)
+	if walk.descending {
+		comparison, direction, edge = "<", "desc", int64(math.MaxInt64)
+	}
+	edgeArgument := len(arguments)
+	arguments = append(slices.Clip(arguments), edge, walk.limit)
+	statement := eventSelect + ` where ` + where + fmt.Sprintf(` and %[1]s %[2]s $%[3]d::bigint order by %[1]s %[4]s limit $%[5]d`,
+		walk.order.column, comparison, edgeArgument+1, direction, edgeArgument+2)
+	events := make([]model.Event, 0, walk.limit)
+	skip := walk.skip
+	for {
+		source, err := s.readStoredEventRows(ctx, s.deps.Store.Pool, statement, arguments...)
+		if err != nil {
+			return nil, err
+		}
+		if len(source) == 0 {
+			return events, nil
+		}
+		arguments[edgeArgument] = walk.order.of(source[len(source)-1])
+		visible, err := s.prepareEventRows(ctx, s.deps.Store.Pool, who, source)
+		if err != nil {
+			return nil, err
+		}
+		skipped := min(skip, len(visible))
+		skip -= skipped
+		visible = visible[skipped:]
+		events = append(events, visible[:min(len(visible), walk.limit-len(events))]...)
+		if len(events) == walk.limit || len(source) < walk.limit {
+			return events, nil
+		}
+	}
 }
 
 // askEventKinds are the kinds of event whose payload is an ask, to which a read adds the ask's
