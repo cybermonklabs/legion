@@ -27,9 +27,9 @@ type cursorDatabase struct {
 
 func newCursorDatabase(t *testing.T) cursorDatabase {
 	t.Helper()
-	admin := os.Getenv("LEGION_TEST_PG_DSN")
+	admin := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if admin == "" {
-		testdb.SkipOutsideCI(t, "LEGION_TEST_PG_DSN names no PostgreSQL server")
+		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL names no PostgreSQL server")
 	}
 	return cursorDatabase{ctx: testwait.Context(t), dsn: testdb.DatabaseOn(t, admin, "", "wire_cursor_stats")}
 }
@@ -134,8 +134,8 @@ func TestCursorStatisticsCountsOneQueryAndNoStreamReads(t *testing.T) {
 	}
 }
 
-// This scenario needs a login allowed to reset table statistics. The issue pod's test login is not,
-// so the builds route's test-owned PostgreSQL is its proof.
+// This scenario needs a login allowed to reset table statistics: CI's and the builds route's
+// PostgreSQL superuser is, and the issue pod's test login is not.
 func TestCursorStatisticsRefusesAResetTable(t *testing.T) {
 	db := newCursorDatabase(t)
 	before := db.read(t)
