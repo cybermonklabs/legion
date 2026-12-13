@@ -428,12 +428,14 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 	// the queue (LockRelationOid, lmgr.c), but a run still reads it wherever it opens a table by
 	// its name (relation_openrv_extended, relation.c), as PostgreSQL does each time it parses an
 	// SQL function whose body is stored as text. A reset costs only the run it lands in
-	// (outbox/order_test.go, claimReads), so the fewest of several counted runs is the count of a
-	// run no reset reached. Two runs that agree would not do: a reset costs the same blocks in each
-	// run it lands in, so two runs it reached agree as well. Under eight sessions that each
-	// committed 400 CREATE TABLEs and then 400 DROP TABLEs in a loop, a reset reached at most 4 of
-	// 9 counted runs of the cut, so the chance that it reaches all of countedRuns is at most
-	// (4/9)^8, about 0.15%.
+	// (outbox/order_test.go, claimReads), so when at least one counted run avoids a reset, the
+	// fewest of them is that run's count. Two runs that agree would not do: a reset costs the same
+	// blocks in each run it lands in, so two runs it reached agree as well. Under eight sessions
+	// that each committed 400 CREATE TABLEs and then 400 DROP TABLEs in a loop, a reset reached at
+	// most 4 of 9 counted runs of the cut, and never all of them. That is what was seen, not a
+	// probability: whether a run takes a reset depends on the state of the server's one queue and
+	// of the other sessions' churn, which consecutive runs share, so the runs are not independent
+	// trials, and no count of them bounds the chance that a reset reaches every one of countedRuns.
 	const warmups, countedRuns = 1, 8
 	plan, _ := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)

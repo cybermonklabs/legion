@@ -475,8 +475,8 @@ func Detached(ctx context.Context) context.Context {
 // NoteSearch records a search on its request's line: key, the keyed hash of the normalized
 // request, which the line names as search_key, and shape, the statement the search chose, as
 // search_shape. The search calls it when it chooses a statement, before the statement runs, so a
-// search that then fails or whose client closes it still names both; a later call replaces the
-// earlier, as a broadened second run replaces the first run's shape. The key is the caller's to
+// search that then fails or whose client closes it still names both; a later call replaces what
+// an earlier one recorded. The key is the caller's to
 // make: this package writes it as it is given, so it must be one no reader can reverse.
 func NoteSearch(ctx context.Context, key, shape string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)

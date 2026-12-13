@@ -44,8 +44,8 @@ function check(ok: boolean, what: string): void {
 }
 
 /** The repository's dev Postgres through packages/envoy/scripts/dev-postgres.sh, which creates,
- *  starts or reuses the `dispatch-pg` container and refuses one on any image but its pinned
- *  pgvector one, and its database `dispatch_local`, created once. `boundMs` is how long the
+ *  starts or reuses the `dispatch-pg` container (its header lists the image it pins and the
+ *  containers it refuses), and its database `dispatch_local`, created once. `boundMs` is how long the
  *  server may take to answer once the script returns. psql runs through e2e/psql.ts, without
  *  PGHOSTADDR: libpq would otherwise connect to that address instead of the URL's host, and no
  *  check here or in the server sees it. */
