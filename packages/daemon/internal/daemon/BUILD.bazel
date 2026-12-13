@@ -668,6 +668,7 @@ go_test(
         "pause_rig_test.go",
         "pause_rounds_test.go",
         "pause_stall_test.go",
+        "pause_stop_release_mark_test.go",
         "pause_stop_test.go",
         "pause_test.go",
         "pause_unowned_release_test.go",

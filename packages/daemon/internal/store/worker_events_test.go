@@ -456,3 +456,100 @@ func TestConcurrentForgetKeepsTheSuspendedReleaseSession(t *testing.T) {
 	}
 	assertReleaseEvents(t, s, 1)
 }
+
+// A take and a pause's stop hold the issue's release mark for share (lockReleaseMark) and may then
+// wait for a lock that a write of a released claim holds: a stop waits for the issue's pause lock
+// that another stop holds while that other stop writes its claim. So the write keeps the session
+// it suspended for the release's record under no lock a share lock of the mark refuses, and lands
+// while the mark is held; the release's record then names that session.
+func TestKeepingAReleasedSessionDoesNotWaitForAShareLockOnTheMark(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, c, boundary, rel := releaseEventFixture(t)
+	s.PublishWorkerEvents(enqueueReleaseEvent)
+	holder, err := s.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if standing, err := lockReleaseMark(ctx, holder, "legion", rootIssue); err != nil || !standing {
+		t.Fatalf("lock the mark for share = %t, %v; want the standing mark locked", standing, err)
+	}
+	var backend int32
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatal(err)
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
+	done := make(chan error, 1)
+	go func() { done <- s.PutClaim(writeCtx, c) }()
+	var landed error
+	waited := false
+	if !testwait.Holds(20*time.Second, 20*time.Millisecond, func() bool {
+		select {
+		case landed = <-done:
+			return true
+		default:
+		}
+		waited = blockedBy(t, s, backend)
+		return waited
+	}) {
+		t.Fatal("the released claim's write neither landed nor waited for the mark's share lock")
+	}
+	if waited {
+		t.Fatal("the released claim's write waits for the mark's share lock: keeping its session writes what a share lock of the mark guards")
+	}
+	if landed != nil {
+		t.Fatalf("the released claim's write: %v", landed)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReleaseSuspendedClaim(ctx, "legion", rootIssue, c.Token, boundary); err != nil {
+		t.Fatal(err)
+	}
+	if _, wrote, err := s.RecordPodRelease(ctx, rel); err != nil || !wrote {
+		t.Fatalf("record the release: wrote %t, %v", wrote, err)
+	}
+	assertReleaseEvents(t, s, 1)
+}
+
+// A write of a released claim can meet the delete of its issue's release mark, by the teardown's
+// clear or a cancel. Where the delete commits while the write waits for the mark, the write keeps
+// no session and lands: a kept session names its mark, and the mark is gone.
+func TestKeepingAReleasedSessionWhileItsMarkIsDeletedKeepsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, c, _, _ := releaseEventFixture(t)
+	s.PublishWorkerEvents(enqueueReleaseEvent)
+	deleter, err := s.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deleter.Rollback(ctx) }()
+	if err := deleteIssueRelease(ctx, deleter, "legion", rootIssue); err != nil {
+		t.Fatalf("delete the mark: %v", err)
+	}
+	var backend int32
+	if err := deleter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatal(err)
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
+	done := make(chan error, 1)
+	go func() { done <- s.PutClaim(writeCtx, c) }()
+	testwait.Eventually(t, "the released claim's write to wait for the mark's delete", func() bool {
+		return blockedBy(t, s, backend)
+	})
+	if err := deleter.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the released claim's write", done); err != nil {
+		t.Fatalf("the released claim's write: %v", err)
+	}
+	if got := rowsAsText(t, s, `select count(*)::text from issue_release_worker_sessions`); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("kept sessions after the mark's delete = %v, want none", got)
+	}
+}

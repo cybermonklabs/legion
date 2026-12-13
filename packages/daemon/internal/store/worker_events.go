@@ -38,9 +38,12 @@ var registeredStates = []supervise.ClaimState{supervise.StateRegistered, supervi
 
 func queueClaimWorker(ctx context.Context, tx pgx.Tx, worker *workerPublication, c supervise.Claim, stored storedClaim) error {
 	if c.Released() && c.Session != "" {
-		_, err := tx.Exec(ctx, `update issue_releases set worker_sessions = worker_sessions ||
-			jsonb_build_object($3::text, jsonb_build_object('role', $4::text, 'session', $5::text))
-			where project = $1 and issue = $2 and not (worker_sessions ? $3::text)`,
+		// The mark is read for key share, the lock the foreign key's check takes, so a delete of
+		// the mark that commits while this waits leaves nothing to insert; a plain read would
+		// insert the row and the check would then refuse it (SQLSTATE 23503).
+		_, err := tx.Exec(ctx, `insert into issue_release_worker_sessions (issue_release_id, claim, role, session)
+			select id, $3, $4, $5 from issue_releases where project = $1 and issue = $2 for key share
+			on conflict do nothing`,
 			c.Project, c.Issue, string(c.Token), string(c.Role), c.Session)
 		if err != nil {
 			return fmt.Errorf("snapshot the released session of %s: %w", c.Token, err)
@@ -73,9 +76,8 @@ func (s *Store) queuePodReleased(ctx context.Context, tx pgx.Tx, rel PodRelease,
 	if publication == nil || len(rel.Claims) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `select entry.value->>'role', entry.value->>'session'
-		from issue_releases release, jsonb_each(release.worker_sessions) entry
-		where release.id = $1 and entry.key = any($2) order by entry.key`, mark, rel.Claims)
+	rows, err := tx.Query(ctx, `select role, session from issue_release_worker_sessions
+		where issue_release_id = $1 and claim = any($2) order by claim`, mark, rel.Claims)
 	if err != nil {
 		return fmt.Errorf("read released sessions: %w", err)
 	}
