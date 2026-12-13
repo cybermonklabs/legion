@@ -1320,7 +1320,7 @@ func TestHistorical398bStoredCompatSublistLedgerThroughBaselineRoutes(t *testing
 	appendParagraph(t, previous, uploaded.ID, "A server-side edit outside the list.")
 	waitForSettled(t, builds, uploaded.ID)
 	record("server-side insert outside the list", uploaded.ID)
-	t.Logf("SUBLIST-LEDGER-COVERAGE blank-line-reproduced=%d routes=4; zero reproductions count only under bullet marker", reproduced)
+	t.Logf("SUBLIST-LEDGER-COVERAGE blank-line-reproduced=%d routes=4; zero reproductions mean no blank-line difference on these routes", reproduced)
 }
 
 func TestHistorical398bStoredCompatTrailingLineFeedDecisionKeepsFootnoteSeparate(t *testing.T) {

@@ -128,6 +128,7 @@ for (const markdown of [
   "- > Quoted\n",
   "- Parent\n- > Quoted text\n",
   "- ```\n  code\n  ```\n",
+  "Text[^a].\n\n- [^a]:\n      a\n",
 ]) {
   test(`canonical list spelling survives both writers: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof({ blockId: null });

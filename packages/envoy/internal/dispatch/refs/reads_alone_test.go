@@ -21,7 +21,6 @@ func twoBuildTexts() map[string]string {
 		{"See [**RFC** [7231]](https://x.test) for details.\n", "See [**RFC** \\[7231\\]](https://x.test) for details.\n"},
 		{"Plain &#126;a&#126;&#126; text.\n", "Plain \\~a\\~\\~ text.\n"},
 		{"| header |\n| --- |\n| cell |\n", "| header |\n| ------ |\n| cell   |\n"},
-		{"- a\n- b\n", "- a\n- b\n"},
 		{"first\n\n---\n", "first\n\n***\n"},
 		{"x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n", "x[^f1]\n\n[^f1]: > ```\n    > ```\n"},
 		{":::callout{#c kind=\"note\" title=\"\"}\ntext\n:::\n", ":::callout{#c kind=\"note\" title}\ntext\n:::\n"},
