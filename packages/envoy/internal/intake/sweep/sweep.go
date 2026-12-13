@@ -1,7 +1,7 @@
-// Package sweep is the processor's sweep of each hook on its hook list (R12 of
-// dispatch://INFRA-8421): at this head the one sweep of an App's webhook, legion-envoy's, which
-// lists the hook's deliveries, page by page, and asks GitHub again for each failed one within
-// GitHub's 3-day keep. One process at a time runs a hook's sweep, under a lease of
+// Package sweep is the processor's sweep of each hook on its hook list (R12): at this head the one
+// sweep of an App's webhook, that of the one App the installation configures, which lists the
+// hook's deliveries, page by page, and asks GitHub again for each failed one within GitHub's 3-day
+// keep. One process at a time runs a hook's sweep, under a lease of
 // internal/intake/lease; its backoff lives in envoy_intake_state; it obeys Retry-After and the
 // rate-limit reset; it keeps its records and its cursor in envoy_webhook_redelivery in the format
 // of Dispatch's sweep, read as data with no Dispatch import; and each delivery it gives up at the
@@ -12,6 +12,7 @@ package sweep
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -30,21 +31,38 @@ var errNotBuilt = errors.New("intake sweep: not built")
 // Keep is how long GitHub keeps a hook's deliveries, past which a failed one is given up.
 const Keep = 72 * time.Hour
 
-// GaveUpLine is the line written once for each delivery a sweep gives up, with the hook, the
-// sender's id and the time of the delivery.
+// GaveUpLine is the line written once for each delivery a sweep gives up, with the hook
+// (HookLabel), the sender's id and the time of the delivery.
 const GaveUpLine = "intake gave up"
 
-// LeaseName is the lease (lease.Key) that keeps hook's sweep to one process, and LeaseTerm how
-// long after a take or a renewal its deadline lies.
+// HookLabel is hook's label in the sweep's lines and counts: its webhook id, as X-GitHub-Hook-ID
+// carries it and a stored delivery from it is labelled by, never its App id.
+func HookLabel(hook hooks.Hook) string { return hook.ID }
+
+// LeaseName is the lease (lease.Key) that keeps hook's sweep to one process, named by its kind
+// and its webhook id, and LeaseTerm how long after a take or a renewal its deadline lies.
 func LeaseName(hook hooks.Hook) string { return "sweep." + string(hook.Kind) + "." + hook.ID }
 
 // LeaseTerm is the sweep's lease's term.
 const LeaseTerm = time.Minute
 
-// Plan is the sweeps the processor starts for list, one for each hook: it refuses, naming the
-// hook, a list that names a kind no sweep is built for (every kind but the App's at this head),
-// and one that names an App other than hooks.LegionEnvoy, naming that App.
-func Plan(list hooks.List) ([]hooks.Hook, error) { return nil, errNotBuilt }
+// Plan is the sweeps the processor starts for list, one for each hook. It refuses, naming the
+// entry, a list that names a kind no sweep is built for (every kind but the App's at this head),
+// and a list that holds more than one App entry, naming the first entry past the one App an
+// installation configures; it checks no App's name or id.
+func Plan(list hooks.List) ([]hooks.Hook, error) {
+	var sweeps []hooks.Hook
+	for i, hook := range list {
+		if hook.Kind != hooks.App {
+			return nil, fmt.Errorf("intake sweep: entry %d of the hook list, %s, has no sweep: at this head only an App's webhook has one", i+1, hook)
+		}
+		if len(sweeps) > 0 {
+			return nil, fmt.Errorf("intake sweep: entry %d of the hook list, %s, is a second App: an installation configures one App", i+1, hook)
+		}
+		sweeps = append(sweeps, hook)
+	}
+	return sweeps, nil
+}
 
 // Config is one hook's sweep in one process.
 type Config struct {

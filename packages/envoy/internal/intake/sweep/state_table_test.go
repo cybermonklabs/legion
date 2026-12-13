@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/intake/hooks"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
 	"github.com/sjawhar/envoy/internal/intake/sweep"
@@ -155,9 +156,10 @@ func (f *fakeGitHub) Calls() []string {
 	return append([]string(nil), f.calls...)
 }
 
-// sweepRig is one row's sweep: the stores of the declaration on a NATS account of its own, a fake
-// GitHub, a fake clock and the sweep's lines.
+// sweepRig is one row's sweep of hook: the stores of the declaration on a NATS account of its own,
+// a fake GitHub, a fake clock and the sweep's lines.
 type sweepRig struct {
+	hook    hooks.Hook
 	conn    *natsgo.Conn
 	state   natsgo.KeyValue
 	records natsgo.KeyValue
@@ -166,7 +168,7 @@ type sweepRig struct {
 	github  *fakeGitHub
 }
 
-func newSweepRig(t *testing.T, at time.Time) *sweepRig {
+func newSweepRig(t *testing.T, hook hooks.Hook, at time.Time) *sweepRig {
 	t.Helper()
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
@@ -178,22 +180,22 @@ func newSweepRig(t *testing.T, at time.Time) *sweepRig {
 	require.NoError(t, err)
 	records, err := js.KeyValue(bus.WebhookRedeliveryBucket)
 	require.NoError(t, err)
-	return &sweepRig{conn: conn, state: state, records: records, clock: clocktest.New(at), logs: &logtest.Buffer{}, github: newFakeGitHub(t)}
+	return &sweepRig{hook: hook, conn: conn, state: state, records: records, clock: clocktest.New(at), logs: &logtest.Buffer{}, github: newFakeGitHub(t)}
 }
 
-// lease is holder's lease of the App hook's sweep.
+// lease is holder's lease of the rig's hook's sweep.
 func (r *sweepRig) lease(t *testing.T, holder string) *lease.Lease {
 	t.Helper()
-	held, err := lease.New(lease.Config{State: r.state, Name: sweep.LeaseName(intaketest.AppHook), Holder: holder, Term: sweep.LeaseTerm, Clock: r.clock})
+	held, err := lease.New(lease.Config{State: r.state, Name: sweep.LeaseName(r.hook), Holder: holder, Term: sweep.LeaseTerm, Clock: r.clock})
 	require.NoError(t, err, "make %s's lease", holder)
 	return held
 }
 
-// sweeper is holder's sweep of the App hook, on the rig's stores, its fake GitHub and its clock.
+// sweeper is holder's sweep of the rig's hook, on the rig's stores, its fake GitHub and its clock.
 func (r *sweepRig) sweeper(t *testing.T, holder string) *sweep.Sweeper {
 	t.Helper()
 	swept, err := sweep.New(sweep.Config{
-		Hook:    intaketest.AppHook,
+		Hook:    r.hook,
 		GitHub:  r.github.server.Client().Transport,
 		APIBase: r.github.server.URL,
 		Lease:   r.lease(t, holder),
@@ -245,18 +247,27 @@ func (r *sweepRig) asked() int {
 	return n
 }
 
-// The App hook's sweep (R12 of dispatch://INFRA-8421), one row for each of its states: the lease
-// free or held, a delivery failed, its redelivery asked, a refusal's backoff, a rate limit, and a
-// delivery given up at GitHub's 3-day keep. Each row is a sweep of legion-envoy's App hook against
-// a fake GitHub that serves the captured pages of its deliveries and the captured answers of a
-// redelivery and of a rate limit, on the stores of the declaration on a NATS account of its own,
-// on a fake clock.
+// The App hook's sweep (R12), one row for each of its states: the lease free or held, a delivery
+// failed, its redelivery asked, a refusal's backoff, a rate limit, and a delivery given up at
+// GitHub's 3-day keep. The rows run under each of intaketest's two example Apps, each the one App
+// an installation configures. Each row is a sweep of that App's hook against a fake GitHub that
+// serves the captured pages of its deliveries and the captured answers of a redelivery and of a
+// rate limit, on the stores of the declaration on a NATS account of its own, on a fake clock.
 func TestTheSweepStateTable(t *testing.T) {
 	t.Parallel()
+	for _, app := range intaketest.ExampleApps() {
+		t.Run(app.Hook.Owner, func(t *testing.T) {
+			t.Parallel()
+			sweepStateTable(t, app.Hook)
+		})
+	}
+}
 
+// sweepStateTable is TestTheSweepStateTable's rows, each a sweep of hook, an App's webhook.
+func sweepStateTable(t *testing.T, hook hooks.Hook) {
 	t.Run("no lease: the pass takes it and lists every page", func(t *testing.T) {
 		t.Parallel()
-		rig := newSweepRig(t, withinTheKeep)
+		rig := newSweepRig(t, hook, withinTheKeep)
 		report := pass(t, rig.sweeper(t, "processor-a"))
 		require.True(t, report.Leased, "the pass took no lease where none was held")
 		require.Equal(t, []string{"GET /app/hook/deliveries", "GET /app/hook/deliveries", "POST /app/hook/deliveries/" + failedID + "/attempts"}, rig.github.Calls(),
@@ -268,7 +279,7 @@ func TestTheSweepStateTable(t *testing.T) {
 
 	t.Run("lease held: the pass calls GitHub not at all", func(t *testing.T) {
 		t.Parallel()
-		rig := newSweepRig(t, withinTheKeep)
+		rig := newSweepRig(t, hook, withinTheKeep)
 		taken, err := rig.lease(t, "processor-b").Take(t.Context())
 		require.NoError(t, err)
 		require.True(t, taken, "the other process takes the free lease")
@@ -279,7 +290,7 @@ func TestTheSweepStateTable(t *testing.T) {
 
 	t.Run("delivery failed: it is asked for again once", func(t *testing.T) {
 		t.Parallel()
-		rig := newSweepRig(t, withinTheKeep)
+		rig := newSweepRig(t, hook, withinTheKeep)
 		report := pass(t, rig.sweeper(t, "processor-a"))
 		require.Equal(t, 1, report.Asked)
 		require.Equal(t, 1, rig.asked(), "the failed delivery is asked for once; calls %q", rig.github.Calls())
@@ -288,7 +299,7 @@ func TestTheSweepStateTable(t *testing.T) {
 
 	t.Run("redelivery asked: the next pass asks nothing more before the next attempt is due", func(t *testing.T) {
 		t.Parallel()
-		rig := newSweepRig(t, withinTheKeep)
+		rig := newSweepRig(t, hook, withinTheKeep)
 		swept := rig.sweeper(t, "processor-a")
 		pass(t, swept)
 		require.Equal(t, 1, rig.asked())
@@ -300,7 +311,7 @@ func TestTheSweepStateTable(t *testing.T) {
 
 	t.Run("backoff: a refused redelivery is asked again only once its backoff ends", func(t *testing.T) {
 		t.Parallel()
-		rig := newSweepRig(t, withinTheKeep)
+		rig := newSweepRig(t, hook, withinTheKeep)
 		rig.github.attempt = func(calls int) string {
 			if calls == 1 {
 				return "attempts-404.txt"
@@ -332,7 +343,7 @@ func TestTheSweepStateTable(t *testing.T) {
 	} {
 		t.Run(name+": no call before the wait ends, kept across a restart", func(t *testing.T) {
 			t.Parallel()
-			rig := newSweepRig(t, withinTheKeep)
+			rig := newSweepRig(t, hook, withinTheKeep)
 			rig.github.list = func(calls int) string {
 				if calls == 1 {
 					return limit.file
@@ -354,7 +365,7 @@ func TestTheSweepStateTable(t *testing.T) {
 
 	t.Run("given up at 3 days: no ask, one line", func(t *testing.T) {
 		t.Parallel()
-		rig := newSweepRig(t, failedAt.Add(sweep.Keep+time.Minute))
+		rig := newSweepRig(t, hook, failedAt.Add(sweep.Keep+time.Minute))
 		swept := rig.sweeper(t, "processor-a")
 		report := pass(t, swept)
 		require.Equal(t, 1, report.GaveUp)
@@ -362,7 +373,7 @@ func TestTheSweepStateTable(t *testing.T) {
 		require.True(t, rig.recordOf(t, failedGUID).Expired, "the record of a delivery given up is not closed")
 		lines := intaketest.LinesOf(t, rig.logs, sweep.GaveUpLine)
 		require.Len(t, lines, 1, "one %q line:\n%s", sweep.GaveUpLine, rig.logs.String())
-		require.Equal(t, intaketest.AppHook.ID, lines[0]["hook"], "the line's hook: %v", lines[0])
+		require.Equal(t, hook.ID, lines[0]["hook"], "the line's hook is the webhook id: %v", lines[0])
 		require.Equal(t, failedGUID, lines[0]["sender_id"], "the line's sender id: %v", lines[0])
 		require.Equal(t, failedAt.Format(time.RFC3339), lines[0]["delivered_at"], "the line's delivery time: %v", lines[0])
 		rig.clock.Advance(time.Minute)

@@ -259,7 +259,7 @@ func (refusedPublisher) PublishEachWithin(context.Context, contracts.Envelope, f
 	return fmt.Errorf("%w: the envelope's subject is one the grant refuses", bus.ErrRefused)
 }
 
-// A delivery (R4, R5 and R7 of dispatch://INFRA-8421), one row for each of its states and events:
+// A delivery (R4, R5 and R7), one row for each of its states and events:
 // received, its signature checked, its body read, its object stored under its attempt's own name
 // where it is large, stored under its route and sender's id, answered, taken by its durable, each
 // envelope published, each CI observation recorded, acknowledged, its object deleted; a receiver
@@ -491,7 +491,8 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		requireStored(t, send(t, at, d), "the delivery")
 		late := rig.StartProcessor(t, intaketest.ProcessorSetup{Clock: clocktest.New(stored.Add(processor.LateCopyAge + time.Minute))})
 		awaitAcknowledged(t, rig)
-		hook := delivery.HookLabel(intaketest.GitHubHeaders()["X-GitHub-Hook-Installation-Target-Type"], intaketest.GitHubHeaders()["X-GitHub-Hook-ID"])
+		headers := intaketest.GitHubHeaders(intaketest.FirstApp.Hook)
+		hook := delivery.HookLabel(headers["X-GitHub-Hook-Installation-Target-Type"], headers["X-GitHub-Hook-ID"])
 		require.Equal(t, int64(1), intaketest.Count(late.Metrics, processor.LateCopiesMetric, map[string]string{"hook": hook}),
 			"%s:\n%s", processor.LateCopiesMetric, late.Metrics.Text(processor.LateCopiesMetric))
 	})
