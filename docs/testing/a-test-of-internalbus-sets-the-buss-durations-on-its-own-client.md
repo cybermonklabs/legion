@@ -26,6 +26,12 @@ An omitted or explicit `clock.Real()` keeps the native path without an extra con
 `WithRequestWait` changes the judgement's request timeout and publish join-age threshold, not the independent initial two-second bound.
 Periodic and direct reads keep their existing clocks and bounds.
 
+`cmd/listener`'s `TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused` gives its bus client a clock separate from the route's clock.
+It keeps `WithRequestWait(0)`, so the judgement request still waits two seconds on that client clock.
+After the relay receives the unanswered read, the row witnesses that request deadline and advances only the client clock through it.
+The route's budget stays live, and the client clock stays still while the accepted publish waits for its flush.
+The row still requires exactly one subjects read, a successful HTTP response and the stored message.
+
 `WithClock` also runs the fresh session-consumer create's remaining reservation budget.
 `newFreshSessions` takes that client clock once for both `consumernames.Config.Now` and `CreateTimeout`, using `clock.WithShownTimeout` for a non-real clock.
 Names still owns the ten-second `CreateBound` and persisted `CreateWithin`: it subtracts elapsed reservation time before constructing the child, and an exhausted reservation sends nothing.

@@ -9,6 +9,7 @@ body: |-
   Tests can set `WithDrainTimeout` on a client's first and replacement connections, or on `Dial`'s connection, without changing the bus's outer drain deadline.
   Omitted and nonpositive values keep nats.go's 30-second drain timeout.
   Bus test helpers compile together with the `odatrace` forced-order tests.
+  Listener tests drive the client-owned judgement timeout independently of the route budget.
   Production settings are unchanged.
 time: 2026-12-11T22:57:22Z
 custom:

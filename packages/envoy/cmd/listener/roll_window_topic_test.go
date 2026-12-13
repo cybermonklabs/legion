@@ -154,28 +154,14 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 // Before that rule, a read that failed left the topic judged on the subjects the pod held, and the
 // route refused the publish 400 for a topic the stream stores.
 //
-// The read the relay leaves unanswered ends at its own bound, and the publish waits for that end
-// inside the route's budget. Its client's JetStream requests are held by the bus's own request
-// wait (bus.WithRequestWait(0) after heldClient's options): the unanswered read of the subjects
-// ends at the bus's 2 s (firstStreamSubjectsRead, nats.go's wait; subjectsRereadWait in
-// internal/bus), where with the give-up's wait the publish would wait until the give-up, and the
-// connect's stream ensure waits 10 s a try and is sent again until the server answers
-// (readAgain). heldClient's clock fires no bound armed on it before the give-up, and then moves
-// past every deadline still armed: the core publish's 5 s bound (publishBound), the start's hang
-// guard over the connect's stream ensure and over the three bucket opens the rig makes on this
-// connection (store.Open, session.OpenSessionRegistry), and the 10 s bound of each bucket read the
-// bus bounds itself (a handle's open, a read of the stream's state). That hang guard is the time
-// left to the give-up (startGuardAtGiveUp, from heldClient), so a server that answers no stream
-// ensure fails the row by name at the give-up. A stored publish's acknowledgement wait and each
-// pull's stall are held by heldClient's still fakes, and the route's budget by onStillClock: on
-// the machine's clock a loaded runner could spend the budget on the read's wait and fail the
-// publish before its flush, and here the row waits for the read's end and the server's answers
-// alone.
+// The client clock is separate from the route's clock so expiring the unanswered read leaves the
+// route budget live. It stays still after that move so the later core publish must await its flush.
 func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
+	clientClock := heldToTheGiveUpOn(t, clocktest.New(time.Now()))
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	rig, js := rollWindowRig(t, url, relay.URL(), heldClient(t, bus.WithRequestWait(0))...)
+	rig, js := rollWindowRig(t, url, relay.URL(), heldClient(t, bus.WithRequestWait(0), bus.WithClock(clientClock))...)
 	onStillClock(rig.deps, clocktest.New(time.Now()))
 	addStreamSubject(t, js, rollNewerSubject)
 	if rig.deps.client.DeployedStreamCaptures(rollTopic) {
@@ -183,7 +169,15 @@ func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) 
 	}
 
 	relay.Arm(1)
-	answer := publishOn(rig.mux, rollTopic)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- publishOn(rig.mux, rollTopic) }()
+	testwait.Until(t, "the relay to leave the publish's subjects read unanswered", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent >= 1
+	})
+	clientClock.AwaitArmedAt(t, "the unanswered subjects read's two-second request deadline", clientClock.Now().Add(2*time.Second))
+	clientClock.Advance(2 * time.Second)
+	answer := testwait.Receive(t, "the publish after its subjects read expires", answered)
 	if sent := relay.Sent(); sent != 1 {
 		t.Fatalf("the publish sent %d reads of the stream's subjects, want the one the relay left unanswered", sent)
 	}
