@@ -35,8 +35,3 @@ The loader excludes merge-tagged keys from raw-text comparison, so it accepts tw
 The published workflow-parser probe results are summarized with rule 4 in `.github/scripts/check-workflow-files.sh`.
 The two boundary harnesses have Bazel targets of their own, `.github/scripts/BUILD.bazel#workflow_paths_test` and `.github/scripts/BUILD.bazel#check_workflow_files_test`.
 The test job runs both through the harness pool, `.github/scripts/harness-pool.sh`, which `.github/workflows/ci-job-test.yaml` calls.
-
-## Image build context matching
-
-`.github/scripts/check-image-trigger-paths.sh` filters each build context through its effective `.dockerignore` once per run, and reuses the kept files for every source and build that reads them.
-The reuse assumes the repository's files and ignore rules do not change during a run; each next run reads them again.

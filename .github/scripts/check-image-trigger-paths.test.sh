@@ -200,6 +200,7 @@ cat >> "$root/.github/workflows/image.yaml" <<'YAML'
 YAML
 IMAGE_IGNORE_PROFILE="$work/context-ignore-reuse.json" run_check "$root"
 check "the uncovered bind source still fails" "$(is "$status" 1)"
+check "names the uncovered bind source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile${colon}9): packages/other/readme.md is built")"
 ignore_scan_max=$(python3 - "$work/context-ignore-reuse.json" <<'PY'
 import json
 import sys
