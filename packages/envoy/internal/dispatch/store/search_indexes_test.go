@@ -445,6 +445,66 @@ func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
 	requireSearchIndexesReady(t, database, true, "after the bounded build")
 }
 
+// An unlock failure is part of the build's answer, not discarded cleanup. Its timeout must run
+// on the bounded copy's clock, and a cancelled unlock must still report the key it could not free.
+func TestABoundedSearchIndexBuildUnlockEndsOnItsClock(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	gate := &holdSearchIndexUnlock{started: make(chan context.Context, 1), release: make(chan struct{})}
+	traced := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = gate
+	})
+	defer close(gate.release)
+	fake := clocktest.New(time.Unix(0, 0))
+	type answer struct {
+		built []string
+		err   error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		built, err := traced.BuildSearchIndexesOn(testwait.Context(t), fake, time.Minute, 2*time.Minute)
+		done <- answer{built, err}
+	}()
+	unlock := testwait.Receive(t, "the build to send its advisory unlock", gate.started)
+	armed := fake.Armed()
+	if len(armed) != 1 {
+		t.Fatalf("the unlock has no single timeout on the build's clock: %v", armed)
+	}
+	cut := armed[0]
+	fake.Set(cut.Add(-time.Nanosecond))
+	if err := unlock.Err(); err != nil {
+		t.Fatalf("the unlock ended before its clock reached the cut: %v", err)
+	}
+	select {
+	case got := <-done:
+		t.Fatalf("the build returned before its unlock's cut: %q, %v", got.built, got.err)
+	default:
+	}
+	fake.Set(cut)
+	got := testwait.Receive(t, "the build to return its timed-out unlock", done)
+	if !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(got.err.Error(), "was not freed") {
+		t.Fatalf("the build answered %q, %v; want the returned unlock deadline and the key not freed", got.built, got.err)
+	}
+}
+
+type holdSearchIndexUnlock struct {
+	started chan context.Context
+	release chan struct{}
+}
+
+func (g *holdSearchIndexUnlock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == keyUnlock {
+		g.started <- ctx
+		select {
+		case <-ctx.Done():
+		case <-g.release:
+		}
+	}
+	return ctx
+}
+
+func (*holdSearchIndexUnlock) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // slowSearchIndexName is the name of slowSearchIndex's index.
 const slowSearchIndexName = "search_index_test_slow"
 

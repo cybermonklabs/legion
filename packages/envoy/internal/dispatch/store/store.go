@@ -732,8 +732,10 @@ func (s *Store) closeAndDrop(ctx context.Context, pooled *pgxpool.Conn) {
 // The close follows whatever the unlock answers: the session state is unknown after it, and the
 // connection never goes back to the pool.
 //
-// The unlock runs under a duty.LeaseCall of its own, the bound unlockMigrations' unlock has, and
-// never on ctx, so a cancelled caller's key is freed too. It cannot free the key on a connection
+// The unlock runs under a duty.LeaseCallOn on the store's clock, the bound unlockMigrations'
+// unlock has, and never on ctx, so a cancelled caller's key is freed too. A template's clock
+// moves this returned-error bound to its give-up; production keeps LeaseCall's real-clock bound.
+// It cannot free the key on a connection
 // pgx has already closed, as it closes one whose context ended inside a statement, nor on a broken
 // transport, nor where it answers false. The key then goes with the session, once Postgres ends
 // it, and a caller can meet it held until then; the error says the key was not freed, for the
@@ -744,7 +746,7 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}
-	unlock, cancel := duty.LeaseCall()
+	unlock, cancel := duty.LeaseCallOn(s.clk())
 	defer cancel()
 	var freed bool
 	if err := conn.QueryRow(unlock, keyUnlock, pgx.QueryExecModeExec, key).Scan(&freed); err != nil {

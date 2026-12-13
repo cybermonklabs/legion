@@ -154,6 +154,7 @@ Its transactional and concurrent-index lock waits, including a leftover's concur
 Concurrent builds still disable statement_timeout and transaction_timeout through pgmigrate's existing build path.
 The copy keeps the store's Deadline, so the post-build restore keeps its existing `MainGiveUpAt` end.
 The search-index watch takes its pooled connection on that copy's clock and lock timeout too.
+The advisory unlock's error is part of the build's result, so its `LeaseCallOn` uses that clock too, not a five-second wall-clock bound.
 Deployments keep the real clock and the five-minute `IndexBuildLockTimeout`, which the template's search-index test reads back as 300000 ms on the original store.
 PostgreSQL judges lock_timeout on its own clock: moving a Go fake clock proves the watch's pool-wait bound, not a five-minute SQL lock wait.
 The permanent holder test uses a short real give-up; a longer real-wait proof can overlay its give-up without changing production's bound.
