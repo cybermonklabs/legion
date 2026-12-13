@@ -74,7 +74,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"For a branch check without a live deploy, the newest result that counts selects the deciding commit. " +
 			"Both verdicts there give unknown with pass_and_fail, naming the newest of each. Passes alone give yes and distinct roles, and a fail alone gives no. " +
 			"An earlier result whose commit cannot be placed gives unknown with not_placed. Known other commits are skipped, and no remaining evidence gives no with no_result. " +
-			"\n\nA production or graph check at after_merge or default_branch uses the program's current deploy. " +
+			"\n\nA production or graph check at after_merge or default_branch uses the program's current deploy in the repository ci_repo names, or in the issue's repository when ci_repo is absent or blank. " +
 			"Only observations of that build recorded at or after deployed_at count. program selects one program, or an unnamed check selects the only deployed program. " +
 			"Several programs without selection give unknown with program_not_named. No deploy gives no_deploy, " +
 			"a deploy lacking the required merge gives deploy_not_merged, and no qualifying observation gives no_result_from_deploy, all unknown. " +
@@ -97,7 +97,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
 			"Names compare without case, trim one trailing .git and apply known renames. " +
 			"A result of another repository never counts, even at the same SHA. Missing applicable heads or invalid nonempty scope " +
-			"do not fall back to the issue's repository. Without ci_repo, all applicable repositories participate, and a blank " +
+			"do not fall back to the issue's repository. Without ci_repo, all applicable repositories participate in bases, required heads and CI reads, and a blank " +
 			"ci_repo retains all unscoped required-head obligations. Ordinary checks derive no CI result. An unordered merged set gives read_failed. " +
 			"Paged runs are read once per distinct repository/head within one shared " + countWord(wholeDurationUnits(ciReadDeadline, time.Second)) +
 			"-second deadline. For an exact run name, the highest run ID decides. No CI-proved check means no check-run reads. " +

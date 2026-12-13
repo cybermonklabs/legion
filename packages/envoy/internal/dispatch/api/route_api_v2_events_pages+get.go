@@ -21,9 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"events_limit is its issue's last page. No payload, trees or total are read or returned. No issues, " +
 			"more than 50, a repeated or empty key, an invalid events_limit, or a cursor naming an unrequested issue " +
 			"or naming one twice is 400 INVALID_QUERY before any event read. A malformed issue_before or a seq " +
-			"outside 0 to 2147483647 is 400 POSITION_INVALID before any event read. This read holds no past " +
-			"answer, unlike the per-issue v2 route: it admits read-only tokens without a cut, refuses as_of as " +
-			"400 QUERY_KEY_UNKNOWN and refuses a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
+			"outside 0 to 2147483647 is 400 POSITION_INVALID before any event read. Unlike the per-issue v2 route, " +
+			"this read holds no past answer: it refuses as_of as 400 QUERY_KEY_UNKNOWN and a token carrying a cut " +
+			"as 403 AS_OF_TOKEN_NOT_SERVED. It admits read-only tokens without a cut.",
 		Handler:  s.listEventPagesV2,
 		Resource: "pages", Kind: kindReport,
 		Query:    eventPagesV2Query{},
