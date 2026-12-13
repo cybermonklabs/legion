@@ -1,6 +1,4 @@
-// Package testservicetiming appends the start of a server that a test runs as a process of its
-// own (a PostgreSQL, NATS, PgBouncer or SeaweedFS the test starts itself, not one that svcinit or
-// rules_itest starts for it, nor a server embedded in the test process) to a timing file: each
+// Package testservicetiming records the startup of test server processes in a timing file: each
 // part is one JSON object {"service": …, "part": …, "seconds": …, "pid": …} on a line of its own,
 // appended to services-start.jsonl in the directory where Bazel keeps a test's undeclared outputs
 // ($TEST_UNDECLARED_OUTPUTS_DIR, which each CI job's bazel-bep-* artifact keeps), and written
@@ -9,9 +7,8 @@
 // (bazel/postgres/pg_server.sh) write their own parts to the same file in the same shape.
 // This package writes process-start, process-ready and process-prepare.
 //
-// pid is the managed startup command's: the server's own where the test starts the server, and a
-// launcher's where the test starts a launcher that starts the server, so the parts name the
-// command the test ran rather than a server pid the test never saw.
+// pid identifies the measured command: the server process, its launcher, or a preparation command
+// such as initdb.
 package testservicetiming
 
 import (
