@@ -22,9 +22,9 @@ type codeSpanReadCalibrationInput struct {
 }
 
 // codeSpanReadCalibrationRows are the inputs with the largest mean per unit that a replay on a
-// builds-linux runner found among the probe inputs of the generated procedures and the long-line
-// spans: the heads of a paragraph and of a list item's paragraph, and probes of punctuation-led
-// lines after a head of `|`.
+// 2-CPU gVisor build runner found among the probe inputs of the generated procedures and the
+// long-line spans: the heads of a paragraph and of a list item's paragraph, and probes of
+// punctuation-led lines after a head of `|`.
 func codeSpanReadCalibrationRows() []codeSpanReadCalibrationInput {
 	paragraph := probeBlockKinds([]byte("|"))
 	rows := []codeSpanReadCalibrationInput{

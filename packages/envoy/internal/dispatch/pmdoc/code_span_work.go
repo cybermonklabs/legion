@@ -10,7 +10,7 @@ import (
 // the limit the safe rule replaces the probe; no clock or cache moves that boundary.
 //
 // Calibration (TestCodeSpanReadCalibration) read 655 probe inputs of the generated procedures and
-// the long-line spans 2,000 times each, in six passes on 2-CPU gVisor builds-linux runners at
+// the long-line spans 2,000 times each, in six passes on 2-CPU gVisor build runners at
 // GOMAXPROCS=2, two of them over the 12 fixed rows alone. The largest mean per unit was 4,712.5 ns,
 // for the one-byte head `|` (9,425 ns a read in 2 units), about twice its median; every other
 // input stayed at or below 2,778 ns, and the largest median per unit was 2,205 ns. Each pass reads
