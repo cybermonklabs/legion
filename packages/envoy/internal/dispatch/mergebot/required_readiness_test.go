@@ -83,3 +83,25 @@ func TestReadyAddsNoRepositoryListForAnotherRepository(t *testing.T) {
 		t.Fatalf("mixed-case legion without pr-title: %+v", got.LeftOut)
 	}
 }
+
+func TestReadyKeepsOtherRepositoryPrivateNamesOnStackedHeads(t *testing.T) {
+	pull := readyPull(1, 1)
+	pull.BaseRef = "feature/lower"
+	pull.SuccessfulChecks = []string{"ci-ok"}
+	required := []string{"private-names"}
+	for _, failed := range []bool{false, true} {
+		if failed {
+			pull.FailedChecks = []string{"private-names"}
+		}
+		got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", "other/repo", mergewindow.ApprovalCheck{})
+		if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "private-names" {
+			t.Fatalf("failed=%t: got %+v, want private-names refusal", failed, got)
+		}
+	}
+	pull.FailedChecks = nil
+	pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
+	pull.PassedChecks = append(pull.PassedChecks, "private-names")
+	if got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, "main", "other/repo", mergewindow.ApprovalCheck{}); !got.Ready {
+		t.Fatalf("passing private-names: %+v", got)
+	}
+}
