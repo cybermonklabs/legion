@@ -6,7 +6,9 @@ import (
 )
 
 // RenderBuiltTree is Render of a client-built tree, held to the reader's block and typed-block
-// nesting limits and the Markdown byte limit of one document.
+// nesting limits and the Markdown byte limit of one document. The render stops once its markdown
+// passes that limit, and a run's respelling search, whose writings are not the markdown, is held
+// only by the writing it keeps (inlineWithEscapes).
 func RenderBuiltTree(doc *Node) (string, error) {
 	if doc != nil {
 		if err := doc.Validate(); err != nil {
@@ -18,7 +20,7 @@ func RenderBuiltTree(doc *Node) (string, error) {
 			}
 		}
 	}
-	r, err := renderDocument(doc, maxSpanCells, false, false, builtTreeCeiling)
+	r, err := renderDocument(doc, maxSpanCells, false, false, MaxDocumentBytes)
 	if err != nil {
 		return "", err
 	}
@@ -28,12 +30,10 @@ func RenderBuiltTree(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-const builtTreeCeiling = 11 * MaxDocumentBytes
-
 // ErrRenderTooLarge is a built tree whose kept Markdown exceeds the document byte limit.
 var ErrRenderTooLarge = errors.New("rendered markdown too large")
 
 // pastByteLimit stops a bounded write by unwinding to recoverPanic, which answers it without
 // logging or wrapping it in ErrPanic. Skipping writes would leave the renderer reading offsets of
-// bytes it did not write. The error names the public document bound, not the construction ceiling.
+// bytes it did not write.
 var pastByteLimit = fmt.Errorf("%w: a document holds at most %d bytes of markdown", ErrRenderTooLarge, MaxDocumentBytes)

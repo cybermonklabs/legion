@@ -79,9 +79,10 @@ func TestRenderBuiltTreeCost(t *testing.T) {
 			perLine := 2*maxNesting + 2
 			tree = quotedCode(30 * MaxDocumentBytes / perLine)
 			want = ErrRenderTooLarge
-			// Geometric buffer growth takes less than four times the ceiling in all. One
-			// ceiling more leaves room for the tree copy, code text and the renderer's state.
-			allocationBound = 5 * builtTreeCeiling
+			// The render stops past MaxDocumentBytes, so geometric buffer growth takes less than
+			// four times that in all. One more leaves room for the tree copy, code text and the
+			// renderer's state.
+			allocationBound = 5 * MaxDocumentBytes
 			cpuBound = 2 * time.Second
 		case "500", "2000":
 			spans, _ := strconv.Atoi(child)
@@ -109,7 +110,7 @@ func TestRenderBuiltTreeCost(t *testing.T) {
 		elapsed := time.Since(start)
 		runtime.ReadMemStats(&after)
 		allocated := after.TotalAlloc - before.TotalAlloc
-		t.Logf("%s: CPU %v, elapsed %v, allocated %d bytes (%.2f times construction ceiling), output %d bytes", child, cpu, elapsed, allocated, float64(allocated)/builtTreeCeiling, len(markdown))
+		t.Logf("%s: CPU %v, elapsed %v, allocated %d bytes (%.2f times the document bound), output %d bytes", child, cpu, elapsed, allocated, float64(allocated)/MaxDocumentBytes, len(markdown))
 		if !errors.Is(err, want) {
 			t.Errorf("render error = %v, want %v", err, want)
 		}

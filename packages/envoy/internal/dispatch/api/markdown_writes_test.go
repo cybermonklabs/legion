@@ -155,3 +155,55 @@ func TestTheMarkdownWriteHoldsATreeToTheReadersAndTheDocumentsBounds(t *testing.
 	}
 	refused(t, "quoted code one line past the bound", quotedCode(under+1), http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
 }
+
+// N code spans before a span of B backticks: the first writing sizes every fence by the B-backtick
+// span after it, so its trial spellings are N times longer than the request, while the writing the
+// serializer keeps, which sizes each fence by its own text, fits. The route answers that writing,
+// pmdoc.Render's bytes; without the leading span of spaces the kept writing is the first one, past
+// the document's 1 MiB, and the route answers 413 REQUEST_TOO_LARGE.
+func TestTheMarkdownWriteKeepsAFittingCodeSpelling(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	code := func(text string, strong bool) map[string]any {
+		marks := []any{map[string]any{"type": "inlineCode"}}
+		if strong {
+			marks = append(marks, map[string]any{"type": "strong"})
+		}
+		return map[string]any{"type": "text", "text": text, "marks": marks}
+	}
+	spans := []any{code("  ", false)}
+	for i := range 38 {
+		spans = append(spans, code("a", i%2 == 0))
+	}
+	spans = append(spans, code(strings.Repeat("`", 200_000), false))
+	tree := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": spans}}}
+	encoded, err := json.Marshal(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := pmdoc.FromJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := pmdoc.Render(doc)
+	if err != nil || len(want) != 600_197 {
+		t.Fatalf("Render wrote %d bytes, %v; want 600197", len(want), err)
+	}
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": tree}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("the fitting code spelling = %d %.300s, want 200", response.Code, response.Body.String())
+	}
+	if got := decodeBody[markdownRoundTripResponse](t, response).Markdown; got != want {
+		t.Fatalf("the fitting code spelling wrote %d bytes, want Render's %d bytes", len(got), len(want))
+	}
+
+	withoutSpaces := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": spans[1:]}}}
+	response = dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": withoutSpaces}, "alice")
+	if body := decodeBody[apiErrorBody](t, response); response.Code != http.StatusRequestEntityTooLarge || body.Code != "REQUEST_TOO_LARGE" {
+		t.Errorf("the oversized kept first writing = %d %+v, want 413 REQUEST_TOO_LARGE", response.Code, body)
+	}
+	small := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{code("a", false)}}}}
+	if response = dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": small}, "alice"); response.Code != http.StatusOK {
+		t.Errorf("a small tree after the refusal = %d %.300s, want 200", response.Code, response.Body.String())
+	}
+}

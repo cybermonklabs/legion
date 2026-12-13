@@ -46,8 +46,8 @@ func TestCodeSuffixesMatchTheOldInlineCodeFence(t *testing.T) {
 		{Type: "text", Text: "a``", Marks: []Mark{{Type: "inlineCode"}}},
 		{Type: "text", Text: "```b", Marks: []Mark{{Type: "inlineCode"}}},
 	}
-	if want, _ := oldInlineCodeFence(nodes, 0); want != "``````" || codeSuffixes(nodes)[0].fence() != want {
-		t.Fatalf("a cross-node run gets fence %q, want %q", codeSuffixes(nodes)[0].fence(), want)
+	if want, _ := oldInlineCodeFence(nodes, 0); want != "``````" || codeSuffixes(nodes)[0].fenceLength() != len(want) {
+		t.Fatalf("a cross-node run gets a fence of %d backticks, want %q", codeSuffixes(nodes)[0].fenceLength(), want)
 	}
 	rng := rand.New(rand.NewPCG(9324, 0x0c5fe896))
 	for sample := range 20_000 {
@@ -73,13 +73,13 @@ func TestCodeSuffixesMatchTheOldInlineCodeFence(t *testing.T) {
 			}
 			wantFence, wantPadded := oldInlineCodeFence(nodes, index)
 			for _, got := range []codeSuffix{suffixes[index], stretch.at(nodes, index)} {
-				if got.fence() != wantFence || got.padded() != wantPadded {
-					t.Fatalf("sample %d index %d: got fence %q padded %t, want %q %t for %#v", sample, index, got.fence(), got.padded(), wantFence, wantPadded, nodes)
+				if got.fenceLength() != len(wantFence) || got.padded() != wantPadded {
+					t.Fatalf("sample %d index %d: got a fence of %d backticks padded %t, want %q %t for %#v", sample, index, got.fenceLength(), got.padded(), wantFence, wantPadded, nodes)
 				}
 			}
 			ownFence, ownPadded := oldInlineCodeFence(nodes[index:index+1], 0)
-			if own := (codeSuffix{}).after(node.Text); own.fence() != ownFence || own.padded() != ownPadded {
-				t.Fatalf("sample %d index %d own: got %q %t, want %q %t", sample, index, own.fence(), own.padded(), ownFence, ownPadded)
+			if own := (codeSuffix{}).after(node.Text); own.fenceLength() != len(ownFence) || own.padded() != ownPadded {
+				t.Fatalf("sample %d index %d own: got a fence of %d backticks, %t, want %q %t", sample, index, own.fenceLength(), own.padded(), ownFence, ownPadded)
 			}
 		}
 	}

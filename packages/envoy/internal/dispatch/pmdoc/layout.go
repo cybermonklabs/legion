@@ -222,7 +222,7 @@ func holdsFootnoteDefinition(block *Node) bool {
 // a whole render where this fails anywhere is not incremental. What else a renderer carries is
 // exact for another reason (Splice).
 func (r *renderer) carriesNothingPastABlock() bool {
-	return r.heldLineStart == nil && len(r.scopes) == 0 && !r.asteriskRule && r.inlineCodeFence == "" && !r.inlineCodePadded
+	return r.heldLineStart == nil && len(r.scopes) == 0 && !r.asteriskRule && r.inlineCodeLength == 0 && !r.inlineCodePadded
 }
 
 func (l *Layout) start(index int) int {

@@ -110,7 +110,9 @@ func runeAfter(nodes []*Node, index, offset int) (rune, bool) {
 type runSegments struct {
 	nodes  []*Node
 	prefix string
-	cuts   []runCut
+	// trial is the map the search writes the run's trials under (runTrial), nil for none.
+	trial *runTrial
+	cuts  []runCut
 	// spellings, while the run is written by segments, is the spelling each segment is written in;
 	// nil while every segment is written in the run's one spelling.
 	spellings []runSpelling
@@ -172,7 +174,7 @@ type segmentRow struct {
 
 // newRunSegments is nodes, a run whose lines after the first are written behind prefix, cut at
 // each of its cuts, or nil where it holds none.
-func newRunSegments(nodes []*Node, prefix string) *runSegments {
+func newRunSegments(nodes []*Node, prefix string, trial *runTrial) *runSegments {
 	cuts := runCutsOf(nodes)
 	if len(cuts) == 0 {
 		return nil
@@ -180,6 +182,7 @@ func newRunSegments(nodes []*Node, prefix string) *runSegments {
 	s := &runSegments{
 		nodes:        nodes,
 		prefix:       prefix,
+		trial:        trial,
 		cuts:         cuts,
 		fused:        make([]bool, len(cuts)+1),
 		groups:       []int{0},
@@ -202,8 +205,8 @@ func newRunSegments(nodes []*Node, prefix string) *runSegments {
 	for group := range s.groups {
 		first, last := s.groupSegments(group)
 		nodes := s.nodesOf(first, last)
-		s.groupLabels = append(s.groupLabels, referencedLabels(nodes))
-		s.groupSignatures = append(s.groupSignatures, inlineSignature(nodes))
+		s.groupLabels = append(s.groupLabels, trial.labels(nodes))
+		s.groupSignatures = append(s.groupSignatures, trial.signature(nodes))
 	}
 	return s
 }
@@ -395,7 +398,7 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 				depth, read = whole[sha256.Sum256(written)]
 			}
 			if !read {
-				depth = readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group])
+				depth = readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group], s.trial)
 			}
 			reading := segmentReading{depth: depth}
 			if depth < readBackReaderCount {
@@ -418,10 +421,10 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 
 // spellBySegment writes the run s cuts, which begins at from and which no writing of the search
 // reads back whole under inlineMarkdown (inlineWithEscapes), in a spelling for each segment, and
-// reports whether that reads back whole under inlineMarkdown as the run's nodes, whose footnote
-// labels are labels and whose inlineSignature is signature; where it does not, the caller writes
-// the run's first writing again. whole is how far each writing the search read whole reads back,
-// by the digest of its bytes, so that no markdown is read twice.
+// answers those spellings and whether that reads back whole under inlineMarkdown as the run's
+// nodes, whose footnote labels are labels and whose inlineSignature is signature; where it does
+// not, the caller writes the run's first writing again. whole is how far each writing the search
+// read whole reads back, by the digest of its bytes, so that no markdown is read twice.
 //
 // Each segment is written in the spelling the search would keep for it alone: the earliest writing
 // of the greatest depth, the first writing counting first, among the writings the search made,
@@ -429,7 +432,7 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 // deepest writing reads back under every reader is written in it whole, since each of its segments
 // then reads back under every reader alone; each segment of any other group is chosen alone, read
 // back from the bytes each writing wrote it in.
-func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContext, labels, signature []string, whole map[[sha256.Size]byte]int) bool {
+func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContext, labels, signature []string, whole map[[sha256.Size]byte]int) ([]runSpelling, bool) {
 	floor := crossingEscapes(s.nodes)
 	rows := s.rows
 	if floor == delimitersAsRuled && !s.broken {
@@ -438,14 +441,14 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 		r.writeInlineRun(s.nodes, s.prefix, context, runSpelling{})
 		r.segments = nil
 		if r.err != nil {
-			return false
+			return nil, false
 		}
 		if s.read(r.b.Bytes()[from:], runSpelling{}, whole); !s.broken {
 			rows = append([]segmentRow{s.rows[len(s.rows)-1]}, s.rows[:len(s.rows)-1]...)
 		}
 	}
 	if s.broken {
-		return false
+		return nil, false
 	}
 	spellings := make([]runSpelling, len(s.cuts)+1)
 	for group := range s.groups {
@@ -454,7 +457,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 			return s.readings[row.readings[group]].depth
 		})
 		if best < 0 {
-			return false
+			return nil, false
 		}
 		if depth == readBackReaderCount {
 			for segment := first; segment < last; segment++ {
@@ -467,7 +470,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 				return s.segmentDepth(s.readings[row.readings[group]], first, last, segment)
 			})
 			if best < 0 {
-				return false
+				return nil, false
 			}
 			spellings[segment] = rows[best].spelling
 		}
@@ -479,7 +482,7 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 	s.spellings = nil
 	r.segments = nil
 	if r.err != nil {
-		return false
+		return nil, false
 	}
 	written := r.b.Bytes()[from:]
 	depth, read := whole[sha256.Sum256(written)]
@@ -491,9 +494,9 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 		}
 	}
 	if !read {
-		depth = readsBackUnder(written, s.prefix, labels, signature)
+		depth = readsBackUnder(written, s.prefix, labels, signature, s.trial)
 	}
-	return depth > 0
+	return spellings, depth > 0
 }
 
 // earliestDeepest is the index of the earliest of rows of the greatest depth, and that depth, among
@@ -545,7 +548,7 @@ func (s *runSegments) segmentDepth(reading segmentReading, first, last, segment 
 		nodes = s.nodesOf(segment, segment+1)
 		s.segmentNodes[segment] = nodes
 	}
-	depth := readsBackUnder(written, s.prefix, referencedLabels(nodes), inlineSignature(nodes))
+	depth := readsBackUnder(written, s.prefix, s.trial.labels(nodes), s.trial.signature(nodes), s.trial)
 	s.segmentReads[key] = depth
 	return depth
 }

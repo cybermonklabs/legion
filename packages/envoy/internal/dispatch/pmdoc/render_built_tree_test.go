@@ -116,14 +116,15 @@ func TestRenderBuiltTreeStopsAtTheDocumentBound(t *testing.T) {
 
 // A rendering whose markdown fits MaxDocumentBytes is never refused by the stop, though the
 // renderer writes trial spellings of a run longer than the one it keeps. The test finds a
-// paragraph whose rendering a stop at its own final length refuses, which shows a trial spelling
-// passes the kept one, and puts it after a filler paragraph so the whole markdown is exactly
-// MaxDocumentBytes: a stop at MaxDocumentBytes refuses that tree, and RenderBuiltTree writes it as
-// Render does.
+// paragraph a writing of whose search, read back, is longer than its whole rendering, and puts it
+// after a filler paragraph so the whole markdown is exactly MaxDocumentBytes: RenderBuiltTree
+// writes that tree as Render does.
 func TestRenderBuiltTreeWritesATreeWhoseTrialSpellingPassesTheBound(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it reads the search's writings through readBackObserver.
 	pieces := []string{"", "a", "?b?", " b", "b ", "*", "_", "~", "`", "<", "[", "]", "!", "#", "\\", "&", "a*b", "1."}
 	marks := []string{"strong", "emphasis", "strike_through", "inlineCode"}
+	var longest int
+	readBackObserver = func(markdown string, _ inlineReader) { longest = max(longest, len(markdown)) }
 	var overshoots *Node
 search:
 	for _, mark := range marks {
@@ -139,12 +140,9 @@ search:
 						children = append(children, &Node{Type: "text", Text: after})
 					}
 					paragraph := &Node{Type: "paragraph", Children: children}
-					doc := &Node{Type: "doc", Children: []*Node{paragraph}}
-					final, err := Render(doc)
-					if err != nil {
-						continue
-					}
-					if _, err := renderDocument(doc, maxSpanCells, true, false, len(final)); errors.Is(err, ErrRenderTooLarge) {
+					longest = 0
+					final, err := Render(&Node{Type: "doc", Children: []*Node{paragraph}})
+					if err == nil && longest > len(final) {
 						overshoots = paragraph
 						break search
 					}
@@ -152,6 +150,7 @@ search:
 			}
 		}
 	}
+	readBackObserver = nil
 	if overshoots == nil {
 		t.Fatal("no paragraph searched writes a trial spelling longer than the one it keeps")
 	}
@@ -170,11 +169,43 @@ search:
 	if err != nil || len(want) != MaxDocumentBytes {
 		t.Fatalf("the padded tree renders %d bytes (%v), want exactly %d", len(want), err, MaxDocumentBytes)
 	}
-	if _, err := renderDocument(doc, maxSpanCells, true, false, MaxDocumentBytes); !errors.Is(err, ErrRenderTooLarge) {
-		t.Fatalf("a stop at MaxDocumentBytes answered %v, want ErrRenderTooLarge: the tree shows no trial spelling past the bound", err)
-	}
 	written, err := RenderBuiltTree(doc)
 	if err != nil || written != want {
 		t.Fatalf("RenderBuiltTree of a tree whose markdown is exactly %d bytes = %d bytes, %v; want Render's markdown", MaxDocumentBytes, len(written), err)
+	}
+}
+
+// An empty code block in a typed block in a spread list item is written with a line between its
+// fences, except in a document holding a shape only the browser editor's reading decides, which
+// render writes again with the fences alone (bareEmptyCode). A tree whose first rendering passes
+// MaxDocumentBytes only by that line, and whose second rendering is exactly MaxDocumentBytes, is
+// written as Render writes it.
+func TestRenderBuiltTreeWritesATreeWhoseBareRenderingFits(t *testing.T) {
+	t.Parallel()
+	shape, err := Parse("- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n-\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded := func(filler int) *Node {
+		return &Node{Type: "doc", Children: append([]*Node{
+			{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat("a", filler)}}},
+		}, shape.Children...)}
+	}
+	one, err := Render(padded(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := padded(1 + MaxDocumentBytes - len(one))
+	want, err := Render(doc)
+	if err != nil || len(want) != MaxDocumentBytes {
+		t.Fatalf("the padded tree renders %d bytes (%v), want exactly %d", len(want), err, MaxDocumentBytes)
+	}
+	first := renderBlocks(asWritten(doc), definedFootnoteLabels(doc), nil, false, maxSpanCells, false, 0)
+	if !first.wroteBlankEmptyCode || first.b.Len() <= MaxDocumentBytes || !holdsBrowserOnlyShape(first.b.Bytes()) {
+		t.Fatalf("the first rendering wrote %d bytes, a blank empty code block %t: want one past %d that render writes again", first.b.Len(), first.wroteBlankEmptyCode, MaxDocumentBytes)
+	}
+	written, err := RenderBuiltTree(doc)
+	if err != nil || written != want {
+		t.Fatalf("RenderBuiltTree of a tree whose second rendering is exactly %d bytes = %d bytes, %v; want Render's markdown", MaxDocumentBytes, len(written), err)
 	}
 }

@@ -279,8 +279,24 @@ func (r *renderer) wwwMayFollow() bool {
 // (inlineWithEscapes) - except where the run's segments are recorded (runSegments), whose search
 // reads each segment the writing fused nothing in back on its own, and except a spelling of
 // finalResorts (flankingFused), which is kept fused, so the writing is finished.
+//
+// In a trial (runTrial), each fence is written at its trial length as it is written, and once the
+// run is written every backtick run is rewritten at the trial length of its true length
+// (runTrial.finish).
 func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	from := r.b.Len()
+	if r.trial == nil {
+		return r.writeInlineRunAt(from, nodes, prefix, context, spelling)
+	}
+	r.trial.fences = r.trial.fences[:0]
+	fused = r.writeInlineRunAt(from, nodes, prefix, context, spelling)
+	if r.err == nil {
+		r.trial.finish(r, from)
+	}
+	return fused
+}
+
+func (r *renderer) writeInlineRunAt(from int, nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	r.textFrom = from
 	r.openers = r.openers[:0]
 	r.markRuns = r.markRuns[:0]
@@ -301,6 +317,9 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 		return fused
 	}
 	r.b.Truncate(from)
+	if r.trial != nil {
+		r.trial.fences = r.trial.fences[:0]
+	}
 	r.escapedOpeners = escaped
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
@@ -716,6 +735,9 @@ func (r *renderer) shiftOffsets(after, by int) {
 		r.markRuns[index].end += by
 	}
 	r.segments.shift(after, by)
+	if r.trial != nil {
+		r.trial.shiftFences(after, by)
+	}
 }
 
 // refusedByTheBrowserReading reports whether Go's reading of a paragraph line as the browser
@@ -774,8 +796,8 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 	} else {
 		text = suffixes.code.at(nodes, index)
 	}
-	r.inlineCodeFence, r.inlineCodePadded = text.fence(), text.padded()
-	r.writeSyntax(r.inlineCodeFence)
+	r.inlineCodeLength, r.inlineCodePadded = text.fenceLength(), text.padded()
+	r.writeFence()
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
 	}
@@ -789,8 +811,8 @@ func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
 	}
-	r.writeSyntax(r.inlineCodeFence)
-	r.inlineCodeFence = ""
+	r.writeFence()
+	r.inlineCodeLength = 0
 	r.inlineCodePadded = false
 }
 

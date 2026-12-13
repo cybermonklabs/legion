@@ -73,8 +73,8 @@ func (s codeSuffix) after(text string) codeSuffix {
 	return joined
 }
 
-func (s codeSuffix) fence() string {
-	return strings.Repeat("`", s.longest+1)
+func (s codeSuffix) fenceLength() int {
+	return s.longest + 1
 }
 
 func (s codeSuffix) padded() bool {

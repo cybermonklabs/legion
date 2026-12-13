@@ -57,9 +57,15 @@ import (
 const RendererVersion = 10
 
 type renderer struct {
-	b                bytes.Buffer
-	inlineCodeFence  string
+	b bytes.Buffer
+	// inlineCodeLength is the open code span's fence length, 0 where none is open.
+	inlineCodeLength int
 	inlineCodePadded bool
+	// trial, while a run is searched in trials, is the map they are written under (runTrial), and
+	// trialFloor, while a run is searched at its true lengths first, the longest fence that search
+	// writes before it stops for trials (trialFenceFloor).
+	trial      *runTrial
+	trialFloor int
 	// labelBrackets is decided when a link opens, over the whole label it opens, and read by every
 	// text node of that label. One node cannot judge it: what pairs with a bracket may sit in a
 	// sibling node of the same link.
@@ -113,10 +119,14 @@ type renderer struct {
 	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
 	// a spanless render (renderSpanless).
 	spanBudget int
-	// byteLimit is RenderBuiltTree's bound (pastByteLimit), and 0 in every other render.
-	byteLimit    int
-	err          error
-	blockOffsets []BlockOffset
+	// byteLimit is RenderBuiltTree's bound (pastByteLimit), and 0 in every other render and while
+	// a run's spellings are searched (inlineWithEscapes), whose writings are not the markdown.
+	// blankSlack is how many bytes more than the fences alone the empty code blocks written with a
+	// line between their fences wrote: render writes such a document again with the fences alone
+	// (bareEmptyCode), so only a rendering past the limit by more than that is past it.
+	byteLimit, blankSlack int
+	err                   error
+	blockOffsets          []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
@@ -126,13 +136,37 @@ type renderer struct {
 // with pastByteLimit. Each runs one counted statement on an unbounded render, so the counted
 // linearity tests (linear_test.go) see the same work they recorded.
 func (r *renderer) writeSyntax(value string) {
-	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len() > r.byteLimit {
+	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len()-r.blankSlack > r.byteLimit {
 		panic(pastByteLimit)
 	}
 }
 
 func (r *renderer) writeText(value string) {
-	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len() > r.byteLimit {
+	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len()-r.blankSlack > r.byteLimit {
+		panic(pastByteLimit)
+	}
+}
+
+// writeFence writes the open code span's fence: at its trial length in a trial, and stopping a
+// search at its true lengths for trials where the fence is longer than its floor.
+func (r *renderer) writeFence() {
+	if r.trial != nil || r.trialFloor > 0 && r.inlineCodeLength > r.trialFloor {
+		r.writeLongFence()
+		return
+	}
+	r.writeSyntax(strings.Repeat("`", r.inlineCodeLength))
+}
+
+func (r *renderer) writeLongFence() {
+	if r.trial == nil {
+		panic(errWantsTrial)
+	}
+	r.trial.fence(r, r.inlineCodeLength)
+}
+
+// checkByteLimit panics with pastByteLimit where the markdown is past a bounded render's limit.
+func (r *renderer) checkByteLimit() {
+	if r.byteLimit > 0 && r.b.Len()-r.blankSlack > r.byteLimit {
 		panic(pastByteLimit)
 	}
 }
@@ -458,9 +492,18 @@ func (r *renderer) block(n *Node, prefix string) {
 	case "code_block":
 		language := attrsOf[CodeBlockAttrs](n.Attrs.Core).Language.Value()
 		fence := codeBlockFence(n)
-		if emptyCode(n) && r.emptyCodeWrittenBare() {
+		bare, blank := false, false
+		if emptyCode(n) {
+			bare, blank = r.emptyCodeWrittenBare()
+		}
+		if bare {
 			r.writeSyntax(fence + language + "\n" + prefix + fence)
 			return
+		}
+		from := r.b.Len()
+		if blank {
+			// The line between the fences: its prefix and its line feed.
+			r.blankSlack += len(prefix) + 1
 		}
 		r.writeSyntax(fence + language + "\n")
 		var text strings.Builder
@@ -476,6 +519,9 @@ func (r *renderer) block(n *Node, prefix string) {
 			r.writeCodeText(child, prefix)
 		}
 		r.writeSyntax("\n" + prefix + fence)
+		if blank {
+			r.blankSlack += r.b.Len() - from - len(fence+language+"\n"+prefix+fence) - (len(prefix) + 1)
+		}
 	case "hr":
 		if r.asteriskRule {
 			r.writeSyntax("***")

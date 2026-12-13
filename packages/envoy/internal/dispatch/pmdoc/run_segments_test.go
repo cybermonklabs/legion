@@ -18,7 +18,7 @@ func deepestWholeSpelling(nodes []*Node, final bool) int {
 	fused := r.writeInlineRun(nodes, "", context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(0))
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
-	deepest := readsBackUnder(r.b.Bytes(), "", labels, signature)
+	deepest := readsBackUnder(r.b.Bytes(), "", labels, signature, nil)
 	spellings := runSpellings(needs)
 	every := append(spellings, lastResorts(needs, spellings)...)
 	if final {
@@ -29,7 +29,7 @@ func deepestWholeSpelling(nodes []*Node, final bool) int {
 		if r.writeInlineRun(nodes, "", context, spelling) && spelling.discardsFused() {
 			continue
 		}
-		deepest = max(deepest, readsBackUnder(r.b.Bytes(), "", labels, signature))
+		deepest = max(deepest, readsBackUnder(r.b.Bytes(), "", labels, signature, nil))
 	}
 	return deepest
 }

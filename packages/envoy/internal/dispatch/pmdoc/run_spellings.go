@@ -86,19 +86,110 @@ import (
 // of its segments, each chosen as the search would choose it for that segment alone
 // (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
 // run holds no space it can be cut at, the first writing is kept.
+//
+// A run whose search writes a fence longer than trialFenceFloor is searched again in trials, and
+// the writing it keeps is written at its true lengths (runTrial). The writings a search makes are
+// not the markdown, so a bounded render holds only the writing kept to its limit.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
+	limit := r.byteLimit
+	r.byteLimit = 0
+	switch {
+	case runTrials == trialsNever:
+		r.searchSpellings(nodes, prefix, context)
+	case runTrials == trialsAlways || !r.searchBeforeTrials(nodes, prefix, context):
+		r.searchInTrials(nodes, prefix, context, limit)
+		return
+	}
+	r.byteLimit = limit
+	r.checkByteLimit()
+}
+
+// searchBeforeTrials searches the run at its true lengths until it writes a fence longer than
+// trialFenceFloor, and reports whether the search finished, its writing kept. A search stopped
+// leaves nothing of the run written and no state of its writing behind.
+func (r *renderer) searchBeforeTrials(nodes []*Node, prefix string, context inlineContext) (finished bool) {
+	from := r.b.Len()
+	defer func() {
+		r.trialFloor = 0
+		if recovered := recover(); recovered != nil {
+			if recovered != errWantsTrial {
+				panic(recovered)
+			}
+			r.b.Truncate(from)
+			r.heldLineStart, r.htmlLineAt, r.htmlLine = nil, 0, 0
+			r.inlineCodeLength, r.inlineCodePadded = 0, false
+			r.escapedOpeners, r.segments = nil, nil
+			finished = false
+		}
+	}()
+	r.trialFloor = trialFenceFloor
+	r.searchSpellings(nodes, prefix, context)
+	return true
+}
+
+// searchInTrials searches the run in trials and writes the writing kept at its true lengths,
+// bounded by limit. A trial whose writings join runs into a length its map lacks is searched again
+// under a map that holds them, and after runTrialAttempts maps, or where no map shortens a length,
+// the run is searched at its true lengths.
+func (r *renderer) searchInTrials(nodes []*Node, prefix string, context inlineContext, limit int) {
+	from := r.b.Len()
+	var missed []int
+	for range runTrialAttempts {
+		trial := newRunTrial(nodes, context.tableCell, missed)
+		if trial == nil {
+			break
+		}
+		r.trial = trial
+		kept := r.searchSpellings(nodes, prefix, context)
+		r.trial = nil
+		if trialSearched != nil {
+			trialSearched(trial, kept)
+		}
+		r.b.Truncate(from)
+		if len(trial.missed) == 0 {
+			r.byteLimit = limit
+			r.writeKept(nodes, prefix, context, kept)
+			return
+		}
+		missed = append(missed, trial.missed...)
+	}
+	r.searchSpellings(nodes, prefix, context)
+	r.byteLimit = limit
+	r.checkByteLimit()
+}
+
+// keptWriting is the writing a search keeps: the run in spelling, or, where segments is not nil,
+// each of its segments in the spelling segmentSpellings gives it (spellBySegment).
+type keptWriting struct {
+	spelling         runSpelling
+	segments         *runSegments
+	segmentSpellings []runSpelling
+}
+
+// writeKept writes the run as kept says.
+func (r *renderer) writeKept(nodes []*Node, prefix string, context inlineContext, kept keptWriting) {
+	if kept.segments != nil {
+		r.segments, kept.segments.spellings = kept.segments, kept.segmentSpellings
+		defer func() { r.segments, kept.segments.spellings = nil, nil }()
+	}
+	r.writeInlineRun(nodes, prefix, context, kept.spelling)
+}
+
+// searchSpellings searches the run's spellings as inlineWithEscapes says, leaves the writing it
+// keeps written, and answers which it is.
+func (r *renderer) searchSpellings(nodes []*Node, prefix string, context inlineContext) keptWriting {
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
 	if r.err != nil || needs == (runNeeds{}) {
-		return
+		return keptWriting{}
 	}
-	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
+	labels, signature := r.trial.labels(nodes), r.trial.signature(nodes)
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
-	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, r.trial)
 	if firstReads == readBackReaderCount {
-		return
+		return keptWriting{}
 	}
 	written := string(r.b.Bytes()[from:])
 	// segments is the run's segments, nil where it holds no cut or its first writing reads back
@@ -106,13 +197,14 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	// (spellBySegment), and only its search reads groups of segments.
 	var segments *runSegments
 	if firstReads == 0 {
-		segments = newRunSegments(nodes, prefix)
+		segments = newRunSegments(nodes, prefix, r.trial)
 	}
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
 	// reads back under, by the digest of its bytes.
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
+	var kept keptWriting
 	// keepsDeeper writes each of spellings once and reports whether one of them reads back deeper
-	// than the first writing, leaving the earliest writing of the greatest depth written.
+	// than the first writing, leaving the earliest writing of the greatest depth written as kept.
 	keepsDeeper := func(spellings []runSpelling) bool {
 		// reads is each spelling's depth, or -1 for one that orders marks otherwise and still
 		// fuses a delimiter run, which is never kept (runSpelling.discardsFused).
@@ -137,9 +229,10 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			if !read {
 				count = bound
 				if bound > 0 && !segments.readWhole() {
-					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
+					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, r.trial)
 				}
 				if count == readBackReaderCount {
+					kept = keptWriting{spelling: spelling}
 					return true
 				}
 				readsByBytes[digest] = count
@@ -151,6 +244,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 				if reads[index] >= under {
 					r.b.Truncate(from)
 					r.writeInlineRun(nodes, prefix, context, spelling)
+					kept = keptWriting{spelling: spelling}
 					return true
 				}
 			}
@@ -159,13 +253,16 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	spellings := runSpellings(needs)
 	if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
-		return
+		return kept
 	}
-	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
-		return
+	if firstReads == 0 && segments != nil {
+		if bySegment, ok := r.spellBySegment(segments, from, context, labels, signature, readsByBytes); ok {
+			return keptWriting{spelling: bySegment[0], segments: segments, segmentSpellings: bySegment}
+		}
 	}
 	r.b.Truncate(from)
 	r.writeText(written)
+	return keptWriting{}
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a
@@ -656,8 +753,9 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 // flankingMarkdown reads a source as storedMarkdown does unless the stored parse reported a `*` or
 // `_` run that could open or close otherwise under flankingRules (parseInlineWithDefinitions). A
 // label's `~` is the source's own: the run writes every label it refers to as `[^label]`, and
-// escapeFootnoteLabel escapes no `~`.
-func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
+// escapeFootnoteLabel escapes no `~`. A trial (runTrial, nil for none) is compared with each code
+// span's text at its true lengths (runTrial.parsed).
+func readsBackUnder(written []byte, prefix string, labels, signature []string, trial *runTrial) int {
 	var lines strings.Builder
 	lines.Grow(len(written))
 	for start := 0; start < len(written); {
@@ -671,7 +769,7 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 			readBackObserver(source, reader)
 		}
 		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader)
-		return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
+		return err == nil && slices.Equal(trial.parsed(parsed), signature), diverged
 	}
 	reads, diverged := readsBack(inlineMarkdown)
 	if !reads {
