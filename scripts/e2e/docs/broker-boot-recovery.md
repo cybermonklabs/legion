@@ -2,7 +2,7 @@
 
 - `broker-boot-recovery.sh`
 
-  K9: a Legion daemon's boot against the secrets broker, reproduced with real processes, comparing the candidate with the actual merge base and a current-source unpaced-registration control on one fixture.
+  K9: a Legion daemon's boot against the secrets broker, reproduced with real processes, comparing the candidate with the actual merge base and a matched current-source paced/unpaced-registration pair on one fixture.
   Its driver, `TestBrokerBootRecoveryLive` (`packages/daemon/internal/daemon/broker_boot_recovery_live_test.go`, built with `-tags e2e`), runs two real `cipherd` processes on one PostgreSQL database behind two real nginx sidecars in Docker, the real Dispatch, a real RS256 issuer (`dev-oidc-issuer`) and the daemon's own registrar (`brokerRegistrar` over `cipher.Client`), through the timeline of the case it is given.
   Every role that trades runs the real Go broker client's `cipherclient.Client.Run`.
   No part of the credential path is stood in for.
@@ -24,15 +24,23 @@ It reads the merge base of `HEAD` with `main` from GitHub's anonymous compare th
   An already-fixed base is a positive regression arm at `--cpus 0.2` with one worker and must pass every timeline condition, just like the candidate.
   It is not the causal bad control.
 
-- `unpaced-all`: `--case all` against the checkout's daemon code with only registration pacing removed, at the candidate's same `--cpus 0.2` with one nginx worker.
+- `candidate-paced-all`: `--case all` against the checkout's daemon code, the sidecars at `--cpus 0.1` with one nginx worker.
+  It reuses `candidate-all`'s binary and must pass every timeline condition.
+
+- `unpaced-all`: `--case all` against the checkout's daemon code with only registration pacing removed, at the matched `candidate-paced-all` arm's `--cpus 0.1` with one nginx worker.
   It must reproduce the original availability failure and throttling.
 
-- `candidate-upgrade`, `candidate-stall` and `candidate-cancel`: `--case upgrade`, `--case stall` and `--case cancel` against the checkout's daemon code, at the candidate's settings.
+- `candidate-upgrade`, `candidate-stall` and `candidate-cancel`: `--case upgrade`, `--case stall` and `--case cancel` against the checkout's daemon code, at `--cpus 0.2` with one nginx worker.
 
-Where the merge base is the checkout itself, as in a run on `main`, only `base-all` is omitted; the candidate's four cases and the causal control still run.
+Where the merge base is the checkout itself, as in a run on `main`, only `base-all` is omitted; the candidate's four `0.2/1` cases and the matched `0.1/1` pair still run.
+The script stops qualification if either matched arm misses its target, after waiting for that arm's Docker cleanup report; it starts no later arm.
 It prints each condition line under its run's name, one line for each run saying whether that run ended as K9 expects, and one verdict line.
 
 The hosted proof runs only by dispatch, since a nightly run at `main` has no distinct merge base:
+
+The hosted job's 300-minute limit encloses five timeline arms at their unchanged 45-minute driver bounds, plus stall and cancel at 15 minutes each.
+Those bounds total 255 minutes when the actual base is distinct; the remaining 45 minutes covers setup, compilation and evidence handling, not longer observations.
+Each timeline still observes 1,920 seconds, and a job timeout or incomplete cleanup is not a pass.
 
 ```sh
 gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=broker-boot-recovery
@@ -42,14 +50,17 @@ One run by hand takes `--case restart|replace|all|upgrade|stall|cancel`, with `-
 `--legion-under-test` names the checkout whose daemon code the run drives, by default the script's own.
 Another checkout, such as a worktree of the base commit, is copied from its `HEAD` commit into scratch, with the script's driver beside its daemon packages.
 `--nginx-cpu` and `--nginx-workers` default to the candidate's `0.2` and `1`.
-`--unpaced` beside `--case all` selects the current-source causal control, defaulting to the candidate's same `0.2` CPU quota and one worker; it cannot select another daemon checkout.
+`--unpaced` beside `--case all` selects the current-source causal fault; it cannot select another daemon checkout.
+To run either matched arm by hand, pass `--nginx-cpu 0.1 --nginx-workers 1` explicitly, adding `--unpaced` for the fault arm.
 `--nginx-image` names the sidecars' image by digest, by default the copy of `nginx:1.27-alpine` in this repository's CI package (`.github/ci-images.yaml`), at the digest production's sidecars run.
 The script takes no production value: every identity, key and address is a fixture of the run's own.
 
 ## The two sides
 
 Every arm uses the same driver source, fixture, failure targets and three external binaries.
-The current-source positive and unpaced arms use sidecars at `--cpus 0.2` with one worker, so only registration pacing differs.
+The original `candidate-all` positive and any already-fixed base use sidecars at `--cpus 0.2` with one worker.
+The matched `candidate-paced-all` and `unpaced-all` arms both use `--cpus 0.1` with one worker, so only registration pacing differs in production.
+They use the same broker-client manifest, candidate adapter, workload and timeline, and keep separate evidence directories.
 The actual pre-fix base retains its original `--cpus 0.1` and `worker_processes auto`.
 All other resources, thresholds, transport-evidence requirements and cleanup rules are unchanged.
 The script builds `cipherd`, Dispatch and `dev-oidc-issuer` once from the checkout and names the same files to every arm, and the driver prints each file's SHA-256 under its arm's name.
@@ -221,7 +232,7 @@ The driver prints one `K9_CONDITION <name> PASS|FAIL <details>` line for each co
   It trusts the driver's PASS for the added `open_conns` and `bypassed` zero checks; it does not independently check those fields or the informational `late_dials`.
   A missing, duplicate, malformed, failed or incomplete account is `HARNESS:`, even when a control's Go test otherwise fails as expected.
 
-The candidate's `all` and `upgrade`, and an already-fixed base's `all`, must pass every condition.
+The candidate's `all` at both `0.2/1` and `0.1/1`, its `upgrade`, and an already-fixed base's `all` must pass every condition.
 The actual pre-fix base's `all` and the current-source unpaced control's `all` must fail `introspection-availability`, having counted introspection deadlines and 503 `BROKER_UNAVAILABLE` answers, with `setup`, `fixture-load`, `timeline-complete` and `sidecar-cpu` passed.
 Their sidecars' `nr_throttled` must also grow on every sidecar from minute 2 to the end, as nginx doing a full TLS handshake for each call under its CPU quota is the cause being reproduced: a control that fails without that throttling does not match.
 A control whose `sidecar-cpu` failed, or printed no line, is a harness failure: a read that failed or lacked a figure, a counter that fell, a sidecar with no read in the window, or a missing line leaves a figure not measured, and a figure not measured is no measured zero.
@@ -247,7 +258,7 @@ The 40 held writes are retries: each first write meets the hop's 503, and the ho
 At the evidence root, `sources.log`, `<arm>-sources.json`, `<arm>-client-sources.json`, `<arm>-go-env.json`, `<driver>.test-buildinfo.txt`, `base-adapter.patch`, `base-daemon.patch`, `unpaced-registration.patch` and `unpaced-registration.go.txt` retain the source, module, adapter and single-fault provenance where applicable.
 The unpaced source manifest differs from the candidate's only in the registration source hash and shares its broker-client census and adapter.
 The driver binary hashes and preflight logs are kept there as well.
-Each run has a directory of its own, holding:
+Each run has a directory of its own, including `candidate-all/`, `candidate-paced-all/` and `unpaced-all/`, holding:
 
 - `go-test.log`, the driver's output with its condition lines.
 
@@ -424,7 +435,7 @@ Focused checks in a gVisor pod do not prove Linux listen-queue or SYN behavior; 
 
 ## Exit status
 
-Exit 0 means the requested cases matched their expected outcomes, transport evidence was complete and Docker cleanup was clean; a complete K9 proof includes the unpaced and stall controls' expected failures, and the original bad-base comparison when the actual base predates the fix.
+Exit 0 means the requested cases matched their expected outcomes, transport evidence was complete and Docker cleanup was clean; a complete K9 proof includes the original `0.2/1` positive, the matched `0.1/1` paced positive and unpaced expected failure, the upgrade, stall and cancel cases, and the original bad-base comparison when the actual base predates the fix.
 With `--preflight`, exit 0 means only that source binding, compilation and the registrar preflight passed; it supplies no live K9 verdict.
 Exit 2 is an input the run refuses: a missing tool (`go`, `python3`, `git`, `tar`, `curl`, `jq`, `cmp`, `sha256sum` or `diff`, plus `psql`, `docker` and `flock` for runtime cases), a Docker that does not answer, a Docker that does not run its containers under cgroup v2, a missing or non-loopback `LEGION_TEST_PG_DSN`, an argument the script does not take, or, with no `--case`, a compare or a fetch of the base commit that failed.
 Once the nginx image is pulled, `docker info` must give cgroup version `2`, and a probe container of the image at `--cpus 0.1 --memory 256m` must read `nr_periods`, `nr_throttled` and `throttled_usec` in its `/sys/fs/cgroup/cpu.stat`; the script prints one line saying what it found.

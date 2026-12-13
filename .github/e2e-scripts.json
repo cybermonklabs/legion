@@ -160,8 +160,8 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "BROKER_BOOT_RECOVERY_EVIDENCE_DIR",
-      "timeout_minutes": 150,
-      "why_hosted": "The runner gives it Docker, which runs the two nginx sidecars held to a CPU quota with --cpus; Go, which builds cipherd, Dispatch and the sign-in issuer from the head, and the driver against the head's and the merge base's daemon packages; and the job's PostgreSQL service, on which it makes the broker's and Dispatch's databases. It reaches GitHub only for the anonymous compare, the base commit and the nginx copy on ghcr.io. It runs only by dispatch: on main's nightly the merge base is the checkout itself, so no base differs and the run proves nothing K9 needs.",
+      "timeout_minutes": 300,
+      "why_hosted": "The runner gives it Docker for the two CPU-quota nginx sidecars, Go to build cipherd, Dispatch, the sign-in issuer and both daemon drivers, and a loopback PostgreSQL service for its fixture databases. It reaches GitHub only for the anonymous compare, the base commit and the nginx copy on ghcr.io. With a distinct actual base, the five timeline arms retain their 45-minute driver bounds and stall/cancel retain 15 minutes each: 255 minutes total. The 300-minute enclosing job allows another 45 minutes for setup, compilation and evidence handling, not longer observations. It runs only by dispatch because a nightly at main has no distinct actual-base comparison.",
       "jj": false,
       "dispatch_only": true
     },
