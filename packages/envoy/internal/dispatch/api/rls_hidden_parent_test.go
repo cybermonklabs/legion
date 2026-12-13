@@ -1594,11 +1594,11 @@ func legionTypedReferenceKeys(keys legionReferenceKeys) []string {
 	return distinctKeys(named)
 }
 
-// seedLegionWaitTargets makes a real ask and uses the issue's real primary document as its gate.
+// seedLegionWaitTargets makes a real ask, with the opened event every ask read resolves (seedAsk),
+// and uses the issue's real primary document as its gate.
 func seedLegionWaitTargets(t *testing.T, w hiddenParentWorld, issue, ask string) string {
 	t.Helper()
-	legionExec(t, w.database, `insert into asks (id, issue_key, author, question)
-		values ($1, $2, '{"kind":"user","id":"alice"}', 'When may this work resume?')`, ask, issue)
+	seedAsk(t, w.database, issue, ask, "When may this work resume?")
 	return decodeBody[model.Issue](t, w.ok(t, "alice", http.MethodGet, "/api/v1/issues/"+issue, nil, http.StatusOK)).PrimaryArtifactID
 }
 
