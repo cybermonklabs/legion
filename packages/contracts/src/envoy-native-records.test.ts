@@ -1,42 +1,35 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   decodeEnvoyLegacyPosition,
   decodeEnvoyNativePosition,
   decodeEnvoyPresence,
-  decodeEnvoyTransfer,
-  decodeEnvoyTransferRegistration,
   type EnvoyNativePosition,
   type EnvoyPresence,
-  type EnvoyTransferOpen,
   encodeEnvoyNativePosition,
   encodeEnvoyPresence,
   envoyLegacyPositionKey,
   envoyNativePositionKey,
   envoyPredecessorProgressKey,
   envoyPresenceKey,
-  envoyTransferKey,
-  envoyTransitionReason,
   legacyPositionKeySubject,
   nativePositionDirectGetSubject,
   nativePositionKeySubject,
-  parseEnvoyTransitionReason,
   predecessorProgressKeySubject,
+  registrationStream,
 } from "./envoy-native-records";
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_MAILBOX_PREFIX,
-  transferKeySubject,
 } from "./envoy-native-subjects";
-import { NO_PROJECT } from "./subject";
-import { subjectProject } from "./subject-project";
 
-// The record vectors, fixtures/envoy-native/presence.json, position.json and transfer.json, which
-// the Go codecs run too (packages/envoy/listenerwire/native's presence_vectors_test.go,
-// position_vectors_test.go and transfer_vectors_test.go). Each valid vector's value is the bytes
-// Go's encoder writes, which the presence and native position encoders here write too, and its
-// record what both decoders read from them.
+// The record vectors, fixtures/envoy-native/presence.json and position.json, which the Go codecs
+// run too (packages/envoy/listenerwire/native's presence_vectors_test.go and
+// position_vectors_test.go); the transfer vectors run in envoy-native-transfer.test.ts. Each valid
+// vector's value is the bytes Go's encoder writes, which the presence and native position encoders
+// here write too, and its record what both decoders read from them.
 
 interface Valid {
   name: string;
@@ -84,6 +77,8 @@ const position = vectors<{
   native: Valid[];
   refused: Refused[];
   registration_stream_refused: Refused[];
+  registration_streams: { name: string; identity: string; registration_stream: string }[];
+  registration_stream_identity_refused: { name: string; identity: string }[];
   native_keys: NativeKey[];
   native_key_refused: { name: string; sid: string; ctx: string }[];
   legacy_key_refused: { name: string; sid: string }[];
@@ -91,12 +86,6 @@ const position = vectors<{
   predecessor_keys_distinct: string[][];
   predecessor_key_refused: Omit<PredecessorKey, "key" | "subject">[];
 }>("position");
-const transfer = vectors<{
-  valid: Valid[];
-  refused: Refused[];
-  reasons: { reason: string; transfer_id: string | null }[];
-  registration: { from: string; value: string; refused: Refused[] };
-}>("transfer");
 
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
@@ -107,16 +96,14 @@ test("the shared record vectors hold every section", () => {
   expect(position.native.length).toBeGreaterThanOrEqual(9);
   expect(position.refused.length).toBeGreaterThanOrEqual(33);
   expect(position.registration_stream_refused.length).toBeGreaterThanOrEqual(3);
+  expect(position.registration_streams.length).toBeGreaterThanOrEqual(4);
+  expect(position.registration_stream_identity_refused.length).toBeGreaterThanOrEqual(4);
   expect(position.native_keys.length).toBeGreaterThanOrEqual(5);
   expect(position.native_key_refused.length).toBeGreaterThanOrEqual(1);
   expect(position.legacy_key_refused.length).toBeGreaterThanOrEqual(1);
   expect(position.predecessor_keys.length).toBeGreaterThanOrEqual(15);
   expect(position.predecessor_keys_distinct.length).toBeGreaterThanOrEqual(3);
   expect(position.predecessor_key_refused.length).toBeGreaterThanOrEqual(2);
-  expect(transfer.valid.length).toBeGreaterThanOrEqual(7);
-  expect(transfer.refused.length).toBeGreaterThanOrEqual(40);
-  expect(transfer.reasons.length).toBeGreaterThanOrEqual(7);
-  expect(transfer.registration.refused.length).toBeGreaterThanOrEqual(3);
 });
 
 test("each presence decodes to its record under its key, and a missing instance id stays missing", () => {
@@ -200,11 +187,38 @@ test("a native position key is n.<pkey>, 94 bytes as a subject and 140 as a dire
   }
 });
 
-// Each native position holds registration_stream, the SHA-256 of ENVOY_NOTIFICATIONS's identity
-// its registration landed under, beside its registration_seq: a registration-time position and a
-// later registration's among them, each apart from its source_stream_id. A position with none,
-// with one in upper case or with one of 63 characters is refused.
+// registrationStream builds each committed registration_stream from its identity, the SHA-256 of
+// the identity's bytes in lowercase hexadecimal with no domain tag and no length prefix, at a
+// one-byte and a STREAM_ID_MAX_BYTES identity and one holding `.`, `_` and `-`, and refuses each
+// identity isStreamId refuses, one a byte past STREAM_ID_MAX_BYTES among them. Each native position
+// holds registration_stream, one registrationStream builds, beside its registration_seq: a
+// registration-time position and a later registration's among them, each apart from its
+// source_stream_id. A position with none, with one in upper case or with one of 63 characters is
+// refused.
 test("each native position decodes its registration_stream, and a malformed one is refused", () => {
+  expect(
+    position.registration_streams.map(({ name, identity }) => ({
+      name,
+      registration_stream: registrationStream(identity),
+    }))
+  ).toEqual(
+    position.registration_streams.map(({ name, registration_stream }) => ({
+      name,
+      registration_stream,
+    }))
+  );
+  expect(position.registration_streams.map((row) => row.identity.length)).toEqual(
+    expect.arrayContaining([1, STREAM_ID_MAX_BYTES])
+  );
+  for (const row of position.registration_stream_identity_refused) {
+    expect(() => registrationStream(row.identity), row.name).toThrow();
+  }
+  expect(position.registration_stream_identity_refused.map((row) => row.identity.length)).toContain(
+    STREAM_ID_MAX_BYTES + 1
+  );
+  const built = new Set(
+    position.registration_streams.map((row) => registrationStream(row.identity))
+  );
   let firstRegistrations = 0;
   let laterRegistrations = 0;
   for (const row of position.native) {
@@ -215,6 +229,10 @@ test("each native position decodes its registration_stream, and a malformed one 
     });
     expect(decoded.registration_stream).toMatch(/^[0-9a-f]{64}$/);
     expect(decoded.registration_stream).not.toBe(decoded.source_stream_id);
+    expect({ name: row.name, built: built.has(decoded.registration_stream) }).toEqual({
+      name: row.name,
+      built: true,
+    });
     if (decoded.outcome === "registered") {
       if (decoded.source_stream_id === "") firstRegistrations++;
       else laterRegistrations++;
@@ -382,48 +400,5 @@ test("each encoder refuses what its decoder refuses", () => {
   ];
   for (const [name, refused] of positions) {
     expect(() => encodeEnvoyNativePosition(refused), name).toThrow(/^native position/);
-  }
-});
-
-test("each transfer state decodes to its record under the session's own key, and each refusal is refused", () => {
-  for (const row of transfer.valid) {
-    expect<unknown>({ name: row.name, decoded: decodeEnvoyTransfer(row.value) }).toEqual({
-      name: row.name,
-      decoded: row.record,
-    });
-    const sid = row.sid ?? "";
-    expect(envoyTransferKey(sid)).toBe(row.key);
-    const subject = transferKeySubject(sid);
-    expect(subject).toBe(`$KV.envoy_transfers.${row.key}`);
-    expect(subjectProject(subject)).toEqual({ project: NO_PROJECT, repo: "", ok: true });
-  }
-  for (const row of transfer.refused) {
-    expect(() => decodeEnvoyTransfer(row.value), row.name).toThrow();
-  }
-});
-
-test("a transition reason names its transfer, and any other form names none", () => {
-  for (const row of transfer.reasons) {
-    expect({ reason: row.reason, id: parseEnvoyTransitionReason(row.reason) ?? null }).toEqual({
-      reason: row.reason,
-      id: row.transfer_id,
-    });
-    if (row.transfer_id !== null) expect(envoyTransitionReason(row.transfer_id)).toBe(row.reason);
-  }
-});
-
-test("the registration that activates an open transfer copies its id, start, floor_unknown and followed subjects", () => {
-  const open = transfer.valid
-    .map((row) => decodeEnvoyTransfer(row.value))
-    .find((decoded): decoded is EnvoyTransferOpen => decoded.state === transfer.registration.from);
-  if (open === undefined) throw new Error(`no ${transfer.registration.from} transfer vector`);
-  expect(decodeEnvoyTransferRegistration(transfer.registration.value)).toEqual({
-    transfer_id: open.transfer_id,
-    start: open.start,
-    floor_unknown: open.floor_unknown,
-    followed: open.followed,
-  });
-  for (const row of transfer.registration.refused) {
-    expect(() => decodeEnvoyTransferRegistration(row.value), row.name).toThrow();
   }
 });

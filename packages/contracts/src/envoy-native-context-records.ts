@@ -78,7 +78,9 @@ export const ENVOY_CONTEXT_CHANGE_KINDS = [
 ] as const;
 export type EnvoyContextChangeKind = (typeof ENVOY_CONTEXT_CHANGE_KINDS)[number];
 
-/** Why the context operation refused a change, the word a refusal answer names. */
+/** Why the context operation refused a change, the word a refusal answer names. `retired` and
+ *  `unknown` refuse a change to a context whose head in force holds no registration; which change
+ *  takes which word is the catch-up service's, not this codec's. */
 export const ENVOY_CONTEXT_REFUSALS = [
   "too_many_topics",
   "too_many_contexts",
@@ -87,6 +89,8 @@ export const ENVOY_CONTEXT_REFUSALS = [
   "text_missing",
   "authority_missing",
   "authority_mismatch",
+  "retired",
+  "unknown",
 ] as const;
 export type EnvoyContextRefusalWord = (typeof ENVOY_CONTEXT_REFUSALS)[number];
 

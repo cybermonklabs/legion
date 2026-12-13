@@ -58,14 +58,16 @@ func (row watermarkRow) mark(c *contextClient) listenerwire.CatchupTailResult {
 }
 
 // adopt writes the context's position as the library does from its registration's answer: the
-// first watermark under the answered identity, the registration's sequence, and cursors at 0.
+// first watermark under the answered identity, the registration's sequence and registration_stream
+// from its commit answer, and cursors at 0.
 func (row watermarkRow) adopt(c *contextClient, result listenerwire.CatchupRegisterResult) {
 	row.t.Helper()
 	row.r.writer.Position(row.sid, c.ctx, native.NativePosition{
-		MailboxStreamID: result.MailboxStreamID,
-		RegistrationSeq: result.RegistrationSeq,
-		AccountedSeq:    result.AccountedSeq,
-		AccountedAt:     result.AccountedAt,
+		MailboxStreamID:    result.MailboxStreamID,
+		RegistrationSeq:    result.Commit.RegistrationSeq,
+		RegistrationStream: result.Commit.RegistrationStream,
+		AccountedSeq:       result.AccountedSeq,
+		AccountedAt:        result.AccountedAt,
 	})
 }
 
@@ -114,7 +116,8 @@ func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 	}{
 		{"(i) a retried registration whose answer was lost", func(row watermarkRow) {
 			n := row.r.contextOf(1, row.sid, 0)
-			first := n.registered(alphaTopic)
+			request := n.registerRequest(alphaTopic)
+			first := admitted(row.t, "the registration", n.registerWith(request))
 			var unread []uint64
 			for range 2 {
 				unread = append(unread, row.copyIn(n.ctx, retentionCopyTTL))
@@ -122,12 +125,12 @@ func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 			for _, seq := range unread {
 				row.gone(seq)
 			}
-			retry := n.registered(alphaTopic)
-			if retry.MailboxStreamID != first.MailboxStreamID || retry.TailSeq != first.TailSeq || !retry.TailAt.Equal(first.TailAt) || retry.RegistrationSeq != first.RegistrationSeq {
-				row.t.Fatalf("the retry answered the pair %d/%s at %d, want the registration's first pair %d/%s at %d", retry.TailSeq, retry.TailAt, retry.RegistrationSeq, first.TailSeq, first.TailAt, first.RegistrationSeq)
+			retry := admitted(row.t, "the retried registration", n.registerWith(retryOf(request)))
+			if retry.MailboxStreamID != first.MailboxStreamID || !sameCommit(retry.Commit, first.Commit) {
+				row.t.Fatalf("the retry answered the commit answer %+v, want the registration's first %+v", retry.Commit, first.Commit)
 			}
-			if retry.AccountedSeq != first.TailSeq || !retry.AccountedAt.Equal(first.TailAt) {
-				row.t.Errorf("the retry's first watermark is %d at %s, want the first pair %d at %s, its one source", retry.AccountedSeq, retry.AccountedAt, first.TailSeq, first.TailAt)
+			if pair := first.Commit.Watermark; retry.AccountedSeq != pair.Seq || !retry.AccountedAt.Equal(pair.At) {
+				row.t.Errorf("the retry's first watermark is %d at %s, want the first pair %d at %s, its one source", retry.AccountedSeq, retry.AccountedAt, pair.Seq, pair.At)
 			}
 			row.adopt(n, retry)
 			later := row.copyIn(n.ctx, "")
@@ -290,8 +293,9 @@ func TestTheRegistrationAnswerCarriesThePairCapturedBeforeItsRecord(t *testing.T
 	}
 	result := admitted(t, "the registration", got.answer)
 	armed.Store(false)
-	if result.TailSeq >= atWrite {
-		t.Errorf("the registration answered the tail %d, at or past the copy %d stored at its record's write: the pair was not captured before the record", result.TailSeq, atWrite)
+	pair := result.Commit.Watermark
+	if pair.Seq >= atWrite {
+		t.Errorf("the registration answered the tail %d, at or past the copy %d stored at its record's write: the pair was not captured before the record", pair.Seq, atWrite)
 	}
 	mu.Lock()
 	found := false
@@ -299,19 +303,19 @@ func TestTheRegistrationAnswerCarriesThePairCapturedBeforeItsRecord(t *testing.T
 		if reading.err != nil {
 			t.Fatalf("the clock could not store its copy: %v", reading.err)
 		}
-		if reading.at.Equal(result.TailAt) {
+		if reading.at.Equal(pair.At) {
 			found = true
-			if reading.seq > result.TailSeq {
-				t.Errorf("the registration names the time %s and the tail %d, but the copy its clock reading stored is at %d: the tail was captured before the clock was read", result.TailAt, result.TailSeq, reading.seq)
+			if reading.seq > pair.Seq {
+				t.Errorf("the registration names the time %s and the tail %d, but the copy its clock reading stored is at %d: the tail was captured before the clock was read", pair.At, pair.Seq, reading.seq)
 			}
 		}
 	}
 	mu.Unlock()
 	if !found {
-		t.Errorf("the registration names the time %s, which no reading of the service's clock returned", result.TailAt)
+		t.Errorf("the registration names the time %s, which no reading of the service's clock returned", pair.At)
 	}
-	record := c.recordAt(result.RegistrationSeq).record
-	if record.MailboxStreamID != result.MailboxStreamID || record.TailSeq != result.TailSeq || !record.TailAt.Equal(result.TailAt) {
-		t.Errorf("the registration record keeps the pair %s/%d/%s, want the answered %s/%d/%s", record.MailboxStreamID, record.TailSeq, record.TailAt, result.MailboxStreamID, result.TailSeq, result.TailAt)
+	record := c.recordAt(result.Commit.Seq).record
+	if record.MailboxStreamID != result.MailboxStreamID || record.TailSeq != pair.Seq || !record.TailAt.Equal(pair.At) {
+		t.Errorf("the registration record keeps the pair %s/%d/%s, want the answered %s/%d/%s", record.MailboxStreamID, record.TailSeq, record.TailAt, result.MailboxStreamID, pair.Seq, pair.At)
 	}
 }

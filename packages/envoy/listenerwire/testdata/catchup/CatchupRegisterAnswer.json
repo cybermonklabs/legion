@@ -1,22 +1,22 @@
 {
-  "description": "A registration's answer: the pair captured before its record, the first watermark (accounted_seq 0 and no accounted_at when a source has none), the record's sequence and an activation's transfer; or a refusal.",
+  "description": "A registration's answer: its commit answer, whose watermark is the pair captured before its record, the mailbox stream identity that pair was captured under, the first watermark (accounted_seq 0 and no accounted_at when a source has none) and an activation's transfer; or a refusal.",
   "type": "CatchupRegisterAnswer",
   "valid": [
     {
       "name": "a first registration with no watermark",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
     },
     {
       "name": "a registration whose sources all hold a watermark",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":1010,\"accounted_at\":\"2026-12-11T22:37:00.123456789Z\",\"registration_seq\":4210}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":1010,\"accounted_at\":\"2026-12-11T22:37:00.123456789Z\"}}"
     },
     {
       "name": "an activation",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186}]}}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false}}}"
     },
     {
       "name": "an activation of an unknown floor",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":true,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186}]}}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":true}}}"
     },
     {
       "name": "too_many_topics",
@@ -62,31 +62,31 @@
     },
     {
       "name": "two JSON values",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}} {}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}} {}"
     },
     {
       "name": "no request id",
-      "value": "{\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+      "value": "{\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
     },
     {
       "name": "a request id of 31 characters",
-      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
     },
     {
       "name": "a request id in upper case",
-      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
     },
     {
       "name": "a request id that is a number",
-      "value": "{\"request_id\":1,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+      "value": "{\"request_id\":1,\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
     },
     {
       "name": "a request id of null",
-      "value": "{\"request_id\":null,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+      "value": "{\"request_id\":null,\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
     },
     {
       "name": "a request id with an escaped lone surrogate",
-      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
     },
     {
       "name": "neither result nor refusal",
@@ -94,7 +94,7 @@
     },
     {
       "name": "both result and refusal",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210},\"refusal\":{\"code\":\"unknown\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0},\"refusal\":{\"code\":\"unknown\"}}"
     },
     {
       "name": "a refusal of an unlisted code",
@@ -138,19 +138,19 @@
     },
     {
       "name": "accounted_seq above 0 with no accounted_at",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":5,\"registration_seq\":4}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4,\"registration_seq\":4,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":5}}"
     },
     {
-      "name": "a registration sequence of 0",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":0}}"
+      "name": "a commit answer whose seq and registration_seq are 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":0,\"registration_seq\":0,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
     },
     {
       "name": "a transfer with a field it does not know",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186}],\"later\":1}}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"later\":1}}}"
     },
     {
-      "name": "a transfer whose subject's interval begins before its start",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.a\",\"after\":1}]}}}"
+      "name": "a transfer with no floor_unknown",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186}}}"
     },
     {
       "name": "transfer_pending with no retry interval",
@@ -159,6 +159,38 @@
     {
       "name": "a topic refusal naming a subject outside notifications.",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"private_subject\",\"subject\":\"envoy.x\"}}"
+    },
+    {
+      "name": "no commit answer",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
+    },
+    {
+      "name": "no mailbox_stream_id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"accounted_seq\":0}}"
+    },
+    {
+      "name": "a commit answer that is a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":\"committed\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
+    },
+    {
+      "name": "a commit answer with a field it does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"later\":1},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
+    },
+    {
+      "name": "a commit answer of another version",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":2,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
+    },
+    {
+      "name": "a commit answer with no watermark",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\"},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
+    },
+    {
+      "name": "a commit answer whose registration_stream is no digest",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"n7Kd2pQwZr9xLmTa\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
+    },
+    {
+      "name": "a commit answer whose watermark time is not canonical",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.50Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}}"
     }
   ]
 }

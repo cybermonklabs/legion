@@ -174,8 +174,8 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   object: "catchupObject",
   list: "catchupList",
   gap: "catchupGap",
-  transfer: "catchupTransfer",
   page: "catchupPage",
+  commit: "catchupCommit",
 };
 
 const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
@@ -244,10 +244,10 @@ function goType(type: CatchupFieldType, optional: boolean): string {
       return `[]${goType(type.item, false)}`;
     case "gap":
       return "*native.CatchupGap";
-    case "transfer":
-      return "*native.TransferRegistration";
     case "page":
       return optional ? "*native.StoredReadPage" : "native.StoredReadPage";
+    case "commit":
+      return optional ? "*native.ContextCommitAnswer" : "native.ContextCommitAnswer";
     default:
       return "string";
   }
