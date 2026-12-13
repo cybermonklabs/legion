@@ -47,7 +47,7 @@ type outboxPlanCapture struct {
 	grown         *outboxPlanCapture
 }
 
-// captureProjectOutboxStatements is costly — it seeds and explains the shared fixture — so it
+// captureProjectOutboxStatements is costly — it seeds and explains the 50,000-row fixture — so it
 // is measured once and shared by the three statement tests, which run in parallel.
 var (
 	outboxCaptureOnce sync.Once
@@ -285,7 +285,7 @@ func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
 	if capture.instrumentFailed {
 		t.Error("the shared outbox plan capture reported an instrumentation failure")
 	}
-	t.Logf("PostgreSQL: %s; fixture source: %s; outbox rows=%d", capture.version, capture.fixtureSource, capture.rows)
+	t.Logf("PostgreSQL: %s; fixture source: %s; generated outbox rows=%d", capture.version, capture.fixtureSource, capture.rows-3)
 	for _, relation := range capture.relations {
 		t.Logf("relation=%s count=%d source=fixture", relation.name, relation.count)
 	}
@@ -350,31 +350,33 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	t.Logf("building the shared outbox fixture at %dx", growth)
 	ctx := context.Background()
 	profile := readOutboxProductionProfile(t)
-	fixtureSource := "generate_series plus 5000 foreign held todos, one held and one publishable todo, " +
-		"one intake-gave-up notice, two held starts, one pause, two issues and two slots"
+	foreignHeldRows := 5000
+	fixtureSource := "generate_series plus one notice, two held starts, one pause, two issues and two slots"
 	if profile != nil {
-		fixtureSource = "single-project " + profile.Shape + " production-count profile, including one held and one publishable todo"
+		foreignHeldRows = 0
+		fixtureSource = "single-project " + profile.Shape + " production-count profile"
 		if growth > 1 {
 			fixtureSource += fmt.Sprintf(", outbox grown %dx over the same issues", growth)
 		}
 	}
-	// Every capture holds five rows beside the generator's: one intake-gave-up notice, two starts
-	// and two todos. A production profile also takes its gate seed, pending-basis seed and state
-	// change from the generator's first three rows, so its cases need eight outbox rows in all.
-	const fixedOutboxRows, profileGeneratedRows = 5, 3
-	n, foreignHeldRows := 50000, 5000
+	fixtureSource += "; HeldTodoWake runs on its own copy, where one held and one publishable todo replace two generated rows"
+	if foreignHeldRows > 0 {
+		fixtureSource += fmt.Sprintf(" and %d foreign held todos precede them", foreignHeldRows)
+	}
+	n := 50000
 	projectKey, otherProject := "LEGION", "OTHR"
 	if profile != nil {
 		projectKey = strings.ToUpper(profile.Shape)
 		otherProject = projectKey
-		requested := profile.selected().Outbox * growth
-		if requested < profileGeneratedRows+fixedOutboxRows {
-			t.Fatalf("the %s profile asks for %d outbox rows at %dx, and the capture's cases need at least %d: "+
-				"a gate seed, a pending-basis seed, a state change, an intake-gave-up notice, two starts, "+
-				"a held todo and a publishable todo", profile.Shape, requested, growth, profileGeneratedRows+fixedOutboxRows)
+		const minOutboxRows = 8
+		outbox := profile.selected().Outbox * growth
+		if outbox < minOutboxRows {
+			t.Fatalf("the %s profile asks for %d outbox rows at %dx, and the capture needs at least %d: "+
+				"the generator's gate seed, pending-basis seed and state change, two ordinary generated rows "+
+				"that the HeldTodoWake copy replaces with its held and publishable todos, "+
+				"an intake-gave-up notice and two starts", profile.Shape, outbox, growth, minOutboxRows)
 		}
-		n = requested - fixedOutboxRows
-		foreignHeldRows = 0
+		n = outbox - 3
 	} else if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
 		var err error
 		n, err = strconv.Atoi(value)
@@ -382,7 +384,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			t.Fatalf("LEGION_OUTBOX_PLAN_ROWS must be an integer >= 50000: %q", value)
 		}
 	}
-	outboxRows := n + fixedOutboxRows + foreignHeldRows
 	issue, otherIssue := projectKey+"-100", otherProject+"-100"
 	if profile != nil {
 		otherIssue = projectKey + "-101"
@@ -420,36 +421,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seed.Close()
 		t.Fatal(err)
 	}
-	// Admission keys a todo wake by the issue its event named. No other case names todoIssue, so
-	// the two todos stay out of the issue-filtered reads.
-	todoIssue := projectKey + "-1"
-	heldTodo, err := NewOutboxRow(todoIssue, ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
-	if err != nil {
-		seed.Close()
-		t.Fatal(err)
-	}
-	if foreignHeldRows > 0 {
-		// Match the growth regression: foreign held rows precede this project's held row.
-		_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			select 'controller_notice', 'OTHR' || i || '-1', $1, 0, $2, '' from generate_series(1, $3::int) i`,
-			string(heldTodo.Payload), TodoHeldAt, foreignHeldRows)
-		if err != nil {
-			seed.Close()
-			t.Fatal(err)
-		}
-	}
-	if err := seed.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1,$2,$3,0,$4,'') returning id`,
-		string(heldTodo.Kind), heldTodo.Issue, string(heldTodo.Payload), heldTodo.NextAt).Scan(&heldTodo.ID); err != nil {
-		seed.Close()
-		t.Fatal(err)
-	}
-	if _, err := seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1,$2,$3,0,now() - interval '1 hour','')`,
-		string(heldTodo.Kind), heldTodo.Issue, string(heldTodo.Payload)); err != nil {
-		seed.Close()
-		t.Fatal(err)
-	}
 	var pauseID int64
 	if err := seed.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
 		values ($1, now() - interval '1 hour', 'operator', 'fixture') returning id`, projectKey).Scan(&pauseID); err != nil {
@@ -475,7 +446,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		t.Fatal(err)
 	}
 	if profile != nil {
-		if err := profile.seed(ctx, seed, projectKey, outboxRows, growth); err != nil {
+		if err := profile.seed(ctx, seed, projectKey, n+3, growth); err != nil {
 			seed.Close()
 			t.Fatal(err)
 		}
@@ -490,7 +461,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seed.Close()
 		t.Fatal(err)
 	}
-	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: outboxRows, singleProject: profile != nil, growth: growth}
+	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: n + 3, singleProject: profile != nil, growth: growth}
 	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
@@ -528,6 +499,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			projectKey, capture.rows, outside, heldClaims, expectedHolders)
 	}
 	seed.Close()
+	heldTemplate, heldTodo := heldTodoWakeTemplate(t, template, projectKey, foreignHeldRows)
 	fixtureDSN := pgplan.Copy(t, template)
 	openWrite := pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
 		config, err := store.PoolConfig(pgplan.Copy(tb, template))
@@ -631,9 +603,13 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}, []outboxStatementPlan{project, primary}},
 	}
 	for i, tc := range cases {
-		meter := pgplan.New(t, "outbox", openWrite)
+		dsn, options := fixtureDSN, []pgplan.Option{openWrite}
+		if tc.name == "HeldTodoWake" { // the one read-only case that uses the copy holding its todos
+			dsn, options = heldTemplate, nil
+		}
+		meter := pgplan.New(t, "outbox", options...)
 		witness := &pgplan.SourceWitness{Meter: meter}
-		st, err := store.OpenTraced(ctx, fixtureDSN, witness)
+		st, err := store.OpenTraced(ctx, dsn, witness)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -641,7 +617,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			return tc.call(tx)
 		})
 		st.Close()
-		oracle, openErr := pgxpool.New(ctx, fixtureDSN)
+		oracle, openErr := pgxpool.New(ctx, dsn)
 		if openErr != nil {
 			t.Fatal(openErr)
 		}
@@ -661,4 +637,62 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	}
 	capture.instrumentFailed = t.Failed()
 	return capture
+}
+
+// heldTodoWakeTemplate copies template, the seeded and analyzed shared fixture, into a database
+// for the HeldTodoWake case alone, and answers it with the project's held todo there. The shared
+// fixture keeps no todo, since todo rows change the statistics the other cases plan on. In the
+// copy, foreignHeldRows held todos of other projects precede the project's held todo, and two
+// ordinary generated rows give way to the held todo and a publishable todo of the same issue, so
+// a production profile's copy holds the profile's exact outbox count.
+func heldTodoWakeTemplate(t *testing.T, template, projectKey string, foreignHeldRows int) (string, OutboxRow) {
+	t.Helper()
+	ctx := context.Background()
+	heldTemplate := pgplan.Copy(t, template)
+	seed, err := pgxpool.New(ctx, heldTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Close()
+	heldTodo, err := NewOutboxRow(projectKey+"-1", ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if foreignHeldRows > 0 {
+		inserted, err := seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			select $1, 'OTHR' || i || '-1', $2, 0, $3, '' from generate_series(1, $4::int) i`,
+			string(heldTodo.Kind), string(heldTodo.Payload), TodoHeldAt, foreignHeldRows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inserted.RowsAffected() != int64(foreignHeldRows) {
+			t.Fatalf("the HeldTodoWake fixture inserted %d foreign held todos, want %d", inserted.RowsAffected(), foreignHeldRows)
+		}
+	}
+	deleted, err := seed.Exec(ctx, `delete from outbox where id in (select id from outbox
+		where kind in ('notice', 'dispatch_message') order by id desc limit 2)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted.RowsAffected() != 2 {
+		t.Fatalf("the HeldTodoWake fixture deleted %d ordinary generated outbox rows, want 2", deleted.RowsAffected())
+	}
+	if err := seed.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1,$2,$3,0,$4,'') returning id`,
+		string(heldTodo.Kind), heldTodo.Issue, string(heldTodo.Payload), heldTodo.NextAt).Scan(&heldTodo.ID); err != nil {
+		t.Fatal(err)
+	}
+	publishable, err := seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1,$2,$3,0,now() - interval '1 hour','')`,
+		string(heldTodo.Kind), heldTodo.Issue, string(heldTodo.Payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if publishable.RowsAffected() != 1 {
+		t.Fatalf("the HeldTodoWake fixture inserted %d publishable todos, want 1", publishable.RowsAffected())
+	}
+	if _, err := seed.Exec(ctx, `analyze outbox`); err != nil {
+		t.Fatal(err)
+	}
+	return heldTemplate, heldTodo
 }
