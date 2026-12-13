@@ -8,15 +8,19 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -114,6 +118,71 @@ func TestTheOneSourceSeedWaitsForATransactionOpenBeforeItsFirstBatch(t *testing.
 	}
 	if owed := oneSourceOwedRows(t, service.store); !slices.Equal(owed, []string{"artifact " + document}) {
 		t.Fatalf("after the earlier transaction committed the seed owed %v, want the document %s", owed, document)
+	}
+}
+
+// Switching the observer to a role without statistics privileges hides a still-open writer's
+// start without changing that transaction. Losing visibility must not release the seed gate.
+func TestTheOneSourceSeedKeepsACapturedTransactionWhoseStartBecomesHidden(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, _, earlier := oneSourceSeedBehindAnEarlierTransaction(t)
+	database := service.store
+	role := pgx.Identifier{"seed_gate_reader_" + database.Pool.Config().ConnConfig.Database}.Sanitize()
+	if _, err := database.Pool.Exec(ctx, "create role "+role+" nologin"); err != nil {
+		if sqlstate.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			testdb.SkipOutsideCI(t, "the seed gate's hidden-start test needs CREATEROLE: %v", err)
+		}
+		t.Fatalf("create the seed gate's observer role: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		if _, err := database.Pool.Exec(context.Background(), "drop role "+role); err != nil {
+			t.Errorf("drop the seed gate's observer role: %v", err)
+		}
+	})
+	if _, err := database.Pool.Exec(ctx, "grant "+role+" to current_user with set true, inherit false"); err != nil {
+		t.Fatalf("allow the observer to switch to the restricted role: %v", err)
+	}
+	var hidden atomic.Bool
+	defer hidden.Store(false)
+	observed := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+			statement := "reset role"
+			if hidden.Load() {
+				statement = "set role " + role
+			}
+			_, err := conn.Exec(ctx, statement)
+			return true, err
+		}
+	})
+	gated := newTestServiceOn(t, observed)
+	hidden.Store(true)
+	if ready, err := gated.oneSourceSeedMayRun(ctx); err != nil || ready || gated.oneSourceSeedGate.captured {
+		t.Fatalf("a hidden transaction before capture leaves ready=%t captured=%t err=%v, want a closed, uncaptured gate",
+			ready, gated.oneSourceSeedGate.captured, err)
+	}
+	hidden.Store(false)
+	if ready, err := gated.oneSourceSeedMayRun(ctx); err != nil || ready || !gated.oneSourceSeedGate.captured {
+		t.Fatalf("the visible earlier transaction leaves ready=%t captured=%t err=%v, want a closed, captured gate",
+			ready, gated.oneSourceSeedGate.captured, err)
+	}
+	hidden.Store(true)
+	if ready, err := gated.oneSourceSeedMayRun(ctx); err != nil || ready {
+		t.Fatalf("the still-open captured transaction with a hidden start leaves ready=%t err=%v, want the gate closed", ready, err)
+	}
+	later, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin an unrelated transaction after capture: %v", err)
+	}
+	defer func() { _ = later.Rollback(ctx) }()
+	if _, err := later.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("start the unrelated later transaction: %v", err)
+	}
+	if err := earlier.Commit(ctx); err != nil {
+		t.Fatalf("commit the captured transaction: %v", err)
+	}
+	if ready, err := gated.oneSourceSeedMayRun(ctx); err != nil || !ready {
+		t.Fatalf("the captured transaction ended, with only a new hidden transaction open: ready=%t err=%v, want the gate open", ready, err)
 	}
 }
 
