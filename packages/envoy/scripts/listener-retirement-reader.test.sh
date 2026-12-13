@@ -757,9 +757,30 @@ row_census() {
 row_behind() {
   new_case "a serving process whose build is behind --measurement-release: its minutes do not count, the interval starts after it is gone"
   fleet '.processes[0].build = "legion@'"$old"'"'
-  reading "${default_args[@]/$old/$new}" --since "$(/bin/date -u -d "@$((FAKE_NOW - 3600))" +%Y-%m-%dT%H:%M:%SZ)"
+  reading "${default_args[@]}" --measurement-release "$new" --since "$(/bin/date -u -d "@$((FAKE_NOW - 3600))" +%Y-%m-%dT%H:%M:%SZ)"
   expect_line "RELEASE: session: envoy-listener-gggggggggg-run01 runs legion@$old, behind the measurement release $new"
   expect_line "SESSION: NOT YET: clean from $(/bin/date -u -d "@$((t0 - 180))" +%Y-%m-%dT%H:%M:%SZ)"
+}
+row_behind_caller() {
+  local releases release
+  local -a versions caller_args
+  for releases in "$new" "$old $new" "$new $old"; do
+    read -r -a versions <<< "$releases"
+    caller_args=()
+    for release in "${versions[@]}"; do
+      caller_args+=(--caller-release "$release")
+    done
+    new_case "a serving process at the measurement release but behind one of the caller releases ($releases): its minutes do not count"
+    fleet '.processes[0].build = "legion@'"$old"'"'
+    reading --context example-cluster --deployment example-org/deployment \
+      --measurement-release "$old" "${caller_args[@]}" \
+      --role-issue "$issue" --role-document "$role_doc" --session-issue "$issue" --session-document "$session_doc" \
+      --hub-statefulset envoy-nats --logging-project example-project --logging-cluster example-cluster \
+      --bus-alias "$hub_bus" --vm-listener "vm-listener-0=$vm_url" \
+      --since "$(/bin/date -u -d "@$((FAKE_NOW - 3600))" +%Y-%m-%dT%H:%M:%SZ)"
+    expect_line "RELEASE: session: envoy-listener-gggggggggg-run01 runs legion@$old, behind the caller release $new"
+    expect_line "SESSION: NOT YET: clean from $(/bin/date -u -d "@$((t0 - 180))" +%Y-%m-%dT%H:%M:%SZ)"
+  done
 }
 row_before_release() {
   new_case "clean minutes that begin before --measurement-release: the interval starts at the release, not at the first clean minute"
@@ -910,6 +931,7 @@ case "$group" in
     row_unknown_connection
     row_census
     row_behind
+    row_behind_caller
     row_before_release
     ;;
   records)
@@ -950,6 +972,15 @@ PY
       '(if $in.declared.vm_hub == "yes" and ([$in.vms[]? | select(.read.ok)] | length) == 0' '(if false'
     control ignore-controller-shortfall row_silent_listener lib/listener-retirement-judge.jq \
       'select(.running < .replicas)' 'select(false)'
+    control ignore-caller-release row_behind_caller listener-retirement-reader.sh \
+      'callers+=("$2"); shift 2 ;;' ': "$2"; shift 2 ;;'
+    control only-first-caller-release row_behind_caller listener-retirement-reader.sh \
+      'callers+=("$2"); shift 2 ;;' '[ "${#callers[@]}" -gt 0 ] || callers+=("$2"); shift 2 ;;'
+    control only-last-caller-release row_behind_caller listener-retirement-reader.sh \
+      'callers+=("$2"); shift 2 ;;' 'callers=("$2"); shift 2 ;;'
+    control ignore-measurement-release row_behind listener-retirement-reader.sh \
+      'for release in "measurement:$measurement" ${callers[@]+"${callers[@]/#/caller:}"}; do' \
+      'for release in ${callers[@]+"${callers[@]/#/caller:}"}; do'
     control ignore-missed-minute row_missed_minute lib/listener-retirement-judge.jq \
       'if $b.at - $a.at <= minute_bound then empty' 'if true then empty'
     control ignore-missed-startup row_missed_startup lib/listener-retirement-judge.jq \

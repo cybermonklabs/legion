@@ -101,20 +101,23 @@ func headExpiryNotices(t *testing.T) []releaserecordtest.HeadCase {
 
 // The head's outbox reads each expiry notice a deployed release's listener wrote, field by field as
 // the release encoded it, judges it the kind the release judges it, and takes a field it does not
-// know.
+// know. Each release's cases set every field its notice type declares.
 func TestTheHeadReadsTheDeployedReleasesExpiryNotice(t *testing.T) {
 	t.Parallel()
 	for _, tag := range releaserecordtest.Tags(t) {
+		releaserecordtest.RequireFieldCoverage(t, tag, expiryNoticeRecord)
 		releaserecordtest.RequireHeadReads(t, tag, expiryNoticeRecord, expiryNoticeCases, readExpiryNotice)
 	}
 }
 
 // Each deployed release's outbox read the head's expiry notices, as they are written now, field by
-// field, judged each the kind the head judges it, and took a field it does not know.
+// field, judged each the kind the head judges it, and took a field it does not know. The head's
+// cases set every field its notice type declares.
 func TestTheDeployedReleaseReadsTheHeadsExpiryNotice(t *testing.T) {
 	t.Parallel()
 	cases := headExpiryNotices(t)
 	releaserecordtest.RequireHead(t, expiryNoticeRecord, "go test ./internal/bus -run '^TestTheDeployedReleaseReadsTheHeadsExpiryNotice$' -update", cases, readExpiryNotice, *updateReleaseRecords)
+	releaserecordtest.RequireFieldCoverage(t, releaserecordtest.HeadDir, expiryNoticeRecord)
 	for _, tag := range releaserecordtest.Tags(t) {
 		releaserecordtest.RequireReleaseReads(t, tag, expiryNoticeRecord, cases, readExpiryNotice)
 	}

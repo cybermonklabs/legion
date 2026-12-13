@@ -3,6 +3,7 @@ package cistore
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/releaserecordtest"
@@ -100,8 +101,8 @@ type releaseRecordsCase struct {
 // releaseRecordsCases are this release's cases of each CI record, by the record's name: a head's
 // record with every field set, with the fewest, and with a field of a later release; a read request
 // and a verify request, each also with such a field; and the part of a head's record a read of its
-// mark decodes, of a record marked with its time, of one marked before the time was written, and
-// with such a field.
+// mark decodes, of a record marked with its time, of one marked before the time was written, of a
+// retired head, and with such a field.
 func releaseRecordsCases() (map[string][]releaseRecordsCase, error) {
 	const owner, repo, number, sha = "octo-org", "octo-repo", "43", "89abcdef0123456789abcdef0123456789abcdef"
 	full := State{
@@ -185,12 +186,19 @@ func releaseRecordsCases() (map[string][]releaseRecordsCase, error) {
 		return c
 	}
 	read := encoded("request", readKey(owner, repo, number, sha), readRequest{Kind: readKeyPrefix, Owner: owner, Repo: repo, Number: number, SHA: sha})
-	verify := encoded("request", verifyKey(owner, repo, number, sha), verifyRequest{Kind: verifyKeyPrefix, Owner: owner, Repo: repo, Number: number, SHA: sha, Generation: 4})
+	verifyValue := verifyRequest{Kind: verifyKeyPrefix, Owner: owner, Repo: repo, Number: number, SHA: sha, Generation: 4}
+	// Releases before the claim's ID have no ClaimID field, so this source must compile without it.
+	if claimID := reflect.ValueOf(&verifyValue).Elem().FieldByName("ClaimID"); claimID.IsValid() {
+		claimID.SetString("claim-release")
+	}
+	verify := encoded("request", verifyKey(owner, repo, number, sha), verifyValue)
+	// A matching identity leaves the retired kind as the only reason not to count the record.
+	retired := encoded("retired-head", Key(owner, repo, number, sha), markedRecord{Kind: retiredHeadKind, Owner: owner, Repo: repo, Number: number, SHA: sha})
 	cases := map[string][]releaseRecordsCase{
 		"state":          {record("full", full), record("minimal", minimal), withUnknownField(record("full", full))},
 		"read-request":   {read, withUnknownField(read)},
 		"verify-request": {verify, withUnknownField(verify)},
-		"marked-record":  {marked("marked", full), marked("marked-before-webhook-at", markedEarly), withUnknownField(marked("marked", full))},
+		"marked-record":  {marked("marked", full), marked("marked-before-webhook-at", markedEarly), retired, withUnknownField(marked("marked", full))},
 	}
 	return cases, failed
 }

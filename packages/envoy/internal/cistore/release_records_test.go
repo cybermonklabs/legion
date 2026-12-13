@@ -3,6 +3,7 @@ package cistore
 import (
 	"encoding/json"
 	"flag"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -15,7 +16,7 @@ var updateReleaseRecords = flag.Bool("update", false, "rewrite testdata/release-
 // writes of it: a head's record (State) with every field set, with the fewest, and with a field
 // of a later release; a read request and a verify request, each also with such a field; and the
 // part of a head's record a read of its mark decodes (markedRecord), of a record marked with its
-// time, of one marked before the time was written, and with such a field.
+// time, of one marked before the time was written, of a retired head, and with such a field.
 const (
 	stateRecord         = "state"
 	readRequestRecord   = "read-request"
@@ -27,7 +28,7 @@ var (
 	stateCases         = []string{"full", "minimal", "unknown-field"}
 	readRequestCases   = []string{"request", "unknown-field"}
 	verifyRequestCases = []string{"request", "unknown-field"}
-	markedRecordCases  = []string{"marked", "marked-before-webhook-at", "unknown-field"}
+	markedRecordCases  = []string{"marked", "marked-before-webhook-at", "retired-head", "unknown-field"}
 )
 
 // readState is how the store's copy takes a record (decodeState), with whether it keeps it and the
@@ -179,23 +180,74 @@ func headCIRecords(t *testing.T) map[string][]releaserecordtest.HeadCase {
 		return c
 	}
 	read := encoded("request", readKey(owner, repo, number, sha), readRequest{Kind: readKeyPrefix, Owner: owner, Repo: repo, Number: number, SHA: sha})
-	verify := encoded("request", verifyKey(owner, repo, number, sha), verifyRequest{Kind: verifyKeyPrefix, Owner: owner, Repo: repo, Number: number, SHA: sha, Generation: 3})
+	verify := encoded("request", verifyKey(owner, repo, number, sha), verifyRequest{Kind: verifyKeyPrefix, Owner: owner, Repo: repo, Number: number, SHA: sha, Generation: 3, ClaimID: "claim-head"})
+	// A matching identity leaves the retired kind as the only reason not to count the record.
+	retired := encoded("retired-head", Key(owner, repo, number, sha), markedRecord{Kind: retiredHeadKind, Owner: owner, Repo: repo, Number: number, SHA: sha})
 	return map[string][]releaserecordtest.HeadCase{
 		stateRecord:         {record("full", full), record("minimal", minimal), withUnknownField(record("full", full))},
 		readRequestRecord:   {read, withUnknownField(read)},
 		verifyRequestRecord: {verify, withUnknownField(verify)},
-		markedRecordRecord:  {marked("marked", full), marked("marked-before-webhook-at", markedEarly), withUnknownField(marked("marked", full))},
+		markedRecordRecord:  {marked("marked", full), marked("marked-before-webhook-at", markedEarly), retired, withUnknownField(marked("marked", full))},
 	}
+}
+
+// releasesBeforeClaimID are the deployed releases whose verifyRequest type declares no ClaimID;
+// every other release declares it as claim_id. Between the head and such a release the rule
+// follows from that type, never from a reading: the head reads the release's request with no
+// claim ID, the zero ID that no claim waits on (episodeRequest); the release accepts the head's
+// request, which carries a claim ID, keeps every field its type declares and answers the head's
+// taken and episode, but keeps no claim ID of it. A release whose type declares ClaimID is held
+// to it in both directions, as to every other field.
+var releasesBeforeClaimID = []string{"legion-envoy-v36.7.0", "legion-envoy-v36.9.0", "legion-envoy-v36.13.0"}
+
+// verifyRequestDeclaresClaimID reports whether tag's verifyRequest declares ClaimID, as
+// releasesBeforeClaimID says, and fails the test where tag's own capture of its requests, which
+// names each field its type declares, says otherwise.
+func verifyRequestDeclaresClaimID(t *testing.T, tag string) bool {
+	t.Helper()
+	declared := !slices.Contains(releasesBeforeClaimID, tag)
+	for _, c := range releaserecordtest.ReadWritten(t, tag, verifyRequestRecord).Cases {
+		if _, named := c.Reading.Fields["ClaimID"]; named != declared {
+			t.Fatalf("%s's own capture of its %s names ClaimID: %v, but releasesBeforeClaimID says its type declares it: %v", tag, c.Name, named, declared)
+		}
+	}
+	return declared
+}
+
+// withoutClaimID is cases with no claim ID in the value each holds: what a release whose type
+// declares no ClaimID reads of the head's requests, whose bytes still carry it.
+func withoutClaimID(cases []releaserecordtest.HeadCase) []releaserecordtest.HeadCase {
+	read := slices.Clone(cases)
+	for i := range read {
+		request := read[i].Value.(verifyRequest)
+		request.ClaimID = ""
+		read[i].Value = request
+	}
+	return read
 }
 
 // The head's store, Dispatch's readers of the requests and the head's read of the marks read each
 // CI record a deployed release wrote, field by field as the release encoded it, keep or ask for
 // what the release's own readers keep or ask for, settle the snapshot of the ordinary runs the
-// release settles (readState), and take a field they do not know.
+// release settles (readState), and take a field they do not know. Each release's cases set every
+// field its type of each record declares, and a request of a release before the claim ID reads as
+// one with none (releasesBeforeClaimID).
 func TestTheHeadReadsTheDeployedReleasesCIRecords(t *testing.T) {
 	t.Parallel()
 	for _, tag := range releaserecordtest.Tags(t) {
+		if !verifyRequestDeclaresClaimID(t, tag) {
+			for _, c := range releaserecordtest.ReadWritten(t, tag, verifyRequestRecord).Cases {
+				value, _, err := readVerifyRequest(c.Key, []byte(c.Bytes))
+				if err != nil {
+					t.Fatalf("the head refuses %s's %s: %v", tag, c.Name, err)
+				}
+				if claimID := value.(verifyRequest).ClaimID; claimID != "" {
+					t.Errorf("the head reads %s's %s, which carries no claim ID, with claim ID %q", tag, c.Name, claimID)
+				}
+			}
+		}
 		for _, record := range ciRecords {
+			releaserecordtest.RequireFieldCoverage(t, tag, record.name)
 			releaserecordtest.RequireHeadReads(t, tag, record.name, record.cases, record.read)
 		}
 	}
@@ -203,16 +255,23 @@ func TestTheHeadReadsTheDeployedReleasesCIRecords(t *testing.T) {
 
 // Each deployed release's readers read the head's CI records, as they are written now, field by
 // field, kept or asked for what the head's readers keep or ask for, settled the snapshot of the
-// ordinary runs the head settles (readState), and took a field they do not know.
+// ordinary runs the head settles (readState), and took a field they do not know. The head's cases
+// set every field of each record, and a release before the claim ID read the head's requests by
+// every field but ClaimID (releasesBeforeClaimID).
 func TestTheDeployedReleaseReadsTheHeadsCIRecords(t *testing.T) {
 	t.Parallel()
 	cases := headCIRecords(t)
 	for _, record := range ciRecords {
 		releaserecordtest.RequireHead(t, record.name, "go test ./internal/cistore -run '^TestTheDeployedReleaseReadsTheHeadsCIRecords$' -update", cases[record.name], record.read, *updateReleaseRecords)
+		releaserecordtest.RequireFieldCoverage(t, releaserecordtest.HeadDir, record.name)
 	}
 	for _, tag := range releaserecordtest.Tags(t) {
 		for _, record := range ciRecords {
-			releaserecordtest.RequireReleaseReads(t, tag, record.name, cases[record.name], record.read)
+			values := cases[record.name]
+			if record.name == verifyRequestRecord && !verifyRequestDeclaresClaimID(t, tag) {
+				values = withoutClaimID(values)
+			}
+			releaserecordtest.RequireReleaseReads(t, tag, record.name, values, record.read)
 		}
 	}
 }

@@ -101,20 +101,23 @@ func headEnvelopes(t *testing.T) []releaserecordtest.HeadCase {
 
 // The head reads each envelope a deployed release wrote, in every form of an agent topic, field by
 // field as the release encoded it, takes the forms of its topic the release takes, and takes a
-// field it does not know.
+// field it does not know. Each release's cases set every field its envelope type declares.
 func TestTheHeadReadsTheDeployedReleasesEnvelopes(t *testing.T) {
 	t.Parallel()
 	for _, tag := range releaserecordtest.Tags(t) {
+		releaserecordtest.RequireFieldCoverage(t, tag, envelopeRecord)
 		releaserecordtest.RequireHeadReads(t, tag, envelopeRecord, envelopeCases, readEnvelope)
 	}
 }
 
 // Each deployed release read the head's envelopes, as they are written now, field by field, took
-// the forms of each topic the head takes, and took a field it does not know.
+// the forms of each topic the head takes, and took a field it does not know. The head's cases set
+// every field its envelope type declares.
 func TestTheDeployedReleaseReadsTheHeadsEnvelopes(t *testing.T) {
 	t.Parallel()
 	cases := headEnvelopes(t)
 	releaserecordtest.RequireHead(t, envelopeRecord, "go test ./listenerwire -run '^TestTheDeployedReleaseReadsTheHeadsEnvelopes$' -update", cases, readEnvelope, *updateReleaseRecords)
+	releaserecordtest.RequireFieldCoverage(t, releaserecordtest.HeadDir, envelopeRecord)
 	for _, tag := range releaserecordtest.Tags(t) {
 		releaserecordtest.RequireReleaseReads(t, tag, envelopeRecord, cases, readEnvelope)
 	}

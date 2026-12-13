@@ -421,6 +421,44 @@ func RequireCaseNames[C interface{ caseName() string }](t testing.TB, what strin
 	}
 }
 
+// RequireFieldCoverage requires each top-level field that tag's cases of record declare (HeadDir
+// for the head's own bytes) to hold a nonempty reading in at least one case: a field empty in
+// every case reads the same under any spelling, so neither release direction would see its
+// rename. Read names every exported field of the writer's type, a zero as null, so the readings'
+// keys are that type's fields, and a field a release's type does not declare is not asked of it.
+// Only top-level fields are checked: a field inside a struct, pointer, map or slice is compared
+// as part of its containing field's JSON (Differences), and is not enumerated here.
+func RequireFieldCoverage(t testing.TB, tag, record string) {
+	t.Helper()
+	declared, unpopulated := fieldCoverage(ReadWritten(t, tag, record).Cases)
+	if len(declared) == 0 {
+		t.Fatalf("%s's %s declares no field in any case", tag, record)
+	}
+	for _, name := range unpopulated {
+		t.Errorf("%s's %s leaves field %s empty in every case: set it in one, or a rename of it passes both directions", tag, record, name)
+	}
+}
+
+// fieldCoverage is every top-level field cases declare, and those of them that no case reads as a
+// nonempty value. Null, an empty object and an empty array are empty, as Differences takes each of
+// them to be the same as an absent field.
+func fieldCoverage(cases []WrittenCase) (declared, unpopulated []string) {
+	populated := map[string]bool{}
+	for _, c := range cases {
+		for name, raw := range c.Reading.Fields {
+			value, err := decodeJSON(raw)
+			populated[name] = populated[name] || err == nil && !empty(value)
+		}
+	}
+	for _, name := range sortedKeys(populated) {
+		declared = append(declared, name)
+		if !populated[name] {
+			unpopulated = append(unpopulated, name)
+		}
+	}
+	return declared, unpopulated
+}
+
 // Differences is every way a reading of a record differs from value, the reading build's value of
 // the same record, a struct or a pointer to one: each exported field of value whose reading
 // differs, each field of the reading value has no field for whose reading is not empty, and a

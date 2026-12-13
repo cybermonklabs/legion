@@ -115,6 +115,89 @@ func TestDifferencesFindEachFieldReadOtherwise(t *testing.T) {
 	}
 }
 
+// A field that every case leaves empty or does not read is unpopulated, whatever its kind; a field
+// one case sets is populated; a field no case's type declares is not asked for.
+func TestFieldCoverageRequiresAValueInAtLeastOneCase(t *testing.T) {
+	t.Parallel()
+	captured := func(value record) WrittenCase {
+		t.Helper()
+		reading, err := Read(value, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return WrittenCase{Reading: reading}
+	}
+	full := record{Name: "set", Count: 1, Sender: &sender{Session: "s"}, Labels: map[string]string{"key": "value"}}
+	for _, row := range []struct {
+		name  string
+		cases []WrittenCase
+		want  []string
+	}{
+		{"all zero", []WrittenCase{captured(record{}), captured(record{})}, []string{"Count", "Labels", "Name", "Sender"}},
+		{"missing or zero in every case", []WrittenCase{{Reading: Reading{}}, captured(record{})}, []string{"Count", "Labels", "Name", "Sender"}},
+		{"one populated case", []WrittenCase{captured(record{}), captured(full)}, nil},
+		{"fields populated in different cases", []WrittenCase{captured(record{Name: "set", Count: 1}), captured(record{Sender: full.Sender, Labels: full.Labels})}, nil},
+		{"nil and empty containers", []WrittenCase{captured(record{Name: "set", Count: 1, Sender: full.Sender}), captured(record{Labels: map[string]string{}})}, []string{"Labels"}},
+		{"a nonnil pointer to a zero struct", []WrittenCase{captured(record{Name: "set", Count: 1, Sender: &sender{}, Labels: full.Labels})}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			declared, unpopulated := fieldCoverage(row.cases)
+			if want := []string{"Count", "Labels", "Name", "Sender"}; !slices.Equal(declared, want) {
+				t.Errorf("declared fields = %v, want %v", declared, want)
+			}
+			if !slices.Equal(unpopulated, row.want) {
+				t.Errorf("unpopulated fields = %v, want %v", unpopulated, row.want)
+			}
+		})
+	}
+	if declared, _ := fieldCoverage(nil); len(declared) != 0 {
+		t.Errorf("no cases declare fields %v", declared)
+	}
+	olderType := []WrittenCase{{Reading: Reading{Fields: map[string]json.RawMessage{"Name": json.RawMessage(`"set"`)}}}}
+	if declared, unpopulated := fieldCoverage(olderType); !slices.Equal(declared, []string{"Name"}) || unpopulated != nil {
+		t.Errorf("a type that declares only Name: declared %v, unpopulated %v; want [Name] and none", declared, unpopulated)
+	}
+}
+
+// The coverage takes as empty exactly the readings Differences takes as the same as an absent
+// field, so a field it counts as set is one whose rename the comparison sees.
+func TestFieldCoverageUsesTheComparisonsEmptyValues(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		raw  string
+		set  bool
+	}{
+		{"null", "null", false},
+		{"empty object", "{}", false},
+		{"empty array", "[]", false},
+		{"no bytes", "", false},
+		{"invalid JSON", "{", false},
+		{"pointer to zero", "0", true},
+		{"pointer to false", "false", true},
+		{"pointer to empty text", `""`, true},
+		{"object with a zero member", `{"session":""}`, true},
+		{"array with a zero element", "[0]", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			cases := []WrittenCase{{Reading: Reading{Fields: map[string]json.RawMessage{"Value": json.RawMessage(row.raw)}}}}
+			want := []string{"Value"}
+			if row.set {
+				want = nil
+			}
+			_, unpopulated := fieldCoverage(cases)
+			if !slices.Equal(unpopulated, want) {
+				t.Errorf("unpopulated fields = %v, want %v", unpopulated, want)
+			}
+			if same, err := sameJSON(json.RawMessage(row.raw), json.RawMessage("null")); err == nil && same == row.set {
+				t.Errorf("Differences takes %s as an absent field: %v, but the coverage takes it as set: %v", row.raw, same, row.set)
+			}
+		})
+	}
+}
+
 // DerivedDifferences finds an answer the reading lacks, one it answers otherwise and one the other
 // build does not answer, and none where the answers agree.
 func TestDerivedDifferencesFindEachAnswerGivenOtherwise(t *testing.T) {

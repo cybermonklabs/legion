@@ -38,6 +38,7 @@ go_test(
         "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",  # keep
         "//packages/envoy/infra:tree",  # keep
+        "//packages/envoy/internal/dispatch:tree",  # keep
         "//skills:tree",  # keep
     ],
     embed = [":textcheck"],

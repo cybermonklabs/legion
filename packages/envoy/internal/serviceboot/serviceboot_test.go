@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -23,13 +23,8 @@ import (
 // from the "created by" line of its trace, which names the starting function and goroutine.
 func startedHere(t *testing.T, fn any) uint64 {
 	t.Helper()
-	createdBy := fmt.Sprintf("created by %s in goroutine %d\n",
-		runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name(), goroutinetest.ID())
 	var ids []uint64
-	for _, trace := range goroutinetest.Traces() {
-		if !strings.Contains(trace, createdBy) {
-			continue
-		}
+	for _, trace := range goroutinetest.StartedBy(fn, goroutinetest.ID()) {
 		// The trace opens with "goroutine <id> [<state>]:".
 		id, err := strconv.ParseUint(strings.Fields(trace)[1], 10, 64)
 		if err != nil {
@@ -38,56 +33,121 @@ func startedHere(t *testing.T, fn any) uint64 {
 		ids = append(ids, id)
 	}
 	if len(ids) != 1 {
-		t.Fatalf("found %d goroutines %s, want 1", len(ids), strings.TrimSpace(createdBy))
+		t.Fatalf("found %d goroutines the helper started here, want 1", len(ids))
 	}
 	return ids[0]
 }
 
-// Each row ends FromStop's context one way and then reads the context's error and whether the
-// goroutine FromStop started is still live. A row ended by the cleanup reads both as soon as the
-// cleanup returns, since the cleanup returns only once that goroutine has. A row ended by the
-// parent or the stop waits for the goroutine to return, and then runs the cleanup, which must still
-// return.
 func TestFromStopEndsAtParentStopOrCleanup(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name      string
-		nilStop   bool
-		end       func(cancelParent context.CancelFunc, stop chan struct{}, cleanup context.CancelFunc)
-		byCleanup bool
+		name    string
+		nilStop bool
+		end     func(cancelParent context.CancelFunc, stop chan struct{}, cleanup context.CancelFunc)
 	}{
 		{name: "parent cancelled", end: func(cancelParent context.CancelFunc, _ chan struct{}, _ context.CancelFunc) { cancelParent() }},
 		{name: "stop closed", end: func(_ context.CancelFunc, stop chan struct{}, _ context.CancelFunc) { close(stop) }},
-		{name: "cleanup run", end: func(_ context.CancelFunc, _ chan struct{}, cleanup context.CancelFunc) { cleanup() }, byCleanup: true},
-		{name: "nil stop then cleanup", nilStop: true, end: func(_ context.CancelFunc, _ chan struct{}, cleanup context.CancelFunc) { cleanup() }, byCleanup: true},
-		{name: "cleanup twice", end: func(_ context.CancelFunc, _ chan struct{}, cleanup context.CancelFunc) { cleanup(); cleanup() }, byCleanup: true},
+		{name: "cleanup run", end: func(_ context.CancelFunc, _ chan struct{}, cleanup context.CancelFunc) { cleanup() }},
+		{name: "nil stop then cleanup", nilStop: true, end: func(_ context.CancelFunc, _ chan struct{}, cleanup context.CancelFunc) { cleanup() }},
+		{name: "cleanup twice", end: func(_ context.CancelFunc, _ chan struct{}, cleanup context.CancelFunc) { cleanup(); cleanup() }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			parent, cancelParent := context.WithCancel(context.Background())
-			defer cancelParent()
-			var stop chan struct{}
-			if !row.nilStop {
-				stop = make(chan struct{})
-			}
-			ctx, cleanup := FromStop(parent, stop)
-			helper := startedHere(t, FromStop)
-			if ctx.Err() != nil || !goroutinetest.Live(helper) {
-				t.Fatalf("before the row's end: context error %v, goroutine live %t; want no error and a live goroutine", ctx.Err(), goroutinetest.Live(helper))
-			}
-			row.end(cancelParent, stop, cleanup)
-			if row.byCleanup {
+			synctest.Test(t, func(t *testing.T) {
+				parent, cancelParent := context.WithCancel(context.Background())
+				defer cancelParent()
+				var stop chan struct{}
+				if !row.nilStop {
+					stop = make(chan struct{})
+				}
+				ctx, cleanup := FromStop(parent, stop)
+				helper := startedHere(t, FromStop)
+				if ctx.Err() != nil || !goroutinetest.Live(helper) {
+					t.Fatalf("before the row's end: context error %v, goroutine live %t; want no error and a live goroutine", ctx.Err(), goroutinetest.Live(helper))
+				}
+				row.end(cancelParent, stop, cleanup)
+				synctest.Wait()
 				if goroutinetest.Live(helper) {
 					t.Fatalf("after %s, FromStop's goroutine is still live", row.name)
 				}
-			} else {
-				testwait.Eventually(t, "FromStop's goroutine to return after "+row.name, func() bool { return !goroutinetest.Live(helper) })
 				cleanup()
+				if !errors.Is(ctx.Err(), context.Canceled) {
+					t.Fatalf("after %s, context error = %v; want %v", row.name, ctx.Err(), context.Canceled)
+				}
+			})
+		})
+	}
+	t.Run("cleanup waits for a stopped helper", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			parent, cancelParent := context.WithCancel(context.Background())
+			defer cancelParent()
+			release := make(chan struct{})
+			releaseHelper := sync.OnceFunc(func() { close(release) })
+			held := &heldAfterFuncStop{
+				Context: parent,
+				entered: make(chan uint64, 1),
+				release: release,
 			}
-			if !errors.Is(ctx.Err(), context.Canceled) {
-				t.Fatalf("after %s, context error = %v; want %v", row.name, ctx.Err(), context.Canceled)
+			stop := make(chan struct{})
+			ctx, cleanup := FromStop(held, stop)
+			defer cleanup()
+			defer releaseHelper()
+			helper := startedHere(t, FromStop)
+			close(stop)
+			synctest.Wait()
+			select {
+			case id := <-held.entered:
+				if id != helper {
+					t.Fatalf("parent's AfterFunc stop ran on goroutine %d, want FromStop's helper %d", id, helper)
+				}
+			default:
+				t.Fatal("FromStop's helper did not reach the parent's AfterFunc stop")
+			}
+			if !errors.Is(ctx.Err(), context.Canceled) || !goroutinetest.Live(helper) {
+				t.Fatalf("while the helper's exit is held: context error %v, goroutine live %t; want cancellation and a live helper", ctx.Err(), goroutinetest.Live(helper))
+			}
+			returned := make(chan struct{})
+			go func() {
+				cleanup()
+				close(returned)
+			}()
+			synctest.Wait()
+			select {
+			case <-returned:
+				t.Error("cleanup returned while FromStop's helper was still held")
+			default:
+			}
+			releaseHelper()
+			synctest.Wait()
+			select {
+			case <-returned:
+			default:
+				t.Error("cleanup did not return after FromStop's helper was released")
+			}
+			if goroutinetest.Live(helper) {
+				t.Fatal("FromStop's helper is still live after its release and cleanup")
 			}
 		})
+	})
+}
+
+type heldAfterFuncStop struct {
+	context.Context
+	entered chan uint64
+	release <-chan struct{}
+}
+
+// Hiding the embedded parent's private cancellation value makes WithCancel use AfterFunc.
+func (c *heldAfterFuncStop) Value(any) any { return nil }
+
+func (c *heldAfterFuncStop) AfterFunc(f func()) func() bool {
+	stop := context.AfterFunc(c.Context, f)
+	return func() bool {
+		stopped := stop()
+		c.entered <- goroutinetest.ID()
+		<-c.release
+		return stopped
 	}
 }
 

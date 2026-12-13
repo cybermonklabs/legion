@@ -46,6 +46,27 @@
       }
     },
     {
+      "name": "retired-head",
+      "key": "octo-org.octo-repo.pr42.0123456789abcdef0123456789abcdef01234567",
+      "bytes": "{\"kind\":\"head\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"42\",\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"webhook\":false,\"webhook_at\":0,\"last_event_at\":0}",
+      "reading": {
+        "fields": {
+          "Kind": "head",
+          "LastEventAt": null,
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Webhook": null,
+          "WebhookAt": null
+        },
+        "derived": {
+          "mark_time": 0,
+          "names_its_key": false
+        }
+      }
+    },
+    {
       "name": "unknown-field",
       "key": "octo-org.octo-repo.pr42.0123456789abcdef0123456789abcdef01234567",
       "bytes": "{\"checks\":{\"go-test\":{\"name\":\"go-test\",\"check_run_id\":9001,\"url\":\"https://github.com/octo-org/octo-repo/runs/9001\",\"status\":\"completed\",\"conclusion\":\"success\",\"observed_at\":\"2026-12-12T10:00:00Z\",\"app_id\":\"15368\",\"merge_window\":true}},\"claim\":{\"id\":\"claim-head\",\"hash\":\"head-claim-hash\",\"generation\":3,\"claimed_at\":1796845500000,\"verify\":true},\"emitted_count\":2,\"generation\":3,\"last_event_at\":1796845400000,\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"42\",\"overflowed\":true,\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"schema\":1,\"settled_emitted\":true,\"settled_hash\":\"head-settled-hash\",\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"statuses\":{\"ci/external\":{\"context\":\"ci/external\",\"state\":\"success\",\"created_at\":\"2026-12-12T09:59:00Z\",\"url\":\"https://ci.example/builds/1\",\"description\":\"passed\",\"observed_at\":1796845400000}},\"suites\":{\"7001\":{\"id\":\"7001\",\"app_id\":\"15368\",\"status\":\"completed\",\"conclusion\":\"success\",\"observed_at\":\"2026-12-12T10:00:01Z\",\"no_pull_request\":true}},\"verified_rev\":12,\"verified_stream\":1796840000000,\"verify_retry_at\":1796846000000,\"verify_stopped\":\"head-stopped-hash\",\"verify_stops\":2,\"webhook\":true,\"webhook_at\":1796845450000}",
