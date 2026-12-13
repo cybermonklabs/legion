@@ -28,6 +28,7 @@ go_test(
         "//tools/bazelci/bep",
         "//tools/bazelci/execlog",
         "//tools/bazelci/github",
+        "//tools/bazelci/repositoryinputs",
         "//tools/bazelci/s3record",
     ],
 )
