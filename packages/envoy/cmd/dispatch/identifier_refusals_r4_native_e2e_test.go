@@ -444,7 +444,7 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 			Method:     http.MethodPost,
 			Path:       "/api/v1/issues/" + issueKey + "/comments",
 			Body:       string(mentionBody),
-			Credential: credPersonalPerson,
+			Credential: credPersonCookie,
 			UserAgent:  h.nextUserAgent("p02-sha-cmt-" + s.Role + "-" + tc.name),
 		})
 		var resolveErr string
@@ -686,7 +686,7 @@ func r4NativeCaseSlotDRead(t *testing.T, h *identifierRefusalsHarness) {
 			Method:     http.MethodPost,
 			Path:       "/api/v1/issues/" + issueKey + "/comments",
 			Body:       string(cmtBody),
-			Credential: credPersonalPerson,
+			Credential: credPersonCookie,
 			UserAgent:  h.nextUserAgent("slotd-read-cmt-" + s.Role),
 		})
 		if cAns.status == http.StatusCreated {
@@ -713,7 +713,7 @@ func r4NativeCaseSlotDRead(t *testing.T, h *identifierRefusalsHarness) {
 			Method:     http.MethodPost,
 			Path:       "/api/v1/issues/" + issueKey + "/messages",
 			Body:       string(msgBody),
-			Credential: credPersonalPerson,
+			Credential: credPersonCookie,
 			UserAgent:  h.nextUserAgent("slotd-read-msg-" + s.Role),
 		})
 		if mAns.status == http.StatusCreated {
@@ -1019,7 +1019,8 @@ func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarn
 		client := &http.Client{Timeout: 15 * time.Second}
 
 		var lastAns httpAnswer
-		for attempt := range 3 {
+		var lastFired bool
+		for attempt := range 10 {
 			roleName := fmt.Sprintf("r4-d06-moved-role-%d", attempt)
 			natsProxy.Restore()
 			if attempt > 0 {
@@ -1028,10 +1029,13 @@ func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarn
 					return ans.status == http.StatusNotFound || ans.status == http.StatusOK
 				})
 			}
+			// Include an unknown JSON field preserved by DecodeKeeping so the listener's readLoop
+			// observes the TCP EOF from the armed cut before RefreshFromLeader checks conn status.
 			r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
 				"holder_session_id":   holderID,
 				"claimed_at":          time.Now().UnixMilli(),
 				"previous_session_id": "",
+				"pad":                 strings.Repeat("p", 64*1024),
 			})
 
 			wantKey := "$KV.envoy_roles." + roleName
@@ -1057,14 +1061,16 @@ func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarn
 			})
 			select {
 			case <-fired:
+				lastFired = true
 				if lastAns.status == http.StatusServiceUnavailable {
 					return lastAns, lst.Output.String()
 				}
 			default:
+				lastFired = false
 			}
 		}
-		t.Fatalf("%s target-read/moved-role-send did not hit 503 after armed two-claim cut (last status=%d replied=%d)",
-			role, lastAns.status, len(natsProxy.RepliedSubjects()))
+		t.Fatalf("%s target-read/moved-role-send did not hit 503 after armed two-claim cut (fired=%v last status=%d replied=%d body_sha=%s)",
+			role, lastFired, lastAns.status, len(natsProxy.RepliedSubjects()), sha256HexString(string(lastAns.body))[:12])
 		return lastAns, lst.Output.String()
 	}
 
@@ -1201,39 +1207,34 @@ func r4NativeCaseTargetReadHolderBucketOpen(t *testing.T, h *identifierRefusalsH
 		})
 
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "D09 holder bucket open "+role)
+		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
+		routeAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			Method:     http.MethodPatch,
+			Path:       "/api/v1/issues/" + issueKey,
+			Body:       string(routeBody),
+			Credential: credPersonCookie,
+			UserAgent:  h.nextUserAgent("d09-route-" + role),
+		})
+		if routeAns.status != http.StatusOK {
+			t.Fatalf("%s D09 set issue route status=%d", role, routeAns.status)
+		}
+
 		// Withhold the session bucket's STREAM.INFO open past Buckets.within's 2-second bound while other publishes still complete.
 		held := dispNATSProxy.Withhold("$JS.API.STREAM.INFO.KV_envoy_sessions", "")
 		defer held.Release()
 
 		beforeLen := len(eph.Stack.Process.Output.String())
-		cmtBody, _ := json.Marshal(map[string]any{
-			"body":     "D09 role route comment",
-			"delivery": "aside",
-			"mentions": []map[string]any{
-				{"target": "role:" + roleName},
-			},
-		})
-		_, _, _ = eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		cmtBody, _ := json.Marshal(map[string]any{"body": "D09 role route comment"})
+		cmtAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method:     http.MethodPost,
 			Path:       "/api/v1/issues/" + issueKey + "/comments",
 			Body:       string(cmtBody),
-			Credential: credPersonalPerson,
+			Credential: credPersonCookie,
 			UserAgent:  h.nextUserAgent("d09-cmt-" + role),
 		})
-
-		// Route the issue to the seeded role so the outbox calls Buckets.Holder on an event of that issue.
-		routeBody, _ := json.Marshal(map[string]any{
-			"route": "role:" + roleName,
-			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-		})
-		_, _, _ = eph.Stack.sendBuilt(t, identifierBuiltRequest{
-			Method:     http.MethodPatch,
-			Path:       "/api/v1/issues/" + issueKey,
-			Body:       string(routeBody),
-			Credential: credPersonalPerson,
-			UserAgent:  h.nextUserAgent("d09-route-" + role),
-		})
-
+		if cmtAns.status != http.StatusCreated {
+			t.Fatalf("%s D09 create comment status=%d", role, cmtAns.status)
+		}
 		r4NativeWaitUntil(t, 12*time.Second, role+" events.publish_error recorded after Buckets.Holder timeout", func() bool {
 			var pe *string
 			err := eph.Stack.Pool.QueryRow(context.Background(),

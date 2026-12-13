@@ -272,7 +272,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 					Method:     http.MethodPost,
 					Path:       "/api/v1/issues/" + issueKey + "/messages",
 					Body:       string(msgBody),
-					Credential: credPersonalPerson,
+					Credential: credPersonCookie,
 					UserAgent:  h.nextUserAgent("d27-" + role + "-" + tc.name),
 				})
 				if ans.status != http.StatusCreated {
@@ -297,7 +297,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 					Method:     http.MethodPost,
 					Path:       "/api/v1/messages/" + created.ID + "/deliveries",
 					Body:       string(retryBody),
-					Credential: credPersonalPerson,
+					Credential: credPersonCookie,
 					UserAgent:  h.nextUserAgent("d27-retry-" + role + "-" + tc.name),
 				})
 
@@ -370,7 +370,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			rnkBody, _ := json.Marshal(map[string]any{"body": "rnk test", "target": "role:r4-d27-rnk-role", "delivery": "aside"})
 			rnkAns, _, rnkLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(rnkBody),
-				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d27-rnk-" + role),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d27-rnk-" + role),
 			})
 			var rnkCreated struct {
 				ID string `json:"id"`
@@ -390,7 +390,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			msBody, _ := json.Marshal(map[string]any{"body": "ms test", "target": "role:r4-d27-ms-role", "delivery": "aside"})
 			msAns, _, msLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msBody),
-				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d27-ms-" + role),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d27-ms-" + role),
 			})
 			var msCreated struct {
 				ID string `json:"id"`
@@ -502,7 +502,7 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 		})
 		bcastAns, _, bcastLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/broadcasts", Body: string(bcastBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d31-bcast-" + role),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-bcast-" + role),
 		})
 		if role == "H" {
 			r4NativeAssertNoLeakOnH(t, "r4/client-refusal-log/broadcasts", bcastAns.body, bcastAns.header, bcastLogs,
@@ -519,7 +519,7 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 		})
 		mAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d31-msg-" + role),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-msg-" + role),
 		})
 		var msgOut struct {
 			ID string `json:"id"`
@@ -626,7 +626,8 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		storedTitle       string
 	}
 
-	probe := func(s *identifierRoleStack, issueKey string, tc titleCase) obs {
+	probe := func(t *testing.T, s *identifierRoleStack, issueKey string, tc titleCase) obs {
+		t.Helper()
 		sid := "r4-p05-re-" + tc.name
 		reg := r4NativeRegisterSession(t, s, sid, map[string]any{
 			"title":        tc.title,
@@ -646,8 +647,11 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		})
 		cAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-re-cmt-" + s.Role + "-" + tc.name),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-cmt-" + s.Role + "-" + tc.name),
 		})
+		if cAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create comment status=%d", s.Role, tc.name, cAns.status)
+		}
 		var res obs
 		var cOut struct {
 			ID string `json:"id"`
@@ -668,8 +672,11 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		})
 		mAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-re-msg-" + s.Role + "-" + tc.name),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-msg-" + s.Role + "-" + tc.name),
 		})
+		if mAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create message status=%d", s.Role, tc.name, mAns.status)
+		}
 		var mOut struct {
 			ID string `json:"id"`
 		}
@@ -710,13 +717,13 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if warn != nil {
-				_ = probe(warn, wIssue, tc)
+				_ = probe(t, warn, wIssue, tc)
 			}
 			var bObs obs
 			if base != nil {
-				bObs = probe(base, bIssue, tc)
+				bObs = probe(t, base, bIssue, tc)
 			}
-			hObs := probe(head, hIssue, tc)
+			hObs := probe(t, head, hIssue, tc)
 			if hObs.storedTitle != tc.title {
 				t.Errorf("H %s: listener session title was mutated", tc.name)
 			}
@@ -783,7 +790,8 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		answeredTitle string
 	}
 
-	readAttemptReceiptTitle := func(s *identifierRoleStack, msgID string, attempt int) string {
+	readAttemptReceiptTitle := func(t *testing.T, s *identifierRoleStack, msgID string, attempt int) string {
+		t.Helper()
 		var p *string
 		r4NativeWaitUntil(t, 10*time.Second, s.Role+" message.delivery receipt for "+msgID, func() bool {
 			err := s.Pool.QueryRow(context.Background(),
@@ -794,7 +802,8 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		return *p
 	}
 
-	probe := func(s *identifierRoleStack, issueKey string, tc receiptCase) receiptObs {
+	probe := func(t *testing.T, s *identifierRoleStack, issueKey string, tc receiptCase) receiptObs {
+		t.Helper()
 		sid := "r4-p05-rcp-" + tc.name
 		reg := r4NativeRegisterSession(t, s, sid, map[string]any{
 			"title":        tc.title,
@@ -807,31 +816,40 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		okBody, _ := json.Marshal(map[string]any{"body": "normal delivery " + tc.name, "target": "session:" + sid, "delivery": "aside"})
 		okAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(okBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-rcp-ok-" + s.Role + "-" + tc.name),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-ok-" + s.Role + "-" + tc.name),
 		})
+		if okAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create normal message status=%d", s.Role, tc.name, okAns.status)
+		}
 		var okOut struct {
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(okAns.body, &okOut)
-		normalTitle := readAttemptReceiptTitle(s, okOut.ID, 1)
+		normalTitle := readAttemptReceiptTitle(t, s, okOut.ID, 1)
 
 		failBody, _ := json.Marshal(map[string]any{"body": "immediate failure " + tc.name, "target": "session:" + sid, "delivery": "steer"})
 		failAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(failBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-rcp-fail-" + s.Role + "-" + tc.name),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-fail-" + s.Role + "-" + tc.name),
 		})
+		if failAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create immediate-failure message status=%d", s.Role, tc.name, failAns.status)
+		}
 		var failOut struct {
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(failAns.body, &failOut)
-		immFailTitle := readAttemptReceiptTitle(s, failOut.ID, 1)
+		immFailTitle := readAttemptReceiptTitle(t, s, failOut.ID, 1)
 
 		// Stage a stranded attempt with a different mode so retry supersedes it via recordPendingMessageDelivery.
 		strandBody, _ := json.Marshal(map[string]any{"body": "stranded delivery " + tc.name, "target": "session:" + sid, "delivery": "aside"})
 		strandAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(strandBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-rcp-str-" + s.Role + "-" + tc.name),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-str-" + s.Role + "-" + tc.name),
 		})
+		if strandAns.status != http.StatusCreated {
+			t.Fatalf("%s %s create stranded message status=%d", s.Role, tc.name, strandAns.status)
+		}
 		var strandOut struct {
 			ID string `json:"id"`
 		}
@@ -849,11 +867,14 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			t.Fatalf("%s clear old delivery receipt: %v", s.Role, err)
 		}
 		retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
-		_, _, _ = s.sendBuilt(t, identifierBuiltRequest{
+		retryAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/messages/" + strandOut.ID + "/deliveries", Body: string(retryBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-rcp-retry-" + s.Role + "-" + tc.name),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-retry-" + s.Role + "-" + tc.name),
 		})
-		strandedTitle := readAttemptReceiptTitle(s, strandOut.ID, 1)
+		if retryAns.status != http.StatusCreated {
+			t.Fatalf("%s %s retry stranded message status=%d", s.Role, tc.name, retryAns.status)
+		}
+		strandedTitle := readAttemptReceiptTitle(t, s, strandOut.ID, 1)
 
 		return receiptObs{
 			normalTitle:   normalTitle,
@@ -862,7 +883,8 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		}
 	}
 
-	probeAnswered := func(role string, input identifierRoleInput, tc receiptCase) string {
+	probeAnswered := func(t *testing.T, role string, input identifierRoleInput, tc receiptCase) string {
+		t.Helper()
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:  role + "-p05-ans-" + tc.name,
 			Input: input,
@@ -894,7 +916,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			body, _ := json.Marshal(map[string]any{"body": "answered race " + tc.name, "target": "session:" + sid, "delivery": "aside"})
 			ans, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
-				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("p05-ans-msg-" + role + "-" + tc.name),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-ans-msg-" + role + "-" + tc.name),
 			})
 			msgDone <- ans
 		}()
@@ -927,7 +949,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		eph.ListenerProxy.SetIntercept(nil)
 		close(release)
 		<-msgDone
-		return readAttemptReceiptTitle(eph.Stack, msgID, 1)
+		return readAttemptReceiptTitle(t, eph.Stack, msgID, 1)
 	}
 
 	hIssue := r4NativeCreateIssue(t, head, "P05 receipt H")
@@ -942,18 +964,18 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if warn != nil {
-				_ = probe(warn, wIssue, tc)
+				_ = probe(t, warn, wIssue, tc)
 			}
 			var bObs receiptObs
 			if base != nil {
-				bObs = probe(base, bIssue, tc)
+				bObs = probe(t, base, bIssue, tc)
 				if tc.hasLoneCR || tc.name == "ordinary" {
-					bObs.answeredTitle = probeAnswered("B", h.Inputs.Base, tc)
+					bObs.answeredTitle = probeAnswered(t, "B", h.Inputs.Base, tc)
 				}
 			}
-			hObs := probe(head, hIssue, tc)
+			hObs := probe(t, head, hIssue, tc)
 			if tc.hasLoneCR || tc.name == "ordinary" {
-				hObs.answeredTitle = probeAnswered("H", h.Inputs.Head, tc)
+				hObs.answeredTitle = probeAnswered(t, "H", h.Inputs.Head, tc)
 			}
 			wantTitle := tc.title
 			if tc.hasLoneCR {

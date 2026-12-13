@@ -370,16 +370,21 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		contendedIssue := r4NativeCreateIssue(t, wEph.Stack, "D25 contended W")
 
 		runContendedOnW := func(idem, pref string) {
-			_, _, _ = wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+			delAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodDelete, Path: "/api/v1/issues/" + contendedIssue + "/claim",
-				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d25-w-clr"),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d25-w-clr"),
 			})
+			if delAns.status != http.StatusOK && delAns.status != http.StatusNoContent {
+				t.Fatalf("W D25 clear claim status=%d", delAns.status)
+			}
 			seed1, _ := json.Marshal(map[string]any{"actor": map[string]any{"kind": "session", "id": holderOne}})
-			_, _, _ = wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+			s1Ans, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + contendedIssue + "/claim", Body: string(seed1),
 				Credential: credSharedAgent, UserAgent: h.nextUserAgent("d25-w-h1"),
 			})
-
+			if s1Ans.status != http.StatusOK {
+				t.Fatalf("W D25 seed holder1 status=%d", s1Ans.status)
+			}
 			var mu sync.Mutex
 			hits := 0
 			g1In, g1Out := make(chan struct{}), make(chan struct{})
@@ -424,15 +429,25 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 				close(g2Out)
 				t.Fatalf("W contended race: timed out waiting for lookup #1")
 			}
-			_, _, _ = wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+			rel1, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodDelete, Path: "/api/v1/issues/" + contendedIssue + "/claim",
-				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d25-w-rel1"),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d25-w-rel1"),
 			})
+			if rel1.status != http.StatusOK && rel1.status != http.StatusNoContent {
+				close(g1Out)
+				close(g2Out)
+				t.Fatalf("W D25 release #1 status=%d", rel1.status)
+			}
 			seed2, _ := json.Marshal(map[string]any{"actor": map[string]any{"kind": "session", "id": holderTwo}})
-			_, _, _ = wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+			s2Ans, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + contendedIssue + "/claim", Body: string(seed2),
 				Credential: credSharedAgent, UserAgent: h.nextUserAgent("d25-w-h2"),
 			})
+			if s2Ans.status != http.StatusOK {
+				close(g1Out)
+				close(g2Out)
+				t.Fatalf("W D25 seed holder2 status=%d", s2Ans.status)
+			}
 			close(g1Out)
 
 			select {
@@ -441,10 +456,14 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 				close(g2Out)
 				t.Fatalf("W contended race: timed out waiting for lookup #2")
 			}
-			_, _, _ = wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+			rel2, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodDelete, Path: "/api/v1/issues/" + contendedIssue + "/claim",
-				Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d25-w-rel2"),
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d25-w-rel2"),
 			})
+			if rel2.status != http.StatusOK && rel2.status != http.StatusNoContent {
+				close(g2Out)
+				t.Fatalf("W D25 release #2 status=%d", rel2.status)
+			}
 			seedCR, _ := json.Marshal(map[string]any{
 				"actor": map[string]any{
 					"kind":   "session",
@@ -452,10 +471,14 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 					"origin": map[string]any{"session_title": originCR},
 				},
 			})
-			_, _, _ = wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+			sCRAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + contendedIssue + "/claim", Body: string(seedCR),
 				Credential: credSharedAgent, UserAgent: h.nextUserAgent("d25-w-hcr"),
 			})
+			if sCRAns.status != http.StatusOK {
+				close(g2Out)
+				t.Fatalf("W D25 seed holderCR status=%d", sCRAns.status)
+			}
 			close(g2Out)
 
 			ans := <-done
@@ -590,7 +613,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 	askBody, _ := json.Marshal(map[string]any{"question": "D08 ask?"})
 	askAns, _, _ := head.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues/" + hIssue + "/asks", Body: string(askBody),
-		Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d08-ask-h"),
+		Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-ask-h"),
 	})
 	var askOut struct {
 		ID string `json:"id"`
@@ -607,7 +630,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 	)
 	ans, _, logs := head.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPut, Path: "/api/v1/asks/" + askOut.ID + "/followers/" + url.PathEscape(badSess),
-		Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d08-foll-h"),
+		Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-foll-h"),
 	})
 	if ans.status != http.StatusBadRequest {
 		t.Errorf("H v1 follower refusal status=%d, want 400", ans.status)
@@ -623,7 +646,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 
 	cleanAns, _, _ := head.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPut, Path: "/api/v1/asks/" + askOut.ID + "/followers/clean-follower-d08",
-		Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d08-clean-h"),
+		Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-clean-h"),
 	})
 	if cleanLink := cleanAns.header.Get("Link"); !strings.Contains(cleanLink, "clean-follower-d08") {
 		t.Errorf("H clean v1 follower response lost filled successor Link: %q", cleanLink)
@@ -749,8 +772,11 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 	askBody, _ := json.Marshal(map[string]any{"question": "D11 key paths ask?"})
 	askAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues/" + wIssue + "/asks", Body: string(askBody),
-		Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d11-w-ask"),
+		Credential: credPersonCookie, UserAgent: h.nextUserAgent("d11-w-ask"),
 	})
+	if askAns.status != http.StatusCreated {
+		t.Fatalf("W D11 create ask status=%d", askAns.status)
+	}
 	var askOut struct {
 		ID string `json:"id"`
 	}
@@ -758,7 +784,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 
 	follAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPut, Path: "/api/v2/asks/" + askOut.ID + "/followers/" + url.PathEscape(badSess),
-		Credential: credPersonalPerson, IdempotencyKey: reusedK,
+		Credential: credPersonCookie, IdempotencyKey: reusedK,
 		UserAgent: h.nextUserAgent("d11-w-foll"),
 	})
 	if follAns.status < 200 || follAns.status >= 300 {
@@ -957,15 +983,18 @@ func r4NativeCaseOutputsDestination(t *testing.T, h *identifierRefusalsHarness) 
 	askBody, _ := json.Marshal(map[string]any{"question": "D10 destination ask?"})
 	askAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues/" + wIssue + "/asks", Body: string(askBody),
-		Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d10-w-ask"),
+		Credential: credPersonCookie, UserAgent: h.nextUserAgent("d10-w-ask"),
 	})
+	if askAns.status != http.StatusCreated {
+		t.Fatalf("W D10 create ask status=%d", askAns.status)
+	}
 	var askOut struct {
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal(askAns.body, &askOut)
 	follAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPut, Path: "/api/v1/asks/" + askOut.ID + "/followers/" + url.PathEscape(badSess),
-		Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d10-w-foll"),
+		Credential: credPersonCookie, UserAgent: h.nextUserAgent("d10-w-foll"),
 	})
 	if follAns.status < 200 || follAns.status >= 300 {
 		t.Fatalf("W seed lone-CR ask follower status=%d", follAns.status)
@@ -982,13 +1011,13 @@ func r4NativeCaseOutputsDestination(t *testing.T, h *identifierRefusalsHarness) 
 	defer hUp.stop(t)
 
 	beforeLen := len(hUp.Stack.Process.Output.String())
-	cmtBody, _ := json.Marshal(map[string]any{"ask_id": askOut.ID, "body": "clean reply triggering destination fan-out"})
+	ansBody, _ := json.Marshal(map[string]any{"text": "clean answer triggering destination fan-out"})
 	cAns, _, _ := hUp.Stack.sendBuilt(t, identifierBuiltRequest{
-		Method: http.MethodPost, Path: "/api/v1/issues/" + wIssue + "/comments", Body: string(cmtBody),
-		Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d10-h-reply"),
+		Method: http.MethodPost, Path: "/api/v1/asks/" + askOut.ID + "/answer", Body: string(ansBody),
+		Credential: credPersonCookie, UserAgent: h.nextUserAgent("d10-h-answer"),
 	})
-	if cAns.status != http.StatusCreated {
-		t.Fatalf("H D10 trigger reply status=%d", cAns.status)
+	if cAns.status != http.StatusOK && cAns.status != http.StatusCreated {
+		t.Fatalf("H D10 answer ask status=%d", cAns.status)
 	}
 
 	r4NativeWaitUntil(t, 12*time.Second, "H outbox destination refused + stand-in refused logs", func() bool {
@@ -1046,7 +1075,7 @@ func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 	cmtBody, _ := json.Marshal(map[string]any{"body": "D30 fallback base comment"})
 	cAns, _, _ := head.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
-		Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d30-cmt"),
+		Credential: credPersonCookie, UserAgent: h.nextUserAgent("d30-cmt"),
 	})
 	var cOut struct {
 		ID string `json:"id"`
@@ -1068,6 +1097,7 @@ func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 	`, cOut.ID, badDest, eventID, "r4-d30-fallback-sid"); err != nil {
 		t.Fatalf("seed D30 comment_fallback_copies row: %v", err)
 	}
+	_ = r4NativeCreateIssue(t, head, "D30 wake outbox")
 
 	r4NativeWaitUntil(t, 12*time.Second, "H outbox fallback pass settles seeded row", func() bool {
 		var settled bool
@@ -1142,19 +1172,22 @@ func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness)
 
 		issueKey := r4NativeCreateIssue(t, s, "D32 outbox holder "+s.Role)
 		beforeLen := len(s.Process.Output.String())
-		routeBody, _ := json.Marshal(map[string]any{
-			"route": "role:" + roleName,
-			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-		})
-		_, _, _ = s.sendBuilt(t, identifierBuiltRequest{
+		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
+		rAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPatch, Path: "/api/v1/issues/" + issueKey, Body: string(routeBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d32-route-" + s.Role),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d32-route-" + s.Role),
 		})
+		if rAns.status != http.StatusOK {
+			t.Fatalf("%s D32 set issue route status=%d", s.Role, rAns.status)
+		}
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D32 outbox event on role-routed issue"})
-		_, _, _ = s.sendBuilt(t, identifierBuiltRequest{
+		cAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d32-cmt-" + s.Role),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d32-cmt-" + s.Role),
 		})
+		if cAns.status != http.StatusCreated {
+			t.Fatalf("%s D32 create comment status=%d", s.Role, cAns.status)
+		}
 
 		r4NativeWaitUntil(t, 12*time.Second, s.Role+" outbox processes role-routed event", func() bool {
 			out := s.Process.Output.String()
@@ -1222,6 +1255,8 @@ func r4NativeCaseOutputsExpiryRole(t *testing.T, h *identifierRefusalsHarness) {
 	if err != nil {
 		t.Fatalf("publish D35 expiry notice: %v", err)
 	}
+	// Wake the outbox scan so passKeptExpiries runs immediately rather than waiting 30s for keptExpiryReadEvery.
+	_ = r4NativeCreateIssue(t, head, "D35 wake outbox")
 
 	r4NativeWaitUntil(t, 12*time.Second, "H outbox_kept_expiry_cursor advances past D35 notice", func() bool {
 		var cur int64

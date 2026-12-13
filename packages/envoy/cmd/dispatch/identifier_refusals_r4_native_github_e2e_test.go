@@ -89,6 +89,13 @@ func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandI
 				"app_slug":    "r4-native-test",
 				"permissions": gh.perms,
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+gh.repo:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             11,
+				"full_name":      gh.repo,
+				"default_branch": "main",
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode([]map[string]any{{
@@ -525,7 +532,8 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		},
 	}
 
-	observe := func(role string, input identifierRoleInput, tc contribCase) (lastErr, cause string) {
+	observe := func(t *testing.T, role string, input identifierRoleInput, tc contribCase) (lastErr, cause string) {
+		t.Helper()
 		gh := r4NativeStartGitHubStandIn(t, repo)
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:            role + "-d15-" + tc.name,
@@ -565,9 +573,9 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		t.Run(tc.name, func(t *testing.T) {
 			var bLastErr, bCause string
 			if h.Inputs.Mode == idRefModeComplete {
-				bLastErr, bCause = observe("B", h.Inputs.Base, tc)
+				bLastErr, bCause = observe(t, "B", h.Inputs.Base, tc)
 			}
-			hLastErr, hCause := observe("H", h.Inputs.Head, tc)
+			hLastErr, hCause := observe(t, "H", h.Inputs.Head, tc)
 			if tc.hasLoneCR {
 				if r4NativeHoldsLoneCR(hLastErr) {
 					t.Errorf("H %s: delivery_settings.last_error still holds raw lone CR", tc.name)
@@ -656,7 +664,8 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		{name: "literal", runID: 8106, bodyText: `PERMBSAA\rPERMBSBB`, hasLoneCR: false},
 	}
 
-	observe := func(role string, input identifierRoleInput, tc permCase) (reason string, lastErr, cause *string) {
+	observe := func(t *testing.T, role string, input identifierRoleInput, tc permCase) (reason string, lastErr, cause *string) {
+		t.Helper()
 		gh := r4NativeStartGitHubStandIn(t, repo)
 		eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:            role + "-d16-" + tc.name,
@@ -720,9 +729,9 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		t.Run(tc.name, func(t *testing.T) {
 			var bReason string
 			if h.Inputs.Mode == idRefModeComplete {
-				bReason, _, _ = observe("B", h.Inputs.Base, tc)
+				bReason, _, _ = observe(t, "B", h.Inputs.Base, tc)
 			}
-			hReason, hLastErr, hCause := observe("H", h.Inputs.Head, tc)
+			hReason, hLastErr, hCause := observe(t, "H", h.Inputs.Head, tc)
 			if hLastErr != nil && *hLastErr != "" {
 				t.Errorf("H %s: permanent jobs 404 must not populate delivery_settings.last_error", tc.name)
 			}
