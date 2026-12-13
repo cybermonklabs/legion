@@ -959,11 +959,17 @@ func famReplayT35Rows() []famReplayT35Row {
 }
 
 // famReplayT35Open opens a waiting approval request for the row on r's process and returns the
-// repeat exchange that answers APPROVAL_WAITS_ON_HUMAN, with the ask id it waits on.
-func (r *famReplayRig) famReplayT35Open(row famReplayT35Row) (famReplayExchange, string) {
+// repeat exchange that answers APPROVAL_WAITS_ON_HUMAN, with the ask id it waits on. When
+// seedLegacyInDB is true (on H, which refuses lone-CR artifact names on upload), a lone-CR name is
+// written into artifacts and asks after opening under a clean name, as a legacy W row would hold.
+func (r *famReplayRig) famReplayT35Open(row famReplayT35Row, seedLegacyInDB bool) (famReplayExchange, string) {
 	r.t.Helper()
 	owner := "/api/v1/issues/" + r.newIssue(nil)
-	doc := r.document(owner, row.name, "# T35\n\nApprove this.\n")
+	uploadName := row.name
+	if seedLegacyInDB && famReplayHoldsRawLoneCR(row.name) {
+		uploadName = "fam-replay-t35-legacy.md"
+	}
+	doc := r.document(owner, uploadName, "# T35\n\nApprove this.\n")
 	opened := famReplayDecode[struct {
 		Ask struct {
 			ID       string `json:"id"`
@@ -971,8 +977,18 @@ func (r *famReplayRig) famReplayT35Open(row famReplayT35Row) (famReplayExchange,
 		} `json:"ask"`
 	}](r.t, r.seedAgent(http.MethodPost, "/api/v1/artifacts/"+doc.Artifact.ID+"/approval-requests",
 		map[string]any{"summary": row.summary, "actor": famReplayActor("fam-replay-requester-session")}, http.StatusCreated))
+	question := opened.Ask.Question
+	changed := false
+	if uploadName != row.name {
+		r.exec(`update artifacts set name = $2 where id = $1::uuid`, doc.Artifact.ID, row.name)
+		question = strings.ReplaceAll(question, uploadName, row.name)
+		changed = true
+	}
 	if row.seeded != "" {
-		question := strings.TrimSuffix(opened.Ask.Question, row.summary) + row.seeded
+		question = strings.TrimSuffix(question, row.summary) + row.seeded
+		changed = true
+	}
+	if changed {
 		r.exec(`update asks set question = $2 where id = $1::uuid`, opened.Ask.ID, question)
 	}
 	return famReplayExchange{method: http.MethodPost, path: "/api/v1/artifacts/" + doc.Artifact.ID + "/approval-requests", credential: "agent",
@@ -982,7 +998,7 @@ func (r *famReplayRig) famReplayT35Open(row famReplayT35Row) (famReplayExchange,
 func famReplaySeedT35(r *famReplayRig) {
 	for _, row := range famReplayT35Rows() {
 		r.keyed("T35", "s1-question-"+row.variant, "APPROVAL_WAITS_ON_HUMAN", func() (famReplayExchange, famReplayOpts) {
-			ex, _ := r.famReplayT35Open(row)
+			ex, _ := r.famReplayT35Open(row, false)
 			return ex, famReplayOpts{slotLoneCR: row.loneCR, question: true, tokens: famReplayTok("question", "FRTTHFIVEA", "FRTTHFIVEB")}
 		})
 	}

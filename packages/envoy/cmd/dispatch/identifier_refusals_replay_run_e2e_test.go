@@ -312,7 +312,7 @@ func famReplayRunT35OnHead(t *testing.T, h *identifierRefusalsHarness, head *ide
 		row := row
 		t.Run(row.variant, func(t *testing.T) {
 			r.t = t
-			ex, askID := r.famReplayT35Open(row)
+			ex, askID := r.famReplayT35Open(row, true)
 
 			readAsk := func() string {
 				var q string
