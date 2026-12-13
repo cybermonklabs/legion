@@ -7405,6 +7405,8 @@ Migration `20261208205451_events_approval_documents` adds the event index for bo
 It builds concurrently without blocking ordinary event reads or writes, and an earlier release remains compatible.
 An interrupted build's invalid index is removed and rebuilt by the existing migration runner.
 The index uses `fastupdate = off` so a lookup does not scan a pending list of unrelated event writes.
+Its `created_at is not null` predicate keeps present ask reads from scanning the whole GIN index as an input to a keyed read.
+The events shadow's comparison with the cut proves that predicate for historical approval reads, as for `events_ask_state`.
 
 At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
 Where that newest version stores no markdown, no bytes and no hash, its row names no type, so it is no text, an empty one least of all.

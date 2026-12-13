@@ -6,10 +6,16 @@
 -- The caller deduplicates ask IDs and keeps the shadow's state and membership
 -- filters, so an older matching event never decides the answer by itself.
 --
--- The predicate is exactly asof.AskStateTypes, in its order. Missing approvals
+-- The type list is exactly asof.AskStateTypes, in its order. Missing approvals
 -- yield an empty array and match no document. No extra payload predicate is
 -- repeated in a bitmap heap recheck, which could detoast the payload again.
 -- GIN finds matches at any time; the events shadow rejects those after the cut.
+--
+-- created_at is not null keeps this historical index out of present ask reads,
+-- as for events_ask_state. The events shadow's comparison with the cut proves
+-- it, but a present lookup by issue or ask ID does not. With the type list alone,
+-- an ask-turn read implies this predicate and can AND a whole GIN scan into its
+-- keyed read. The guard adds no payload read to a bitmap heap recheck.
 --
 -- fastupdate is off, as for events_issue_blocked_by: every read would otherwise
 -- scan the pending list, including unrelated events not yet merged into the
@@ -27,4 +33,4 @@ create index concurrently if not exists events_approval_documents
     on events using gin ((jsonb_path_query_array(payload, '$.approval.documents[*].artifact_id') ||
                           jsonb_path_query_array(payload, '$.approval.artifact_id')) jsonb_ops)
     with (fastupdate = off)
-    where type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed');
+    where type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed') and created_at is not null;
