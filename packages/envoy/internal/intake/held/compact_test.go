@@ -126,12 +126,15 @@ func TestTheHeldIndexBoundsFailedScanChurn(t *testing.T) {
 		if round.Live != 0 || round.Written != 1000 || !round.Failed || !round.Recovered {
 			t.Errorf("round %d did not exercise writes, peer removal, failed scan and durable recovery: %+v", i+1, round)
 		}
+		children := round.Wire.RequestChildrenAfterJoin
 		if round.Wire.Peak != [2]int64{held.RefreshReadsPerRoute, held.RefreshReadsPerRoute} ||
 			round.Wire.PendingReplies != 2*held.RefreshReadsPerRoute ||
 			round.Wire.ExecutorsAfterJoin != 0 ||
-			round.Wire.RequestChildrenAfterJoin > 2*held.RefreshReadsPerRoute ||
+			children.Unsubscribes > 2*held.RefreshReadsPerRoute ||
+			children.Watchers > 2*held.RefreshReadsPerRoute ||
+			children.Reads > 2*held.RefreshReadsPerRoute ||
 			round.Wire.RequestChildrenAfterDrain != 0 {
-			t.Errorf("round %d: outstanding leader requests/late children did not stay bounded and drain after cancellation: %+v", i+1, round.Wire)
+			t.Errorf("round %d: outstanding leader requests/late children did not stay bounded and drain after cancellation (%d children at the join): %+v", i+1, children.total(), round.Wire)
 		}
 		// One-sided only. Zero live records does not require an empty cache.
 		// The permitted changes are THIS round, never lifetime writes.

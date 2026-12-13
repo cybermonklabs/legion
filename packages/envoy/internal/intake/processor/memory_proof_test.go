@@ -444,7 +444,8 @@ observing:
 	row.Stack = stats.StackInuse
 	row.Peak = [2]int64{b.peak[stage][0].Load(), b.peak[stage][1].Load()}
 	row.PendingReplies = uint64(max(int64(0), b.active[0][0].Load()+b.active[0][1].Load()))
-	row.Executors, row.RequestChildren = memoryProofRefreshGoroutines()
+	executors, children := memoryProofRefreshGoroutines()
+	row.Executors, row.RequestChildren = executors, children.total()
 	row.LeaderReads = b.reads.fixedSnapshot()
 	if requireFull {
 		if err := memoryProofRefreshOccupancyError(row.Peak, row.ConcurrentFull, limit); err != nil {
@@ -454,7 +455,21 @@ observing:
 	return row, sampleErr
 }
 
-func memoryProofRefreshGoroutines() (executors, requests int) {
+// memoryProofRequestChildren counts the goroutines leader requests leave behind, each in the one
+// bucket its entry closure names: an unanswered inbox's unsubscribe (bus.endReplies), a reply
+// wait's connection watcher (bus.connWatch.bound) and a bounded read of the connection's state
+// (bus.readWithin). A cancelled request can own both an unsubscribe and a watcher until each is
+// scheduled to return, so each kind has a bound of its own.
+type memoryProofRequestChildren struct {
+	Unsubscribes, Watchers, Reads int
+}
+
+func (c memoryProofRequestChildren) total() int { return c.Unsubscribes + c.Watchers + c.Reads }
+
+// memoryProofRefreshGoroutines counts a scan's executors, its route goroutines and its pool's
+// workers, and the request children, each under the closure its goroutine started in, its
+// outermost frame outside the runtime.
+func memoryProofRefreshGoroutines() (executors int, children memoryProofRequestChildren) {
 	stacks := make([]runtime.StackRecord, runtime.NumGoroutine()+16)
 	n, ok := runtime.GoroutineProfile(stacks)
 	for !ok {
@@ -462,22 +477,33 @@ func memoryProofRefreshGoroutines() (executors, requests int) {
 		n, ok = runtime.GoroutineProfile(stacks)
 	}
 	for _, stack := range stacks[:n] {
-		var executor, request bool
-		for _, pc := range stack.Stack() {
-			if fn := runtime.FuncForPC(pc); fn != nil {
-				name := fn.Name()
-				executor = executor || strings.Contains(name, "held.(*Store).refreshRoute") || strings.Contains(name, "held.(*refreshScan)") || strings.Contains(name, "held.pool.")
-				request = request || strings.Contains(name, "bus.connWatch.bound.") || strings.Contains(name, "bus.endReplies.") || strings.Contains(name, "bus.readWithin[")
+		frames := stack.Stack()
+		executor := false
+		entry := ""
+		for i := len(frames) - 1; i >= 0; i-- {
+			fn := runtime.FuncForPC(frames[i])
+			if fn == nil {
+				continue
+			}
+			name := fn.Name()
+			executor = executor || strings.Contains(name, "held.(*Store).refreshRoute") || strings.Contains(name, "held.(*refreshScan)") || strings.Contains(name, "held.pool.")
+			if entry == "" && !strings.HasPrefix(name, "runtime.") {
+				entry = name
 			}
 		}
 		if executor {
 			executors++
 		}
-		if request {
-			requests++
+		switch {
+		case strings.Contains(entry, "bus.endReplies."):
+			children.Unsubscribes++
+		case strings.Contains(entry, "bus.connWatch.bound."):
+			children.Watchers++
+		case strings.Contains(entry, "bus.readWithin["):
+			children.Reads++
 		}
 	}
-	return executors, requests
+	return executors, children
 }
 
 func memoryProofCheckRefresh(t *testing.T, rows []memoryProofRefreshStage) {
@@ -3076,9 +3102,10 @@ func (c *memoryProofComponent) churn(ctx context.Context, rounds int, base strin
 		barriers.open("decoded")
 		err := <-refreshDone
 		restore()
-		_, childrenAfterJoin := memoryProofRefreshGoroutines()
-		if childrenAfterJoin > 2*held.RefreshReadsPerRoute {
-			return read, fmt.Errorf("churn round %d accumulated %d request children after refresh join, bound=%d", round, childrenAfterJoin, 2*held.RefreshReadsPerRoute)
+		_, children := memoryProofRefreshGoroutines()
+		childrenAfterJoin := children.total()
+		if bound := 2 * held.RefreshReadsPerRoute; children.Unsubscribes > bound || children.Watchers > bound || children.Reads > bound {
+			return read, fmt.Errorf("churn round %d accumulated request children after refresh join beyond %d of a kind: %+v (%d in all)", round, bound, children, childrenAfterJoin)
 		}
 		if removalErr != nil {
 			return read, removalErr

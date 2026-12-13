@@ -79,12 +79,22 @@ type calibrationRead struct {
 }
 
 type refreshStageRead struct {
-	Stage                                                                   string
-	Peak                                                                    [2]int64
-	ExecutorGoroutines, RequestGoroutines, AddedGoroutines                  int
-	Heap, Stack, PendingReplies                                             uint64
-	ExecutorsAfterJoin, RequestChildrenAfterJoin, RequestChildrenAfterDrain int
+	Stage                                                  string
+	Peak                                                   [2]int64
+	ExecutorGoroutines, RequestGoroutines, AddedGoroutines int
+	Heap, Stack, PendingReplies                            uint64
+	ExecutorsAfterJoin, RequestChildrenAfterDrain          int
+	RequestChildrenAfterJoin                               requestChildren
 }
+
+// requestChildren counts the goroutines leader requests leave behind, each in the one bucket its
+// entry closure names. A cancelled request can own both an unsubscribe and a connection watcher
+// until each is scheduled to return, so each kind has a bound of its own.
+type requestChildren struct {
+	Unsubscribes, Watchers, Reads int
+}
+
+func (c requestChildren) total() int { return c.Unsubscribes + c.Watchers + c.Reads }
 
 type heldServer struct {
 	URL  string
@@ -709,7 +719,8 @@ observing:
 	runtime.ReadMemStats(&memory)
 	row.Stack = memory.StackInuse
 	row.Peak = [2]int64{peak[0].Load(), peak[1].Load()}
-	row.ExecutorGoroutines, row.RequestGoroutines = refreshGoroutines()
+	executors, children := refreshGoroutines()
+	row.ExecutorGoroutines, row.RequestGoroutines = executors, children.total()
 	var gateErr, scanErr error
 	if stage == "request" {
 		row.PendingReplies = uint64(active[0].Load() + active[1].Load())
@@ -744,7 +755,8 @@ observing:
 		defer drain.Stop()
 	draining:
 		for {
-			_, row.RequestChildrenAfterDrain = refreshGoroutines()
+			_, children := refreshGoroutines()
+			row.RequestChildrenAfterDrain = children.total()
 			if row.RequestChildrenAfterDrain == 0 {
 				break
 			}
@@ -759,11 +771,14 @@ observing:
 	return row, errors.Join(gateErr, scanErr)
 }
 
-// Runtime request children are not refresh executors: each outstanding leader
-// request's connection watch, the unsubscribe of an inbox no reply answered and
-// a bounded read of the connection's state each run on a goroutine of the
-// bus's own. A scan's executors are its route goroutine and its pool's workers.
-func refreshGoroutines() (executors, requests int) {
+// Runtime request children are not refresh executors: each outstanding leader request's
+// connection watch (bus.connWatch.bound), the unsubscribe of an inbox no reply answered
+// (bus.endReplies) and a bounded read of the connection's state (bus.readWithin) each run on a
+// goroutine of the bus's own. A goroutine is counted under the closure it started in, its
+// outermost frame outside the runtime, so a watcher's own bounded read and an executor waiting in
+// a bounded read are no children. A scan's executors are its route goroutine and its pool's
+// workers.
+func refreshGoroutines() (executors int, children requestChildren) {
 	stacks := make([]runtime.StackRecord, runtime.NumGoroutine()+16)
 	n, ok := runtime.GoroutineProfile(stacks)
 	for !ok {
@@ -771,22 +786,33 @@ func refreshGoroutines() (executors, requests int) {
 		n, ok = runtime.GoroutineProfile(stacks)
 	}
 	for _, stack := range stacks[:n] {
-		var executor, request bool
-		for _, pc := range stack.Stack() {
-			if fn := runtime.FuncForPC(pc); fn != nil {
-				name := fn.Name()
-				executor = executor || strings.Contains(name, "held.(*Store).refreshRoute") || strings.Contains(name, "held.(*refreshScan)") || strings.Contains(name, "held.pool.")
-				request = request || strings.Contains(name, "bus.connWatch.bound.") || strings.Contains(name, "bus.endReplies.") || strings.Contains(name, "bus.readWithin[")
+		frames := stack.Stack()
+		executor := false
+		entry := ""
+		for i := len(frames) - 1; i >= 0; i-- {
+			fn := runtime.FuncForPC(frames[i])
+			if fn == nil {
+				continue
+			}
+			name := fn.Name()
+			executor = executor || strings.Contains(name, "held.(*Store).refreshRoute") || strings.Contains(name, "held.(*refreshScan)") || strings.Contains(name, "held.pool.")
+			if entry == "" && !strings.HasPrefix(name, "runtime.") {
+				entry = name
 			}
 		}
 		if executor {
 			executors++
 		}
-		if request {
-			requests++
+		switch {
+		case strings.Contains(entry, "bus.endReplies."):
+			children.Unsubscribes++
+		case strings.Contains(entry, "bus.connWatch.bound."):
+			children.Watchers++
+		case strings.Contains(entry, "bus.readWithin["):
+			children.Reads++
 		}
 	}
-	return executors, requests
+	return executors, children
 }
 
 func measureFailedScanChurn(ctx context.Context, client *bus.Client, store *held.Store, timer *held.Timer, read calibrationRead) (calibrationRead, error) {
