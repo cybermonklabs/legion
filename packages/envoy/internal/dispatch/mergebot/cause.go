@@ -60,7 +60,6 @@ const (
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
 //     rules, macros and module extensions, and the files the module extensions read).
-//     These match the globalFile rule in tools/bazelci/cmd/bazel-replay/graph.go.
 //   - global_dirs: directories each file under which reaches every target: the workflows, which
 //     set each job's flags, environment and services and are no input of any target.
 //   - packages: every Bazel package of the job's checkout, as the directory, relative to the
@@ -72,8 +71,7 @@ const (
 //     Bazel's build events name it), status (the test summary's overall status: FAILED, TIMEOUT,
 //     REMOTE_FAILURE or FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and
 //     failed to build) and inputs: the repository files the target reads, sorted, relative to the
-//     workspace. They must cover the walk of tools/bazelci/cmd/bazel-replay/graph.go
-//     (Graph.Files) over `bazel query 'deps(<the group's failed targets>)' --output=streamed_jsonproto`
+//     workspace. They must cover `bazel query 'deps(<the group's failed targets>)' --output=streamed_jsonproto`
 //     at the job's checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
 //     the file each ends at, and each file under a directory among them; the group's run_under
