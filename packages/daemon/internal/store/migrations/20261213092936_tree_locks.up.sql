@@ -98,7 +98,7 @@
 --         where lower(p.repo) = lower(rec->>tg_argv[1]) and p.number = (rec->>tg_argv[2])::int)
 --     end;
 --     if tree is null and tg_op = 'DELETE' and tg_argv[0] in ('issue', 'claim', 'pull_request')
---         and legion_fence_cascades(tg_relid, tg_argv[1:tg_nargs - 1]) then
+--         and legion_fence_cascades(tg_relid, tg_argv[0], tg_argv[1:tg_nargs - 1]) then
 --       continue;
 --     end if;
 --     if tree is null or not (tree = any(held)) then
@@ -210,7 +210,7 @@ begin
       continue;
     end if;
     if tree is null and tg_op = 'DELETE' and tg_argv[0] in ('issue', 'claim', 'pull_request')
-        and legion_fence_cascades(tg_relid, tg_argv[1:tg_nargs - 1]) then
+        and legion_fence_cascades(tg_relid, tg_argv[0], tg_argv[1:tg_nargs - 1]) then
       continue;
     end if;
     if tree is null and tg_argv[0] = 'issue' and (rec->>tg_argv[1]) = any(keys) then
