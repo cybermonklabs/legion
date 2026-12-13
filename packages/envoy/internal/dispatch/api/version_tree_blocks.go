@@ -13,11 +13,11 @@ import (
 // markdown, in document order, in the shape the switch build's route answers (#8766): the
 // installed schema, not the client, decides which nodes are typed blocks and which attributes
 // hold block references. An empty text has no tree and holds no typed block, so it answers an
-// empty list. exact is whether the strict read takes markdown whole (pmdoc.DisplayExact). A text
-// it refuses part of is drawn with that part as its literal characters, and a tree this process
-// could not build or decode is no reading of the text, so both answer nil, which leaves
-// typed_blocks out: a client then never reads such a version as holding fewer typed blocks than
-// its text writes.
+// empty list. exact is whether the strict read takes markdown whole (pmdoc.DisplayExact). A tree
+// drawn from a text the strict read refuses, whether its refused part shows as literal characters
+// or as a block no fence closes, and a tree this process could not build or decode, are no
+// reading of the text this build stores, so both answer nil, which leaves typed_blocks out: a
+// client then never reads such a version as holding fewer typed blocks than its text writes.
 //
 // A typed block repeating the non-empty id of a typed block before it is not listed, since the
 // block index takes the first holder of an id for its node and lists no pointer of the repeat
