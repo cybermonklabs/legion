@@ -4671,10 +4671,10 @@ type Store interface {
 	// GatesForBasisArtifact is every gate whose basis names artifactID as the ancestor's document,
 	// in issue and then step order: the steps it stands open on and the steps pending on a request
 	// of it, of every tree. A step whose basis has ended is not among them.
-	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
+	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, ancestor, artifactID string) ([]DesignGate, error)
 	// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, in
 	// issue and then step order, of every tree.
-	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error)
+	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ancestor, ask string) ([]DesignGate, error)
 	// GatesOnBasisOfOtherProjects is every gate of an issue of project that Dispatch does not show
 	// done whose basis, standing or pending, is an issue of another project (the text of its key
 	// before the first "-"), in issue and then step order: the steps whose ancestor's events the
@@ -5054,6 +5054,7 @@ type Store interface {
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
+	PendingStatusWritesOf(ctx context.Context, tx pgx.Tx, key string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
 	// row was made with, empty while there is none.

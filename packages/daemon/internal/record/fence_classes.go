@@ -32,9 +32,10 @@ var FenceClasses = map[string]FenceClass{
 	"architect_stalled_notices": {Kind: "tree", Columns: []string{"tree"}},
 	"run_retros":                {Kind: "tree", Columns: []string{"tree"}},
 	"step_starts_rollback":      {Kind: "tree", Columns: []string{"tree"}},
-	"production_checks":         {Kind: "tree", Columns: []string{"tree"}},
 
-	"branch_refusals":                  {Kind: "issue", Columns: []string{"issue"}},
+	"branch_refusals": {Kind: "issue", Columns: []string{"issue"}},
+	// production_checks keeps a tree column that a move leaves stale, so the fence reads its issue.
+	"production_checks":                {Kind: "issue", Columns: []string{"issue"}},
 	"child_release_retries":            {Kind: "issue", Columns: []string{"issue"}},
 	"cleared_pull_requests":            {Kind: "issue", Columns: []string{"issue"}},
 	"close_reads":                      {Kind: "issue", Columns: []string{"issue"}},

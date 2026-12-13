@@ -99,15 +99,29 @@ func typeScope(fact Fact) treelock.Scope {
 		// Its own transaction runs admission's promotion pass (admit's passFact), which reads the
 		// whole project.
 		return treelock.Exclusive()
+	case Handover, ReparentRead:
+		// A move between trees (spec R2's cross-tree operations).
+		return treelock.Exclusive()
+	case GateRegistered:
+		// The registration writes a step resting on its basis ancestor, so it holds the ancestor's
+		// key too: its tree's, or its own issue key where it is not recorded (the design_gates
+		// fence).
+		if f.Basis != nil && f.Basis.Issue != "" && f.Basis.Issue != f.Issue {
+			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, OptionalIssues: []string{f.Basis.Issue}, IssueKeys: []string{f.Basis.Issue}}
+		}
+		return treelock.ForIssues(f.Issue)
 	case DispatchArtifact:
 		// Its handler reads every step of another root that rests on the document (workflow's
-		// basisArtifact), across the project.
-		return treelock.Exclusive()
+		// basisArtifact), which the ancestor guard allows under the key of the document's issue:
+		// its tree's, or its own issue key where it is not recorded.
+		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key}}
 	case DispatchIssue:
-		if f.ShowsLeave() {
-			// A cue: its handler reads every step of another root that rests on the issue
-			// (workflow's readBasisOnCue), across the project.
-			return treelock.Exclusive()
+		if !f.HandedOver {
+			// An issue without the legion label may have no record: its update takes its tree
+			// where it is recorded and its own issue key, under which the leave cue's read of the
+			// steps resting on it (workflow's readBasisOnCue) is allowed. A labelled issue with no
+			// record is refused at the take (LGT03) and runs exclusive, as its admission must.
+			return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key}}
 		}
 		return treelock.ForIssues(f.Key)
 	}
@@ -124,8 +138,8 @@ func pullRequestScope(repo string, number int) treelock.Scope {
 // ShowsLeave says whether the update shows its issue leaving R1's first condition, the condition
 // a step resting on the issue as an ancestor waits on: Dispatch shows it accepted (done or retro,
 // record.AcceptedStatus) or it does not carry the legion label. Such an update is a cue for every
-// step of another root resting on the issue (workflow's readBasisOnCue), so its scope is exclusive
-// (ScopeOf).
+// step of another root resting on the issue (workflow's readBasisOnCue), whose read the ancestor
+// guard allows under the issue's key (ScopeOf).
 func (f DispatchIssue) ShowsLeave() bool {
 	return record.AcceptedStatus(f.Status) || !f.HandedOver
 }
