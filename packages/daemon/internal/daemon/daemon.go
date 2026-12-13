@@ -774,6 +774,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
+		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
 		plan.reviewCommits = workflow.reviewCommits
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.controllerRepository, plan.controllerSkills = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills
@@ -1757,6 +1758,10 @@ type plan struct {
 	// reviewHead fences delivery and held messages to the head in the store.
 	reviewHead    func(ctx context.Context, issue string) (string, error)
 	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
+	// firstMessageKeepEnds is when the keep of the first message that gave a claim its launch ends,
+	// zero for every other launch (workflowRuntime.firstMessageKeepEnds): the one reviewer launch
+	// with no recorded pull request that waits for one; nil without a workflow, which waits for none.
+	firstMessageKeepEnds func(ctx context.Context, c supervise.Claim) (time.Time, error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
 	// repositoryRoles), which every launch composes with Legion's role text as its mode says
@@ -3260,6 +3265,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
+		FirstMessageKeepEnds:      p.firstMessageKeepEnds,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
 		AdoptionBackgroundLimit:   cfg.WorkerBackground,
 		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,

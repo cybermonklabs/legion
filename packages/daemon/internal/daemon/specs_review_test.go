@@ -176,7 +176,9 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	}
 }
 
-// Delivery sees no head before an issue has a pull request; the reviewer launch waits for it.
+// Delivery can read an empty head before an issue has a pull request.
+// A repository reviewer cannot launch without that record: the read refuses, and only the machine
+// turns the refusal into a wait, for a first message's launch alone (supervise's reviewRefusal).
 func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -184,8 +186,9 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
-	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1"); !errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
-		t.Fatalf("review launch without a pull request = %q..%q, %v; want a wait", base, head, err)
+	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1"); !errors.Is(err, supervise.ErrNoReviewPullRequest) ||
+		errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
+		t.Fatalf("review launch without a pull request = %q..%q, %v; want a refusal that is no wait", base, head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "code" {

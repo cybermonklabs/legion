@@ -1537,6 +1537,13 @@ type Deps struct {
 	// turn while this answered another head (reviewTurnEnded). It is asked only of a reviewer.
 	// nil asks nothing and holds nothing back.
 	ReviewHead func(ctx context.Context, issue string) (string, error)
+	// FirstMessageKeepEnds is when the keep of the first message that gave c its claim ends, the
+	// zero time where c's newest start (Claim.LastStartRow) is no first-message start of the run
+	// c's issue stands in that is still queued (internal/daemon's workflowRuntime.firstMessageKeepEnds):
+	// the one launch with no recorded pull request that waits for one (firstMessageWaits). It is
+	// asked only of a reviewer whose issue records no pull request. nil answers the zero time, so
+	// every such launch is refused, as before first messages started a role.
+	FirstMessageKeepEnds func(ctx context.Context, c Claim) (time.Time, error)
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
@@ -4849,10 +4856,51 @@ type launchTry struct {
 // it only for such a wait: a refusal the next try would meet again is charged to the launch budget.
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
 
-// ErrReviewPullRequestWaits is a reviewer launch waiting for its first recorded pull request
-// (internal/daemon's reviewCommits): a reviewer reviews only commits the record holds, so its launch
-// waits until the pull request is recorded, charging nothing (launchTries).
+// ErrNoReviewPullRequest is a reviewer launch whose issue records no pull request
+// (internal/daemon's reviewCommits): a reviewer reviews only commits the record holds (#7658). It
+// is a refusal, which launchTries charges to the launch budget as every refusal, so the claim fails
+// once that budget runs out and its architect is told. The one exception is the launch
+// firstMessageWaits names, which waits for the pull request instead (ErrReviewPullRequestWaits).
+var ErrNoReviewPullRequest = errors.New("a reviewer reviews only commits the record holds")
+
+// ErrReviewPullRequestWaits is a reviewer launch whose issue records no pull request
+// (ErrNoReviewPullRequest) that waits for one, charging nothing (launchTries): the launch of a
+// reviewer that got its claim from its first message, before its step, while that message can
+// still arrive (firstMessageWaits, R1 of dispatch://INFRA-8837).
 var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
+
+// firstMessageWaits is whether a reviewer launch whose issue records no pull request
+// (ErrNoReviewPullRequest) waits for one rather than being refused: only the launch of the
+// first-message start that gave the claim (Claim.LastStartRow), before the role's step, while that
+// message's keep has not ended by the machine's clock (Deps.FirstMessageKeepEnds), so every such
+// wait ends by that keep's end (dispatch://INFRA-8837/comment/2ff81cad-ef53-4fe5-b2a9-c8807245236b).
+// Every other launch is refused as before first messages started a role: a step's, a production
+// check's, a wake's, a retry's, and that first message's once its keep has ended.
+func (m *Machine) firstMessageWaits(ctx context.Context) (bool, error) {
+	if m.deps.FirstMessageKeepEnds == nil {
+		return false, nil
+	}
+	ends, err := m.deps.FirstMessageKeepEnds(ctx, m.current())
+	if err != nil || ends.IsZero() {
+		return false, err
+	}
+	return m.deps.Clock.Now().Before(ends), nil
+}
+
+// reviewRefusal is what a reviewer launch whose issue records no pull request ends with: err, a
+// refusal, where firstMessageWaits answers no, and err wrapped as a wait for that pull request
+// (ErrReviewPullRequestWaits) where it answers yes. A read of the first-message start
+// that failed refuses the launch too, the read's failure beside err: a refusal of that read is
+// bounded by the launch budget, where a wait for it would not be.
+func (m *Machine) reviewRefusal(ctx context.Context, err error) error {
+	switch waits, read := m.firstMessageWaits(ctx); {
+	case read != nil:
+		return errors.Join(err, read)
+	case waits:
+		return fmt.Errorf("%w: %w", err, ErrReviewPullRequestWaits)
+	}
+	return err
+}
 
 // reviewPullRequestRetry is the most a reviewer's launch that waits for its first recorded pull
 // request (ErrReviewPullRequestWaits) waits before it asks the record again: the probe interval
@@ -4993,14 +5041,21 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.relaunchAtProbe(l)
 			return errors.Join(err, m.persist(starting))
 		}
+		// A reviewer whose issue records no pull request is refused (ErrNoReviewPullRequest), and
+		// charged below as every refusal is, but for the launch of its first message's start,
+		// which waits for the pull request while that message can still arrive (reviewRefusal).
+		if errors.Is(err, ErrNoReviewPullRequest) {
+			err = m.reviewRefusal(starting, err)
+		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 		if errors.Is(err, ErrLaunchWaits) {
 			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
 			// started, nothing about the claim refused it, so nothing is charged, and the same
 			// launch is tried again after a bounded delay: the probe interval, or at most
-			// reviewPullRequestRetry for a reviewer whose issue records no pull request yet, whose
-			// retries ask the record before they take a wake (reviewPullRequestWaits). The failure
-			// stays on the claim, so an operator reading a claim that waits sees what it waits for.
+			// reviewPullRequestRetry for a reviewer that waits for its issue's pull request
+			// (ErrReviewPullRequestWaits), whose retries ask the record before they take a wake
+			// (reviewPullRequestWaits). The failure stays on the claim, so an operator reading a
+			// claim that waits sees what it waits for.
 			err = errors.Join(err, m.stopPrevious(starting))
 			delay := m.deps.Timeouts.Probe
 			if errors.Is(err, ErrReviewPullRequestWaits) {
@@ -5189,17 +5244,22 @@ func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 // first recorded pull request (launchTry.review, ErrReviewPullRequestWaits). It reads the head the
 // record holds for the issue's pull request (Deps.ReviewHead) after the launch's own checks and
 // before the launch takes a place in the wake pacing (launchGated, reserveWake). While the record
-// holds none, it writes the try's line and arms the next try after reviewPullRequestRetry, as the
-// try that waited did (launchTries), charging nothing and leaving the claim launching with that
-// try's failure, so a reviewer that waits for its pull request takes none of its project's paced
-// wakes. A recorded head, a read that failed and a daemon that reads no head let the launch go on
-// to the wake gate: its spec reads the record itself.
+// holds none and the launch still waits for it (firstMessageWaits), it writes the try's line and
+// arms the next try after reviewPullRequestRetry, as the try that waited did (launchTries),
+// charging nothing and leaving the claim launching with that try's failure, so a reviewer that
+// waits for its pull request takes none of its project's paced wakes. A recorded head, a launch
+// that waits no more (its first message's keep has ended), a read that failed and a daemon that
+// reads no head let the launch go on to the wake gate: its spec reads the record itself, and a
+// launch that waits no more is refused there and charged (reviewRefusal).
 func (m *Machine) reviewPullRequestWaits(ctx context.Context, l launchTry) (bool, error) {
 	if m.deps.ReviewHead == nil {
 		return false, nil
 	}
 	head, err := m.deps.ReviewHead(ctx, m.claim.Issue)
 	if err != nil || head != "" {
+		return false, nil
+	}
+	if waits, err := m.firstMessageWaits(ctx); err != nil || !waits {
 		return false, nil
 	}
 	delay := min(m.deps.Timeouts.Probe, reviewPullRequestRetry)

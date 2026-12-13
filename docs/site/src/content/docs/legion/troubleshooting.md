@@ -1867,15 +1867,23 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
   not answer a reviewer's pull request read, or answered it at another head than the record's, or
-  the reviewer's issue has no recorded pull request yet (`no pull request is recorded for <issue>`
-  in `error`). Nothing starts and nothing is counted; the claim waits `launching` with the reason
-  as its last start failure, and is tried again after `retryAfter`: the probe interval, or at most
-  30 seconds for a reviewer waiting for its pull request. A waiting reviewer's try reads the
-  record for its pull request before it takes a wake of the pacing, so the wait spends none of the
-  project's paced wakes; it logs this line again at each try. Any other timer's try that waits
-  again logs **`supervise: a timer's relaunch waits again`** (WARN). A reviewer starts at the
-  recorded head once its pull request is recorded; a first message sent to it meanwhile is kept by
-  Envoy for its keep (one hour at the default), and its sender gets a dead letter when the keep
+  a reviewer started by its first message has no recorded pull request yet (`no pull request is
+  recorded for <issue>` and `the reviewer waits for a recorded pull request` in `error`). Nothing
+  starts and nothing is counted; the claim waits `launching` with the reason as its last start
+  failure, and is tried again after `retryAfter`: the probe interval, or at most 30 seconds for a
+  reviewer waiting for its pull request. A waiting reviewer's try reads the record for its pull
+  request before it takes a wake of the pacing, so the wait spends none of the project's paced
+  wakes; it logs this line again at each try. Any other timer's try that waits again logs
+  **`supervise: a timer's relaunch waits again`** (WARN). Only the reviewer whose claim its first
+  message's start made (the start row marked `firstMessage`), before its own step, waits for its
+  pull request, and only while that row is queued and less than 3 hours 5 minutes old, the longest
+  that message can stay in Envoy's keep. Every other reviewer launch whose issue has no recorded
+  pull request is refused and counted, as before first messages started a role: its step's start,
+  a production check's look, a wake, a retry, and the first message's own launch past that bound.
+  It logs **`supervise: launch failed`** with `no pull request is recorded for <issue>` at each
+  try, and the claim fails once `launch_failure_limit` tries are refused, so the issue's architect
+  is told. A waiting reviewer starts at the recorded head once its pull request is recorded; the
+  first message waits in Envoy's keep meanwhile, and its sender gets a dead letter when the keep
   ends first. When the issue leaves the workflow, the claim's suspension is held, as any launching
   claim's is, and the next try suspends the claim instead of launching it; when the issue is its
   tree's root and the tree's cleanup runs first (at once where the tree lingers for no time), the
