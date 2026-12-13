@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -109,6 +110,7 @@ var removedSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_ASSET_STORE_BUCKET", "every server process now keeps its build's dashboard assets in Dispatch's database"},
 	{"DISPATCH_REPO_PROJECTS", "a project's default repository: `PUT /api/v1/projects/{key}/default-repository`, or Settings → Projects"},
 	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
+	{"DISPATCH_LEGION_STATUS_SCOPE", "Dispatch no longer refuses a status write of a Legion issue for its credential's scope; the scope legion-status still proves a daemon's own token for its step records, plans and role-holder publications"},
 }
 
 // retiredSettings are no longer read, but an older deployment may still set them when a
@@ -294,6 +296,26 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
 	}
 	return caps, nil
+}
+
+// mergeBotModes is DISPATCH_MERGE_BOT_MODES as the boot takes it, each repository one of repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseModes): unset, every
+// repository's bot is off, and a refused entry refuses the start, naming the setting.
+func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
+	modes, err := mergebot.ParseModes(env.get("DISPATCH_MERGE_BOT_MODES"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
+	}
+	return modes, nil
+}
+
+// mergeBotGroupSizes requires a fixed N for each repository in print mode.
+func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes) (mergebot.GroupSizes, error) {
+	sizes, err := mergebot.ParseGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES"), repos, modes)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
+	}
+	return sizes, nil
 }
 
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and

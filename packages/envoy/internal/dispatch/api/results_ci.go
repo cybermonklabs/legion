@@ -120,8 +120,8 @@ type ciRun struct {
 // with a named commit, any at that commit. A check that names a repository in `ci_repo` is read
 // at the heads of the issue's pull requests in that repository alone, compared without case
 // (R3): a head of another repository is no head of the check, and no check run is read there for
-// it. It records each check's scope (comparisonReader.ciScopes) before it compares any check, so
-// the heads a check is read at are the heads its comparison names. Checks share one GitHub read
+// it. Its comparison reads the same scope from the check's `ci_repo` (ciRepoScope), so the heads
+// a check is read at are the heads its comparison names. Checks share one GitHub read
 // per repository and commit, and all those reads share one deadline. A failed GitHub read makes
 // that head unread, while a failed Dispatch database read returns an error.
 //
@@ -136,11 +136,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
 			attributes := docs.CheckAttributesOfBlock(checks[index])
-			scope := s.ciRepoScopeOf(attributes.CIRepo)
-			if scope != "" {
-				reader.ciScopes[checks[index].BlockID] = scope
-			}
-			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: scope})
+			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: s.ciRepoScopeOf(attributes.CIRepo)})
 		}
 	}
 	if len(proved) == 0 {
@@ -498,14 +494,10 @@ type provedCI struct {
 	unordered bool
 }
 
-// ciRepoScope is the scope of the repository whose heads alone a check is read at and compared
-// with (R3): that of the trimmed `ci_repo` of a check CI proves that carries one (ciRepoScopeOf),
-// and "" for every other check. deriveCIResults records the scope of each check CI proves
-// (ciScopes) before it compares any check, so the `ci_repo` of an ordinary check, one whose
-// `ci_check` is missing or breaks a rule of a check CI proves, scopes nothing, and a check is
-// compared within one scope whether deriveCIResults or answer asks for its comparison.
-func (c *comparisonReader) ciRepoScope(check displaymodel.CheckBlock) string {
-	return c.ciScopes[check.BlockID]
+// ciRepoScope is a check's repository applicability, independent of CI derivation.
+// Invalid nonempty scope stays nonempty, so it never falls back to every repository.
+func (s *server) ciRepoScope(check displaymodel.CheckBlock) string {
+	return s.ciRepoScopeOf(strings.TrimSpace(check.CIRepo))
 }
 
 // ciRepoScopeOf is the scope a `ci_repo`, trimmed as the rules read it, names: the repository in
@@ -710,6 +702,9 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA, words),
 		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID,
 	}
+	// Keep the repository that actually produced this result, including on a named read
+	// whose comparison has no head subjects. Reuse the CI answer's retained name.
+	result.CommitRepo = &answer.Repo
 	return answer, &result
 }
 
