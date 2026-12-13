@@ -248,6 +248,9 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"outbox: a supervise row of A", &trees, []string{outboxRow("supervise", "A-1")}, true},
 		{"none: a row of A", &none, []string{`insert into issue_holds (issue, held_at) values ('A-1', now())`}, false},
 		{"none: a state_admission row", &none, []string{outboxRow("state_admission", "A-1")}, true},
+		{"none: the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("TEST", MemoryGuardKillNotice)}, true},
+		{"none: the project's tick controller notice", &none, []string{controllerNoticeRow("TEST", TickNotice)}, false},
+		{"none: an issue's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("B-1", MemoryGuardKillNotice)}, false},
 		{"nothing taken: a row of B", nil, []string{`update issues set title = 'b.' where key = 'B-1'`}, true},
 		{"nothing taken: an exclusive row", nil, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, true},
 	} {
@@ -448,4 +451,11 @@ func settledHead(number int) string {
 func outboxRow(kind, issue string) string {
 	return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('` + kind + `', '` + issue + `', '{}', 0, now(), '')`
+}
+
+// controllerNoticeRow is a controller notice of kind for issue, which is the project's key for a
+// notice of the project's own.
+func controllerNoticeRow(issue string, kind NoticeKind) string {
+	return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('controller_notice', '` + issue + `', '{"kind": "` + string(kind) + `"}', 0, now(), '')`
 }
