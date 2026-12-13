@@ -32,7 +32,6 @@ import {
   marksThread,
   useMarkAllRead,
 } from "./mark-all";
-import { useUnreadThreadCount } from "./useInboxCount";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -62,9 +61,8 @@ function repliesAnswer(
 /**
  * The bar the Inbox draws **Mark all read** in (`Inbox.tsx`): an action of its **More**, kept
  * there at every width, with what a refused or stopped press says under the bar, and the one
- * number the sidebar's Inbox count and the compact header's Inbox link both read beside it
- * (`useUnreadThreadCount` over `myRepliesCountQuery`, which is what `Sidebar.tsx` and `app.tsx`
- * each add their Needs-you count to). The list is the reader's Reply and Agent rows, which the
+ * unread-thread count beside it (`myRepliesCountQuery`), which is one part of the production
+ * Inbox number (`useInboxCount`). The list is the reader's Reply and Agent rows, which the
  * Inbox draws from `inboxThreadsQuery`. The bar is the surface the action, its refusal and
  * the word of a press the reader stopped live on; the press itself is the Inbox's own hook,
  * which is what this file is about.
@@ -76,7 +74,7 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
     thread,
   }));
   const markAll = useMarkAllRead({ asOf: AS_OF, filters, rows });
-  const count = useUnreadThreadCount();
+  const count = useQuery(myRepliesCountQuery()).data;
   return (
     <>
       <output data-testid="inbox-count">{count}</output>

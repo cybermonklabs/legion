@@ -136,9 +136,6 @@ interface Parties {
   readonly session?: Agent;
 }
 
-/** Answers the registry's and the people's reads with `parties`, as the shell has read them: the
- *  states read of the session and the role, answered before the row mounts, and every states read
- *  the row sends as it mounts, answered over the same listener. */
 function knowParties(queryClient: QueryClient, { login, role, session }: Parties): void {
   const agents = [
     ...(session === undefined ? [] : [session]),
@@ -338,7 +335,7 @@ test("an author is drawn by a name and a shape of its own kind", () => {
 /** One row of the tree as `ConversationRows` draws it, its body open: the node as the tree model
  *  built it, its author named by the page's one rule for naming one (`AgentText.author`). */
 function TreeRow({ node: drawn }: { node: TreeNode }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(drawn.author);
   return (
     <NodeRow
       author={{
@@ -2136,6 +2133,52 @@ test("a chip names a deleted post by its citation then its deleted line, and an 
       expect(drawn()).toEqual([
         `CORE-1 · comment by alice · Deleted by ${CONTROL_LABELS.unnamed_author}`,
         "CORE-1 · message by alice · edited",
+      ])
+    );
+    const drawnChips = [...view.container.querySelectorAll("[data-node-chip]")];
+    expect(drawnChips[0]?.querySelector("a [data-post-deleted]")?.className).toContain("italic");
+    expect(drawnChips[1]?.querySelector("[data-post-deleted]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A document its delete marked keeps its address, and the batched read answers it standing with
+// the delete's mark (`deleted_at`, `deleted_by`). A chip naming it, built by the page's own rule
+// (`treeContext`), draws the deleted line in the deleted line's italic, where a standing
+// document's chip draws the page's word for a document: its reader learns why it opens no text.
+test("a chip naming a deleted document draws the deleted line, not the word for a document", async () => {
+  await warmMarkdownRenderer();
+  const notes = `dispatch://${KEY}/artifact/notes-md`;
+  const standing = `dispatch://${KEY}/artifact/release-md`;
+  const reads = {
+    issue: issueDetails(),
+    targets: [
+      {
+        deleted_at: DELETED_AT,
+        deleted_by: UNTITLED,
+        gone: false,
+        kind: "artifact",
+        name: "notes.md",
+        ref: notes,
+      },
+      { gone: false, kind: "artifact", name: "release.md", ref: standing },
+    ],
+  } satisfies IssueTreeReads;
+  const context = treeContext(reads);
+  const chips = [context.chipOf(notes), context.chipOf(standing)];
+  expect(chips[0]?.deletedAt).toBe(DELETED_AT);
+  const view = renderRow(node({ chips, id: "comment-9", text: "Read these.", type: "comment" }), {
+    body: false,
+    published: { ...targetNaming(reads), asked: new Set([notes, standing]) },
+  });
+  try {
+    const drawn = () =>
+      [...view.container.querySelectorAll("[data-node-chip]")].map((chip) => chip.textContent);
+    await waitFor(() =>
+      expect(drawn()).toEqual([
+        `Deleted by ${CONTROL_LABELS.unnamed_author}`,
+        NODE_TYPE_NAMES.document,
       ])
     );
     const drawnChips = [...view.container.querySelectorAll("[data-node-chip]")];

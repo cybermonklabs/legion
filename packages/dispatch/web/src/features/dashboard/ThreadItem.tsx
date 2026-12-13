@@ -34,6 +34,7 @@ import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { useAgentText } from "../refs/AgentName";
+import { CachedNaming } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
@@ -124,7 +125,7 @@ function unreadEntries<Write extends Entry>(
 }
 
 function EntryView({ entry, source }: { entry: Entry; source: TextSource | undefined }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(entry.author);
   return (
     <li className="space-y-1" data-thread-entry={entry.id}>
       <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
@@ -237,10 +238,6 @@ function ReplyThread({
           parentKind={parentKind}
         />
       ) : (
-        // The composer holds the view of every session without `seen` while its draft names a
-        // party it delivers to, and its picker holds the full list while it is open; otherwise it
-        // reads the state rows of what it delivers to - its thread's target - from the scoped
-        // views. Drawing it with a draft that names nobody sends no full list read.
         <MentionComposer
           agentNames="cache"
           box="inbox-thread-reply"
@@ -415,7 +412,9 @@ function AskThreadItem({
   );
 }
 
-/** One thread item, by its kind. A row of any other kind draws nothing here. */
+/** One thread item, by its kind. A row of any other kind draws nothing here. Its text names,
+ *  including its citations and reply quote, stay passive (`CachedNaming`), as Dashboard's
+ *  `agentNames="cache"` convention requires. A draft's addressed parties still read their states. */
 export function ThreadItem({
   closed,
   issueKey,
@@ -432,11 +431,13 @@ export function ThreadItem({
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
+  let thread: ReactNode;
   switch (row.kind) {
     case "ask":
-      return <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
+      thread = <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
+      break;
     case "comment":
-      return (
+      thread = (
         <CommentThread
           closed={closed}
           issueKey={issueKey}
@@ -445,8 +446,9 @@ export function ThreadItem({
           viewer={viewer}
         />
       );
+      break;
     case "message":
-      return (
+      thread = (
         <MessageThread
           closed={closed}
           issueKey={issueKey}
@@ -455,7 +457,9 @@ export function ThreadItem({
           viewer={viewer}
         />
       );
+      break;
     default:
       return null;
   }
+  return <CachedNaming.Provider value={true}>{thread}</CachedNaming.Provider>;
 }

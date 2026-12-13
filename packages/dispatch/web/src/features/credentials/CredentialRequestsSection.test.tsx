@@ -709,7 +709,6 @@ test("reads the states of its sessions once for the whole list, not once per pen
     expect(views.agents.subscribes()).toHaveLength(1);
     expect(listAgentStates).not.toHaveBeenCalled();
 
-    // A second row of the same session mounts 11s later - past the 10s staleTime.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
@@ -720,7 +719,6 @@ test("reads the states of its sessions once for the whole list, not once per pen
     rerender(tree([row1, row2]));
     await act(async () => {});
 
-    // A third row of it mounts another 11s later.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
@@ -734,7 +732,6 @@ test("reads the states of its sessions once for the whole list, not once per pen
     expect(views.agents.subscribes()).toHaveLength(1);
     expect(listAgentStates).not.toHaveBeenCalled();
 
-    // A row naming another session replaces the scoped subscription with one naming both.
     const row4 = pendingSecretRow({
       record_id: "req-4",
       session: { enrollment: "sess-4", request: null },

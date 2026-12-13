@@ -359,7 +359,6 @@ export function drawBoxPage(
   client.setQueryData(["asks", KEY], reads.asks);
   client.setQueryData(["comments", KEY], reads.comments);
   client.setQueryData(["issue-messages", KEY], []);
-  // The planner's state, as the page's states read of it answered before the page mounted.
   seedChunk(client, namesValues({ sessions: [plannerAgent().session_id] }), [plannerAgent()]);
   const held: { writer?: OutlineWriter } = {};
   let writerMount = 0;

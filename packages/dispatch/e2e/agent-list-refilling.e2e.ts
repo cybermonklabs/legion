@@ -19,20 +19,10 @@ import { openRefPicker } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The Envoy listener refuses its two list reads while its copy of a bucket cannot be served: 503,
-// `Retry-After` and code `refilling` (the fake's `refilling` state). Dispatch answers that as
-// ENVOY_REFILLING on both reads of the agent registry - the full list (`GET /api/v1/agents`) and
-// the states read of the sessions and roles a page draws (`GET /api/v1/agents/states`), which
-// both read the listener's list - and every view that reads either, or an owner's
-// subscribers, says the list is refilling where it would otherwise say an agent is absent: no
-// "No agents are connected", no "may have ended", no "No reference matches" in the reference
-// picker, no subscriber or recipient count, no offline dot and no no_holder route marker. A view
-// that reads every session (the Agents page, the reference picker while open) says it from the
-// full list, every other view from the states read. A listener that could not answer at all (the
-// fake's `down` state) is unreachable wording on the same views, never the refilling notice.
-//
-// Open agents views retain their last rows and report the listener's next answer through the
-// body's listener field, so no page timer decides when a row sees that answer.
+// A refused registry read cannot establish absence. Open agents views retain their last rows and
+// report the listener's next answer through the body's listener field, without a page timer. An
+// HTTP read's shared retry policy waits Retry-After plus jitter before reporting failure, so these
+// rows use a one-second Retry-After to fit its two retries inside REFILL_TIMEOUT.
 
 const REFILLING = "The agent list is refilling. Try again in a moment.";
 const ROW_RETRY_AFTER_SECONDS = 1;
@@ -110,12 +100,8 @@ async function expectPlannerFacts(page: Page): Promise<void> {
   await expect(footer.getByTestId("agent-footer-dir")).toHaveText("/srv/refill-planner");
 }
 
-/** The states read of the planner and the watcher, as a page that draws them asks it. */
 const STATES_READ = `/api/v1/agents/states?id=${planner.session_id}&id=${watcher.session_id}`;
 
-/** What the server answers `path` - `GET /api/v1/agents`, or the states read (`STATES_READ`),
- *  which reads the same listener list and so answers its refusals alike - with its status, its
- *  `Retry-After` and its code. */
 async function agentsAnswer(path = "/api/v1/agents"): Promise<{
   code: unknown;
   retryAfter: string | null;
@@ -418,13 +404,8 @@ test("an empty list that starts refilling never says nobody is connected", async
 test("a listener refilling from the first read shows every view refilling", async ({ browser }) => {
   test.setTimeout(120_000);
   const fixture = await seedRefillFixture([planner, watcher]);
-  // What every view below reads, the agents list and the states read alike: Dispatch's own
-  // refilling answer, not an unreachable listener, with the listener's `Retry-After` passed on as
-  // it is - the real listener's 5, and then the rows' own 1, which the views below wait out. The
-  // server `e2e/run-server.sh` starts keeps no copy of the listener's list
-  // (`DISPATCH_TEST_ROSTER_UNCACHED=1`), so each read asks the fake listener and the second figure
-  // shows at the next read; a server that keeps one serves a copy at most 5 s old
-  // (`routeRosterTTL`, internal/dispatch/api/issue_route_status.go), which the poll waits out.
+  // The harness disables roster caching, so changing Retry-After reaches the next read rather
+  // than waiting out the production cache's five-second TTL.
   await setListsState("refilling");
   const refusedFirst = { code: "ENVOY_REFILLING", retryAfter: "5", status: 503 };
   expect(await agentsAnswer()).toEqual(refusedFirst);

@@ -3,7 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import { type MutationKey, useQueryClient } from "@tanstack/react-query";
+import { type MutationKey, onlineManager, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
@@ -30,6 +30,7 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
+import type { WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -67,10 +68,11 @@ import {
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
-import { type AgentText, useAgentText } from "../refs/AgentName";
+import { type AgentText, useAgentText, useCachedAgentText } from "../refs/AgentName";
 import {
   type AgentRow,
   addressNames,
+  readAgentStates,
   useAgentStateRows,
   useAgentStates,
 } from "../refs/agent-registry";
@@ -289,21 +291,22 @@ function keptCheckLine(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
-/** What the composer shows for `refusal`, which ended the send `request`: the host's own words,
- *  where it has some about the mark this send names - the margin's, when the server refused the
- *  send for a mark it cannot see and the margin could not write that mark again - else, for a send
- *  that ended without Dispatch's verdict, what became of it in the words of what it is
- *  (`sendKind`), since the refusal's own words are a message's, and what its Retry does by the
- *  send's method (`sendMethod`), as every surface says it (`stoppedWriteNote`): a reload
- *  interrupted it before any request of it went out, so it was not sent; its key is spent, so a
- *  Retry is a new write; or it stopped after its request went out, so Dispatch has not confirmed
- *  it; else the words of a refusal written for the reader (the server's missing anchor, a stopped
- *  send the reader carried to another address, a text past a bound Dispatch holds it to, a text
- *  holding a decision block), else the page's wording around what went wrong
- *  (`COMPOSER_WORDS.refused`). */
+/** What the composer shows for `refusal`, which ended the send `request`, or refused the read a
+ *  send waited on before any request of it was held (`useComposerSend`'s `prepare`), when there
+ *  is no `request`: the host's own words, where it has some about the mark this send names - the
+ *  margin's, when the server refused the send for a mark it cannot see and the margin could not
+ *  write that mark again - else, for a send that ended without Dispatch's verdict, what became of
+ *  it in the words of what it is (`sendKind`), since the refusal's own words are a message's, and
+ *  what its Retry does by the send's method (`sendMethod`), as every surface says it
+ *  (`stoppedWriteNote`): a reload interrupted it before any request of it went out, so it was not
+ *  sent; its key is spent, so a Retry is a new write; or it stopped after its request went out, so
+ *  Dispatch has not confirmed it; else the words of a refusal written for the reader (the server's
+ *  missing anchor, a stopped send the reader carried to another address, a text past a bound
+ *  Dispatch holds it to, a text holding a decision block), else the page's wording around what
+ *  went wrong (`COMPOSER_WORDS.refused`). */
 function refusalMessage(
   refusal: Error,
-  request: SentRequest,
+  request: SentRequest | undefined,
   anchor: ComposerAnchor | undefined,
   anchorRefusal: AnchorRefusal | undefined
 ): string {
@@ -311,7 +314,11 @@ function refusalMessage(
   if (anchorMissing && anchorRefusal !== undefined && anchorRefusal.markId === anchor?.mark_id) {
     return anchorRefusal.text;
   }
-  if (refusal instanceof SendStoppedError && !(refusal instanceof SendMovedError)) {
+  if (
+    request !== undefined &&
+    refusal instanceof SendStoppedError &&
+    !(refusal instanceof SendMovedError)
+  ) {
     const words = SEND_KIND_WORDS[sendKind(request)];
     return stoppedWriteNote(words.what, words.made, {
       method: sendMethod(request),
@@ -438,15 +445,16 @@ function isOutlineRefusalCode(code: string | undefined): code is OutlineRefusalC
   return OUTLINE_REFUSAL_CODES.some((known) => known === code);
 }
 
-/** What the issue page's box says of `refusal`, which ended the send `request`, in its host's
- *  words (`OutlineAnswers`): a send that ended without Dispatch's verdict by how it ended - one a
+/** What the issue page's box says of `refusal`, which ended the send `request` - or refused the
+ *  read a send waited on, when there is no `request` (`refusalMessage`) - in its host's words
+ *  (`OutlineAnswers`): a send that ended without Dispatch's verdict by how it ended - one a
  *  reload interrupted before any request of it went out, and a stopped one the reader carried to
  *  another address, by what it is (`sendKind`) - a refusal by its code, and one sentence for every
  *  other end - never Dispatch's own words. A sentence that names how many hours Dispatch keeps a
  *  write's key is joined around them (`KEY_HOURS`), as `moved` is around where the send went. */
 function outlineRefusalMessage(
   refusal: Error,
-  request: SentRequest,
+  request: SentRequest | undefined,
   answers: OutlineAnswers
 ): string {
   if (refusal instanceof SendMovedError) {
@@ -454,7 +462,7 @@ function outlineRefusalMessage(
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
-  if (refusal instanceof SendInterruptedError)
+  if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
   if (refusal instanceof SendStoppedError) {
     const { after, before } = answers.stopped.unconfirmed;
@@ -897,6 +905,7 @@ export function MentionComposer({
 }: MentionComposerProps): ReactNode {
   const frame = typeof hostFrame === "object" ? hostFrame.atFoot : hostFrame;
   const frameAtFoot = typeof hostFrame === "object";
+  const queryClient = useQueryClient();
   /** The statement the issue page's box comments on: part of the address the composer shows, as
    *  its reply is. */
   const statement = outline?.anchor;
@@ -1085,7 +1094,7 @@ export function MentionComposer({
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
-  const text = useAgentText();
+  const labels = useCachedAgentText();
   const compact = inline || edit !== undefined;
   /** Drawn as the issue page's box at the foot of its outline (`OutlineLook`). */
   const outlined = outline !== undefined;
@@ -1133,7 +1142,6 @@ export function MentionComposer({
   // held to that read, and has the host's list of comments read again too (`commentListKey`). It
   // reads as the refusal comes, and as an editor mounts over one, whose host may hold the older
   // body still.
-  const queryClient = useQueryClient();
   const changedSave =
     edit !== undefined &&
     outgoing.held?.status === "refused" &&
@@ -1267,7 +1275,7 @@ export function MentionComposer({
     keep: false,
   });
   const agents = suppliedAgents ?? (holdsSessions ? sessions.agents : parties.agents);
-  const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
+  const options = useMemo(() => mentionOptions(agents, labels), [agents, labels]);
   // Send never goes in a mode read from a view of every session that has not answered: a press
   // while that view, as held now, waits for its first answer - its first frame, or after a refusal
   // the one read of `GET /api/v1/agents` its list makes in place of it
@@ -1277,10 +1285,11 @@ export function MentionComposer({
   const waitingSend = useWaitingSend(
     { anchor, edit, kind, owner, replyTo, statement },
     holdsSessions && sessions.isPending,
-    (press) => {
-      if (canSubmitComposer(submitReason, outgoing.sending, upload.pending)) send(press, true);
+    (press, focus) => {
+      if (canSubmitComposer(submitReason, outgoing.sending, upload.pending)) send(press, true, focus);
       else refusedPress();
-    }
+    },
+    mutationKey
   );
   const { refusal } = outgoing;
   // A press that waits holds the draft as a send that is out holds it: Send says it is busy, and
@@ -1294,16 +1303,18 @@ export function MentionComposer({
   // An Inbox reply's press, which the Inbox keeps from its answer until its list draws the read
   // that answer brought (`useInboxComposerHold`); undefined anywhere else.
   const inboxListHold = useInboxComposerHold(outgoing.inboxThreadId);
-  // Inbox replies keep the captured press through their read, and on until the Inbox's list draws
-  // it. Compose's focus hold ends when its send becomes late, without releasing its draft or
-  // adding an Inbox read.
+  // Inbox replies keep the current preparation's press, even over a refused send, then the send's
+  // captured press through its write and read, and on until the Inbox's list draws that read.
+  // Compose's focus hold ends when its send becomes late, without releasing its draft or adding an
+  // Inbox read.
   useHeldThroughAnswer(
     (inInbox && (sending || inboxListHold !== undefined)) ||
       heldThroughAnswer(heldSend, sendHeld, outgoing.held),
     inInbox
-      ? outgoing.held === undefined
-        ? (inboxListHold ?? null)
-        : (outgoing.held.focus ?? null)
+      ? (waitingSend.focus ??
+          outgoing.preparingFocus ??
+          (outgoing.held === undefined ? inboxListHold : outgoing.held.focus) ??
+          null)
       : undefined
   );
   const refusedKind = isRefusedKind(closed, kind);
@@ -1426,7 +1437,11 @@ export function MentionComposer({
 
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
   /** The send as the composer's own state addresses and shapes it (`composeRequest`). */
-  const composedRequest = (sentBody = body, sentReplacement = replacement) =>
+  const composedRequest = (
+    sentBody = body,
+    sentReplacement = replacement,
+    sentPlainMode = plainMode
+  ) =>
     composeRequest(
       {
         anchor,
@@ -1435,7 +1450,7 @@ export function MentionComposer({
         kind,
         multiple,
         owner,
-        plainDelivery: plainMode,
+        plainDelivery: sentPlainMode,
         replyTo,
         saveEdit,
         statement,
@@ -1508,16 +1523,16 @@ export function MentionComposer({
   /** Sends the draft as it stands, its whole request frozen here (`sentRequestOf`), so nothing
    *  done after this call can change where it goes. Until the server answers, one fieldset holds
    *  every control that could change or discard the draft; the held send covers that hold in this
-   *  task before React draws the fieldset held. From here on the held send keeps the draft, so the
-   *  unsent copy under the send name goes. A comment its host prepares goes as prepared, and not
-   *  at all while the host refuses it; the field's own text is what a refusal gives back. An edit
+   *  task before React draws the fieldset held. A capability read keeps the unsent copy until
+   *  the held-send store takes the request. A comment its host prepares goes as prepared, and
+   *  not at all while the host refuses it; a refusal gives the field's own text back. An edit
    *  no read holds yet - the editor's read failed - sends nothing: the press reads the comment
    *  again (`useEditBlocks`' Retry), the reader's text staying in the field, and a press once that
    *  read is in saves held to it. A draft that names a party its mode is read from first waits,
    *  held the same way (`waitingSend`), while the view of every session has not answered - or is
    *  not held yet, for a keystroke in Send's own task that no render has drawn - and comes back
    *  here once it has (`waited`). */
-  const send = (press: Event | undefined, waited = false) => {
+  const send = (press: Event | undefined, waited = false, focus?: WritePress) => {
     if (unread) {
       editRead.retry();
       return;
@@ -1529,6 +1544,7 @@ export function MentionComposer({
       visible === body ? sendParties : (prepared?.parties ?? draftParties(visible));
     if (
       !waited &&
+      onlineManager.isOnline() &&
       readsAgents &&
       modeFromDraftParties(sendShape, visibleParties) &&
       (!holdsSessions || sessions.isPending)
@@ -1536,16 +1552,32 @@ export function MentionComposer({
       waitingSend.hold(press);
       return;
     }
+    const sentBody = prepared?.body ?? visible;
+    const sentParties = prepared?.parties ?? draftParties(sentBody);
+    const sentTargets = effectiveTargetsOf(owner, replyTo, sentParties);
+    // A failed answer with no rows cannot choose a delivery mode. A refused view whose fallback
+    // supplied rows can: those rows still advertise the modes that the older build accepts.
+    const waitsForStates =
+      (!holdsSessions || sessions.agents.length === 0) &&
+      readsAgents &&
+      edit === undefined &&
+      kind !== "ask" &&
+      replyTo?.parentKind !== "message" &&
+      heldPicked === undefined &&
+      sentTargets.length > 0 &&
+      resolveOutbound(sentBody, { ...delivery, parties: sentParties }).body === sentBody &&
+      (sentTargets.join("\n") !== namedTargets || !parties.current);
+    const sentPlainMode = resolvePlainDelivery(owner, replyTo, sentParties, options).plainMode;
     outgoing.send(
       (refused) => {
         hostDraft?.onSend?.();
         dismissDiscardPrompt();
         closePicker();
-        forgetUnsent();
+        if (!waitsForStates) forgetUnsent();
         const request = sentRequestOf(
           hosted,
           refused,
-          composedRequest(prepared?.body ?? visible, readReplacement())
+          composedRequest(sentBody, readReplacement(), sentPlainMode)
         );
         if (
           isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
@@ -1558,7 +1590,30 @@ export function MentionComposer({
         }
         return request;
       },
-      prepared === undefined ? undefined : { body: visible, replacement }
+      prepared === undefined ? undefined : { body: visible, replacement },
+      waitsForStates
+        ? async (request) => {
+            // An unedited retry under its original key keeps the mode of the original send.
+            if (request === outgoing.held?.request) {
+              forgetUnsent();
+              return request;
+            }
+            const addressed = draftParties(request.draft.body);
+            const rows = await readAgentStates(
+              queryClient,
+              addressNames(effectiveTargetsOf(request.owner, request.replyTo, addressed))
+            );
+            const { plainMode } = resolvePlainDelivery(
+              request.owner,
+              request.replyTo,
+              addressed,
+              mentionOptions(rows, labels)
+            );
+            forgetUnsent();
+            return { ...request, plainDelivery: plainMode };
+          }
+        : undefined,
+      focus
     );
   };
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -1786,7 +1841,6 @@ export function MentionComposer({
           statementLook={statementLook}
           submitReason={submitReason}
           takeAway={takeAway}
-          text={text}
         />
       ) : (
         <ComposerControls
@@ -1913,7 +1967,8 @@ function ComposerSendStateSection({
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
   readonly elsewhere: string | undefined;
-  /** The request of the send this composer holds, out or refused, whose refusal is said. */
+  /** The request of the send this composer holds, out or refused, whose refusal is said; none
+   *  where a refused preparation holds no send (`useComposerSend`'s `prepare`). */
   readonly held: SentRequest | undefined;
   readonly homes: DraftHomes;
   readonly inline: boolean;
@@ -1935,12 +1990,10 @@ function ComposerSendStateSection({
   // an older build kept that the comment does not hold (`changedSave`), say nothing of their
   // own: the edit waits beside the newer body, or is back in the field, and the next Save
   // is held to the body read again. An edit an older build kept whose read failed, or which
-  // the reader stopped, says so in place of the refusal (`keptCheckRefusal`).
+  // the reader stopped, says so in place of the refusal (`keptCheckRefusal`). A refused
+  // preparation may have no held send, and says its refusal without one (`refusalMessage`).
   const refusalText =
-    refusal === undefined ||
-    held === undefined ||
-    changedSave !== undefined ||
-    keptEdit === "unchecked"
+    refusal === undefined || changedSave !== undefined || keptEdit === "unchecked"
       ? undefined
       : (statementTwice ??
         (answers === undefined
@@ -2086,7 +2139,6 @@ function OutlineControls({
   statementLook,
   submitReason,
   takeAway,
-  text,
 }: {
   readonly awayTakes: ComponentProps<typeof ComposerGoneStatementOffers>["goneTakes"];
   readonly controls: SharedControls;
@@ -2105,7 +2157,6 @@ function OutlineControls({
   readonly statementLook: OutlineLook["statements"];
   readonly submitReason: string | undefined;
   readonly takeAway: ComponentProps<typeof ComposerGoneStatementOffers>["onTake"];
-  readonly text: Pick<AgentText, "sessionShown">;
 }): ReactNode {
   const {
     body,
@@ -2122,6 +2173,7 @@ function OutlineControls({
     setPickerOpen,
     writes,
   } = controls;
+  const text = useAgentText(body, writes, outline.names !== undefined);
   const { upload } = homes;
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (

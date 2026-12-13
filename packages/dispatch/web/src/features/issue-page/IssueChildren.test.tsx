@@ -32,8 +32,6 @@ const child: IssueChild = {
 function drawChild(one: IssueChild): void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  // The registry's states read of a holding session, answered before the row mounts: it lists no
-  // session, so a holder is named by the title its claim stamped.
   const holder = one.claim?.actor.kind === "session" ? [one.claim.actor.id] : [];
   if (holder.length > 0) seedChunk(client, namesValues({ sessions: holder }), []);
   render(

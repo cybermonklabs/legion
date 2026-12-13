@@ -306,9 +306,6 @@ const stalled: Agent = {
   title: "Watcher",
 };
 
-/** A query client over a listener that lists the renamed session, the session that holds the
- *  reviewer role and the unresponsive one that holds the watcher role, holding the people
- *  Dispatch knows, of whom dana is one and nobody is not. */
 function clientWithParties(): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   listening([renamed, reviewing, stalled]);

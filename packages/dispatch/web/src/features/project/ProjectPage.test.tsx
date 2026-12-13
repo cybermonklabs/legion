@@ -304,8 +304,6 @@ test("renders header, tabs, and the Issues panel; /documents selects Documents",
   }
 });
 
-// The pill draws the project's own count read, by the waiting count's rule over the project's
-// asks, and the page reads no Inbox for it.
 test("shows a compact blocker link only when asks await the viewer", async () => {
   const waiting = renderPage("/projects/CORE", undefined, "alice", 1);
   try {

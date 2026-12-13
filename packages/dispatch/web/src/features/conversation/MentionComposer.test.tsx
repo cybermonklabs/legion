@@ -41,12 +41,14 @@ import {
   ApiError,
   api,
   commentBodyRequest,
+  NetworkError,
   REQUEST_DEADLINE_MS,
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxThreadsQuery } from "../../api/queries";
 import type {
   Agent,
+  AgentStateRow,
   AskRead,
   Comment,
   IssueCollaborators,
@@ -2417,7 +2419,7 @@ const collaboratorsAnswer: IssueCollaborators = {
 
 /** The naming the picker does outside React: no stopped session is in the registry cache, so each
  *  name falls back to the title the collaborators read stamped on it. */
-const storedNames: Pick<AgentText, "sessionText"> = {
+const storedNames: Pick<AgentText["cached"], "sessionText"> = {
   sessionText: (_sessionId, storedTitle) => storedTitle ?? "",
 };
 
@@ -6001,3 +6003,114 @@ test("a held Compose Send comes back enabled with its error", async () => {
     createComment.mockRestore();
   }
 });
+
+test.each([
+  ["session", "[@Planner](dispatch://agent/A)"],
+  ["role", "[@legion-planner](dispatch://role/legion-planner)"],
+])(
+  "a %s mention typed and sent at once waits for its live state and delivers in Aside",
+  async (_, mention) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { listAgentStates: states, listAgents, views } = answerRegistry([
+      { ...planner, capabilities: ["aside"], roles: ["legion-planner"] },
+    ]);
+    views.agents.hold();
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const { view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });
+    const body = `${mention} and ${mention} again.`;
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste(body);
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await act(settle);
+      expect(createComment).not.toHaveBeenCalled();
+      expect(composerHeld()).toBe(true);
+      expect(screen.getByTestId("host-holds")).toHaveTextContent("Reply held, Back held");
+      expect(views.agents.subscribes().map(({ view }) => view)).toContainEqual({
+        kind: "agents",
+        all: true,
+      });
+      await views.agents.release();
+      await tick(200);
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body, delivery: "aside" },
+        keyedAttempt
+      );
+      expect(listAgents).not.toHaveBeenCalled();
+      expect(states).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      realClock();
+      states.mockRestore();
+      listAgents.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);
+
+test("a failed live capability answer keeps an immediately sent mention as a draft and writes nothing", async () => {
+  const user = userEvent.setup();
+  const { listAgentStates: states, listAgents } = answerRegistry(
+    new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "Listener unavailable." })
+  );
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer();
+  const body = "[@Planner](dispatch://agent/A) please look.";
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste(body);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Couldn't send — Envoy listener unreachable");
+    expect(createComment).not.toHaveBeenCalled();
+    expect(field.value).toBe(body);
+    expect(states).not.toHaveBeenCalled();
+    expect(listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    states.mockRestore();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+test.each([0, 200])(
+  "offline, a mention sent after %i ms refuses preparation and releases the composer and host",
+  async (draftWait) => {
+    const online = onlineManager.isOnline();
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { listAgentStates: states, listAgents, views } = answerRegistry([]);
+    views.agents.hold();
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const { queryClient, view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });
+    const body = "[@Planner](dispatch://agent/A) please look.";
+    try {
+      act(() => onlineManager.setOnline(false));
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await user.click(field);
+      await user.paste(body);
+      await tick(draftWait);
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await tick(200);
+      expect(screen.getByText("Couldn't send — network error")).toBeInTheDocument();
+      expect(states).not.toHaveBeenCalled();
+      expect(listAgents).not.toHaveBeenCalled();
+      expect(createComment).not.toHaveBeenCalled();
+      expect(field.value).toBe(body);
+      expect(composerHeld()).toBe(false);
+      expect(screen.getByTestId("host-holds")).toHaveTextContent("Reply free, Back free");
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      onlineManager.setOnline(online);
+      realClock();
+      states.mockRestore();
+      listAgents.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);

@@ -62,7 +62,7 @@ function PinnedAgentRow({
   sessionId: string;
   unread: number;
 }): ReactNode {
-  const name = useAgentText().sessionText(sessionId, undefined);
+  const name = useAgentText(sessionId).sessionText(sessionId, undefined);
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -198,9 +198,10 @@ export function Sidebar({
   user: AuthenticatedUser;
 }): ReactNode {
   const location = useLocation();
-  // The navigation waits on its own two lists alone. The Inbox number is a count read
-  // (`useInboxCount`), drawn once it answers, and no gate below waits on it: a count read that
-  // fails, as one from a server built before it answers 404, hides no navigation.
+  // The navigation waits on its own two lists alone. The Inbox number is a sum of count reads,
+  // which the Inbox link reads itself (`RailInboxLink`) and draws once they answer, and no gate
+  // below waits on it: a count read that fails, as one from a server built before it answers
+  // 404, hides no navigation.
   const pinned = useQuery({
     queryKey: ["issues", "pinned"],
     queryFn: () => api.listIssues({ pinned: true }),

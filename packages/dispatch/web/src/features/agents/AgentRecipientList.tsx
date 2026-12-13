@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 
 import { MultiSelect } from "../../components/MultiSelect";
-import { useAgentText } from "../refs/AgentName";
+import { useCachedAgentText } from "../refs/AgentName";
 import { registeredAgent, useAgentStateRows } from "../refs/agent-registry";
 
 interface AgentRecipientListProps {
@@ -31,7 +31,7 @@ export function AgentRecipientList({
   triggerClassName,
 }: AgentRecipientListProps): ReactNode {
   const { agents, complete, isError, isPending } = useAgentStateRows();
-  const text = useAgentText();
+  const text = useCachedAgentText();
   const [open, setOpen] = useState(false);
   const seen = useRef<Map<string, string> | null>(null);
   seen.current ??= new Map();

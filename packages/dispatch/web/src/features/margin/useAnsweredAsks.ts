@@ -45,8 +45,7 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
     asks,
     error: query.isError ? query : undefined,
     pending: query.isPending,
-    /** When the owner's list last answered, or 0 before it has: what a press the reader made
-     *  since then is newer than (`useAsksTakenOut`). */
-    readAt: query.dataUpdatedAt,
+    /** When the list last answered, a client time (`dataUpdatedAt`), 0 before any answer. */
+    updatedAt: query.dataUpdatedAt,
   };
 }

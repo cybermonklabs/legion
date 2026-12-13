@@ -182,8 +182,6 @@ function currentList(listed: readonly Agent[]): BroadcastRoster {
   return { agents: listed, current: true, refilling: false };
 }
 
-// The signed-in reader is `alice`, and a card's first number is their own work: the by-session
-// count read answers that both of the Planner's open asks, on CORE-1, wait on her.
 const PLANNER_COUNTS: SessionAskCount = {
   issue_keys: ["CORE-1"],
   session_id: "planner-session",
@@ -191,7 +189,6 @@ const PLANNER_COUNTS: SessionAskCount = {
   waiting_on_you: 2,
 };
 
-/** A session's counts with one open ask waiting on the reader, on CORE-1. */
 function oneAskFor(sessionId: string): SessionAskCount {
   return { issue_keys: ["CORE-1"], session_id: sessionId, waiting_on_agent: 0, waiting_on_you: 1 };
 }
@@ -264,10 +261,7 @@ function renderAgents({
   const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockReturnValue(
     Array.isArray(sessions) ? Promise.resolve({ sessions }) : sessions
   );
-  // The registry's two reads, as one listener answers them (`answerRegistry`): a case that changes
-  // or fails what it lists answers both anew (`listen`). The Agents page reads the full list
-  // alone; a live view, which reads its session's state, is what asks for the states. The states
-  // read reads the listener itself, so each call `listAgents` records is a read of the full list.
+  // Answer states independently so calls to listAgents count only actual full-list reads.
   const registry = answerRegistry(listedAgents);
   const { listAgentStates, listAgents } = registry;
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
@@ -695,11 +689,6 @@ test("Agents collapses every card by default and expands each one independently"
 });
 
 test("Agents counts a card's two numbers in their own right: the reader's own, and the session's", async () => {
-  // The by-session count read answers each session's two numbers, by the rules the shared table
-  // holds the server to (`api/testdata/inbox-counts.json`). Planner: both of its open asks wait
-  // on the reader. Builder: six open asks - two waiting on the reader, and two whose next move is
-  // Builder's, one of them one the reader snoozed (a question on Bob's issue and one the reader
-  // snoozed are in neither of its numbers). Reviewer: in no entry, since it wrote no open ask.
   const builder: Agent = {
     ...agents[0],
     open_asks: 6,
@@ -728,10 +717,8 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(within(planner).queryByText(/^Waiting on agent/)).not.toBeInTheDocument();
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
-    // Builder's two numbers are the read's two fields, each counted in its own right rather than
-    // as what is left of `open_asks`, which would charge the reader's questions to the agent. The
-    // second number links to the list with the filter cleared, which holds every question it
-    // counted, the snoozed one under `Later`.
+    // Subtracting from open_asks would charge the reader's questions to the agent.
+    // Snoozed agent-turn asks still belong in the second number and under Later in its list.
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",
@@ -750,7 +737,6 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(
       within(reviewer).queryByText(/^(Needs you|Waiting on agent|Open asks)/)
     ).not.toBeInTheDocument();
-    // The page asked the one read for these, and no Inbox.
     expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
   } finally {
     page.view.unmount();
@@ -6781,6 +6767,41 @@ test("j focuses the row it steps to when a focus inside that row named it last",
   }
 });
 
+/** The groups `session`'s row is drawn in, in order, from now until `stop`, each named once in a
+ *  row. The page is read on each change of its DOM, and a group the row left between two reads is
+ *  taken from the change that moved it, so a row drawn in one group and moved to another names
+ *  both. */
+function sectionsDrawn(session: string) {
+  const sections: string[] = [];
+  const note = (section: string | null | undefined) => {
+    if (section != null && sections.at(-1) !== section) sections.push(section);
+  };
+  const read = (records: MutationRecord[]) => {
+    for (const record of records) {
+      if (record.target instanceof HTMLElement && record.target.dataset.agentRow === session) {
+        note(record.oldValue);
+      }
+    }
+    note(
+      document.querySelector<HTMLElement>(`[data-agent-row="${session}"]`)?.dataset.agentSection
+    );
+  };
+  const observer = new MutationObserver(read);
+  observer.observe(document.body, {
+    attributeFilter: ["data-agent-section"],
+    attributeOldValue: true,
+    childList: true,
+    subtree: true,
+  });
+  return {
+    sections: () => {
+      read(observer.takeRecords());
+      return sections;
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
 // The grouping, the group headings' counts and the row pills read the session counts and the agent
 // state. The rows wait for those reads: a row drawn before them is drawn in a group their answer
 // can move it out of, under the reader's press. So while the session counts are out the list is
@@ -7076,6 +7097,45 @@ test("a count read an event asks for before the roster's first frame holds the r
       "planner-session in needs-you, reviewer-session in idle",
     ]);
   } finally {
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("the Agents page draws no row until the viewer's agent state answers, and then a session with unread replies in Needs you from its first draw", async () => {
+  jest.useFakeTimers();
+  const reviewer = sectionsDrawn("reviewer-session");
+  const page = renderAgents({
+    agentState: { "reviewer-session": { unread_replies: 2 } },
+    sessions: [],
+  });
+  const answerStates = page.holdAgentStateReads();
+
+  try {
+    await waitFor(() => expect(page.getMyAgentState).toHaveBeenCalled());
+    await waitFor(() => expect(serveListViews().agents.frames()).toBeGreaterThan(0));
+    await waitFor(() =>
+      expect(
+        page.queryClient.getQueryData<SessionAskCount[]>(sessionAskCountsQuery().queryKey)
+      ).toEqual([])
+    );
+    await tick(0);
+    expect(
+      document.querySelector("[data-agent-row]"),
+      "a row drawn before the agent state that groups it answered"
+    ).toBeNull();
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+
+    await answerStates();
+    await tick(0);
+    const region = screen.getByRole("region", { name: "Agents" });
+    expect(card(region, "Reviewer").dataset.agentSection).toBe("needs-you");
+    expect(reviewer.sections()).toEqual(["needs-you"]);
+    expect(groupCount(region, "needs-you")).toBe("(1)");
+    expect(groupCount(region, "idle")).toBe("(0)");
+  } finally {
+    reviewer.stop();
     realClock();
     page.view.unmount();
     page.restore();

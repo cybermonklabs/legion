@@ -166,8 +166,6 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  // The asks part of the shell's Inbox number (`GET /api/v1/me/asks/waiting-count`): the issue
-  // page reads no Inbox list of its own, only the Inbox page and its drawer do.
   let countReads = 0;
   let pinnedReads = 0;
   let viewedReads = 0;
@@ -197,7 +195,6 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     // and this window in Node is for it to reach Playwright's counter before the counters are
     // cleared, since the page's own clock cannot carry a request across the wire.
     await sleep(100);
-    // The page reads the count at its load, so the path counted below is one the page sends.
     expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
     countReads = 0;
     pinnedReads = 0;

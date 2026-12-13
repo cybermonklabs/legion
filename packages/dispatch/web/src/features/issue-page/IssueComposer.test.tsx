@@ -7,7 +7,6 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
-
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import {
   endAsAReload,
@@ -2439,8 +2438,6 @@ test("the target line names an agent's state mark in the page's words, in each s
   const { agent_running, agent_seen, agent_unresponsive_note } = CONTROL_LABELS;
   expect(named).toEqual({
     "not-running": CONTROL_LABELS.not_running,
-    // The target line draws its agent from the page's states read, which gives a live session
-    // no seen time (R6); an unresponsive one keeps its own.
     running: agent_running,
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,

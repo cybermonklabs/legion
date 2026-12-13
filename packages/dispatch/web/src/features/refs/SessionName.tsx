@@ -244,8 +244,6 @@ export function SessionAgentName({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  // The session's own state, from the read the page's states come from: the states of the
-  // sessions it draws, or the full list while a reader of every session is open.
   const registry = useAgentRegistry({
     sessions: ["actor" in subject ? subject.actor.id : subject.sessionId],
   });

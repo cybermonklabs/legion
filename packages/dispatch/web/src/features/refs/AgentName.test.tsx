@@ -1,7 +1,7 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { serveListViews } from "../../__tests__/live-socket-harness";
@@ -11,58 +11,23 @@ import { liveSocketFor } from "../../api/live-socket";
 import type { Actor, Agent } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
-import { AgentRegistryViews, namesValues, useAgentRegistry, useAgentRows } from "./agent-registry";
+import {
+  agentNode,
+  FullListReader,
+  LISTED_ID,
+  listed,
+  mark,
+  newClient,
+  renderWith,
+} from "./agent-name-fixture";
+import { AgentRegistryViews, namesValues, useAgentRegistry } from "./agent-registry";
 
-/** One live session, as `GET /api/v1/agents` lists it. */
-function listed(sessionId: string, title: string, lastSeen = Date.now() - 3 * 60_000): Agent {
-  return {
-    session_id: sessionId,
-    state: "live",
-    title,
-    dir: "/w",
-    host: "host",
-    machine_id: "host",
-    roles: [],
-    capabilities: [],
-    last_seen: lastSeen,
-    open_asks: 0,
-    last_activity: null,
-  };
-}
-
-function newClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
-
-/** The state of the page's one states read (a page of fewer than 101 names reads one chunk). */
 function statesState(client: QueryClient) {
   return client
     .getQueryCache()
     .findAll({ queryKey: ["agent-states"] })
     .find((query) => Array.isArray(query.queryKey[1]))?.state;
 }
-
-function renderWith(node: ReactNode, client = newClient()) {
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <AgentRegistryViews />
-        {node}
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return { client, view };
-}
-
-function agentNode(container: HTMLElement, sessionId: string): HTMLElement {
-  const node = container.querySelector<HTMLElement>(`[data-agent-name="${sessionId}"]`);
-  if (node === null) {
-    throw new Error(`no AgentName for ${sessionId}`);
-  }
-  return node;
-}
-
-const LISTED_ID = "abcdef1234567890";
 
 test("a session is named by its live title, else its stored title, else its short id", async () => {
   const { listAgentStates: agents } = answerRegistry([listed(LISTED_ID, "Planner")]);
@@ -236,10 +201,6 @@ test("the control variant keeps the host control around a user or system actor's
   }
 });
 
-function mark(container: HTMLElement, sessionId: string): HTMLElement {
-  return within(agentNode(container, sessionId)).getByRole("img");
-}
-
 test("before any registry read lands, the state is unknown, never not running", async () => {
   const views = serveRegistry([]);
   views.agents.hold();
@@ -329,7 +290,6 @@ test("a listed session is running, an unlisted one not running, and a failed ref
     );
     const running = mark(view.container, LISTED_ID);
     expect(running.getAttribute("aria-label")).toBe("Running");
-    // The states read gives a live session no seen time (`state-mark` rows below).
     expect(running.getAttribute("title")).toBe("Running");
     expect(running.className).toContain(liveDotBg);
     expect(running.className).not.toContain("border");
@@ -492,6 +452,37 @@ test("a withdrawal names the closer once, the Legion daemon by its whole id", as
   }
 });
 
+// The delete of an ask's document withdraws the ask apart from the close of its issue: its
+// document's restore opens it, and the issue's reopen does not. Its line says why it is shut and
+// names who deleted the document, once.
+test("an ask its document's delete withdrew says so and names who deleted the document", async () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const resolution = {
+    actor: { id: "alice", kind: "user" },
+    at: "2026-11-30T10:00:00Z",
+    kind: "document_deleted",
+    reason: "Withdrawn by the delete of notes.md.",
+  } as const;
+  const { view } = renderWith(
+    <p data-testid="line">
+      <AskResolutionLine resolution={resolution} />
+    </p>
+  );
+  try {
+    expect(screen.getByTestId("line").textContent).toBe(
+      "Withdrawn: its document was deleted by alice"
+    );
+    expect(askResolutionParts(resolution)).toEqual([
+      "Withdrawn: its document was deleted by ",
+      { actor: resolution.actor },
+      "",
+    ]);
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
 test("a resolution's description parts name who resolved it and leave the reason out", () => {
   // The reason is the resolver's own stored text: a builder adds it as a part the one reader
   // draws (`askResolvedParts`), never as words of the sentence.
@@ -523,7 +514,6 @@ test("the text API names agents by the titles the client holds and fetches nothi
   const emojiId = "fedcba0987654321";
   const flagId = "3456789abcdef012";
   const skinToneId = "456789abcdef0123";
-  // What an earlier states read of the page answered for these sessions.
   seedChunk(client, namesValues({ sessions: [LISTED_ID, emojiId, flagId, skinToneId] }), [
     listed(LISTED_ID, "Planner Bot"),
     listed(emojiId, "🚀 rocket planner"),
@@ -532,7 +522,7 @@ test("the text API names agents by the titles the client holds and fetches nothi
   ]);
   const owned: Actor = { id: LISTED_ID, kind: "session", owner: "alice" };
   function Texts(): ReactNode {
-    const text = useAgentText();
+    const text = useAgentText(owned, emojiId, flagId, skinToneId);
     return (
       <ul>
         <li>{text.label(owned)}</li>
@@ -561,102 +551,6 @@ test("the text API names agents by the titles the client holds and fetches nothi
   } finally {
     view.unmount();
     agents.mockRestore();
-  }
-});
-
-// A session a page names only in text - a title, a dialog's sentence - is named in the page's
-// states read with the names the page draws, so its text says its current title.
-test("a session named only through useAgentText gets its current title from a states read that names it", async () => {
-  const textOnly = "0f0f0f0f0f0f0f0f";
-  const { listAgentStates: agents, views } = answerRegistry([
-    listed(LISTED_ID, "Planner"),
-    listed(textOnly, "Renamed since"),
-  ]);
-  function Sentence(): ReactNode {
-    return <p data-testid="sentence">{useAgentText().sessionText(textOnly, "Stamped")}</p>;
-  }
-  const { view } = renderWith(
-    <>
-      <Fragment />
-      <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
-      <Sentence />
-    </>
-  );
-  try {
-    expect(screen.getByTestId("sentence").textContent).toBe("Stamped");
-    await waitFor(() => expect(screen.getByTestId("sentence").textContent).toBe("Renamed since"));
-    expect(
-      views.agents
-        .subscribes()
-        .some(
-          ({ view }) =>
-            "query" in view && new URLSearchParams(view.query).getAll("id").includes(textOnly)
-        )
-    ).toBe(true);
-  } finally {
-    view.unmount();
-    agents.mockRestore();
-  }
-});
-
-/** A reader of every session, while mounted: the Agents page, a picker that is open. */
-function FullListReader(): ReactNode {
-  useAgentRows();
-  return null;
-}
-
-// The state mark from either read (R6): a running session drawn from the states read shows no
-// seen time, since its row carries none; drawn while a reader of every session reads the full
-// list, it shows its seen time; an unresponsive one shows its seen time from either.
-test("the state mark: running shows no seen time from a states read and its seen time from the full list; unresponsive shows it from either", async () => {
-  const stalledId = "5a5a5a5a5a5a5a5a";
-  const rows: Agent[] = [
-    listed(LISTED_ID, "Planner"),
-    { ...listed(stalledId, "Stalled", Date.now() - 20 * 60_000), state: "unresponsive" },
-  ];
-  const { listAgentStates: states, listAgents: full } = answerRegistry(rows);
-  const names = (
-    <>
-      <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
-      <AgentName actor={{ id: stalledId, kind: "session" }} />
-    </>
-  );
-  const client = newClient();
-  const { view } = renderWith(names, client);
-  try {
-    await waitFor(() =>
-      expect(mark(view.container, LISTED_ID).getAttribute("title")).toBe("Running")
-    );
-    expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
-      "Unresponsive · seen 20 minutes ago"
-    );
-    expect(full).not.toHaveBeenCalled();
-
-    await act(async () =>
-      view.rerender(
-        <MemoryRouter>
-          <QueryClientProvider client={client}>
-            <AgentRegistryViews />
-            {names}
-            <FullListReader />
-          </QueryClientProvider>
-        </MemoryRouter>
-      )
-    );
-    await waitFor(() =>
-      expect(mark(view.container, LISTED_ID).getAttribute("title")).toBe(
-        "Running · seen 3 minutes ago"
-      )
-    );
-    expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
-      "Unresponsive · seen 20 minutes ago"
-    );
-  } finally {
-    view.unmount();
-    liveSocketFor(client).close();
-    client.clear();
-    states.mockRestore();
-    full.mockRestore();
   }
 });
 
@@ -749,6 +643,8 @@ function readings(client: QueryClient, names: readonly string[], extra = false):
   );
 }
 
+// TanStack clears its own error during a later read. Retain the reason per client so one page's
+// refilling failure cannot replace another page's unreachable failure.
 test("the reason a failed agent list gave is its own client's", async () => {
   const views = serveRegistry(new Error("down"));
   const first = newClient();

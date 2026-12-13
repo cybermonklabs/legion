@@ -450,9 +450,9 @@ export function ConversationTab({
     onFirstPlacement,
     ownSendCount,
   });
-  // The sessions and roles the tab's sends went to - each message thread's target and each
-  // comment's delivery target - whose capabilities decide what a retry offers: the tab reads
-  // their state rows (`TabAgents`).
+  // The parties the cards' deliveries are aimed at - each message's target and each comment's
+  // mention deliveries - whose states the tab reads to judge each delivery's capabilities
+  // (`TabAgents`), and no other session.
   const deliveryTargets = useMemo(
     () =>
       addressNames([
@@ -677,7 +677,7 @@ export function ConversationTab({
   // a hidden tab or a covering phone thread disables it and gives native anchoring back.
   return (
     <TabValuesContext.Provider value={tabValues}>
-      <TabAgents names={deliveryTargets} store={tabValues} visible={visible} />
+      <TabAgents deliveryTargets={deliveryTargets} store={tabValues} visible={visible} />
       {loading ? (
         <p className={textMutedOnCanvas}>Loading conversation…</p>
       ) : (
