@@ -46,7 +46,7 @@ func zipJSON(t *testing.T, w http.ResponseWriter, name string, value any) {
 
 func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 	t.Helper()
-	record := readFixture[map[string]any](t, "staging", "drill-pass")
+	record := readFixture[map[string]any](t, "staging", "synthetic-pass")
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -135,7 +135,7 @@ func stagingLegArchive(t *testing.T, w http.ResponseWriter, record map[string]an
 }
 
 func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
-	fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	server := httptest.NewServer(stagingLiveHandler(t, fixture))
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
@@ -429,7 +429,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 		{"unreadable_dispatch", "503", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 			fixture.Run.CreatedAt = time.Date(2026, 12, 9, 0, 5, 0, 0, time.UTC)
 			expected := fixture.ExpectedSHA
 			if tc.name == "mismatched_sha" {

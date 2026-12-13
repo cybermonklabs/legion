@@ -273,7 +273,7 @@ func runtimeStaging(t *testing.T) {
 }
 func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	h.t.Helper()
-	b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/merge-bot-check/testdata/staging/drill-pass.json"))
+	b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/merge-bot-check/testdata/staging/synthetic-pass.json"))
 	if err != nil {
 		h.t.Fatal(err)
 	}

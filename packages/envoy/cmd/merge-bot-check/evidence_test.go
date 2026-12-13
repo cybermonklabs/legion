@@ -12,7 +12,7 @@ import (
 )
 
 func TestStagingUsesAttemptOne(t *testing.T) {
-	r := readFixture[stagingRecord](t, "staging", "drill-pass")
+	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	r.Run.Attempt = 2
 	out := checkStaging(&r, options{})
 	if len(out.failures) == 0 && len(out.unknown) == 0 {
@@ -48,7 +48,7 @@ func TestMainRecordArchiveHasExactlyItsContractFile(t *testing.T) {
 func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 	for _, sub := range []string{"staging", "writer", "required-set"} {
 		t.Run(sub, func(t *testing.T) {
-			fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 			writer := readFixture[writerRecord](t, "writer", "day-pass")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
