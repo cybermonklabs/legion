@@ -33,8 +33,10 @@
 # one (CatchUpApplied and ProjectUpdated among them), the moves and adoption of issues between
 # trees, and the two boot repairs (OwnersAcceptanceRepair, CutoverMergerRepair). A PullRequestReview
 # may begin exclusive only with the reason `slot_owed` on its line: an approval that owes its issue's
-# slot, an admission grant (Verification v34). A line that gives that reason to a fact that began
-# shared does not parse.
+# slot, an admission grant (Verification v34). A DispatchIssue may begin exclusive only with the
+# reason `tree_move` (its todo moves a child out of its ended tree) or `admission` (its labelled
+# issue is not recorded, an admission grant) (dispatch://INFRA-9065/comment/aef47872-aae4-482b-ad11-46ea2cb82158).
+# A line that gives a reason to a fact that began shared does not parse.
 #
 # Three rules. Each of the four packages has a result, every result of it is `ok`, and the census
 # holds lines of it; else UNKNOWN, naming the package. No type outside the spec's exclusive list
@@ -79,8 +81,9 @@ output=$(jq -R -n -r --rawfile results "$results" --arg mode "$mode" --arg detec
   # adoption of issues between trees, and the two boot repairs.
   def exclusive_by_spec: admission + ["ChildAdoption", "Handover", "ReparentRead", "OwnersAcceptanceRepair",
     "CutoverMergerRepair"];
-  # The one reason a type of no list may begin exclusive for: an approval that owes its issue'"'"'s slot.
-  def starts: {PullRequestReview: "slot_owed"};
+  # The reasons a type of no list may begin exclusive for: an approval that owes its issue'"'"'s slot,
+  # and a Dispatch update that moves its issue out of its tree or whose labelled issue is not recorded.
+  def starts: {PullRequestReview: ["slot_owed"], DispatchIssue: ["tree_move", "admission"]};
   # R2'"'"'s own fallbacks: the reasons each such type moves for. A close or dequeue of an
   # unrecorded pull request moves as unrecorded only at a head that does not run the kept facts.
   def unrecorded_close: if $mode == "pre-r6" then ["unrecorded"] else [] end;
@@ -101,13 +104,13 @@ output=$(jq -R -n -r --rawfile results "$results" --arg mode "$mode" --arg detec
   def valid:
     (length == 4 or length == 5) and (.[0] | IN(packages[])) and (.[1] | test("^[A-Za-z][A-Za-z0-9_]*$")) and
     (.[2] | IN("shared", "exclusive")) and .[3] != "" and (.[3] == "-" or (.[3] | split(",") | all(length > 0))) and
-    (length == 4 or .[4] == "-" or (.[2] == "exclusive" and (.[4] | IN(starts[]))));
+    (length == 4 or .[4] == "-" or (.[2] == "exclusive" and (.[4] | IN(starts[][]))));
   # The index of the reason that moved a fact off its first scope.
   def move_index: if (.reasons[0] | IN(same_scope[])) then 1 else 0 end;
   def moved: .began == "shared" and (.reasons | length) > move_index;
   def exempted: moved and (.reasons[move_index] as $r | exempt[.type] // [] | any(. == $r));
-  # A fact that began exclusive as its type may: by the spec'"'"'s list, or for its type'"'"'s one reason.
-  def allowed_exclusive: (.type | IN(exclusive_by_spec[])) or (.start != "-" and .start == starts[.type]);
+  # A fact that began exclusive as its type may: by the spec'"'"'s list, or for one of its type'"'"'s reasons.
+  def allowed_exclusive: (.type | IN(exclusive_by_spec[])) or (.start as $s | .start != "-" and ((starts[.type] // []) | index([$s]) != null));
   def fell_back: moved and (exempted | not);
   def share($fell; $shared):
     if $shared == 0 then "-" else ($fell * 1000 / $shared | round) as $t | "\($t / 10 | floor).\($t % 10)%" end;
