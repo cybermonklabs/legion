@@ -178,7 +178,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     const report = [
       listLine(readings, "5,000"),
       listLine(readings, "250"),
-      `ratio of the medians ${(manyMedian / fewMedian).toFixed(3)}, at most ${SLOWER_AT_MOST}`,
+      `ratio of the medians ${manyMedian / fewMedian}, at most ${SLOWER_AT_MOST}`,
       ...readings.map(readingLine),
     ].join("\n");
     console.log(report);
