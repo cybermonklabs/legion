@@ -933,6 +933,249 @@ async function continuation(label: string): Promise<void> {
   }
 }
 
+const normalized31 = '> a :::ask{urgency="med"}\\\n> b\n';
+const normalized31SHA = "a7fc293b40005c3b3ce2565f658061a9c316ff70d8cad0316c2d36f20fa31a9b";
+const normalizedDocumentSchema = z.object({ id: z.string(), slug: z.string(), name: z.string() });
+const normalizedStateSchema = z.object({
+  issue: z.string(),
+  edit: normalizedDocumentSchema,
+  save: normalizedDocumentSchema,
+  comment: z.string(),
+});
+
+/** Record a public read or write without turning a route's refusal into a harness error. */
+async function normalizedCall(
+  name: string,
+  route: string,
+  method = "GET",
+  body?: unknown,
+  headers: HeadersInit = {}
+) {
+  const answer = await request(route, method, body, headers);
+  await save(`normalized31/${name}.json`, {
+    route,
+    method,
+    headers,
+    request: body ?? null,
+    ...answer,
+  });
+  console.log(JSON.stringify({ normalized31: name, route, method, status: answer.status }));
+  return answer;
+}
+
+/** Read the live text, Latest tree, blocks, metadata, Version tree and exact stored bytes, and
+ *  wait for the edit's queued settlement where the live text is not yet a stored version. */
+async function normalizedStage(name: string, artifact: string) {
+  const trees = { "Dispatch-Asks": "1", "Dispatch-Trees": "1" };
+  const route = `/api/v1/artifacts/${artifact}/text?blocks=true`;
+  let answer = await request(route, "GET", undefined, trees);
+  const until = Date.now() + 30_000;
+  while (answer.status === 200 && Date.now() < until) {
+    const live = textSchema.parse(JSON.parse(answer.response));
+    if (!live.unsettled) break;
+    await Bun.sleep(250);
+    answer = await request(route, "GET", undefined, trees);
+  }
+  await save(`normalized31/${name}-live.json`, {
+    route,
+    method: "GET",
+    headers: trees,
+    ...answer,
+  });
+  const plain = await normalizedCall(`${name}-plain-text`, `/api/v1/artifacts/${artifact}/text`);
+  const metadata = await normalizedCall(`${name}-metadata`, `/api/v1/artifacts/${artifact}`);
+  const blocks = await normalizedCall(`${name}-blocks`, `/api/v1/artifacts/${artifact}/blocks`);
+  if (answer.status !== 200 || metadata.status !== 200) {
+    return { text: null, stored: null, version: null, plain, blocks };
+  }
+  const live = textSchema.parse(JSON.parse(answer.response));
+  const meta = artifactSchema.parse(JSON.parse(metadata.response));
+  const versions = (meta.versions ?? []).map((row) => row.number);
+  if (versions.length === 0)
+    return { text: live.markdown, stored: null, version: null, plain, blocks };
+  const version = Math.max(...versions);
+  await normalizedCall(
+    `${name}-version`,
+    `/api/v1/artifacts/${artifact}/versions/${version}?blocks=true`,
+    "GET",
+    undefined,
+    trees
+  );
+  const stored = await normalizedCall(
+    `${name}-stored-bytes`,
+    `/api/v1/artifacts/${artifact}/versions/${version}?download=true`
+  );
+  if (stored.status === 200) {
+    await writeFile(join(evidence, "normalized31", `${name}.stored.md`), stored.response);
+  }
+  const result = {
+    text: live.markdown,
+    stored: stored.status === 200 ? stored.response : null,
+    version,
+    stored_sha256: stored.status === 200 ? sha256(stored.response) : null,
+    stored_length: stored.status === 200 ? Buffer.byteLength(stored.response) : null,
+    unsettled: live.unsettled,
+    approval: meta.approval,
+    blocks: live.blocks,
+    tree: live.markdown_tree,
+    keeps_original: live.markdown === normalized31,
+  };
+  await save(`normalized31/${name}-summary.json`, result);
+  console.log(JSON.stringify({ normalized31_stage: name, ...result }));
+  return result;
+}
+
+async function normalizedP0() {
+  need(sha256(normalized31) === normalized31SHA, "the normalized 31 bytes changed");
+  await mkdir(join(evidence, "normalized31"), { recursive: true });
+  await writeFile(join(evidence, "normalized31/input.md"), normalized31);
+  await normalizedCall("p0-health", "/healthz");
+  const actor = { kind: "session", id: "inline-client-proof" };
+  const issueMade = await normalizedCall("p0-issue", "/api/v1/issues", "POST", {
+    project: "INLN",
+    title: "Normalized predecessor paragraph",
+    force: true,
+    actor,
+  });
+  need(issueMade.status === 201, "P0 did not make the fixture issue");
+  const { key: issue } = z.object({ key: z.string() }).parse(JSON.parse(issueMade.response));
+  const before = await storage(issue);
+  // Two documents hold the same P0 version, so the edit and the unchanged save each start from it.
+  const documents: Record<string, z.infer<typeof normalizedDocumentSchema>> = {};
+  for (const [role, name] of [
+    ["edit", "probe.md"],
+    ["save", "probe-save.md"],
+  ] as const) {
+    const written = await normalizedCall(
+      `p0-upload-${role}`,
+      `/api/v1/issues/${issue}/artifacts`,
+      "POST",
+      {
+        name,
+        content: normalized31,
+        actor,
+      }
+    );
+    need(written.status === 201, `P0 refused the normalized predecessor text for ${role}`);
+    const { artifact } = z
+      .object({ artifact: z.object({ id: z.string(), slug: z.string() }) })
+      .parse(JSON.parse(written.response));
+    documents[role] = { id: artifact.id, slug: artifact.slug, name };
+  }
+  const commentMade = await normalizedCall(
+    "p0-comment-for-body-display",
+    `/api/v1/issues/${issue}/comments`,
+    "POST",
+    { body: normalized31, actor }
+  );
+  need(commentMade.status === 201, "P0 refused the body-display fixture");
+  const { id: comment } = z.object({ id: z.string() }).parse(JSON.parse(commentMade.response));
+  const state = normalizedStateSchema.parse({ issue, ...documents, comment });
+  await save("normalized31/state.json", state);
+  for (const role of ["edit", "save"] as const) {
+    const stage = await normalizedStage(`p0-version-left-${role}`, state[role].id);
+    need(
+      stage.stored === normalized31,
+      `P0 did not leave the exact 31 bytes in its ${role} version`
+    );
+  }
+  await save("normalized31/p0-storage.json", { before, after: await storage(issue) });
+}
+
+async function normalizedH() {
+  need(sha256(normalized31) === normalized31SHA, "the normalized 31 bytes changed");
+  const state = normalizedStateSchema.parse(await readJSON<unknown>("normalized31/state.json"));
+  const { issue } = state;
+  await normalizedCall("h-health", "/healthz");
+  await save("normalized31/h-storage-before.json", await storage(issue));
+  const read = await normalizedStage("h-read-p0-version", state.edit.id);
+  const saveRead = await normalizedStage("h-read-p0-version-save", state.save.id);
+  const comments = await normalizedCall(
+    "h-body-display",
+    `/api/v1/issues/${issue}/comments`,
+    "GET",
+    undefined,
+    { "Dispatch-Trees": "1" }
+  );
+  await save("normalized31/h-body-display-source.json", {
+    source_comment: state.comment,
+    exact_body: normalized31,
+    response: comments,
+  });
+  const searchRoute = "/api/v1/search?q=urgency";
+  const found = (response: string) =>
+    [state.edit.id, state.save.id, state.comment].some((id) => response.includes(id));
+  let search = await request(searchRoute);
+  const until = Date.now() + 120_000;
+  while (search.status === 200 && !found(search.response) && Date.now() < until) {
+    await Bun.sleep(500);
+    search = await request(searchRoute);
+  }
+  await save("normalized31/h-search.json", { route: searchRoute, ...search });
+  console.log(
+    JSON.stringify({
+      normalized31: "h-search",
+      status: search.status,
+      found_fixture: found(search.response),
+      response: search.response,
+    })
+  );
+  const blocks = await get(
+    `/api/v1/artifacts/${state.edit.id}/blocks`,
+    z
+      .array(
+        z
+          .object({
+            id: z.string(),
+            type: z.string(),
+            from: z.number(),
+            to: z.number(),
+          })
+          .passthrough()
+      )
+      .nullable()
+  );
+  for (const [index, block] of (blocks ?? []).entries()) {
+    const ref = `dispatch://${issue}/artifact/${state.edit.slug}#b-${block.id}`;
+    await normalizedCall(
+      `h-index-target-${index}`,
+      `/api/v1/reference-targets?ref=${encodeURIComponent(ref)}`,
+      "GET",
+      undefined,
+      { "Dispatch-Trees": "1" }
+    );
+  }
+  const actor = { kind: "session", id: "inline-client-proof" };
+  const edit = await normalizedCall("h-edit", `/api/v1/artifacts/${state.edit.id}/edits`, "POST", {
+    ops: [{ op: "replace", find: "b", with: "c" }],
+    actor,
+  });
+  const edited = await normalizedStage("h-after-edit", state.edit.id);
+  const expected = normalized31.replace("> b\n", "> c\n");
+  await save("normalized31/h-edit-result.json", {
+    status: edit.status,
+    expected,
+    kept_rest: edited.stored === expected,
+    actual: edited,
+  });
+  if (saveRead.text !== null) {
+    const saved = await normalizedCall("h-save", `/api/v1/issues/${issue}/artifacts`, "POST", {
+      name: state.save.name,
+      content: saveRead.text,
+      actor,
+    });
+    const afterSave = await normalizedStage("h-after-save", state.save.id);
+    await save("normalized31/h-save-result.json", {
+      status: saved.status,
+      saved_step2_text: saveRead.text,
+      same_as_edit_document_read: saveRead.text === read.text,
+      kept_step2_text: afterSave.stored === saveRead.text,
+      actual: afterSave,
+    });
+  }
+  await save("normalized31/h-storage-after.json", await storage(issue));
+}
+
 const [mode, label = "", ...rest] = process.argv.slice(2);
 if (mode === "builds") await builds();
 else if (mode === "generate") await generate(label);
@@ -941,7 +1184,9 @@ else if (mode === "cells") await cells(label);
 else if (mode === "report") await report();
 else if (mode === "check-control") await checkControl(label, rest);
 else if (mode === "continuation") await continuation(label);
+else if (mode === "normalized31-p0") await normalizedP0();
+else if (mode === "normalized31-h") await normalizedH();
 else
   throw new Error(
-    "the mode is builds, generate <server>, inputs, cells <server>, report, check-control <file> [<expected cell>...] or continuation <server>"
+    "the mode is builds, generate <server>, inputs, cells <server>, report, check-control <file> [<expected cell>...], continuation <server>, normalized31-p0 or normalized31-h"
   );

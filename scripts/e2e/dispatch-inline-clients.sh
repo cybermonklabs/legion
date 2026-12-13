@@ -38,13 +38,14 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/released-cli.sh
 . "$root/scripts/e2e/lib/released-cli.sh"
 
-continuation=false
+mode=matrix
 case "${1:-}" in
   '') ;;
-  --continuation) continuation=true; shift ;;
-  *) fail "the only argument is --continuation" ;;
+  --continuation) mode=continuation; shift ;;
+  --normalized31) mode=normalized31; shift ;;
+  *) fail "the only arguments are --continuation and --normalized31" ;;
 esac
-[ $# -eq 0 ] || fail "the only argument is --continuation"
+[ $# -eq 0 ] || fail "the only arguments are --continuation and --normalized31"
 predecessor=6cece6d2631cdcae657df24b08c873a9acc6e08d
 comparison=9e78cb990a2efe948a5a6f99921e11fcb0d1f243
 producer=c77946ca9f96311f1aa8a8563257c6586ae4c682
@@ -54,7 +55,7 @@ base_port=${INLINE_CLIENTS_SERVER_PORT:-19181}
 head_port=${INLINE_CLIENTS_UNUSED_PORT:-19182}
 envoy_port=${INLINE_CLIENTS_ENVOY_PORT:-19183}
 base=$producer
-[ "$continuation" = false ] || base=$predecessor
+[ "$mode" = matrix ] || base=$predecessor
 two_builds_setup 'dispatch inline clients' --base-commit "$base"
 
 check=prerequisites
@@ -94,14 +95,42 @@ printf '%s\n' "$agent_token" >"$work/agent-token"
 export INLINE_CLIENTS_EVIDENCE_DIR=$results INLINE_CLIENTS_PRIVATE=$work/homes INLINE_CLIENTS_TOKEN_FILE=$work/agent-token
 export INLINE_CLIENTS_HEAD
 INLINE_CLIENTS_HEAD=$(git -C "$root" rev-parse HEAD)
-if [ "$continuation" = true ]; then
+if [ "$mode" != matrix ]; then
   {
     printf 'P0=%s\nH=%s\n' "$predecessor" "$INLINE_CLIENTS_HEAD"
     sha256sum "$work/bin/dispatch-base" "$work/bin/dispatch-head"
-  } >"$results/continuation-builds.txt"
+  } >"$results/$mode-builds.txt"
+fi
+if [ "$mode" = continuation ]; then
   serve serving-predecessor "$work/bin/dispatch-base" continuation
   serve switch "$work/bin/dispatch-head" continuation
   cp "$work/logs/base.log" "$results/continuation-servers.log"
+  run_end
+  exit 0
+fi
+# P0 writes the text, then stops, and this checkout's server starts on the same database with no
+# reset, migrates it forward and reads, edits and saves what P0 wrote: one server at a time, the
+# upgrade order of a deployment.
+if [ "$mode" = normalized31 ]; then
+  check="normalized31 write on P0"
+  two_builds_reset_database
+  start_server base "$work/bin/dispatch-base" "$base_port"
+  await_start base "$base_pid" 180 "P0 to answer /healthz" curl -fsS --max-time 2 "$base_url/healthz"
+  target_url=$base_url
+  sign_in inline-owner@example.com || fail "P0 did not sign the project's owner in"
+  call_person POST /api/v1/projects '{"key":"INLN","name":"Inline callers"}' >/dev/null ||
+    fail "P0 refused the project"
+  INLINE_CLIENTS_URL=$base_url bun "$root/scripts/e2e/dispatch-inline-clients.ts" normalized31-p0
+  stop_pid "$base_pid"
+  base_pid=''
+  check="normalized31 read, edit and save on H"
+  start_server head "$work/bin/dispatch-head" "$head_port"
+  await_start head "$head_pid" 180 "H to answer /healthz" curl -fsS --max-time 2 "$head_url/healthz"
+  INLINE_CLIENTS_URL=$head_url bun "$root/scripts/e2e/dispatch-inline-clients.ts" normalized31-h
+  stop_pid "$head_pid"
+  head_pid=''
+  cp "$work/logs/base.log" "$results/normalized31-p0.log"
+  cp "$work/logs/head.log" "$results/normalized31-h.log"
   run_end
   exit 0
 fi

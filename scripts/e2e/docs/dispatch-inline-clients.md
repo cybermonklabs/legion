@@ -108,3 +108,32 @@ The dump runs in a disposable archive; neither the shared parity helpers nor par
 
 These Markdown surfaces say nothing about native-tab, browser-editor or Yjs behavior.
 Those surfaces are unmeasured by this mode.
+
+## The predecessor paragraph mode
+
+`bash scripts/e2e/dispatch-inline-clients.sh --normalized31` checks what this checkout's server does with the paragraph the serving predecessor stores for the quoted two-space input.
+The input is these 31 bytes: `> a :::ask{urgency="med"}\` and a line feed, then `> b` and a line feed, SHA-256 `a7fc293b40005c3b3ce2565f658061a9c316ff70d8cad0316c2d36f20fa31a9b`.
+
+The run uses one emptied database.
+The serving predecessor stores the bytes in two documents and in one comment through its public upload and comment routes, and records the version it left.
+It then stops, and this checkout's server starts on the same database with no reset, so it migrates the predecessor's schema forward and reads the predecessor's rows.
+The current server records:
+
+- the plain text read and the read with blocks, asks and the Latest display tree;
+
+- metadata, live blocks, the newest version with its typed blocks and Version display tree, and the exact stored bytes;
+
+- the comment list with its Body display trees;
+
+- a bounded search for `urgency`;
+
+- a reference-target read for each live block.
+
+It then makes one public doc-edit replace of `b` with `c` in the first document.
+It makes one whole-document upload of the second document's text exactly as this server returned it, which is an agent client's unchanged save.
+For each step it records the request, answer, stored bytes, version and approval.
+Test hooks stay off.
+
+A refusal or changed reading is kept as evidence.
+The mode does not repair it and does not replace the predecessor's bytes.
+A browser tab save and Yjs behavior are outside this mode.
