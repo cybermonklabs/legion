@@ -286,10 +286,10 @@ jobs:
       # (packages/daemon) and packages/envoy's own go.work.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
-        # Held at tar-pin's 10-minute job limit: no run has measured that job, so its whole limit
-        # is its room, and no run has measured the step, so it has no floor (floor rule:
-        # .github/ci-budgets.md#the-budgets-note).
-        timeout-minutes: 10
+        # Held at consumer-lag-judge-fixtures.sh's and trees-in-flight-judge-fixtures.sh's 5-minute
+        # job limit: no run has measured those jobs, so their whole limit is their room, and no run
+        # has measured the step, so it has no floor (floor rule: .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the root workspace's Go modules" 180 -- go mod download

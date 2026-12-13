@@ -95,12 +95,13 @@
 # teardown stops each of them (stop_rig_services). A host with neither docker nor legion-testpg is
 # refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
 # pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
-# own Claude launch installs it, and runs that binary (resolve_claude_code). Where mise pins no gh,
-# jj, tmux or bun, as in such a pod, the daemon's PATH starts with the first of each on PATH that
-# is the program itself, past the pod's wrapper scripts (lib/rig.sh, real_bin_path). With
-# LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and both plugin
-# installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run installs no build
-# of .omp-pin (resolve_omp).
+# own Claude launch installs it, and runs that binary (resolve_claude_code). The daemon's PATH
+# starts with its launcher directory (lib/rig.sh, legion_path), and the real gh, jj, tmux and bun
+# stand right behind it (real_bin_path): each the one mise names, or, where mise pins no version of
+# it, as in such a pod, the first on PATH that is the program itself, past the pod's wrapper
+# scripts. With LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and
+# both plugin installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run
+# installs no build of .omp-pin (resolve_omp).
 # The NATS container publishes its port, and the `go run` of nats-server binds, on a loopback
 # address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
 # Linux).
@@ -623,13 +624,17 @@ start_dispatch() {
 
 # The one setting under test is worker_backends; the design gate is off, so the architect's gate
 # registration starts planning with no human approval. One runtime.tmux.pane_env block holds every
-# plain variable the run adds to its panes. A named LEGION_E2E_MODEL_BASE_URL is every pane's
-# ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its profile's own
-# anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO names
-# airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so each
-# pane's git trusts the proxy: the daemon hands a pane no GIT_SSL_CAINFO of its own environment
-# (the tmux runtime's paneEnvAllowList), and the bundle holds CA certificates alone. jq quotes
-# each value as a JSON string, which YAML reads as a double-quoted scalar.
+# plain variable the run adds to its panes. Every pane is told the run's mark (LEGION_E2E_RUN,
+# which the sweep reads the run's processes by, run_marks, lib/process-tree.sh, and which a pane
+# inherits from no LEGION_* name of the daemon's) and the four XDG base directories under the
+# state directory, where an agent's configuration, cache, data and state belong to the run rather
+# than to the operator whose environment a pane inherits. A named LEGION_E2E_MODEL_BASE_URL is
+# every pane's ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its
+# profile's own anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO
+# names airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so
+# each pane's git trusts the proxy at a path that outlives the airlock run's own, and the bundle
+# holds CA certificates alone. jq quotes each value as a JSON string, which YAML reads as a
+# double-quoted scalar.
 write_legion_config() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
@@ -659,13 +664,17 @@ worker_backends:
   implementer: claude
 $(<"$work/github-apps.yaml")
 EOF
-  local -a pane_env=()
+  local -a pane_env=("LEGION_E2E_RUN: $(jq -n --arg value "$work" '$value')")
+  pane_env+=("XDG_CONFIG_HOME: $(jq -n --arg value "$state/home/.config" '$value')")
+  pane_env+=("XDG_CACHE_HOME: $(jq -n --arg value "$state/home/.cache" '$value')")
+  pane_env+=("XDG_DATA_HOME: $(jq -n --arg value "$state/home/.local/share" '$value')")
+  pane_env+=("XDG_STATE_HOME: $(jq -n --arg value "$state/home/.local/state" '$value')")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL: $(jq -n --arg value "$model_base_url" '$value')")
   [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO: $(jq -n --arg value "$airlock_bundle" '$value')")
-  if [ "${#pane_env[@]}" -gt 0 ]; then
+  {
     printf 'runtime:\n  tmux:\n    pane_env:\n'
     printf '      %s\n' "${pane_env[@]}"
-  fi >>"$work/legion.yaml"
+  } >>"$work/legion.yaml"
 }
 
 # start_daemon runs the Go daemon with the run's Claude Code launch pinned: the claude and bun it
@@ -698,12 +707,12 @@ start_daemon() {
 cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
   fi
   # HOME, OMP_PROFILE, PATH and the Claude Code launch are the daemon's alone, set by its env, not
-  # the held-port helper's that runs it. PATH is rig_path behind the real binaries, so it holds no
-  # proof-human gh (route_proof_human_gh).
+  # the held-port helper's that runs it. PATH is the launcher directory, then the real binaries,
+  # then rig_path, so it holds no proof-human gh (route_proof_human_gh).
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
-    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$rig_path" \
+    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$realbin/bun" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" \
     "${daemon[@]}"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
@@ -763,36 +772,66 @@ read_environ() {
     [ -n "${_env[${entry%%=*}]+set}" ] || _env[${entry%%=*}]=${entry#*=}
   done
 }
-# agent_descendant PANE_PID prints the pane's agent, read down from the pane's own process, the pid
-# the claim's locator recorded, by where each process stands and what it runs, never by its argv[0]:
-# the pane's `legion worker-shim` is its process's child that runs the run's legion
-# (child_running, lib/process-tree.sh); on a Claude Code pane that shim's own child that runs the
-# run's legion is its `legion claude-bridge`, and the agent is the Claude Code claude_pid finds; on
-# an Oh My Pi pane the agent is the one process below the shim that runs the Oh My Pi the daemon
-# launches ($omp_exe; launched). The backend is read from the pane's own tree first, so an Oh My Pi a
-# Claude Code runs as a tool is never taken for the agent, and a wrapper or an argv[0] of another
-# name cannot stand in for it or hide it.
-agent_descendant() {
-  local shim
-  shim=$(child_running "$1" "$work/legion") || {
-    printf 'pane process %s: %s\n' "$1" "$shim"
+# pane_shim INCARNATION prints the pid of the pane's `legion worker-shim`, which is the pane's own
+# process: the claim locator's incarnation `<pid>:<start ticks>` (incarnation_pid), since the
+# pane's shell execs the shim (shimShellCommand, packages/daemon/internal/runtime/tmux/prompt.go)
+# rather than running it as a child. It holds that pid to the recorded start before and after it
+# reads what the process runs, and takes it as the shim only when the kernel records it running
+# the run's legion (/proc/<pid>/exe) and its first argument is `worker-shim`, never by argv[0]. It
+# prints why and fails otherwise, a pane whose shell has not yet exec'd the shim among them.
+pane_shim() {
+  local pid legion seen
+  local -a args=()
+  pid=$(incarnation_pid "$1") || {
+    printf 'pane incarnation %s is no longer the process the claim recorded\n' "$1"
     return 1
   }
-  if child_running "$shim" "$work/legion" >/dev/null; then
-    claude_pid "$1"
-  else
-    launched "$shim" "$omp_exe"
+  legion=$(native_program "$work/legion") || {
+    printf '%s\n' "$legion"
+    return 1
+  }
+  seen=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
+  if [ "$seen" != "$legion" ] || ! process_args "$pid" args || [ "${args[1]-}" != worker-shim ]; then
+    printf 'pane incarnation %s runs %s with first argument %s, not the run'\''s %s worker-shim\n' \
+      "$1" "${seen:-nothing}" "${args[1]-none}" "$legion"
+    return 1
   fi
+  incarnation_pid "$1" || {
+    printf 'pane incarnation %s ended while what it runs was read\n' "$1"
+    return 1
+  }
 }
-# claim_pane_pid ISSUE ROLE prints the process the role's pane was launched as, out of the claim's
-# locator: the incarnation `<pid>:<start ticks>`, and only while that pid is still the process that
-# started then (incarnation_pid, lib/process-tree.sh), never a pid the kernel has since given to
-# another.
-claim_pane_pid() {
+# agent_descendant INCARNATION prints the pane's agent, read down from the pane's own process, the
+# shim (pane_shim), by where each process stands and what it runs, never by its argv[0]: on a
+# Claude Code pane the shim's one child that runs the run's legion is its `legion claude-bridge`,
+# and the agent is the Claude Code claude_pid finds below it; on an Oh My Pi pane the agent is the
+# one process below the shim that runs the Oh My Pi the daemon launches ($omp_exe; launched). The
+# backend is read from the pane's own tree first, so an Oh My Pi a Claude Code runs as a tool is
+# never taken for the agent, and a wrapper or an argv[0] of another name cannot stand in for it or
+# hide it. The shim is held to the incarnation again after the walk, so the children read were its
+# own.
+agent_descendant() {
+  local shim agent
+  shim=$(pane_shim "$1") || { printf '%s\n' "$shim"; return 1; }
+  if child_running "$shim" "$work/legion" >/dev/null; then
+    agent=$(claude_pid "$1") || { printf '%s\n' "$agent"; return 1; }
+  else
+    agent=$(launched "$shim" "$omp_exe") || { printf '%s\n' "$agent"; return 1; }
+  fi
+  pane_shim "$1" >/dev/null || {
+    printf 'pane incarnation %s ended while its tree was read\n' "$1"
+    return 1
+  }
+  printf '%s\n' "$agent"
+}
+# claim_incarnation ISSUE ROLE prints the pane's recorded incarnation `<pid>:<start ticks>`,
+# only while that process still runs. Readers keep the whole identity through their traversal.
+claim_incarnation() {
   local inc
   inc=$(daemon_state | jq -er --arg issue "$1" --arg role "$2" \
     '(if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end).locator.incarnation') || return 1
-  incarnation_pid "$inc"
+  incarnation_pid "$inc" >/dev/null || return 1
+  printf '%s\n' "$inc"
 }
 # endpoint_mismatch AGENT_PID checks the agent's environment, read once (read_environ), and
 # prints what it found: the first rig endpoint the agent does not carry, or a model credential
@@ -825,7 +864,7 @@ endpoint_mismatch() {
   done
   return 1
 }
-# pane_agent_read PANE_PID sets pane_agent to the pane's agent (agent_descendant), and where the
+# pane_agent_read INCARNATION sets pane_agent to the pane's agent (agent_descendant), and where the
 # pane's tree does not give one, appends why to $evidence/agent-reads-refused.txt, which
 # report_agent_reads_refused prints when the wait below runs out.
 pane_agent_read() {
@@ -842,12 +881,12 @@ report_agent_reads_refused() {
 # watcher had checked that same pane's agent, as the implementer's first turn began.
 # Each refused read is kept in the evidence, and a wait that runs out names the last ones.
 assert_claim_endpoints() {
-  local issue=$1 role=$2 pane_pid agent found status=0 hook
-  pane_pid=$(claim_pane_pid "$issue" "$role") || fail "$role pane on $issue has no process locator"
-  if ! pane_agent_read "$pane_pid"; then
+  local issue=$1 role=$2 inc agent found status=0 hook
+  inc=$(claim_incarnation "$issue" "$role") || fail "$role pane on $issue has no live process locator"
+  if ! pane_agent_read "$inc"; then
     hook=$timeout_hook
     timeout_hook=report_agent_reads_refused
-    until_true 30 "the agent process of the $role pane on $issue (pid $pane_pid), which a read of its tree did not find" pane_agent_read "$pane_pid"
+    until_true 30 "the agent process of the $role pane on $issue (incarnation $inc), which a read of its tree did not find" pane_agent_read "$inc"
     timeout_hook=$hook
   fi
   agent=$pane_agent
@@ -864,15 +903,14 @@ assert_claim_endpoints() {
 # its next poll, so an incarnation never read stays out of pane-endpoints-checked.txt and
 # every-launch-endpoint-checked fails naming it.
 pane_watcher() {
-  local claims inc issue role pane agent found status
+  local claims inc issue role agent found status
   trap - EXIT ERR
   set +e
   while kill -0 "$$" 2>/dev/null; do
     if claims=$("$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token" 2>/dev/null); then
       while IFS=$'\t' read -r inc issue role; do
         grep -qF "$inc " "$evidence/pane-endpoints-checked.txt" 2>/dev/null && continue
-        pane=$(incarnation_pid "$inc") || continue
-        agent=$(agent_descendant "$pane") || continue
+        agent=$(agent_descendant "$inc") || continue
         found=$(endpoint_mismatch "$agent")
         status=$?
         case $status in
@@ -925,24 +963,20 @@ parent_pid() {
   read -r -a stat <<<"${stat##*) }"
   printf '%s\n' "${stat[1]}"
 }
-# claude_pid PANE_PID prints the pane's Claude Code process: the one child of the pane's
-# `legion claude-bridge`, which is the shim's child that runs the run's legion, the shim being the
-# pane's process's child that runs it (child_running and child_of, lib/process-tree.sh), once that
-# child runs Claude Code (claude_ready). bridged then holds its parent to
-# `legion claude-bridge -- <the run's claude>`. It prints why and fails when the pane has no such
-# process yet, an Oh My Pi pane among them.
+# claude_pid INCARNATION prints the pane's Claude Code process: the one child of the
+# `legion claude-bridge` below the pane's own worker-shim (pane_shim), once that child runs
+# Claude Code (claude_ready). bridged holds its parent to this run's executable and
+# `claude-bridge -- <the run's claude>`. The recorded pane identity is checked again after
+# traversal. It prints why and fails when no such process exists, including an Oh My Pi pane.
 claude_pid() {
   local shim bridge child
-  shim=$(child_running "$1" "$work/legion") || {
-    printf 'pane process %s: %s\n' "$1" "$shim"
-    return 1
-  }
+  shim=$(pane_shim "$1") || { printf '%s\n' "$shim"; return 1; }
   bridge=$(child_running "$shim" "$work/legion") || {
-    printf 'the shim %s of pane process %s: %s\n' "$shim" "$1" "$bridge"
+    printf 'the shim %s of pane incarnation %s: %s\n' "$shim" "$1" "$bridge"
     return 1
   }
   child=$(child_of "$bridge") || {
-    printf 'the bridge %s of pane process %s: %s\n' "$bridge" "$1" "$child"
+    printf 'the bridge %s of pane incarnation %s: %s\n' "$bridge" "$1" "$child"
     return 1
   }
   claude_ready "$child" || {
@@ -951,6 +985,10 @@ claude_pid() {
   }
   bridged "$child" || {
     printf 'process %s, the child of %s, is no claude of the run'\''s legion claude-bridge\n' "$child" "$bridge"
+    return 1
+  }
+  pane_shim "$1" >/dev/null || {
+    printf 'pane incarnation %s ended while its tree was read\n' "$1"
     return 1
   }
   printf '%s\n' "$child"
@@ -1218,10 +1256,12 @@ read_app_logins
 # global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
 # to itself (exit 127), and the pane's MCP server finds no bun. So the real binaries mise resolves
 # here, or where it pins none, as in a Legion issue pod, the first of each on PATH that is the
-# program itself, past the pod's wrapper scripts, come first on the daemon's PATH, which every pane
-# inherits (lib/rig.sh, real_bin_path), and LEGION_BUN_PATH names the real bun. The real tmux is
-# among them because the tmux runtime runs tmux with the pane allow-list alone, where a shimmed
-# tmux finds the operator's mise config untrusted.
+# program itself, past the pod's wrapper scripts, come first on the daemon's PATH behind its
+# launcher directory, which must lead it (legion_path, lib/rig.sh), and which every pane inherits
+# with the rest of the daemon's own environment; LEGION_BUN_PATH names the real bun. The real tmux
+# is among them because the daemon runs the first tmux on its own PATH past the launcher
+# directory under the pane environment, where a shimmed tmux finds the operator's mise config
+# untrusted.
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 route_proof_human_gh
 require_proof_human
@@ -1358,8 +1398,8 @@ case "$transcript" in
   *) fail "the implementer registered session file $transcript, want $state/claude/$token/projects/<cwd>/$session.jsonl" ;;
 esac
 [ -s "$transcript" ] || fail "the implementer's transcript $transcript is missing or empty"
-pane_pid=$(claim_pane_pid "$issue" implementer)
-cc=$(claude_pid "$pane_pid") || fail "the implementer pane (pid $pane_pid) runs no Claude Code"
+pane_incarnation=$(claim_incarnation "$issue" implementer)
+cc=$(claude_pid "$pane_incarnation") || fail "the implementer pane (incarnation $pane_incarnation) runs no Claude Code"
 argv=$(claude_argv "$cc")
 argv_has_pair "$argv" --session-id "$session" || fail "the implementer's claude was not started with --session-id $session: $(tr '\n' ' ' <<<"$argv" | cut -c1-300)"
 bridged "$cc" || fail "the implementer's claude (pid $cc) is not a child of legion claude-bridge; the pane's processes above it:"$'\n'"$(ancestry "$cc")"
@@ -1414,7 +1454,7 @@ pass
 # and no phase waits on them; its Stop hook is quiet for the same reason, which keeps the reminder
 # this proof measured in stop-hook-reminds-the-open-phase out of the way.
 begin claude-background-tasks
-cc=$(claude_pid "$(claim_pane_pid "$issue" implementer)") || fail "the implementer pane runs no Claude Code"
+cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the implementer pane runs no Claude Code"
 declare -A background_env=()
 # read_environ fills the array in this shell, so it is called directly: a command substitution's
 # subshell would print its reason and drop the array. A read that fails prints why on this run's
@@ -1466,7 +1506,7 @@ until_true 300 "the relaunched implementer to register" issue_worker_live "$issu
 claim=$(implementer_claim)
 [ "$(jq -r .session <<<"$claim")" = "$session" ] || fail "the relaunch registered session $(jq -r .session <<<"$claim"), want $session"
 [ "$(jq -r .sessionFile <<<"$claim")" = "$transcript" ] || fail "the relaunch registered session file $(jq -r .sessionFile <<<"$claim"), want $transcript"
-cc=$(claude_pid "$(claim_pane_pid "$issue" implementer)") || fail "the relaunched implementer pane runs no Claude Code"
+cc=$(claude_pid "$(claim_incarnation "$issue" implementer)") || fail "the relaunched implementer pane runs no Claude Code"
 argv=$(claude_argv "$cc")
 argv_has_pair "$argv" --resume "$session" || fail "the relaunched claude was not started with --resume $session: $(tr '\n' ' ' <<<"$argv" | cut -c1-300)"
 [ "$(head -c "$size" "$transcript" | sha256sum)" = "$prefix" ] || fail "the transcript's first $size bytes changed across the relaunch"
