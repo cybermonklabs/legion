@@ -132,8 +132,8 @@ type CheckResult struct {
 // result recorded against it from any issue, newest first. CICheck is the block's `ci_check` as
 // stored, spaces included. A blank value is served as stored, not as "", so CICheck is "" only
 // where the block stores no `ci_check` or an empty one. CIRepo is the block's `ci_repo` as
-// written: the repository, owner/repo, whose CI runs the check's `ci_check`, and "" where the
-// block names none. CI is what Dispatch read of the run that `ci_check` names, set only for a
+// written: the repository, owner/repo, whose heads and branches the check applies to, and ""
+// where the block names none. CI is what Dispatch read of the run that `ci_check` names, set only for a
 // check CI proves, and CI.Run is that run's name. Such a check's one result is the one derived
 // from that run. Text is the block's words with each link's text
 // and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
