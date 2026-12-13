@@ -1,11 +1,12 @@
 // Package streamset is the set of JetStream streams Envoy declares, each with the build's fixed
 // configuration: the names come from the code's own name functions (bus.Stream,
-// bus.ListenerBuckets, bus.WebhookRedeliveryBucket, natsgrant.HoldBarrierStream) and are never
-// written as a list, and each configuration is the one the program that owns the stream makes it
-// with outside the auth service. Beside the auth service no program but the operator makes or
-// changes a stream (natsgrant.ForCallout, bus.StreamsOperatorMadeEnvVar): the operator makes and
-// raises every stream from this set at deploy time, and reads each against it
-// (packages/envoy/infra/streams, envoy-infra streams).
+// bus.ListenerBuckets, bus.WebhookRedeliveryBucket, natsgrant.HoldBarrierStream) and the public
+// topology table (topology.Declared), never from a list of this package's own, and each
+// configuration is the one the program or table that owns the stream gives it outside the auth
+// service. Beside the auth service no program but the operator makes or changes a stream
+// (natsgrant.ForCallout, bus.StreamsOperatorMadeEnvVar): the operator makes and raises every
+// stream from this set at deploy time, and reads each against it (packages/envoy/infra/streams,
+// envoy-infra streams).
 package streamset
 
 import (
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Settings are the deployment's settings a declared stream's configuration takes, which every
@@ -52,12 +54,11 @@ const measureMaxBytes = 1 << 20
 
 // Stream is one declared stream.
 type Stream struct {
-	// Name is the stream's name: ENVOY_NOTIFICATIONS, KV_<bucket>, ENVOY_MEASURE or the hold's
-	// barrier.
+	// Name is the stream's name, KV_<bucket> for a bucket.
 	Name string
 	// Protected is every stream but MeasureStream: only the operator, under a hold, makes or
 	// changes one. It is not the list of streams the hold's preflight reads (HoldStreams), which
-	// leaves out the Legion task bucket and the hold's barrier.
+	// leaves out the topology table's stores, the Legion task bucket and the hold's barrier.
 	Protected bool
 	// Transient is the writer hold's barrier (natsgrant.HoldBarrierStream), which the hold makes and
 	// removes: the census keeps it while it stands, and nothing else makes it or misses it.
@@ -78,9 +79,12 @@ type Stream struct {
 
 // Declared is the declared set under s, in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
 // bus.ListenerBuckets in its order, the webhook redelivery bucket, the Legion task bucket
-// (legiontasks.Bucket), MeasureStream and the hold's barrier. No private-projects stream is
-// declared: the privacy answer is Dispatch's, read through the broker, so a
-// KV_envoy_private_projects is undeclared like any other stream.
+// (legiontasks.Bucket), MeasureStream, each row of the topology table this list does not hold yet
+// in the table's order (ENVOY_CI_REVISIONS and KV_envoy_listener), and the hold's barrier. A
+// table row keeps the table's settings at the deployment's copies, as every other stream does, so
+// the held operator's streams update makes it once the topology service can make no stream. No
+// private-projects stream is declared: the privacy answer is Dispatch's, read through the broker,
+// so a KV_envoy_private_projects is undeclared like any other stream.
 func Declared(s Settings) []Stream {
 	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)
 	streams := []Stream{{Name: bus.Stream, Protected: true, Config: notifications}}
@@ -89,13 +93,22 @@ func Declared(s Settings) []Stream {
 		bucket := BucketConfig(name, s)
 		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
 	}
-	return append(streams,
-		Stream{Name: MeasureStream, Config: nats.StreamConfig{
-			Name: MeasureStream, Subjects: []string{"envoy-measure.>"}, Retention: nats.LimitsPolicy,
-			MaxBytes: measureMaxBytes, Storage: nats.FileStorage, Replicas: s.replicas(),
-		}},
-		Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true},
-	)
+	streams = append(streams, Stream{Name: MeasureStream, Config: nats.StreamConfig{
+		Name: MeasureStream, Subjects: []string{"envoy-measure.>"}, Retention: nats.LimitsPolicy,
+		MaxBytes: measureMaxBytes, Storage: nats.FileStorage, Replicas: s.replicas(),
+	}})
+	for _, store := range topology.Declared() {
+		if _, ok := Find(streams, store.Name()); ok {
+			continue
+		}
+		config := store.Config()
+		config.Replicas = s.replicas()
+		if store.Bucket != nil {
+			store.Bucket.Replicas = config.Replicas
+		}
+		streams = append(streams, Stream{Name: store.Name(), Protected: true, Bucket: store.Bucket, Config: config})
+	}
+	return append(streams, Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true})
 }
 
 // Find is the declared stream named name in streams, and false for an undeclared one.

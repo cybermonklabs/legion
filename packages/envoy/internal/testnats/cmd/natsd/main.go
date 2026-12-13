@@ -125,6 +125,8 @@ func run(args []string) error {
 		if err := opts.ProcessConfigFile(config); err != nil {
 			return fmt.Errorf("read %s: %w", config, err)
 		}
+		// makeStreams makes the topology table's streams, whose byte limits the store reserves.
+		opts.JetStreamMaxStore = int64(testnats.LargeFileStoreLimit)
 	}
 	testnats.ListenOn(opts, host)
 	opts.JetStream = true

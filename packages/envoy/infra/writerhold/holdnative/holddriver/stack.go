@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -666,6 +667,7 @@ func (s *stack) renderNATSConfig() (string, string, error) {
 
 	// The lame duck settings are the deployed hub's: nats-server refuses a configuration file
 	// whose lame_duck_duration is under 30 seconds, or whose grace period is not under it.
+	// The store must cover the table's byte reservations even when the fixture stores little.
 	natsConf := fmt.Sprintf(`{
   include auth.conf;
   "listen": $HOLD_NATS_CLIENT_ADDR,
@@ -680,14 +682,14 @@ func (s *stack) renderNATSConfig() (string, string, error) {
     "routes": $HOLD_NATS_ROUTE_URLS
   },
 %s  "jetstream": {
-    "max_file_store": 1Gi,
+    "max_file_store": %d,
     "max_memory_store": 0,
     "store_dir": $HOLD_NATS_STORE_DIR
   },
   "lame_duck_duration": "30s",
   "lame_duck_grace_period": "10s"
 }
-`, clusterAuth, extraBlock)
+`, clusterAuth, extraBlock, int64(testnats.LargeFileStoreLimit))
 
 	switch s.opts.topologyKind {
 	case "accounts", "imports":

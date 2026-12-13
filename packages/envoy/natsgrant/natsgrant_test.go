@@ -1380,8 +1380,8 @@ func operatorPrepare() []string {
 }
 
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
-// snapshot and the create of ENVOY_MEASURE, which released held before, the Legion task bucket's
-// info, create and update, which envoy-infra streams update makes and raises, and the purge of
+// snapshot, the info, create and update of each stream of the topology table, which envoy-infra
+// streams update makes and raises once the topology service can make no stream, and the purge of
 // every bucket the barrier key can be in, which hold release and hold abort send to remove it.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
@@ -1391,9 +1391,6 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.NAMES",
 		"$JS.API.CONSUMER.LIST.*",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
-		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
-		"$JS.API.STREAM.INFO.KV_legion_tasks",
-		"$JS.API.STREAM.CREATE.KV_legion_tasks",
 		"$KV.envoy_session_consumers.>",
 		"$JS.API.STREAM.CREATE.KV_envoy_session_consumers",
 		"$JS.API.STREAM.SNAPSHOT.KV_envoy_session_consumers",
@@ -1425,7 +1422,16 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_legion_agents",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+		"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_REVISIONS",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS",
+		"$JS.API.STREAM.INFO.KV_envoy_listener",
+		"$JS.API.STREAM.CREATE.KV_envoy_listener",
+		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
+		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
 		measureUpdate,
+		"$JS.API.STREAM.INFO.KV_legion_tasks",
+		"$JS.API.STREAM.CREATE.KV_legion_tasks",
 		taskBucketUpdate,
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",

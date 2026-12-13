@@ -592,6 +592,58 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
+func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:envoy:topology"
+	services := []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(account), AllProjects: true}}
+	signer := newHoldSigner(t)
+	for _, operatorMade := range []bool{false, true} {
+		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+			t.Run(fmt.Sprintf("operator-made=%t/%s", operatorMade, phase), func(t *testing.T) {
+				stub := &holdStub{}
+				stub.set(rowOf(signer.reading(t, 1, phase, "h-topology")))
+				deps := Deps{
+					ServiceToken: serviceTokens(map[string]platformToken{
+						"topology-token": {account: account, issued: now, expiry: now.Add(50 * time.Minute)},
+					}),
+					Now: func() time.Time { return now }, Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil),
+					StreamsOperatorMade: operatorMade,
+				}
+				decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
+				if phase == natsgrant.OperatorPhaseHeld {
+					var refused *Refusal
+					require.ErrorAs(t, err, &refused)
+					require.Equal(t, labelHeld, refused.Label)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, "topology/"+account, decision.Name)
+				require.Equal(t, now.Add(50*time.Minute), decision.Expires)
+				if !operatorMade {
+					require.Equal(t, natsgrant.Topology(), decision.Grant)
+					require.NotEmpty(t, streamWriters(decision.Grant))
+					return
+				}
+				require.Equal(t, []string{
+					"$JS.API.INFO",
+					"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS",
+					"$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+					"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+					"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>",
+					"$JS.API.STREAM.INFO.KV_envoy_listener",
+					"$JS.API.STREAM.INFO.ENVOY_MEASURE",
+					"$JS.API.STREAM.INFO.KV_legion_tasks",
+				}, decision.Grant.Publish)
+				require.Equal(t, []string{"_INBOX_envoy._topology.>"}, decision.Grant.Subscribe)
+				require.Empty(t, decision.Grant.PublishDeny)
+				require.Empty(t, decision.Grant.SubscribeDeny)
+				require.Empty(t, streamWriters(decision.Grant))
+			})
+		}
+	}
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as

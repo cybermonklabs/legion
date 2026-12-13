@@ -4976,17 +4976,24 @@ sweep fails its open when the redelivery bucket is missing, and the next sweep t
 ([Running Dispatch](../../../docs/site/src/content/docs/dispatch/running-dispatch.md)). A missing
 copied bucket is `envoy-infra buckets create`'s to make, and a listener waits for it.
 
-The declared set is built from the code's own names, never written as a list:
-`ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, the Legion daemons'
-task bucket `legion_tasks` (`streamset.BucketConfig`: one entry of history, on file, at the
-deployment's copies, with no age limit), `ENVOY_MEASURE` and the writer hold's barrier stream, each
-with the configuration the program that owns it makes it with.
+The declared set is built from the code's own names and the topology table, never written as a
+list: `ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, the Legion
+daemons' task bucket `legion_tasks` (`streamset.BucketConfig`: one entry of history, on file, at the
+deployment's copies, with no age limit), `ENVOY_MEASURE`, each other store of `topology.Declared()`
+(`ENVOY_CI_REVISIONS` and the bucket `envoy_listener`) with the table's settings at the deployment's
+copies, and the writer hold's barrier stream, each with the configuration the program or table that
+owns it gives it.
 Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, makes or changes
 one. `ENVOY_MEASURE` too is the operator's alone, made and raised by `update` inside a hold: no
 grant outside a hold, the measurement user's and the operator's `released` one included, holds a
 stream create or update, since either carries a configuration of the caller's choosing, whose
 republish could write any subject. Its copies are held to the deployment's count like every other
 stream's.
+The held operator holds the info, create and update of each stream of the topology table, so once
+`BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` and the topology service can make no stream,
+`streams update` makes and raises them.
+The census keeps each consumer the table declares, `dispatch-ci-revisions` with the revisions it
+has not acknowledged among them, as it keeps every other declared consumer shape.
 
 ```text
 envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
@@ -6717,6 +6724,12 @@ its choosing (`released`, above). The table holds every project's revisions, so 
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release
 refuses to start on a `topology` entry, as an entry of an unknown kind.
+Once the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, the auth service answers the
+topology service as every other client but the operator (`natsgrant.ForCallout`): it keeps its
+reads and its consumer info and create, and loses every stream create and update, so
+`envoy-infra topology check` still works and `apply` refuses a stream change, naming the permission
+violation. The held operator's `envoy-infra streams update` then makes and raises the table's
+streams.
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes

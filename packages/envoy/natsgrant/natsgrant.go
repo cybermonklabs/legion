@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -891,9 +890,9 @@ func Host(machineID string) Permissions {
 // is accepted: nats-server checks only that the destination does not loop into the stream itself
 // (v2.15.1 stream.go:2479-2514, checkStreamCfgLocked; measured on 2.15.1 and 2.10.29), so its
 // publishes would become chosen self-keyed records and the bucket's sentinel. Of this package's
-// grants, only the held operator's and Topology() create ENVOY_MEASURE, and only Topology()
-// updates it: the operator makes it (envoy-infra streams update), and the topology service makes
-// and updates it as its row of topology's table declares it (internal/topology.Apply). It
+// grants, only the held operator's and Topology() create and update ENVOY_MEASURE: the operator
+// makes and raises it under a hold (envoy-infra streams update), and before the operator-made cut
+// the topology service provisions it as its table declares it (internal/topology.Apply). It
 // subscribes only its own inbox prefixes, never _INBOX.>, where the listener's and Dispatch's push
 // consumer deliveries and request replies arrive, so no subscription of its own receives another
 // client's replies or deliveries; of the messages other clients store, it reads only the lease keys
@@ -1112,6 +1111,9 @@ const TopologyInbox = ReplyRoot + "._topology"
 // JetStream API request, it can have the server publish a JetStream answer on a reply subject of
 // its choosing; operatorReleased's comment says what that reaches. Subscribe: its own inbox prefix
 // alone (TopologyInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
+// Once BROKER_NATS_STREAMS_OPERATOR_MADE is true, outsideTheHold answers this grant through
+// ForCallout: the reads and consumer calls stay, but every stream create and update is removed.
+// The held operator then provisions the table's streams through envoy-infra streams update.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1350,9 +1352,8 @@ func operatorPrepare() []string {
 
 // operatorHeld is prepare's list, then the writes the hold makes while every other client is
 // refused: the barrier stream's create and delete; the stream and consumer lists the writer census
-// reads; the retired consumer names' delete; the create of ENVOY_MEASURE (envoy-infra streams
-// update); the info, create and update of the Legion task bucket (legiontasks.Bucket), a declared
-// stream that envoy-infra streams update makes and raises and the hold does not protect; the
+// reads; the retired consumer names' delete; the info, create and update of each stream of the
+// topology table (topology.Declared), which envoy-infra streams update makes and raises; the
 // session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
 // create, update, delete, snapshot and restore with its chunks, its barrier key and the read of
 // that key back (STREAM.MSG.GET, which writes nothing and reads no more than its snapshot does);
@@ -1370,9 +1371,6 @@ func operatorHeld() []string {
 		jsAPI+"STREAM.NAMES",
 		jsAPI+"CONSUMER.LIST.*",
 		jsAPI+"CONSUMER.DELETE."+bus.Stream+".*",
-		jsAPI+"STREAM.CREATE."+MeasureStream,
-		jsAPI+"STREAM.INFO."+kvStream+legiontasks.Bucket,
-		jsAPI+"STREAM.CREATE."+kvStream+legiontasks.Bucket,
 		kvSubjects+consumernames.SessionBucket+".>",
 		jsAPI+"STREAM.CREATE."+kvStream+consumernames.SessionBucket,
 		jsAPI+"STREAM.SNAPSHOT."+kvStream+consumernames.SessionBucket,
@@ -1402,10 +1400,14 @@ func operatorHeld() []string {
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
-	// ENVOY_MEASURE's and the Legion task bucket's updates, which envoy-infra streams update sends
-	// to raise their copies: no grant outside a hold holds a stream update, whose republish could
-	// write any subject.
-	publish = append(publish, jsAPI+"STREAM.UPDATE."+MeasureStream, jsAPI+"STREAM.UPDATE."+kvStream+legiontasks.Bucket)
+	for _, store := range topology.Declared() {
+		stream := store.Name()
+		publish = union(publish, []string{
+			jsAPI + "STREAM.INFO." + stream,
+			jsAPI + "STREAM.CREATE." + stream,
+			jsAPI + "STREAM.UPDATE." + stream,
+		})
+	}
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,

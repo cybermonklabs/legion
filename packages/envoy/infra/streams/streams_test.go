@@ -54,16 +54,16 @@ type hub struct {
 }
 
 // startHub starts a lone server, or a cluster of n members when n > 1, whose user subject holds
-// grant.
+// grant, each taking testnats.LargeFileStoreLimit, which holds the topology table's byte limits.
 func startHub(t *testing.T, n int, grant natsgrant.Permissions) *hub {
 	t.Helper()
 	var url string
 	var cluster *testnats.Cluster
 	if n > 1 {
-		cluster = testnats.StartClusterConfig(t, n, hubConfig(grant))
+		cluster = testnats.LargeFileStoreLimit.StartClusterConfig(t, n, hubConfig(grant))
 		url = cluster.URL()
 	} else {
-		_, url = testnats.StartConfig(t, "jetstream {}\n"+hubConfig(grant), []string{"-js"}, true)
+		_, url = testnats.StartConfig(t, fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))+hubConfig(grant), []string{"-js"}, true)
 	}
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)

@@ -126,8 +126,14 @@ const noFileStoreLimit FileStoreLimit = 0
 // StartCluster is StartCluster with each member taking l as its file store limit.
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
+	return l.StartClusterConfig(t, n, "")
+}
+
+// StartClusterConfig is StartClusterConfig with each member taking l as its file store limit.
+func (l FileStoreLimit) StartClusterConfig(t testing.TB, n int, config string) *Cluster {
+	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, n, "", nil)
+	cluster := l.startCluster(t, n, config, nil)
 	cluster.AwaitReady(t)
 	return cluster
 }
