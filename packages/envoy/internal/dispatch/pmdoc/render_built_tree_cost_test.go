@@ -91,6 +91,15 @@ func TestRenderBuiltTreeCost(t *testing.T) {
 			allocationBound = uint64(192*input+64*spans) + 4<<20
 			cpuBound = time.Second + time.Duration(input)*time.Microsecond
 			shortest = 700_000
+		case "spans":
+			// N code spans after a span of spaces, before one of B = 100·N backticks: every
+			// writing of the respelling search orders the marks by how far each reaches, and the
+			// code span's mark reaches every later text.
+			tree = codeSpanWorkTree(2050, 204_800, true, true)
+			input := 204_800 + 2049 + 2
+			allocationBound = uint64(192*input+64*2050) + 4<<20
+			cpuBound = time.Second + time.Duration(input)*time.Microsecond
+			shortest = 3*204_800 + 2
 		case "links":
 			tree = linkWorkTree(2000)
 			input := 2000*42 + len(" tail \u0085after")
@@ -125,7 +134,7 @@ func TestRenderBuiltTreeCost(t *testing.T) {
 		}
 		return
 	}
-	for _, child := range []string{"quoted", "500", "2000", "links"} {
+	for _, child := range []string{"quoted", "500", "2000", "spans", "links"} {
 		t.Run(child, func(t *testing.T) {
 			out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestRenderBuiltTreeCost$", builtTreeCostChild+"="+child, "GOMAXPROCS=1")
 			if err != nil {

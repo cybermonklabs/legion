@@ -573,6 +573,21 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
 	var suffixes runSuffixes
+	// reaches is the reach of the run's marks under each spelling a text orders its marks by reach
+	// in: a writing by segments (runSegments) spells each segment's texts in its own spelling.
+	var reaches map[runSpelling]*markReach
+	reachIn := func(spelling runSpelling) *markReach {
+		if spelling.order != marksByReach {
+			return nil
+		}
+		if reaches[spelling] == nil {
+			if reaches == nil {
+				reaches = map[runSpelling]*markReach{}
+			}
+			reaches[spelling] = newMarkReach(nodes, escapePipes, !spelling.angleURLs, spelling)
+		}
+		return reaches[spelling]
+	}
 	for index, n := range nodes {
 		if r.err != nil {
 			return fused
@@ -596,7 +611,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			var common, after int
 			var flankFirst bool
 			for {
-				orderedNext, orderedFollowing := orderMarks(active.marks, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
+				orderedNext, orderedFollowing := orderMarks(active.marks, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling, reachIn(spelling))
 				next, following = inlineMarksOf(orderedNext), inlineMarks{marks: orderedFollowing}
 				common = sharedMarks(active.marks, next.marks)
 				spaces.chooseDelimiters(&next, active, common, index, following.marks, !spelling.starredSpaces)
@@ -611,7 +626,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					spaced := !spelling.starredSpaces && index+1 < len(nodes) && after < len(following.marks) && spaces.hasSpaceOnlyDelimiter(index+1)
 					var afterFollowing []Mark
 					if spaced {
-						_, afterFollowing = orderMarks(next.marks, orderedFollowing, nodes, index+1, escapePipes, wwwBare, spelling)
+						_, afterFollowing = orderMarks(next.marks, orderedFollowing, nodes, index+1, escapePipes, wwwBare, spelling, reachIn(spelling))
 					}
 					spaces.chooseDelimiters(&following, next, after, index+1, afterFollowing, spaced)
 				}
