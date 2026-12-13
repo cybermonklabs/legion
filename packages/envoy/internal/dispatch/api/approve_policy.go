@@ -68,9 +68,11 @@ type approveRoute struct {
 // the two versions cannot drift.
 //
 // The list is the routes whose OAuthScopes name approve, the routes that settle what a person
-// settles, less two: the mint and the change of a personal token, since a token they made or
-// widened would be an approve credential written to the box the session runs on, which is what
-// the proxy exists to keep off it. The revoke of a personal token stays. Beside them is the answer
+// settles, less three. Two are the mint and the change of a personal token, since a token they made
+// or widened would be an approve credential written to the box the session runs on, which is what
+// the proxy exists to keep off it. The third is the approval of a command-bar run's plan, which runs
+// every write of the plan as its person, while an approve-only token approves a document, an ask or
+// a credential, never a run of writes. The revoke of a personal token stays. Beside them is the answer
 // of an ask, which checks approve in its handler for an approval request and refuses an
 // approve-only token the answer of every other ask. The answer's entry names the state answered:
 // the other states of the ask's /api/v2 route are no answer, so the token is not served them.
