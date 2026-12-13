@@ -3540,10 +3540,6 @@ func (w *workflowRuntime) runIntake(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.republishRepositories(store.ForConcurrentWorker(running))
-		return nil
-	})
-	group.Go(func() error {
 		w.reconnectWatchdog(store.ForConcurrentWorker(running))
 		return nil
 	})
