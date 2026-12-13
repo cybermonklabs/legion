@@ -1218,6 +1218,288 @@ class JobFirewallDiffControls(unittest.TestCase):
         with mock.patch.object(network, "run", side_effect=lambda arguments: outputs[arguments[0]]):
             return network.configuration()
 
+    def restoration(self, baseline, current, *, baseline6="", current6="", backend="nf_tables",
+                    created=frozenset((4,)), delete=None, revalidate=None):
+        identity, expected = tiny.process_identity(os.getpid()), tiny.namespace("self")
+        network = tiny.JobNetwork(os.getpid(), identity, expected)
+        self.addCleanup(network.close)
+        diagnostic, commands = tiny.Diagnostics(), []
+        outputs = {4: current, 6: current6}
+        def command(arguments, netpid=1, *, netfd=None):
+            self.assertEqual(netfd, network.fd)
+            current_namespace = os.fstat(netfd)
+            self.assertEqual([current_namespace.st_dev, current_namespace.st_ino], expected)
+            commands.append(list(arguments))
+            executable = arguments[0]
+            family = 6 if executable in ("/usr/sbin/ip6tables", "/usr/sbin/ip6tables-save") else 4
+            if arguments[1:] == ["--version"]:
+                selected = backend[family] if isinstance(backend, dict) else backend
+                return Path(executable).name + " v1.8.10 (" + selected + ")\n"
+            if executable in ("/usr/sbin/iptables-save", "/usr/sbin/ip6tables-save"):
+                return outputs[family]
+            if executable == "/usr/sbin/nft":
+                self.assertEqual(arguments[1:3], ["delete", "table"])
+                self.assertEqual(arguments[-1], "filter")
+                family = 4 if arguments[3] == "ip" else 6
+                if delete is not None:
+                    delete(outputs, family)
+                else:
+                    self.assertIn(self.EMPTY_FILTER, outputs[family])
+                    outputs[family] = outputs[family].replace(self.EMPTY_FILTER, "")
+                return ""
+            self.fail("unexpected job-network command")
+        facts = {"job_firewall_before": self.snapshot(baseline, baseline6), "job_firewall_backend": {}}
+        with mock.patch.object(tiny, "host", side_effect=command):
+            for family in (4, 6):
+                selected, evidence = diagnostic.optional("job-firewall-backend-ipv" + str(family),
+                                                         "job-firewall", network.backend, family)
+                facts["job_firewall_backend"][family] = {**evidence, "backend": selected}
+            try:
+                diagnostic.run("job-firewall-restoration", "job-firewall", tiny.restore_job_firewall,
+                               diagnostic, facts, network, created, revalidate or (lambda: None))
+            except Exception as error:
+                facts["job_firewall_after_failure"] = diagnostic.describe(error)
+        return facts, commands
+
+    def test_nf_tables_deletes_only_new_empty_filter_and_requires_exact_restoration(self):
+        for baseline in ("", self.NAT_BASELINE):
+            with self.subTest(baseline=bool(baseline)):
+                revalidate = mock.Mock()
+                facts, commands = self.restoration(baseline, baseline + self.EMPTY_FILTER, revalidate=revalidate)
+                self.assertEqual(commands[:2], [["/usr/sbin/iptables", "--version"], ["/usr/sbin/ip6tables", "--version"]])
+                self.assertEqual([row for row in commands if row[0] == "/usr/sbin/nft"],
+                                 [["/usr/sbin/nft", "delete", "table", "ip", "filter"]])
+                self.assertGreaterEqual(revalidate.call_count, 3)
+                self.assertTrue(facts["job_firewall_cleanup_diff"][4]["only_empty_builtin_accept_added"])
+                self.assertTrue(facts["job_firewall_configuration_unchanged"])
+                self.assertTrue(facts["job_firewall_restoration_verified"])
+                self.assertEqual(facts["job_firewall_after"], facts["job_firewall_before"])
+                cleanup = facts["job_firewall_table_cleanup"][4]
+                self.assertTrue(cleanup["deletion_attempted"] and cleanup["exact"] and cleanup["restored"])
+                self.assertFalse(cleanup["deletion_refused"])
+                self.assertIsNone(cleanup["equivalence"])
+
+    def test_nf_tables_deletion_refusal_names_only_the_narrow_equivalence_and_sanitizes_failure(self):
+        for error in (PermissionError(errno.EPERM, "private stderr", "/private/host/value"),
+                      FileNotFoundError(errno.ENOENT, "private nft path", "/private/nft"),
+                      tiny.Refusal("private stderr from nft")):
+            with self.subTest(exception=type(error).__name__):
+                def denied(outputs, family):
+                    raise error
+                facts, commands = self.restoration(self.NAT_BASELINE, self.NAT_BASELINE + self.EMPTY_FILTER, delete=denied)
+                self.assertTrue(facts["job_firewall_restoration_verified"])
+                self.assertFalse(facts["job_firewall_configuration_unchanged"])
+                cleanup = facts["job_firewall_table_cleanup"][4]
+                self.assertTrue(cleanup["deletion_attempted"] and cleanup["deletion_refused"] and cleanup["restored"])
+                self.assertFalse(cleanup["exact"])
+                self.assertEqual(cleanup["equivalence"], "absent-to-empty-filter-builtin-accept")
+                self.assertEqual(cleanup["failure"], {
+                    "stage": "job-filter-delete-ipv4", "exception": type(error).__name__,
+                    "errno": getattr(error, "errno", None), "source_path": tiny.SOURCE_PATHS["job-nft"]})
+                self.assertNotIn("private", json.dumps(facts))
+                self.assertEqual(len([row for row in commands if row[0] == "/usr/sbin/nft"]), 1)
+
+    def test_legacy_names_equivalence_without_running_nft(self):
+        facts, commands = self.restoration(self.NAT_BASELINE, self.NAT_BASELINE + self.EMPTY_FILTER, backend="legacy")
+        self.assertTrue(facts["job_firewall_restoration_verified"])
+        self.assertFalse(facts["job_firewall_configuration_unchanged"])
+        self.assertFalse(any(row[0] == "/usr/sbin/nft" for row in commands))
+        cleanup = facts["job_firewall_table_cleanup"][4]
+        self.assertEqual(cleanup["equivalence"], "absent-to-empty-filter-builtin-accept")
+        self.assertFalse(cleanup["deletion_attempted"] or cleanup["deletion_refused"] or cleanup["exact"])
+
+    def test_both_families_use_their_recorded_backend_and_namespace(self):
+        facts, commands = self.restoration("", self.EMPTY_FILTER, current6=self.EMPTY_FILTER,
+                                           backend={4: "nf_tables", 6: "legacy"}, created={4, 6})
+        self.assertTrue(facts["job_firewall_restoration_verified"])
+        self.assertTrue(facts["job_firewall_table_cleanup"][4]["exact"])
+        self.assertEqual(facts["job_firewall_table_cleanup"][6]["equivalence"], "absent-to-empty-filter-builtin-accept")
+        self.assertEqual([row for row in commands if row[0] == "/usr/sbin/nft"],
+                         [["/usr/sbin/nft", "delete", "table", "ip", "filter"]])
+        facts, commands = self.restoration("", self.EMPTY_FILTER, current6=self.EMPTY_FILTER, created={4, 6})
+        self.assertTrue(facts["job_firewall_configuration_unchanged"])
+        self.assertTrue(facts["job_firewall_restoration_verified"])
+        self.assertEqual([row for row in commands if row[0] == "/usr/sbin/nft"],
+                         [["/usr/sbin/nft", "delete", "table", "ip", "filter"],
+                          ["/usr/sbin/nft", "delete", "table", "ip6", "filter"]])
+
+    def test_preexisting_filter_is_never_deleted_or_granted_equivalence(self):
+        for backend in ("nf_tables", "legacy"):
+            for current, restored in ((self.EMPTY_FILTER, True),
+                                      (self.EMPTY_FILTER.replace(":OUTPUT ACCEPT", ":OUTPUT DROP"), False),
+                                      ("", False)):
+                with self.subTest(backend=backend, current=current):
+                    facts, commands = self.restoration(self.EMPTY_FILTER, current, backend=backend)
+                    self.assertEqual(facts["job_firewall_restoration_verified"], restored)
+                    self.assertFalse(any(row[0] == "/usr/sbin/nft" for row in commands))
+                    self.assertIsNone(facts["job_firewall_table_cleanup"][4]["equivalence"])
+
+    def test_unknown_backend_and_unowned_materialization_never_delete_or_restore(self):
+        for backend, created in (("unknown", {4}), ("nf_tables", set()), ("legacy", set())):
+            with self.subTest(backend=backend, created=created):
+                facts, commands = self.restoration("", self.EMPTY_FILTER, backend=backend, created=created)
+                self.assertFalse(facts["job_firewall_restoration_verified"])
+                self.assertFalse(any(row[0] == "/usr/sbin/nft" for row in commands))
+                self.assertIsNone(facts["job_firewall_table_cleanup"][4]["equivalence"])
+                if backend == "unknown":
+                    observed = facts["job_firewall_backend"][4]
+                    self.assertFalse(observed["available"])
+                    self.assertIsNone(observed["backend"])
+                    self.assertEqual(observed["failure"]["stage"], "job-firewall-backend-ipv4")
+
+    def test_every_other_configuration_difference_refuses_deletion_and_equivalence(self):
+        invalid = {
+            "existing-rule": self.NAT_BASELINE.replace("41023", "41024") + self.EMPTY_FILTER,
+            "existing-policy": self.NAT_BASELINE.replace(":OUTPUT ACCEPT", ":OUTPUT DROP") + self.EMPTY_FILTER,
+            "existing-order": self.NAT_BASELINE.replace(
+                ":INPUT ACCEPT [0:0]\n:OUTPUT ACCEPT [2:120]\n",
+                ":OUTPUT ACCEPT [2:120]\n:INPUT ACCEPT [0:0]\n") + self.EMPTY_FILTER,
+            "added-rule": self.NAT_BASELINE + self.EMPTY_FILTER.replace("COMMIT", "-A OUTPUT -j ACCEPT\nCOMMIT"),
+            "added-user-chain": self.NAT_BASELINE + self.EMPTY_FILTER.replace("COMMIT", ":foreign - [0:0]\nCOMMIT"),
+            "drop-policy": self.NAT_BASELINE + self.EMPTY_FILTER.replace(":INPUT ACCEPT", ":INPUT DROP"),
+            "missing-builtin": self.NAT_BASELINE + self.EMPTY_FILTER.replace(":FORWARD ACCEPT [0:0]\n", ""),
+            "extra-builtin": self.NAT_BASELINE + self.EMPTY_FILTER.replace("COMMIT", ":PREROUTING ACCEPT [0:0]\nCOMMIT"),
+            "another-table": self.NAT_BASELINE + self.EMPTY_FILTER + "*mangle\n:OUTPUT ACCEPT [0:0]\nCOMMIT\n",
+            "unknown-table": self.NAT_BASELINE + self.EMPTY_FILTER + "*private_table\nCOMMIT\n",
+            "unknown-policy": self.NAT_BASELINE + self.EMPTY_FILTER.replace(":INPUT ACCEPT", ":INPUT UNKNOWN"),
+            "unparsed-line": self.NAT_BASELINE + self.EMPTY_FILTER.replace("COMMIT", "private output\nCOMMIT"),
+            "missing-commit": self.NAT_BASELINE + self.EMPTY_FILTER.replace("COMMIT\n", ""),
+            "missing-counter": self.NAT_BASELINE + self.EMPTY_FILTER.replace(":INPUT ACCEPT [0:0]", ":INPUT ACCEPT"),
+            "duplicate-chain": self.NAT_BASELINE + self.EMPTY_FILTER.replace("COMMIT", ":INPUT ACCEPT [0:0]\nCOMMIT"),
+            "duplicate-table": self.NAT_BASELINE + self.EMPTY_FILTER + self.EMPTY_FILTER,
+            "truncated-tables": self.NAT_BASELINE + self.EMPTY_FILTER + "".join(
+                f"*custom_{index}\nCOMMIT\n" for index in range(20)),
+            "truncated-chains": self.NAT_BASELINE + self.EMPTY_FILTER.replace(
+                "COMMIT", "".join(f":USER_{index} - [0:0]\n" for index in range(70)) + "COMMIT"),
+        }
+        for backend in ("nf_tables", "legacy"):
+            for label, current in invalid.items():
+                with self.subTest(backend=backend, difference=label):
+                    facts, commands = self.restoration(self.NAT_BASELINE, current, backend=backend)
+                    self.assertFalse(facts["job_firewall_restoration_verified"])
+                    self.assertFalse(any(row[0] == "/usr/sbin/nft" for row in commands))
+                    self.assertIsNone(facts["job_firewall_table_cleanup"][4]["equivalence"])
+
+    def test_other_family_difference_blocks_an_otherwise_eligible_deletion(self):
+        facts, commands = self.restoration("", self.EMPTY_FILTER,
+                                           baseline6=self.EMPTY_FILTER,
+                                           current6=self.EMPTY_FILTER.replace(":OUTPUT ACCEPT", ":OUTPUT DROP"))
+        self.assertFalse(facts["job_firewall_restoration_verified"])
+        self.assertFalse(any(row[0] == "/usr/sbin/nft" for row in commands))
+
+    def test_successful_delete_must_remove_the_table_and_refusal_must_leave_only_the_admitted_shape(self):
+        def no_effect(outputs, family):
+            return None
+        def refused_with_foreign_rule(outputs, family):
+            outputs[family] = outputs[family].replace("COMMIT", "-A OUTPUT -j DROP\nCOMMIT")
+            raise PermissionError(errno.EPERM, "private stderr")
+        for operation in (no_effect, refused_with_foreign_rule):
+            with self.subTest(operation=operation.__name__):
+                facts, commands = self.restoration("", self.EMPTY_FILTER, delete=operation)
+                self.assertFalse(facts["job_firewall_restoration_verified"])
+                self.assertFalse(facts["job_firewall_configuration_unchanged"])
+                self.assertIsNone(facts["job_firewall_table_cleanup"][4]["equivalence"])
+                self.assertEqual(len([row for row in commands if row[0] == "/usr/sbin/nft"]), 1)
+
+    def test_changed_namespace_incarnation_or_revalidation_refuses_before_delete(self):
+        for change in ("namespace", "incarnation", "topology"):
+            with self.subTest(change=change):
+                revalidations = [0]
+                def revalidate():
+                    revalidations[0] += 1
+                    if revalidations[0] != 2:
+                        return
+                    if change == "topology":
+                        raise tiny.Refusal("docker-identity-changed")
+                    if change == "namespace":
+                        patch = mock.patch.object(tiny, "namespace", return_value=[0, 0])
+                    else:
+                        patch = mock.patch.object(tiny, "process_identity", return_value={"pid": os.getpid(), "start_ticks": -1})
+                    patch.start()
+                    self.addCleanup(patch.stop)
+                facts, commands = self.restoration("", self.EMPTY_FILTER, revalidate=revalidate)
+                self.assertNotIn("job_firewall_restoration_verified", facts)
+                self.assertIn("job_firewall_after_failure", facts)
+                self.assertFalse(any(row[0] == "/usr/sbin/nft" for row in commands))
+                self.doCleanups()
+
+    def test_identity_refusal_from_delete_is_not_a_deletion_refusal_equivalence(self):
+        def identity_changed(outputs, family):
+            raise tiny.JobNetworkRefusal("job-netns-or-incarnation-changed")
+        facts, commands = self.restoration("", self.EMPTY_FILTER, delete=identity_changed)
+        self.assertNotIn("job_firewall_restoration_verified", facts)
+        self.assertFalse(facts["job_firewall_table_cleanup"][4]["deletion_refused"])
+        self.assertIsNone(facts["job_firewall_table_cleanup"][4]["equivalence"])
+
+    def test_missing_snapshot_or_parse_evidence_is_not_restoration_even_when_hashes_match(self):
+        for missing in ("family", "structure", "complete"):
+            with self.subTest(missing=missing):
+                baseline = self.snapshot(self.NAT_BASELINE)
+                after = copy.deepcopy(baseline)
+                if missing == "family":
+                    del baseline[6]
+                elif missing == "structure":
+                    del baseline[4]["structure"]
+                else:
+                    del baseline[4]["structure"]["complete"]
+                network = mock.Mock()
+                network.configuration.return_value = after
+                facts = {"job_firewall_before": baseline, "job_firewall_backend": {
+                    family: {"available": True, "backend": "legacy"} for family in (4, 6)}}
+                tiny.restore_job_firewall(tiny.Diagnostics(), facts, network, {4}, lambda: None)
+                self.assertFalse(facts["job_firewall_restoration_verified"])
+                network.run.assert_not_called()
+
+    def test_client_requires_verified_restoration_even_when_all_canaries_pass(self):
+        for restored in (True, False):
+            with self.subTest(restored=restored), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                binding = {"run_id": "123", "run_attempt": "1"}
+                done = {"job_firewall_configuration_unchanged": False,
+                        "job_firewall_restoration_verified": restored,
+                        "cleanup_complete": True, "runner_unchanged": True, "failure": None}
+                box = mock.Mock()
+                box.wait.side_effect = [{"active": True}, {}, {}, {}, done]
+                success = {"outcome": "success", "child_reaped": True, "exception": None, "errno": 0,
+                           "result_count": 1, "name_sha256": tiny.probe.hashed(tiny.OUTSIDE_NAME)}
+                failure = {"outcome": "failure", "child_reaped": True, "exception": "gaierror",
+                           "errno": socket.EAI_AGAIN, "name_sha256": tiny.probe.hashed(tiny.OUTSIDE_NAME)}
+                report = mock.Mock()
+                def contents(path, *args, **kwargs):
+                    return "nameserver 127.0.0.11\n" if str(path) == "/etc/resolv.conf" else ""
+                with mock.patch.object(tiny, "admitted", return_value=(root, {}, binding)), \
+                        mock.patch.object(tiny.probe, "container_identity", return_value="a" * 64), \
+                        mock.patch.dict(tiny.os.environ, {"TINY_JOB_CONTAINER_ID": "a" * 64}), \
+                        mock.patch.object(Path, "read_text", contents), \
+                        mock.patch.object(tiny, "Mailbox", return_value=box), \
+                        mock.patch.object(tiny, "loopback", return_value={}), \
+                        mock.patch.object(tiny, "canaries", side_effect=[
+                            {4: {"outcome": "connected"}, 6: {"outcome": "unrouted"}},
+                            {4: {"outcome": "refused"}, 6: {"outcome": "unrouted"}},
+                            {4: {"outcome": "connected"}, 6: {"outcome": "unrouted"}}]), \
+                        mock.patch.object(tiny, "outside_name_lookup", side_effect=[success, failure, success]), \
+                        mock.patch.object(tiny, "hosts_configuration"), \
+                        mock.patch.object(tiny, "hosts_resolution", return_value={"proven": True}), \
+                        mock.patch.object(tiny, "local_network", return_value={}), \
+                        mock.patch.object(tiny, "ipv4_counter_proof", return_value={
+                            "probe_window": {"incremented": True}, "counted": True}), \
+                        mock.patch.object(tiny, "dns_counter_window", return_value={"unchanged": True}), \
+                        mock.patch.object(tiny, "dns_counter_proof", return_value={
+                            "lookup_window": {"incremented": True}, "counted": True}), \
+                        mock.patch.object(tiny, "request_stop"), \
+                        mock.patch.object(tiny, "write_report", report):
+                    if restored:
+                        tiny.client(root / "plan.json", root / "report.json")
+                    else:
+                        with self.assertRaises(tiny.Refusal):
+                            tiny.client(root / "plan.json", root / "report.json")
+                observed = report.call_args.args[1]
+                self.assertEqual(observed["dns_confinement_proven"], restored)
+                self.assertEqual(observed["complete"], restored)
+                self.assertTrue(observed["ipv4_transition"])
+                self.assertTrue(observed["ipv4_reject_counter_observed"])
+                box.close.assert_called_once_with()
+
     def test_equal_configurations_report_unchanged_structure_and_exact_equality(self):
         before = self.snapshot(self.NAT_BASELINE)
         after = self.snapshot(self.NAT_BASELINE.replace("before", "after").replace("[2:120]", "[9:540]"))
@@ -1348,7 +1630,7 @@ class JobFirewallDiffControls(unittest.TestCase):
                        "PRIVATE_CHAIN_99", "veth-private99", "192.0.2.77", "private-secret",
                        "BCD6_deadbeef", "2001:db8::99"):
             self.assertNotIn(secret, encoded)
-        self.assertFalse(diff[4]["only_empty_builtin_accept_added"])
+        self.assertFalse(diff[4]["available"])
         self.assertEqual(tiny.firewall_diff({}, after), {4: {"available": False}, 6: {"available": False}})
 
         many_tables = "".join(f"*custom_{index}\n:INPUT ACCEPT [0:0]\nCOMMIT\n" for index in range(20))
@@ -1358,7 +1640,7 @@ class JobFirewallDiffControls(unittest.TestCase):
         self.assertEqual(len(bounded[4]["structure"]["tables"]), tiny.MAX_FIREWALL_TABLES)
         self.assertTrue(bounded[6]["structure"]["tables"]["filter"]["chains_truncated"])
         self.assertEqual(len(bounded[6]["structure"]["tables"]["filter"]["chains"]), tiny.MAX_FIREWALL_CHAINS)
-        self.assertFalse(tiny.firewall_diff(self.snapshot("", ""), bounded)[6]["only_empty_builtin_accept_added"])
+        self.assertFalse(tiny.firewall_diff(self.snapshot("", ""), bounded)[6]["available"])
 
 
 if __name__ == "__main__":

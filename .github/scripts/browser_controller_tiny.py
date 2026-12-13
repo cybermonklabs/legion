@@ -39,6 +39,10 @@ class Refusal(Exception):
     pass
 
 
+class JobNetworkRefusal(Refusal):
+    pass
+
+
 def require(condition, reason):
     if not condition:
         raise Refusal(reason)
@@ -69,6 +73,7 @@ SOURCE_PATHS = {
     "job-resolver": "/proc/<observed-job-pid>/root/etc/resolv.conf",
     "job-net": "/proc/<observed-job-pid>/ns/net",
     "job-firewall": "/usr/sbin/{iptables,ip6tables,-save} (job network namespace only)",
+    "job-nft": "/usr/sbin/nft (job network namespace only)",
     "host-ip": "/usr/sbin/ip",
     "forward4": "/usr/sbin/iptables (filter/FORWARD or owned chain)",
     "forward6": "/usr/sbin/ip6tables (filter/FORWARD or owned chain)",
@@ -789,10 +794,12 @@ class JobNetwork:
             raise
 
     def verify(self):
-        require(self.fd is not None, "job-netns-closed")
+        if self.fd is None:
+            raise JobNetworkRefusal("job-netns-closed")
         current = os.fstat(self.fd)
-        require([current.st_dev, current.st_ino] == self.expected == namespace(self.pid)
-                and process_identity(self.pid) == self.process, "job-netns-or-incarnation-changed")
+        if not ([current.st_dev, current.st_ino] == self.expected == namespace(self.pid)
+                and process_identity(self.pid) == self.process):
+            raise JobNetworkRefusal("job-netns-or-incarnation-changed")
 
     def run(self, arguments):
         self.verify()
@@ -803,6 +810,13 @@ class JobNetwork:
     def firewall(self, family, arguments, check=True):
         return self.run(["/usr/sbin/iptables" if family == 4 else "/usr/sbin/ip6tables",
                          "-w", "2", "-t", "filter", *arguments])
+
+    def backend(self, family):
+        executable = "/usr/sbin/iptables" if family == 4 else "/usr/sbin/ip6tables"
+        version = self.run([executable, "--version"])
+        match = re.fullmatch(re.escape(Path(executable).name) + r" v[0-9]+(?:\.[0-9]+)+ \((nf_tables|legacy)\)", version.strip())
+        require(match is not None, "job-firewall-backend-unavailable")
+        return match[1]
 
     def configuration(self):
         result = {}
@@ -838,16 +852,22 @@ MAX_FIREWALL_CHAINS = 64
 
 
 def firewall_structure(lines):
-    tables, current, unparsed_lines = {}, None, 0
+    tables, current, unparsed_lines, without_filter = {}, None, 0, []
     for line in lines:
-        if not line:
-            continue
         if line.startswith("*"):
             name = line[1:].strip()
             known = name in FIREWALL_TABLES
             key = name if known else "other:" + probe.hashed(name)
+            if current is not None or key in tables or line != "*" + name:
+                unparsed_lines += 1
             current = tables.setdefault(key, {"table": name if known else None, "table_sha256": probe.hashed(name),
                                               "chains": {}, "commit_count": 0, "unparsed_lines": 0})
+            if name != "filter":
+                without_filter.append(line)
+            continue
+        if current is None or current["table"] != "filter":
+            without_filter.append(line)
+        if not line:
             continue
         if current is None:
             unparsed_lines += 1
@@ -857,11 +877,13 @@ def firewall_structure(lines):
             current = None
             continue
         if line.startswith(":"):
-            fields = line[1:].split()
-            if len(fields) >= 2:
-                chain_name, policy = fields[0], fields[1]
+            declaration = re.fullmatch(r":(\S+) (\S+) \[[0-9]+:[0-9]+\]", line)
+            if declaration is not None:
+                chain_name, policy = declaration.groups()
                 is_builtin = chain_name in FIREWALL_CHAINS and policy != "-"
                 chain_key = "builtin:" + chain_name if is_builtin else "user:" + probe.hashed(chain_name)
+                if chain_key in current["chains"] or policy not in FIREWALL_POLICIES or not is_builtin and policy != "-":
+                    current["unparsed_lines"] += 1
                 entry = current["chains"].setdefault(chain_key, {
                     "kind": "builtin" if is_builtin else "user",
                     "name": chain_name if is_builtin else None,
@@ -878,6 +900,8 @@ def firewall_structure(lines):
                 chain_name = parts[1]
                 builtin_key = "builtin:" + chain_name
                 user_key = "user:" + probe.hashed(chain_name)
+                if builtin_key not in current["chains"] and user_key not in current["chains"]:
+                    current["unparsed_lines"] += 1
                 if builtin_key in current["chains"]:
                     chain_key, is_builtin = builtin_key, True
                 elif user_key in current["chains"]:
@@ -896,6 +920,8 @@ def firewall_structure(lines):
                 current["unparsed_lines"] += 1
             continue
         current["unparsed_lines"] += 1
+    if current is not None:
+        unparsed_lines += 1
     projected = {}
     for key in sorted(tables)[:MAX_FIREWALL_TABLES]:
         table = tables[key]
@@ -911,8 +937,13 @@ def firewall_structure(lines):
             "commit_count": table["commit_count"], "unparsed_lines": table["unparsed_lines"],
             "chain_count": len(table["chains"]), "chains_truncated": len(table["chains"]) > MAX_FIREWALL_CHAINS,
             "chains": chains}
+    complete = (unparsed_lines == 0 and len(tables) <= MAX_FIREWALL_TABLES
+                and all(table["table"] in FIREWALL_TABLES and table["commit_count"] == 1
+                        and table["unparsed_lines"] == 0 and not table["chains_truncated"]
+                        for table in projected.values()))
     return {"table_count": len(tables), "tables_truncated": len(tables) > MAX_FIREWALL_TABLES,
-            "unparsed_lines": unparsed_lines, "tables": projected}
+            "unparsed_lines": unparsed_lines, "tables": projected, "complete": complete,
+            "configuration_without_filter_sha256": probe.hashed(without_filter)}
 
 
 def firewall_diff(before, after):
@@ -922,7 +953,8 @@ def firewall_diff(before, after):
         right = after.get(family, after.get(str(family))) if isinstance(after, dict) else None
         if (not isinstance(left, dict) or not isinstance(right, dict)
                 or left.get("available") is not True or right.get("available") is not True
-                or not isinstance(left.get("structure"), dict) or not isinstance(right.get("structure"), dict)):
+                or not isinstance(left.get("structure"), dict) or not isinstance(right.get("structure"), dict)
+                or left["structure"].get("complete") is not True or right["structure"].get("complete") is not True):
             result[family] = {"available": False}
             continue
         left_structure, right_structure = left["structure"], right["structure"]
@@ -1011,9 +1043,10 @@ def firewall_diff(before, after):
                 "added_chains": added_chains, "removed_chains": removed_chains,
                 "changed_chains": changed_chains, "chains": chains}
         only_empty = bool(
-            not removed_tables and not any_removed_or_changed_chain and not any_commit_or_unparsed_changed
-            and (added_tables or has_added_chain) and all_added_empty_builtin_accept
-            and all(tables[tkey]["table"] in FIREWALL_TABLES for tkey in added_tables))
+            added_tables == ["filter"] and not removed_tables and not any_removed_or_changed_chain
+            and not any_commit_or_unparsed_changed and has_added_chain and all_added_empty_builtin_accept
+            and set(right_tables["filter"]["chains"]) == {"builtin:INPUT", "builtin:FORWARD", "builtin:OUTPUT"}
+            and right_structure["configuration_without_filter_sha256"] == left.get("configuration_sha256"))
         result[family] = {
             "available": True,
             "configuration_equal": left.get("configuration_sha256") == right.get("configuration_sha256"),
@@ -1319,7 +1352,7 @@ def client(plan_path, output):
             report["dns_confinement_proven"] = bool(
                 report["outside_name_transition"] and report["dns_rule_counter"]["counted"]
                 and report.get("hosts_during", {}).get("proven") and report.get("hosts_dns_window", {}).get("unchanged")
-                and done.get("job_firewall_configuration_unchanged") is True
+                and done.get("job_firewall_restoration_verified") is True
                 and done.get("cleanup_complete") and done.get("failure") is None)
             report["complete"] = bool(report.get("ipv4_transition") and report["ipv4_reject_counter_observed"]
                                       and report["dns_confinement_proven"]
@@ -1378,6 +1411,60 @@ def same_forward_configuration(before, after):
     return (set(before) == {4, 6} and set(after) == {4, 6}
             and all(before[family].get("available") is True and after[family].get("available") is True
                     and before[family]["configuration_sha256"] == after[family]["configuration_sha256"] for family in (4, 6)))
+
+
+def restore_job_firewall(diagnostic, facts, network, created_families, verify_identity):
+    verify_identity()
+    network.verify()
+    before = facts.get("job_firewall_before", {})
+    after = diagnostic.run("job-firewall-after", "job-firewall", network.configuration)
+    difference = diagnostic.run("job-firewall-diff", "job-firewall", firewall_diff, before, after)
+    facts["job_firewall_cleanup_diff"] = difference
+    cleanup = {family: {"deletion_attempted": False, "deletion_refused": False,
+                        "equivalence": None} for family in (4, 6)}
+    facts["job_firewall_table_cleanup"] = cleanup
+    backends = facts.get("job_firewall_backend", {})
+    admitted = all(backends.get(family, {}).get("available") is True
+                   and backends[family].get("backend") in ("nf_tables", "legacy")
+                   and difference[family].get("available") is True
+                   and (difference[family]["configuration_equal"]
+                        or family in created_families and difference[family]["only_empty_builtin_accept_added"])
+                   for family in (4, 6))
+    if admitted:
+        for family in (4, 6):
+            if difference[family]["configuration_equal"] or backends[family]["backend"] == "legacy":
+                continue
+            verify_identity()
+            current = diagnostic.run("job-firewall-pre-delete-ipv" + str(family), "job-firewall", network.configuration)
+            diagnostic.run("job-filter-delete-admission-ipv" + str(family), "job-firewall",
+                           lambda: require(same_forward_configuration(after, current), "job-firewall-changed-before-delete"))
+            cleanup[family]["deletion_attempted"] = True
+            try:
+                diagnostic.run("job-filter-delete-ipv" + str(family), "job-nft", network.run,
+                               ["/usr/sbin/nft", "delete", "table", "ip" if family == 4 else "ip6", "filter"])
+            except JobNetworkRefusal:
+                raise
+            except Exception as error:
+                failure = diagnostic.describe(error)
+                network.verify()
+                verify_identity()
+                cleanup[family].update(deletion_refused=True, failure=failure)
+            after = diagnostic.run("job-firewall-post-delete-ipv" + str(family), "job-firewall", network.configuration)
+    verify_identity()
+    network.verify()
+    facts["job_firewall_after"] = after
+    facts["job_firewall_diff"] = diagnostic.run("job-firewall-diff", "job-firewall", firewall_diff, before, after)
+    facts["job_firewall_configuration_unchanged"] = same_forward_configuration(before, after)
+    for family, row in cleanup.items():
+        final = facts["job_firewall_diff"][family]
+        exact = final.get("available") is True and final["configuration_equal"]
+        equivalent = (admitted and family in created_families
+                      and final.get("available") is True and final["only_empty_builtin_accept_added"]
+                      and (backends[family]["backend"] == "legacy" or row["deletion_refused"]))
+        if equivalent:
+            row["equivalence"] = "absent-to-empty-filter-builtin-accept"
+        row["exact"], row["restored"] = exact, bool(admitted and (exact or equivalent))
+    facts["job_firewall_restoration_verified"] = all(row["restored"] for row in cleanup.values())
 
 
 def service(started, sources):
@@ -1513,6 +1600,14 @@ def service(started, sources):
                        lambda: require(entered.strip() == ":".join(str(value) for value in actual_job_namespace),
                                        "job-network-entry-mismatch"))
         facts["job_network_entered"] = True
+        facts["job_firewall_backend"] = {}
+        for family in (4, 6):
+            backend, evidence = diagnostic.optional("job-firewall-backend-ipv" + str(family),
+                                                    "job-firewall", job_network.backend, family)
+            facts["job_firewall_backend"][family] = {**evidence, "backend": backend}
+        diagnostic.run("job-firewall-backend-admission", "job-firewall",
+                       lambda: require(all(row["available"] is True for row in facts["job_firewall_backend"].values()),
+                                       "job-firewall-backend-unavailable"))
         job_network.verify()
         resolver_text = diagnostic.run("job-resolver-read", "job-resolver",
                                        Path("/proc/" + str(scope["job_pid"]) + "/root/etc/resolv.conf").read_text)
@@ -1608,6 +1703,7 @@ def service(started, sources):
         facts.update(rule_state(owned))
         facts["dns_rule_state"] = rule_state(dns_owned)
         dns_removed = dns_owned is not None and not dns_owned.created
+        dns_created_families = set(dns_owned.created) if dns_owned is not None else set()
         try:
             if dns_owned is not None and dns_owned.created:
                 verify_identity()
@@ -1619,16 +1715,8 @@ def service(started, sources):
             facts["dns_cleanup_failure"] = diagnostic.describe(error)
         if job_network is not None:
             try:
-                facts["job_firewall_after"] = diagnostic.run(
-                    "job-firewall-after", "job-firewall", job_network.configuration)
-                facts["job_firewall_configuration_unchanged"] = same_forward_configuration(
-                    facts.get("job_firewall_before", {}), facts["job_firewall_after"])
-                try:
-                    facts["job_firewall_diff"] = diagnostic.run(
-                        "job-firewall-diff", "job-firewall", firewall_diff,
-                        facts.get("job_firewall_before", {}), facts["job_firewall_after"])
-                except Exception as error:
-                    facts["job_firewall_diff_failure"] = diagnostic.describe(error)
+                diagnostic.run("job-firewall-restoration", "job-firewall", restore_job_firewall,
+                               diagnostic, facts, job_network, dns_created_families if dns_removed else set(), verify_identity)
             except Exception as error:
                 facts["job_firewall_after_failure"] = diagnostic.describe(error)
             finally:
@@ -1663,7 +1751,7 @@ def service(started, sources):
             except Exception as error:
                 facts["docker_socket_close_failure"] = diagnostic.describe(error)
         facts["cleanup_complete"] = bool(removed and dns_removed and facts.get("forward_configuration_unchanged") is True
-                                         and facts.get("job_firewall_configuration_unchanged") is True)
+                                         and facts.get("job_firewall_restoration_verified") is True)
         facts["restoration_verified"] = facts["cleanup_complete"]
         facts["stages"] = dict(diagnostic.stages)
         if box is not None:
