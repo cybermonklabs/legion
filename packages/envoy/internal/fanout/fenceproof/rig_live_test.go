@@ -358,10 +358,10 @@ func (w *world) provePausedHolder(moving bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := ackOwner.Hold(meta.Sequence.Stream, func() error {
+		if err := ackOwner.Hold(meta.Sequence.Stream, store.Delivery{Ack: func() error {
 			acknowledged.Store(true)
 			return msg.DoubleAck(w.ctx())
-		}); err != nil {
+		}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -383,7 +383,7 @@ func (w *world) provePausedHolder(moving bool) {
 	if _, exists := w.lastState(probe); exists {
 		t.Fatal("the paused holder's state batch changed its authority key")
 	}
-	if err := old.Hold(eligible.Seq, func() error { t.Error("a stopped holder acknowledged a source"); return nil }); !errors.Is(err, store.ErrStateWriteRefused) {
+	if err := old.Hold(eligible.Seq, store.Delivery{Ack: func() error { t.Error("a stopped holder acknowledged a source"); return nil }}); !errors.Is(err, store.ErrStateWriteRefused) {
 		t.Fatalf("a stopped holder accepted an acknowledgement: %v", err)
 	}
 	w.checkFences()

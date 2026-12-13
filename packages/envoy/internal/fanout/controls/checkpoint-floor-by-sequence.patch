@@ -1,0 +1,25 @@
+Control checkpoint-floor-by-sequence of fanout-v-engine: a checkpoint's floor is the last
+checkpoint's sequence whatever its identity, so after a restore of ENVOY_NOTIFICATIONS whose
+restored_through is below the accepted checkpoint, the owner cannot commit the checkpoint mapped
+through the chain under the new identity.
+It must fail TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledgeReusedSequences:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledgeReusedSequences$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -203,13 +203,8 @@
+ 	if o.pending != nil {
+ 		floor, from = o.pending.sourceSeq, o.pending.sourceStream
+ 	}
+-	if from != "" && checkpoint.SourceStreamID != from {
+-		mapped, linked := o.notifications.Map(from, floor)
+-		if !linked || checkpoint.SourceStreamID != o.notifications.Identity {
+-			return fmt.Errorf("store: partition %d's checkpoint names %s, to which no recovery record of %s links %s", o.cfg.Partition, checkpoint.SourceStreamID, o.notifications.Stream, from)
+-		}
+-		floor = mapped
+-	}
++	// Control checkpoint-floor-by-sequence: the floor is the last sequence, whatever its identity.
++	_ = from
+ 	if checkpoint.SourceSeq < floor {
+ 		return fmt.Errorf("store: partition %d's checkpoint goes back from %d to %d", o.cfg.Partition, floor, checkpoint.SourceSeq)
+ 	}

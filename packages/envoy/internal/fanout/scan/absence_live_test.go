@@ -87,13 +87,14 @@ func TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit(t *testing.T) 
 	if err := p.Err(); err != nil {
 		t.Fatalf("the owner stopped: %v", err)
 	}
+	t.Run("a refused request stays owed until capacity returns", refusedRetirementRequest)
 }
 
 // Past ENVOY_NOTIFICATIONS' soft limit the admission refuses the owner's retirement request, an
 // ordinary write, and the core owes a request once for each revision of the context's head, so only
 // the request the owner kept can reach the stream. Once capacity returns, the owner's next check
 // stores it, once, naming the revision of the head it applied.
-func TestARefusedRetirementRequestIsStoredOnceCapacityReturns(t *testing.T) {
+func refusedRetirementRequest(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	logs := &logtest.Buffer{}
 	w, p := startHeld(t, hardLimit, func(_ *world, cfg *scan.Config) {

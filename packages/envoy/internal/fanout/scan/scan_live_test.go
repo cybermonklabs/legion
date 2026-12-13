@@ -12,6 +12,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
@@ -345,6 +346,61 @@ func TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt(t *testing.T) {
 		t.Fatalf("%d authority records are stored, want none of the former owner's", len(records))
 	}
 	w.requireCopies(t, fmt.Sprintf("after the former owner stopped, with the direct mail at %d stored", direct), a, ctxN(1))
+}
+
+// A partition owner the copy fence stops hands back each delivery it holds, so the durable
+// delivers them again at once to whoever pulls next, the partition's next owner, rather than after
+// its acknowledgement wait (scan.AckWait). Owner A takes a source from the partition's durable and
+// commits nothing past it; a contender takes the owner key and installs its copy fence, a later
+// message of the durable; A's authority pass is refused, which stops A. The durable's next delivery
+// is then one of those A held, again, at or below that source, not the contender's fence version.
+func TestAStoppedOwnerHandsBackItsDeliveries(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	ctx := testnats.Context(t)
+	conn, _ := w.rig.ConnectFanout(t, 0)
+	former, err := scan.Activate(ctx, conn, w.config("replica-a", unbounded), 0)
+	if err != nil {
+		t.Fatalf("activate partition 0 as replica-a: %v", err)
+	}
+	t.Cleanup(former.Close)
+	src := w.topic(t, alpha)
+	for former.Seen() < src {
+		if err := former.CopyStep(ctx); err != nil {
+			t.Fatalf("the former owner's copy step: %v", err)
+		}
+	}
+	nextConn, _ := w.rig.ConnectFanout(t, 1)
+	next, err := scan.Contend(ctx, nextConn, w.config("replica-b", unbounded), 0)
+	if err != nil {
+		t.Fatalf("contend for partition 0 as replica-b: %v", err)
+	}
+	t.Cleanup(next.Close)
+	if err := next.TakeOwnerKey(ctx); err != nil {
+		t.Fatalf("replica-b's owner key: %v", err)
+	}
+	if err := next.InstallCopyFence(ctx); err != nil {
+		t.Fatalf("replica-b's copy fence: %v", err)
+	}
+	if err := former.Pass(ctx); !errors.Is(err, store.ErrFenceRefused) {
+		t.Fatalf("the former owner's pass after the takeover's copy fence: %v; want its stop", err)
+	}
+
+	durable, err := w.operator.Consumer(ctx, bus.Stream, scan.Durable(0))
+	if err != nil {
+		t.Fatalf("open partition 0's durable: %v", err)
+	}
+	const within = 5 * time.Second
+	msg, err := durable.Next(jetstream.FetchMaxWait(within))
+	if err != nil {
+		t.Fatalf("the durable delivered nothing within %s of the former owner's stop, a sixth of its acknowledgement wait of %s: %v", within, scan.AckWait, err)
+	}
+	meta, err := msg.Metadata()
+	if err != nil {
+		t.Fatalf("read the delivery's metadata: %v", err)
+	}
+	if meta.NumDelivered < 2 || meta.Sequence.Stream > src {
+		t.Fatalf("the durable's next delivery is the message at %d, delivered %d times; want one the former owner held, at or below the source at %d, delivered again", meta.Sequence.Stream, meta.NumDelivered, src)
+	}
 }
 
 // With ENVOY_MAILBOXES past the soft limit, every source of the partition with a copy waits

@@ -5,10 +5,11 @@ package replay_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,6 +73,9 @@ type arm interface {
 	start(term int) error
 	// stop stops term's owner as its process ends: it commits nothing more and writes nothing.
 	stop(term int)
+	// resumedThrough reads the owner's source position after activation, before it receives any
+	// source from the replay. A restart must resume at the model's position, not just keep its role.
+	resumedThrough(term int) (position, error)
 	// copyThrough takes term's copy steps until the arm has decided its source at seq.
 	copyThrough(term int, seq uint64) error
 	// commit takes term's commit step.
@@ -243,6 +247,14 @@ func (a *scanArm) stop(term int) {
 	if acq, ok := a.acq[term]; ok {
 		acq.Close()
 	}
+}
+
+func (a *scanArm) resumedThrough(term int) (position, error) {
+	p, err := a.owner(term)
+	if err != nil {
+		return position{}, err
+	}
+	return position{identity: p.Identity(), seq: p.Seen()}, nil
 }
 
 // copyThrough takes term's copy steps until its owner has settled seq, at most one for each
@@ -450,29 +462,39 @@ func (a *routerArm) awaitTail(term int) error {
 		case <-a.marks:
 			return true, true
 		case <-time.After(routeWait):
-			a.clocks[term].Advance(routeWait)
+			a.advance(term, routeWait)
 			return false, o.Err() != nil
 		}
 	})
 	if o.Err() != nil {
 		return nil
 	}
-	probe, err := json.Marshal(router.Route{Step: router.StepCommit, Term: a.router.Term(), StreamID: a.w.identity(bus.Stream), After: math.MaxUint64})
-	if err != nil {
+	if _, err := a.resumedThrough(term); err != nil {
 		return err
+	}
+	a.tailed[term] = true
+	return nil
+}
+
+// resumedThrough asks the owner's running goroutine for its position through a commit route whose
+// After is unreachable. The owner reports StatusBehind with Seen and commits nothing.
+func (a *routerArm) resumedThrough(term int) (position, error) {
+	identity := a.w.identity(bus.Stream)
+	probe, err := json.Marshal(router.Route{Step: router.StepCommit, Term: a.router.Term(), StreamID: identity, After: math.MaxUint64})
+	if err != nil {
+		return position{}, err
 	}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
 	msg, err := a.watch.RequestWithContext(ctx, router.RouteSubject(0), probe)
 	if err != nil {
-		return fmt.Errorf("ask term %d's owner a commit step it is behind: %w", term, err)
+		return position{}, fmt.Errorf("ask term %d's owner a commit step it is behind: %w", term, err)
 	}
 	var answer router.Confirmation
 	if err := json.Unmarshal(msg.Data, &answer); err != nil || answer.Status != router.StatusBehind {
-		return fmt.Errorf("term %d's owner answered a commit step it is behind with %s, %v", term, msg.Data, err)
+		return position{}, fmt.Errorf("term %d's owner answered a commit step it is behind with %s, %v", term, msg.Data, err)
 	}
-	a.tailed[term] = true
-	return nil
+	return position{identity: identity, seq: answer.Seq}, nil
 }
 
 func (a *routerArm) contend(term int) error {
@@ -573,10 +595,29 @@ func (a *routerArm) start(term int) error {
 func (a *routerArm) stop(term int) {
 	if halt, ok := a.stops[term]; ok {
 		halt()
+		delete(a.stops, term)
 	} else if acq, ok := a.acq[term]; ok {
 		acq.Close()
 	}
 	a.tailed[term] = false
+}
+
+// advance waits for a routed owner's turn both before and after moving its clock. Otherwise the
+// next timer may be armed only after the move, or later model ticks may coalesce into the first
+// absence check before that check starts the absence clocks.
+func (a *routerArm) advance(term int, d time.Duration) {
+	clk := a.clocks[term]
+	wait := func() {
+		if o, running := a.owners[term]; running && a.stops[term] != nil && o.Err() == nil {
+			at := clk.Now().Add(scanConfig(a.w, term, clk).RetryEvery)
+			clk.AwaitArmedWhere(a.w.t, fmt.Sprintf("term %d's owner's next turn", term), func(armed []time.Time) bool {
+				return o.Err() != nil || slices.ContainsFunc(armed, at.Equal)
+			})
+		}
+	}
+	wait()
+	clk.Advance(d)
+	wait()
 }
 
 // copyThrough has the router route each source up to seq, one copy step each: the owner it
@@ -612,7 +653,7 @@ func (a *routerArm) pass(term int) error {
 		return err
 	}
 	after := a.w.streamLast(bus.Stream)
-	a.clocks[term].Advance(passEvery)
+	a.advance(term, passEvery)
 	testwait.Until(a.w.t, fmt.Sprintf("term %d's owner's pass", term), func() (bool, bool) {
 		for _, msg := range a.w.messagesOn(bus.Stream, native.AuthorityPassSubject) {
 			if msg.Sequence > after {
@@ -630,7 +671,7 @@ func (a *routerArm) checkAbsence(term int) error {
 	if err := a.awaitTail(term); err != nil {
 		return err
 	}
-	a.clocks[term].Advance(absenceEvery)
+	a.advance(term, absenceEvery)
 	return nil
 }
 
@@ -661,8 +702,8 @@ func values(m map[int]connection) []connection {
 }
 
 func (a *routerArm) tick(d time.Duration) {
-	for _, c := range a.clocks {
-		c.Advance(d)
+	for term := range a.clocks {
+		a.advance(term, d)
 	}
 }
 

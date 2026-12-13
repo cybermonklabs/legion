@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -132,6 +134,30 @@ func (r *replay) takeover(before, after modelState) error {
 	}
 	r.terms[r.arm.armTerm(2)] = 2
 	r.orev[2] = r.ownerRevision()
+	return nil
+}
+
+// restartOwner restarts the owner's process by the restart mapping: it stops the owner of the
+// model's term, which commits nothing more, and activates its holder again in every step of an
+// acquisition, whose recovery starts it again from the checkpoint. The arm's term must rise by
+// exactly one, and stands for the same model term from then on.
+func (r *replay) restartOwner(before, after modelState) error {
+	term := before.fanout.ownerTerm
+	old := r.arm.armTerm(term)
+	r.arm.stop(term)
+	if err := r.acquire(term); err != nil {
+		return err
+	}
+	if now := r.arm.armTerm(term); now != old+1 {
+		return fmt.Errorf("the restarted owner of model term %d took the arm's term %d after its term %d, want exactly one above it", term, now, old)
+	}
+	through, err := r.arm.resumedThrough(term)
+	if err != nil {
+		return err
+	}
+	if got, want := r.modelAt(through.identity, through.seq), after.fanout.procs[term].cur-1; got != want {
+		return fmt.Errorf("the restarted owner of model term %d resumed through model source %d, want %d (arm source %s:%d)", term, got, want, through.identity, through.seq)
+	}
 	return nil
 }
 
@@ -280,20 +306,97 @@ func (r *replay) restoreFanout(before, after modelState) error {
 // recover has the live owner of term read the restore after the hold. The scan arm's owner
 // begins the rebuild, whose steps the model's rebuild steps take; the router arm's owner runs it
 // whole within its own run's next turn, which a move of its clock past its retry interval starts,
-// and the comparison waits for the model's rebuild to end.
+// and the comparison waits for the model's rebuild to end. An owner the restore stopped because it
+// put back an older version of its fence is activated again (reactivate).
 func (r *replay) recover(term int, after modelState) error {
 	if ra, ok := r.arm.(*routerArm); ok {
 		r.absorbed = true
-		return ra.awaitRecovery(term, r.rebuildCompletes(after))
+		if err := ra.awaitRecovery(term, r.rebuildCompletes(after)); err != nil {
+			return err
+		}
+		if stop := r.arm.stopped(term); stop != nil && r.restoredOldFence(term, stop) {
+			return r.reactivate(term)
+		}
+		return nil
 	}
 	began, err := r.arm.(*scanArm).recoverAfterHold(term)
 	if err != nil {
+		if r.restoredOldFence(term, err) {
+			return r.reactivate(term)
+		}
 		return err
 	}
 	if !began {
 		return errors.New("the live owner read no restore after the hold")
 	}
 	r.rebuilding[term] = true
+	return nil
+}
+
+// restoredOldFence reports whether stop is the arm's restore stop (store.ErrRestored) at a restore
+// that put back an older version of term's fence: a fence holds the version of an earlier arm term
+// that stands for the same model term, which only a restart can have made.
+func (r *replay) restoredOldFence(term int, stop error) bool {
+	if !errors.Is(stop, store.ErrRestored) {
+		return false
+	}
+	now := r.arm.armTerm(term)
+	for _, f := range []struct{ stream, subject string }{
+		{bus.Stream, native.CopyFenceSubject(0)},
+		{native.MailboxStream, native.MailboxFenceSubject(0)},
+	} {
+		msg, ok := r.w.last(f.stream, f.subject)
+		if !ok {
+			continue
+		}
+		version, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](msg.Data)
+		if err == nil && version.Term < now && r.modelTerm(version.Term) == term {
+			return true
+		}
+	}
+	return false
+}
+
+// reactivate activates term's holder again, by the restart mapping, after the restore stopped its
+// owner by putting back an older version of its fence: the arm's term must rise by exactly one,
+// and stands for the same model term. Its activation recovers from the restore, storing the gap
+// markers, and its rebuild ends at its checkpoint: the scan arm's steps are the model's rebuild
+// steps, and the owner starts once the rebuild ends; the router arm's owner rebuilds whole and
+// starts at once, and the comparison waits for the model's rebuild to end.
+func (r *replay) reactivate(term int) error {
+	old := r.arm.armTerm(term)
+	r.arm.stop(term)
+	if err := r.arm.contend(term); err != nil {
+		return err
+	}
+	now := r.arm.armTerm(term)
+	if now != old+1 {
+		return fmt.Errorf("the owner of model term %d activated again after the restore took the arm's term %d after its term %d, want exactly one above it", term, now, old)
+	}
+	r.terms[now] = term
+	for _, step := range []func(int) error{r.arm.installCopyFence, r.arm.installMailboxFence, r.arm.activate} {
+		if err := step(term); err != nil {
+			return err
+		}
+	}
+	r.orev[term] = r.ownerRevision()
+	if _, ok := r.arm.(*routerArm); ok {
+		for {
+			done, err := r.arm.rebuildStep(term)
+			if err != nil {
+				return err
+			}
+			if done {
+				break
+			}
+		}
+		if err := r.arm.start(term); err != nil {
+			return err
+		}
+		r.orev[term] = r.ownerRevision()
+		return nil
+	}
+	r.rebuilding[term], r.starting[term] = true, true
 	return nil
 }
 
@@ -355,6 +458,13 @@ func (r *replay) rebuildStep(before, after modelState) error {
 	}
 	if done {
 		delete(r.rebuilding, term)
+		if r.starting[term] {
+			delete(r.starting, term)
+			if err := r.arm.start(term); err != nil {
+				return err
+			}
+			r.orev[term] = r.ownerRevision()
+		}
 	}
 	return nil
 }
@@ -436,7 +546,7 @@ func (a *routerArm) awaitRecovery(term int, contexts []string) error {
 	for _, c := range contexts {
 		counts[c] = a.completes(c)
 	}
-	a.clocks[term].Advance(time.Second)
+	a.advance(term, time.Second)
 	testwait.Until(a.w.t, "the router arm's owner's rebuild after the restore", func() (bool, bool) {
 		if o.Err() != nil {
 			return true, true

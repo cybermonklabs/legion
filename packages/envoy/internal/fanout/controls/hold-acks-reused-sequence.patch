@@ -1,0 +1,17 @@
+Control hold-acks-reused-sequence of fanout-v-engine: the accepted checkpoint covers a delivery by
+its sequence alone, so after a restore of ENVOY_NOTIFICATIONS the checkpoint of the old identity
+acknowledges the restored stream's new sources at the sequences it reuses before the owner reads
+them.
+It must fail TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledgeReusedSequences:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestALiveNotificationsRestoreMapsTheCheckpointAndDoesNotAcknowledgeReusedSequences$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -298,5 +298,6 @@
+ // identity, and takes the sequence alone.
+ func (o *Owner) coversLocked(seq uint64) bool {
+-	return seq <= o.accepted && (o.notifications.Identity == "" || o.acceptedStream == o.notifications.Identity)
++	// Control hold-acks-reused-sequence: the checkpoint covers a delivery by its sequence alone.
++	return seq <= o.accepted
+ }
+ 

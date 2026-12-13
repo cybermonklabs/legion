@@ -37,11 +37,16 @@ type Owner struct {
 	record   listenerwire.FanoutOwner
 	revision uint64
 	stopped  *StopError
-	// accepted is the source sequence of the last checkpoint a batch of this owner committed; 0
-	// before the first.
-	accepted uint64
-	pending  *progress
-	held     []heldSource
+	// accepted is the source sequence of the last checkpoint a batch of this owner committed, 0
+	// before the first, and acceptedStream the identity of ENVOY_NOTIFICATIONS it is a sequence of.
+	accepted       uint64
+	acceptedStream string
+	pending        *progress
+	held           []heldSource
+	// notifications is ENVOY_NOTIFICATIONS' chain of recovery records as the owner's copy writer
+	// or the router last read it (ObserveNotifications), the zero chain before: its identity is the
+	// stream the deliveries come from, and its records map a checkpoint across a restore.
+	notifications listenerwire.RecoveryChain
 	// nonces are the partition's nonce keys, by the copy or marker id each re-stores (nonce.go):
 	// those its activation read, and those it recorded since.
 	nonces map[string]recordedNonce
@@ -52,17 +57,27 @@ type Owner struct {
 	retirements  map[retirementKey]pendingRetirement
 }
 
-// progress is the checkpoint and state the next batch writes.
+// progress is the checkpoint and state the next batch writes: the checkpoint encoded, its source
+// sequence and the identity it is a sequence of, and the state keys.
 type progress struct {
-	checkpoint []byte
-	sourceSeq  uint64
-	state      map[string][]byte
+	checkpoint   []byte
+	sourceSeq    uint64
+	sourceStream string
+	state        map[string][]byte
+}
+
+// Delivery is one delivery of a partition's durable as its owner holds it: Ack acknowledges it,
+// and Nak, nil for none, hands it back to the durable to deliver again at once. The durables take
+// acknowledgements cumulatively (AckAllPolicy), so the owner acknowledges its deliveries in the
+// order it holds them and never one after a delivery it still holds.
+type Delivery struct {
+	Ack, Nak func() error
 }
 
 // heldSource is a source the owner pulled and processed, held until its checkpoint is accepted.
 type heldSource struct {
-	seq uint64
-	ack func() error
+	seq      uint64
+	delivery Delivery
 }
 
 func newOwner(cfg Config, h handles, record listenerwire.FanoutOwner, revision uint64, nonces map[string]recordedNonce) *Owner {
@@ -119,15 +134,39 @@ func (o *Owner) MailboxFence() Fence {
 	return f
 }
 
-// stopLocked stops the owner for cause, with err what failed, once: it drops its pending progress
-// and held sources, acknowledging none, and ends its context. It answers the owner's StopError.
+// stopLocked stops the owner for cause, with err what failed, once: it drops its pending progress,
+// hands back every delivery it holds (releaseLocked), acknowledging none, and ends its context. It
+// answers the owner's StopError.
 func (o *Owner) stopLocked(cause, err error) error {
 	if o.stopped == nil {
 		o.stopped = &StopError{Partition: o.cfg.Partition, Term: o.term, Cause: cause, Err: err}
-		o.pending, o.held = nil, nil
+		o.pending = nil
+		o.releaseLocked()
 		o.cancel(o.stopped)
 	}
 	return o.stopped
+}
+
+// Release hands back every delivery the owner holds, with no acknowledgement, so the partition's
+// next owner receives each at once rather than after its durable's acknowledgement wait: what an
+// owner does once it has drained, and at its stop (stopLocked).
+func (o *Owner) Release() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.releaseLocked()
+}
+
+func (o *Owner) releaseLocked() {
+	for _, source := range o.held {
+		if source.delivery.Nak == nil {
+			continue
+		}
+		if err := source.delivery.Nak(); err != nil {
+			o.log.Warn("a held delivery could not be handed back; the durable delivers it again after its acknowledgement wait",
+				"partition", o.cfg.Partition, "seq", source.seq, "error", err)
+		}
+	}
+	o.held = nil
 }
 
 // stop stops the owner for cause, with err what failed (stopLocked), and answers its StopError.
@@ -146,20 +185,30 @@ const maxBatchMessages = 1000
 // each with its new value, a context's state (context.<sid>.<ctx>) or a project's authority
 // (authority.<partition>.<project>), never the owner key nor a checkpoint. The next state batch
 // (Checkpoint) writes them all, with the checkpoint, in one batch; a later Advance of a key
-// replaces its value there. A checkpoint never goes back. An owner that recovered the partition's
-// checkpoint advances to it before its first source, so its first batch accepts it as its own and
-// acknowledges the sources at or below it that the partition's durable delivers again. Advance
-// commits the pending progress first where adding state would carry the batch past the largest
-// atomic batch a stream takes.
+// replaces its value there. A checkpoint never goes back: under the identity of ENVOY_NOTIFICATIONS
+// the owner's last checkpoint names, never below its sequence; under another identity, never below
+// that sequence mapped through the stream's chain of recovery records (ObserveNotifications), at the
+// lower of it and each restored_through on the way, and not at all under an identity the chain does
+// not link the last one to. An owner that recovered the partition's checkpoint advances to it
+// before its first source, so its first batch accepts it as its own and acknowledges the sources
+// at or below it that the partition's durable delivers again. Advance commits the pending progress
+// first where adding state would carry the batch past the largest atomic batch a stream takes.
 func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped != nil {
 		return o.stopped
 	}
-	floor := o.accepted
+	floor, from := o.accepted, o.acceptedStream
 	if o.pending != nil {
-		floor = o.pending.sourceSeq
+		floor, from = o.pending.sourceSeq, o.pending.sourceStream
+	}
+	if from != "" && checkpoint.SourceStreamID != from {
+		mapped, linked := o.notifications.Map(from, floor)
+		if !linked || checkpoint.SourceStreamID != o.notifications.Identity {
+			return fmt.Errorf("store: partition %d's checkpoint names %s, to which no recovery record of %s links %s", o.cfg.Partition, checkpoint.SourceStreamID, o.notifications.Stream, from)
+		}
+		floor = mapped
 	}
 	if checkpoint.SourceSeq < floor {
 		return fmt.Errorf("store: partition %d's checkpoint goes back from %d to %d", o.cfg.Partition, floor, checkpoint.SourceSeq)
@@ -192,7 +241,7 @@ func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheck
 	if o.pending == nil {
 		o.pending = &progress{state: map[string][]byte{}}
 	}
-	o.pending.checkpoint, o.pending.sourceSeq = encoded, checkpoint.SourceSeq
+	o.pending.checkpoint, o.pending.sourceSeq, o.pending.sourceStream = encoded, checkpoint.SourceSeq, checkpoint.SourceStreamID
 	maps.Copy(o.pending.state, state)
 	return nil
 }
@@ -221,34 +270,63 @@ func validKey(key string) bool {
 	})
 }
 
-// Hold holds the source at seq of ENVOY_NOTIFICATIONS, which the owner's arm pulled and processed,
-// a source with no recipients among them, until a state batch the owner commits carries a
-// checkpoint at or past it, and calls ack, its acknowledgement, then; it calls ack at once for a
-// source the accepted checkpoint covers already, a delivery again of one, and answers its error.
-// The owner acknowledges no source above its accepted checkpoint, so a source a new owner must
-// process again stays on the partition's durable. A stopped owner holds nothing and acknowledges
-// nothing: Hold answers its stop.
-func (o *Owner) Hold(seq uint64, ack func() error) error {
+// Hold holds d, the delivery of the source at seq of ENVOY_NOTIFICATIONS, which the owner's arm
+// pulled and processed, a source with no recipients among them, until a state batch the owner
+// commits carries a checkpoint at or past it, and acknowledges it then; it acknowledges it at once
+// where the accepted checkpoint covers it already (covers), a delivery again of such a source, and
+// the owner holds no earlier delivery, and answers its error. The owner acknowledges no source above
+// its accepted checkpoint, and no delivery after one it holds, since an acknowledgement covers
+// every delivery before it, so a source a new owner must process again stays on the partition's
+// durable. A stopped owner holds nothing and acknowledges nothing: Hold answers its stop.
+func (o *Owner) Hold(seq uint64, d Delivery) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped != nil {
 		return o.stopped
 	}
-	if seq <= o.accepted {
-		return ack()
+	if len(o.held) == 0 && o.coversLocked(seq) {
+		return d.Ack()
 	}
-	o.held = append(o.held, heldSource{seq: seq, ack: ack})
+	o.held = append(o.held, heldSource{seq: seq, delivery: d})
 	return nil
 }
 
-// Checkpoint commits the pending progress as one state batch, then acknowledges every held source
-// the committed checkpoint covers; with no pending progress it writes nothing. The batch is one
-// NATS atomic batch on envoy_fanout's stream (commitBatch): the changed state keys, in ascending
-// order, then the checkpoint, each message conditional on the owner key's last sequence being the
-// owner's revision, so the stream commits all of it only while the owner key is the owner's, and
-// none of it otherwise. A batch the stream does not commit stops the owner (ErrStateWriteRefused).
-// Then it purges each nonce key whose source the committed checkpoint has settled
-// (purgeSettledNoncesLocked).
+// coversLocked reports whether the accepted checkpoint covers seq, a sequence of the stream the
+// partition's deliveries come from, ENVOY_NOTIFICATIONS under its identity the copy writer last
+// read: at or below the checkpoint, and under that identity. After a restore of the stream the
+// checkpoint of the identity before covers no delivery, since the restored stream stores new
+// sources at the sequences above its restored_through. An owner with no copy writer knows no
+// identity, and takes the sequence alone.
+func (o *Owner) coversLocked(seq uint64) bool {
+	return seq <= o.accepted && (o.notifications.Identity == "" || o.acceptedStream == o.notifications.Identity)
+}
+
+// ObserveNotifications takes chain as ENVOY_NOTIFICATIONS' chain of recovery records, which the
+// owner's copy writer or the router read: the identity its deliveries come from and the records
+// Advance maps a checkpoint through. Where chain names another identity than the one before, a
+// restore replaced the stream and the deliveries the owner holds are the replaced stream's: no
+// checkpoint under the new identity covers one, and the first of them would keep every delivery
+// held behind it unacknowledged. The owner drops them with neither acknowledgement nor negative
+// one, since either reaches the restored stream's durable as one of its own deliveries at that
+// sequence: an acknowledgement acknowledges its sources through it, and a negative one delivers
+// again a source the owner may hold already.
+func (o *Owner) ObserveNotifications(chain listenerwire.RecoveryChain) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.notifications.Identity != "" && chain.Identity != o.notifications.Identity {
+		o.held = nil
+	}
+	o.notifications = chain
+}
+
+// Checkpoint commits the pending progress as one state batch, then acknowledges the held sources
+// the committed checkpoint covers, in the order held, up to the first it does not cover; with no
+// pending progress it writes nothing. The batch is one NATS atomic batch on envoy_fanout's stream
+// (commitBatch): the changed state keys, in ascending order, then the checkpoint, each message
+// conditional on the owner key's last sequence being the owner's revision, so the stream commits
+// all of it only while the owner key is the owner's, and none of it otherwise. A batch the stream
+// does not commit stops the owner (ErrStateWriteRefused). Then it purges each nonce key whose
+// source the committed checkpoint has settled (purgeSettledNoncesLocked).
 func (o *Owner) Checkpoint(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -270,20 +348,17 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	if err := commitBatch(ctx, o.h.js, stateSubject(OwnerKey(o.cfg.Partition)), o.revision, entries); err != nil {
 		return o.stopLocked(ErrStateWriteRefused, err)
 	}
-	o.accepted = o.pending.sourceSeq
+	o.accepted, o.acceptedStream = o.pending.sourceSeq, o.pending.sourceStream
 	o.pending = nil
-	kept := o.held[:0]
-	for _, source := range o.held {
-		if source.seq > o.accepted {
-			kept = append(kept, source)
-			continue
-		}
-		if err := source.ack(); err != nil {
+	covered := 0
+	for covered < len(o.held) && o.coversLocked(o.held[covered].seq) {
+		if err := o.held[covered].delivery.Ack(); err != nil {
 			o.log.Warn("a source the accepted checkpoint covers stays unacknowledged until it is delivered again",
-				"partition", o.cfg.Partition, "seq", source.seq, "checkpoint", o.accepted, "error", err)
+				"partition", o.cfg.Partition, "seq", o.held[covered].seq, "checkpoint", o.accepted, "error", err)
 		}
+		covered++
 	}
-	o.held = kept
+	o.held = slices.Delete(o.held, 0, covered)
 	return o.purgeSettledNoncesLocked(ctx)
 }
 

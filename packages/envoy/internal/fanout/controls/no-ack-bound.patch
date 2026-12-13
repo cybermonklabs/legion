@@ -5,12 +5,12 @@ It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -234,7 +234,7 @@
+@@ -284,7 +284,7 @@
  	if o.stopped != nil {
  		return o.stopped
  	}
--	if seq <= o.accepted {
+-	if len(o.held) == 0 && o.coversLocked(seq) {
 +	if true {
- 		return ack()
+ 		return d.Ack()
  	}
- 	o.held = append(o.held, heldSource{seq: seq, ack: ack})
+ 	o.held = append(o.held, heldSource{seq: seq, delivery: d})

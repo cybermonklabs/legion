@@ -244,6 +244,11 @@ func (o *Owner) serve(ctx context.Context, msg *nats.Msg) {
 	if err := json.Unmarshal(msg.Data, &route); err != nil {
 		return
 	}
+	if route.StreamID != o.p.Identity() {
+		if err := o.p.Turn(ctx); err != nil {
+			return
+		}
+	}
 	refusal, ok := o.admit(ctx, route.Term)
 	switch {
 	case refusal != "":

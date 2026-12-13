@@ -209,14 +209,14 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 // reads envoy_context_records through the store's head-record adapter, from the first epoch of
 // the bucket's source.
 func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Config {
-	admission := func(softLimit uint64) softlimit.Settings {
-		return softlimit.Settings{SoftLimit: softLimit, ReadingAge: v.readingAge, WriterBytes: v.writerBytes}
+	admission := func(softLimit, writerBytes uint64) softlimit.Settings {
+		return softlimit.Settings{SoftLimit: softLimit, ReadingAge: v.readingAge, WriterBytes: writerBytes}
 	}
 	return scan.Config{
 		Partitions:      v.partitions,
 		Holder:          v.holder,
-		Mailboxes:       admission(v.mailboxesSoftLimit),
-		Notifications:   admission(v.notificationsSoftLimit),
+		Mailboxes:       admission(v.mailboxesSoftLimit, v.mailboxesWriterBytes),
+		Notifications:   admission(v.notificationsSoftLimit, v.notificationsWriterBytes),
 		ContextCap:      v.contextCap,
 		ScopePermits:    native.ScopePermits,
 		Visibility:      &privateProjects{js: js},

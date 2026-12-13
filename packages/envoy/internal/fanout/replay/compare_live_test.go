@@ -13,13 +13,19 @@ import (
 )
 
 // The replay's two rules where the arm's form differs from the model's, as INFRA-8633's architect
-// decided them (dispatch://INFRA-8633/comment/1b95fb29-9c08-431b-8d52-da58d4047b11).
+// decided them (dispatch://INFRA-8633/comment/1b95fb29-9c08-431b-8d52-da58d4047b11 and
+// dispatch://INFRA-8633/comment/15881f88-2e05-48c5-8082-e86845b8a54c).
 //
 // The restart mapping. The model's restartOwner keeps the owner's term. The arm restarts an owner
 // only by activating its holder again, which takes the next term (store.Contender.TakeOwnerKey)
 // and installs both fences again, so no write of the old process can land. So the arm's term after
 // a restart stands for the same model term, which must have risen by exactly one (restartOwner),
-// and each fence's position is weighed at the first arm version of its model term (fenceAt).
+// and each fence's position is weighed at the first arm version of its model term (fenceAt). The
+// model keeps the fences outside the streams, so its restore never puts one back; a restore after
+// a restart can put back the arm's older version, which stops the restarted owner (store.ErrRestored).
+// After that stop alone the holder is activated again: its term rises by exactly one more, stands
+// for the same model term, and its rebuild ends at its checkpoint (reactivate). Every other stop is
+// a difference the comparison reports.
 //
 // The acknowledgement rule. An owner acknowledges only the deliveries it holds, and after a
 // takeover or a restore of ENVOY_NOTIFICATIONS it may hold none of the sources the model has

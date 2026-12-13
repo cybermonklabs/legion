@@ -99,10 +99,11 @@ type Partition struct {
 	rec        *store.Recovery
 	rebuild    *store.Rebuilding
 	// kept is what a commit names while a rebuild in place runs (RecoverAfterHold), nil outside
-	// one: the checkpoint and state as they stood when the owner recovered in place, under the
-	// identities before the restore, so the checkpoint moves to the last source the owner had
-	// settled and an owner that recovers the partition before the rebuild ends still owes the
-	// restore's rebuild.
+	// one: the source the owner had reached when it recovered in place and its state as of that
+	// source, under the identities before the restore. The checkpoint moves to that source, as the
+	// delivery-promise model's commitStep during a rebuild sets it to the process's own position, and
+	// an owner that recovers the partition before the rebuild ends still owes the restore's rebuild,
+	// which covers that source.
 	kept *keptCheckpoint
 	// routed is whether the router hands the owner its sources (ActivateRouted), and started whether
 	// Start has opened what the owner's steps read and committed its first checkpoint.
@@ -113,11 +114,11 @@ type Partition struct {
 	stored atomic.Uint64
 }
 
-// delivery is one delivery of the partition's durable: its source's sequence and its
-// acknowledgement.
+// delivery is one delivery of the partition's durable: its source's sequence and how it is
+// acknowledged or handed back.
 type delivery struct {
-	seq uint64
-	ack func() error
+	seq      uint64
+	delivery store.Delivery
 }
 
 // keptCheckpoint is a checkpoint and the state as of it, through, under the source identity source
@@ -431,8 +432,11 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	through, state := p.checkpointState()
-	kept := &keptCheckpoint{through: through, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID}
+	state := p.core.State()
+	if p.held != nil && p.held.before != nil {
+		state = *p.held.before
+	}
+	kept := &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID}
 	var waiting []protocol.Source
 	if p.held != nil {
 		waiting = append(waiting, p.held.src)
@@ -453,6 +457,11 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		FreshnessWindow: p.cfg.FreshnessWindow,
 	}, state); err != nil {
 		return false, err
+	}
+	if p.identity != rec.Chain.Identity {
+		// The deliveries since the last CommitStep are the replaced stream's, which the owner
+		// drops unacknowledged (store.Owner.ObserveNotifications).
+		p.deliveries = nil
 	}
 	p.identity = rec.Chain.Identity
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
@@ -624,13 +633,16 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 	if err := p.commitProgress(ctx); err != nil {
 		return err
 	}
-	deliveries := p.deliveries
-	p.deliveries = nil
-	for _, d := range deliveries {
-		if err := p.owner.Hold(d.seq, d.ack); err != nil {
+	for len(p.deliveries) > 0 {
+		d := p.deliveries[0]
+		if err := p.owner.Hold(d.seq, d.delivery); err != nil {
+			p.release()
 			return err
 		}
+		p.deliveries[0] = delivery{}
+		p.deliveries = p.deliveries[1:]
 	}
+	p.deliveries = nil
 	return nil
 }
 
@@ -638,8 +650,8 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 // or the core holds, and the state keys of envoy_fanout that changed by then, the core's state as
 // of that source, where either, an identity or the last restore passed moved since the last
 // commit. While a rebuild in place runs, the rebuild starts below the committed checkpoint, and
-// the commit names what the owner kept when it recovered in place (kept) instead: the last source
-// it had settled then, its state as of that source and the identities before the restore, with the
+// the commit names what the owner kept when it recovered in place (kept) instead: the source it
+// had reached then, its state as of that source and the identities before the restore, with the
 // restore before it as the last one passed, so a checkpoint never goes back and an owner that
 // recovers the partition before the rebuild ends still owes the restore's rebuild.
 func (p *Partition) commitProgress(ctx context.Context) error {
@@ -833,12 +845,17 @@ func (p *Partition) untilPass() time.Duration {
 
 // Drain ends the owner's activation in order: it stops the owner's intervals, the writers'
 // readings and the tail readers, commits a checkpoint through the last settled source, which
-// acknowledges what it covers, and takes the partition's liveness key out where it still names
-// this owner, so another replica acquires the partition at once.
+// acknowledges what it covers, hands back every delivery it does not cover (release,
+// store.Owner.Release), so the next owner receives each at once, and takes the partition's
+// liveness key out where it still names this owner, so another replica acquires the partition at
+// once.
 func (p *Partition) Drain(ctx context.Context) error {
 	p.Close()
 	<-p.halted
-	if err := p.CommitStep(ctx); err != nil {
+	err := p.CommitStep(ctx)
+	p.release()
+	p.owner.Release()
+	if err != nil {
 		return err
 	}
 	liveness, err := p.js.KeyValue(ctx, topology.FanoutLivenessBucket)
@@ -876,14 +893,29 @@ func (p *Partition) Close() {
 	})
 }
 
-// stopped is the owner's stop, or ctx's error once ctx ended.
+// stopped is the owner's stop, or ctx's error once ctx ended. At the owner's stop it hands back
+// the deliveries since the last CommitStep (release); the owner's own stop hands back those it
+// holds.
 func (p *Partition) stopped(ctx context.Context) error {
 	if p.owner != nil {
 		if err := p.owner.Err(); err != nil {
+			p.release()
 			return err
 		}
 	}
 	return ctx.Err()
+}
+
+// release hands back each delivery since the last CommitStep, with no acknowledgement
+// (store.Delivery.Nak), so the partition's next owner receives it at once rather than after the
+// durable's acknowledgement wait.
+func (p *Partition) release() {
+	for _, d := range p.deliveries {
+		if err := d.delivery.Nak(); err != nil {
+			p.log.Warn("a delivery could not be handed back; the durable delivers it again after its acknowledgement wait", "seq", d.seq, "error", err)
+		}
+	}
+	p.deliveries = nil
 }
 
 func (p *Partition) checkpointEvery() time.Duration {
@@ -959,7 +991,7 @@ func (p *Partition) take(ctx context.Context, msg jetstream.Msg, taking bool) (b
 		return taking, nil
 	}
 	seq := meta.Sequence.Stream
-	p.deliveries = append(p.deliveries, delivery{seq: seq, ack: msg.Ack})
+	p.deliveries = append(p.deliveries, delivery{seq: seq, delivery: store.Delivery{Ack: msg.Ack, Nak: msg.Nak}})
 	if !taking || seq <= p.seen {
 		return taking, nil
 	}

@@ -438,6 +438,7 @@ func (w *CopyWriter) readAfterHold(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	w.owner.ObserveNotifications(streams.notifications)
 	if w.streams.read {
 		if stream, link, ok := streams.newSince(w.streams); ok {
 			w.restored = true
@@ -462,6 +463,7 @@ func (w *CopyWriter) acceptRestore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	w.owner.ObserveNotifications(streams.notifications)
 	identity, err := readMailboxIdentity(ctx, w.js)
 	if err != nil {
 		return err

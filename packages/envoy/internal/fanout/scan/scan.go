@@ -94,8 +94,9 @@ func Durable(partition uint32) string {
 
 // AckWait is how long partition's durable leaves a delivery unacknowledged before it delivers the
 // source again. An owner acknowledges a source once a checkpoint passes it, within a second of its
-// copies; after a takeover the new owner reads the sources a former owner's deliveries hold
-// directly from the stream (store.Owner.ReadSkipped) rather than wait for this.
+// copies; an owner that drains or stops hands back the deliveries it holds at once
+// (store.Owner.Release), and after a takeover the new owner reads the sources a former owner's
+// deliveries hold directly from the stream (store.Owner.ReadSkipped) rather than wait for this.
 const AckWait = 30 * time.Second
 
 // MaxAckPending is the most deliveries partition's durable leaves unacknowledged at once: the
@@ -104,14 +105,15 @@ const AckWait = 30 * time.Second
 const MaxAckPending = 10000
 
 // ConsumerConfig is partition's durable on ENVOY_NOTIFICATIONS as provisioning declares it: named
-// Durable(partition), from the stream's first source, with explicit acknowledgements, and with no
-// filter, so it delivers every subject the stream captures.
+// Durable(partition), from the stream's first source, with cumulative acknowledgements, which the
+// owner gives in the order it holds its deliveries and never past its checkpoint
+// (store.Owner.Hold), and with no filter, so it delivers every subject the stream captures.
 func ConsumerConfig(partition uint32) jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
 		Durable:       Durable(partition),
 		Description:   "fan-out's scan of partition " + strconv.FormatUint(uint64(partition), 10),
 		DeliverPolicy: jetstream.DeliverAllPolicy,
-		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckPolicy:     jetstream.AckAllPolicy,
 		AckWait:       AckWait,
 		MaxAckPending: MaxAckPending,
 	}

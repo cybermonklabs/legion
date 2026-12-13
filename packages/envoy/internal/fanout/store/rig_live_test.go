@@ -403,14 +403,14 @@ func durable(partition uint32) string {
 }
 
 // createDurable makes partition's durable as the operator, as provisioning makes it and fan-out
-// never does: explicit acknowledgements with an hour's wait, longer than any test, so no source
+// never does: cumulative acknowledgements with an hour's wait, longer than any test, so no source
 // comes again during one, filtered on partition's session subject so it delivers only that
 // partition's test sources.
 func (w *world) createDurable(t *testing.T, partition uint32) {
 	t.Helper()
 	_, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, jetstream.ConsumerConfig{
 		Durable:       durable(partition),
-		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckPolicy:     jetstream.AckAllPolicy,
 		AckWait:       time.Hour,
 		FilterSubject: sourceSubjectOf(partition),
 	})
@@ -460,10 +460,11 @@ func (w *world) acked(t *testing.T, partition uint32) (floor uint64, pending int
 	return info.AckFloor.Stream, info.NumAckPending
 }
 
-// ackOf is msg's acknowledgement, which returns once the server confirms it, so a floor the test
-// reads after it counts it.
-func ackOf(t *testing.T, msg jetstream.Msg) func() error {
-	return func() error { return msg.DoubleAck(testnats.Context(t)) }
+// ackOf is msg's delivery as an owner holds it, with no negative acknowledgement: its
+// acknowledgement returns once the server confirms it, so a floor the test reads after it counts
+// it.
+func ackOf(t *testing.T, msg jetstream.Msg) store.Delivery {
+	return store.Delivery{Ack: func() error { return msg.DoubleAck(testnats.Context(t)) }}
 }
 
 // checkpointAt is a checkpoint of the partition's last source seq, every copy of it stored.

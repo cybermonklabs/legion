@@ -80,23 +80,37 @@ func TestTheRouterArmAgreesWithTheDeliveryPromiseModel(t *testing.T) {
 	replayAll(t, "router")
 }
 
+func TestARestoredOldFenceAgreesWithTheRestartTrace(t *testing.T) {
+	quint := modelreplay.Quint(t)
+	all := quint.Run(t, modelreplay.RunOptions{Main: model, Module: "restartTrace", Seed: seed, Traces: 1, Samples: 300, Steps: 60})
+	for _, kind := range []string{"scan", "router"} {
+		t.Run(kind, func(t *testing.T) {
+			for _, trace := range all {
+				replayTrace(t, kind, trace)
+			}
+		})
+	}
+}
+
 // replayAll replays every trace against the arm of kind, each in a subtest of its own on a rig of
 // its own.
 func replayAll(t *testing.T, kind string) {
 	all := traces(t)
 	start := time.Now()
+	ran := 0
 	for i, trace := range all {
 		first, err := decodeState(trace.States[0])
 		if err != nil {
 			t.Fatalf("%s: %v", trace.Name, err)
 		}
 		t.Run(strconv.Itoa(i)+"_"+first.profile+"_"+trace.Name, func(t *testing.T) {
+			ran++
 			began := time.Now()
 			replayTrace(t, kind, trace)
 			t.Logf("replayed %d states of %s in %s", len(trace.States), trace.Name, time.Since(began).Round(time.Millisecond))
 		})
 	}
-	t.Logf("replayed %d traces against the %s arm in %s", len(all), kind, time.Since(start).Round(time.Millisecond))
+	t.Logf("replayed %d traces against the %s arm in %s", ran, kind, time.Since(start).Round(time.Millisecond))
 }
 
 // position is a record of ENVOY_NOTIFICATIONS: its stream's identity and its sequence there.
@@ -124,8 +138,9 @@ type replay struct {
 	// process conditions its state batches on.
 	terms map[uint64]int
 	orev  map[int]uint64
-	// rebuilding is each model term whose owner runs a rebuild the replay steps.
-	rebuilding map[int]bool
+	// rebuilding is each model term whose owner runs a rebuild the replay steps, and starting each
+	// of those whose activation starts its owner once that rebuild ends (reactivate).
+	rebuilding, starting map[int]bool
 	// absorbed is set while the router arm's owner has run, within its own run, a rebuild the model
 	// is still stepping: the comparison waits for the model's rebuild to end.
 	absorbed bool
@@ -170,7 +185,7 @@ func replayTrace(t *testing.T, kind string, trace modelreplay.Trace) {
 	r := &replay{
 		t: t, w: w, kind: kind, profile: states[0].profile, trace: states,
 		baseline: map[uint64]bool{}, expired: map[uint64]bool{}, terms: map[uint64]int{}, orev: map[int]uint64{},
-		rebuilding: map[int]bool{}, mailboxSnaps: map[int]testnats.StreamSnapshot{},
+		rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]testnats.StreamSnapshot{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
 		mailboxSeqs: map[int][]uint64{}, fences: map[fenceKey]uint64{},
 	}
@@ -250,8 +265,18 @@ func (r *replay) setup() {
 		waitPast(pass.Time, freshnessWindow+time.Second)
 	}
 	if r.profile == "absence" {
-		r.must("check absence once, which starts the absence clocks", r.arm.checkAbsence(1))
+		// A registration starts its absence clock at its stored time, and a routed owner checks
+		// absence only at its run's interval, which is past the limit: the setup's router owner
+		// takes the router's tail and leaves its clock unmoved.
+		if ra, ok := r.arm.(*routerArm); ok {
+			r.must("take the router's tail of envoy_presence", ra.awaitTail(1))
+		} else {
+			r.must("check absence once at the owner's clock", r.arm.checkAbsence(1))
+		}
 		r.must("decide the setup's sources", r.settleAll(1))
+		if requests := r.w.messagesOn(bus.Stream, native.RetirementRequestSubject(0)); len(requests) > 0 {
+			t.Fatalf("the setup stored retirement requests before the model began: %+v", requests)
+		}
 	}
 	if restoreProfile(r.profile) {
 		r.addBaseline()

@@ -35,6 +35,7 @@ var actions = map[string]row{
 	"retireO":       {apply: (*replay).retireO},
 	"absenceRetire": {apply: (*replay).absenceRetire},
 	"takeover":      {apply: (*replay).takeover},
+	"restartOwner":  {apply: (*replay).restartOwner},
 	"tick":          {apply: (*replay).tick},
 	"expire":        {apply: (*replay).expire},
 	"restore":       {apply: (*replay).restore},
