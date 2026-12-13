@@ -12,6 +12,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["repositories.bzl"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # `bazel run //bazel/tools:publish_bun_checkout` publishes @bun_checkout into the checkout it is
 # run from, before a workflow's other steps read node_modules.
 sh_binary(

@@ -105,6 +105,19 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
+ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
+
+ci_tool(
+    name = "changie",
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "changie",
+    rows = {
+        "linux_amd64": "changie",
+        "linux_arm64": "changie-aarch64",
+    },
+    strip_top_directory = False,
+)
+
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 

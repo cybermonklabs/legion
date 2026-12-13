@@ -99,6 +99,13 @@ Each package below belongs to one of them or is shared by several, and its line 
   Graph transport binds only that native invocation, and only graph targets inherit its source HEAD.
   Existing lint pull-request gates and held placement still apply.
 
+- Shared CI archives read their row and digest from `.github/ci-tools.yaml` through `bazel/ci_tools.bzl`.
+  `ci_tool` in `bazel/tools/repositories.bzl` selects the host's row without another downloader.
+  Rootless archives retain their entries; existing archive callers strip their archive-named directory by default.
+  `with_tools_test` supplies the declared runfiles and environment; its harness composition preserves the underlying runner's arguments.
+  The release fold targets use declared changie, and the common Darwin-vet macro uses the complete SDK selected by `go.work`.
+  Other host-Go callers keep their existing environment forwarding.
+
 - `packages/test-fixtures` depends on no workspace package, and each of the nine other TypeScript packages depends on it for its tests alone.
 
 ## Component notes

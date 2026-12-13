@@ -36,7 +36,7 @@ target reads its base from `<of>_inner` and its tags from `of`. When data is omi
 the data of its base; an explicit data list replaces it, with all_files and bazel_pins added. Tool
 activation is per target: a part runs only the tools it names.
 
-go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
+go_vet_darwin is the darwin vet of one Go module, run with the declared SDK's go.
 """
 
 load(
@@ -188,7 +188,7 @@ def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
-    off the module's own build constraints, run in the checkout by the host go (step_test), so its
+    off the module's own build constraints, run in the checkout by the declared SDK's go, so its
     data are what that go reads: the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work
     (the root go.work and the module files it binds, which choose the toolchain and each module's
     version) and the trees of the other modules this one imports through go.work. Each vet runs
@@ -203,8 +203,10 @@ def go_vet_darwin(name, data = [], tags = []):
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
+    inner = name + "_inner"
+    run_tags = tags + ["no-sandbox", "requires-network"]
     step_test(
-        name = name,
+        name = inner,
         timeout = "long",
         command = [
             "bash",
@@ -224,8 +226,13 @@ def go_vet_darwin(name, data = [], tags = []):
             "//:go_work",
         ] + data,
         directory = directory,
-        tags = tags + [
-            "no-sandbox",
-            "requires-network",
-        ],
+        tags = ["manual", "no-sandbox", "requires-network"],
+    )
+    with_tools_test(
+        name = name,
+        test = ":" + inner,
+        tools = ["go"],
+        args = native.existing_rule(inner)["args"],
+        tags = run_tags,
+        timeout = "long",
     )

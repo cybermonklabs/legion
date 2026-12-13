@@ -91,7 +91,11 @@ from types import SimpleNamespace
 source = ast.parse(Path(sys.argv[1]).read_text())
 function = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == "go_vet_darwin")
 steps = []
-scope = {"native": SimpleNamespace(package_name=lambda: "deep/module"), "step_test": lambda **step: steps.append(step)}
+scope = {
+    "native": SimpleNamespace(package_name=lambda: "deep/module", existing_rule=lambda _: {"args": []}),
+    "step_test": lambda **step: steps.append(step),
+    "with_tools_test": lambda **_: None,
+}
 exec(compile(ast.Module(body=[function], type_ignores=[]), sys.argv[1], "exec"), scope)
 scope["go_vet_darwin"]("fixture")
 command = steps[0]["command"]

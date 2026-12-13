@@ -8,6 +8,7 @@ ci_tools_registry: the package the manifest's `registry:` line names, where ever
 ci_tools_archive: a row's release tarball, extracted, from its GitHub release or else from its copy
   in that package, each held to the row's one digest, as .github/scripts/ci-tools.sh holds every
   install a CI job makes: an hour of 504s on GitHub's release assets otherwise holds every merge.
+ci_tools_extract: the same fetch and extraction for repository rules that select a host's row.
 """
 
 def ci_tools_row(text, name):
@@ -49,11 +50,10 @@ def ci_tools_registry(text):
 # The directory of the repository the downloads go to, deleted once the archive is extracted.
 _DOWNLOADS = "_ci_tools_downloads"
 
-def _unpack(rctx, archive, top):
-    """Extracts the archive without its top directory, deletes the downloads, writes BUILD.bazel."""
+def _unpack(rctx, archive, top, build_file_content):
     rctx.extract(archive = archive, strip_prefix = top)
     rctx.delete(_DOWNLOADS)
-    rctx.file("BUILD.bazel", rctx.attr.build_file_content)
+    rctx.file("BUILD.bazel", build_file_content)
 
 def _ghcr_pull_token(rctx, url):
     """The anonymous pull token the token request `url` answers, or None where it answers none.
@@ -70,8 +70,8 @@ def _ghcr_pull_token(rctx, url):
         return None
     return decoded["token"]
 
-def _ci_tools_archive_impl(rctx):
-    name = rctx.attr.row
+def ci_tools_extract(rctx, name, build_file_content, strip_top_directory = True):
+    """Fetches one manifest row for a repository rule, with no second pin or download path."""
     text = rctx.read(rctx.attr.ci_tools)
     row = ci_tools_row(text, name)
     if row == None:
@@ -93,13 +93,8 @@ def _ci_tools_archive_impl(rctx):
     if not registry or "/" not in registry:
         fail("ci_tools_archive: .github/ci-tools.yaml names no registry: package <host>/<path>, where the ghcr-mirror copy of the row %s lives" % name)
 
-    # The shape this rule takes: a tarball whose one top directory is the primary's file name
-    # without .tar.gz, as nats-server's release tarballs hold
-    # nats-server-v2.15.3-linux-amd64/nats-server. That directory is stripped, so
-    # build_file_content names the files inside it. An archive without it fails the fetch in
-    # extract, whose refusal names the prefix it was given and the top directories the archive
-    # does hold; Starlark cannot catch that refusal.
-    top = file_name[:-len(".tar.gz")]
+    # NATS releases nest their files under the archive's name; rootless releases do not.
+    top = file_name[:-len(".tar.gz")] if strip_top_directory else ""
     archive = "%s/%s" % (_DOWNLOADS, file_name)
 
     # The archive is kept in the repository cache under its own digest, so a fetch whose cache
@@ -111,7 +106,7 @@ def _ci_tools_archive_impl(rctx):
         allow_fail = True,
     )
     if cached.success:
-        _unpack(rctx, archive, top)
+        _unpack(rctx, archive, top, build_file_content)
         return
 
     # The two sources of the row, in its order, each named by the word every log line and refusal
@@ -145,16 +140,20 @@ def _ci_tools_archive_impl(rctx):
         # A download of the bytes just held, with their digest, stores them in the repository
         # cache, which the next fetch reads above.
         rctx.download(url = "file://%s" % rctx.path(served), output = archive, sha256 = digest)
-        _unpack(rctx, archive, top)
+        _unpack(rctx, archive, top, build_file_content)
         return
     fail("ci_tools_archive: neither source of the row %s of .github/ci-tools.yaml could be downloaded: %s" % (name, ", ".join(failures)))
+
+def _ci_tools_archive_impl(rctx):
+    ci_tools_extract(rctx, rctx.attr.row, rctx.attr.build_file_content, rctx.attr.strip_top_directory)
 
 ci_tools_archive = repository_rule(
     implementation = _ci_tools_archive_impl,
     attrs = {
-        "build_file_content": attr.string(mandatory = True, doc = "The repository's BUILD.bazel, which names the files of the archive's top directory."),
+        "build_file_content": attr.string(mandatory = True, doc = "The repository's BUILD.bazel, which names the extracted files."),
         "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest whose row holds the archive's addresses and digest: //:.github/ci-tools.yaml."),
         "row": attr.string(mandatory = True, doc = "The name of that row."),
+        "strip_top_directory": attr.bool(default = True, doc = "Strip the directory named after the archive without .tar.gz; false keeps rootless archive entries."),
     },
-    doc = "A row's release tarball, from its GitHub release or its ghcr-mirror copy, held to the row's .github/ci-tools.yaml digest and extracted without its top directory.",
+    doc = "A row's release tarball, from its GitHub release or its ghcr-mirror copy, held to the manifest digest. By default the archive-named top directory is stripped.",
 )

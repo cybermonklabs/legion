@@ -11,7 +11,7 @@ from a workflow step. The go tool also holds //:go_work, the workspace and modul
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/sh:defs.bzl", "test_tags")
+load("//bazel/sh:defs.bzl", "harness_test", "test_tags")
 
 TOOLS = {
     "bun": struct(path = ["@bun//:bun"]),
@@ -22,6 +22,7 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    "changie": struct(path = ["@changie//:changie"]),
     "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
 }
@@ -87,6 +88,19 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, *
         tags = test_tags(tags, cacheable = cacheable),
         **kwargs
     )
+
+def with_tools_harness_test(name, tools, tags = [], cacheable = False, **kwargs):
+    """Keeps the harness runner's argument prefix when with-tools.sh owns the executable."""
+    inner = name + "_inner"
+    harness_test(
+        name = inner,
+        tags = ["manual"] + [tag for tag in tags if tag in ["no-sandbox", "requires-network"]],
+        cacheable = cacheable,
+        **kwargs
+    )
+    run = {key: kwargs[key] for key in ["env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"] if key in kwargs}
+    run["args"] = native.existing_rule(inner)["args"]
+    with_tools_test(name = name, test = ":" + inner, tools = tools, tags = tags, cacheable = cacheable, **run)
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk

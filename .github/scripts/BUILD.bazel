@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "graph_audit_test", "harness_test", "step_test")
+load("//bazel/tools:defs.bzl", "with_tools_harness_test")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
 # named after its file, its data what the harness's own lines source, run, copy or read (the
@@ -77,13 +78,13 @@ harness_test(
     ],
 )
 
-# Job test: the release scripts. The fold-notes cases run the changie that the job's
-# install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
-# installs from are inputs too.
-harness_test(
+# The release harness keeps its missing-tool controls for direct calls. Its Bazel target declares
+# changie so fold cases run without a host installation.
+with_tools_harness_test(
     name = "release_push_test",
     timeout = "long",
     src = "release-push.test.sh",
+    tools = ["changie"],
     data = [
         "ci-tools.sh",
         "gh-read.sh",
@@ -308,8 +309,12 @@ harness_test(
     src = "ci-tools.test.sh",
     data = [
         "ci-tools.sh",
+        "ci_tools_bazel_test.py",
         "test-lib.sh",
+        "tool-fallback-row-call-sites.sh",
         "//:.github/ci-tools.yaml",
+        "//bazel:ci_tools.bzl",
+        "//bazel/tools:repositories.bzl",
     ],
 )
 
@@ -1142,13 +1147,12 @@ harness_test(
     ],
 )
 
-# Job tooling-checks: every changelog fragment renders (release-push.sh fold-check over the
-# packages .github/changelog-packages lists). Not a harness: the check, over the fragments each
-# listed package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
-# with the changie the job's install-changie step puts on PATH.
-harness_test(
+# The fold check reads each listed package's HEAD, so it runs in the checkout. Declared changie
+# keeps rendering independent of a host installation.
+with_tools_harness_test(
     name = "release_push_fold_check",
     src = "release-push.sh",
+    tools = ["changie"],
     args = [
         "fold-check",
         "@.github/changelog-packages",

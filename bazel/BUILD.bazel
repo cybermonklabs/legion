@@ -20,6 +20,11 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+exports_files(
+    ["ci_tools.bzl"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Discovery and inventory diagnostics can inspect any package's declared source files.
 graph_audit_test(
     name = "test_inventory",

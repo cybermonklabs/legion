@@ -1,4 +1,35 @@
-"""Expose the existing pinned Bun install as a single runfile, preserving its links."""
+"""Pinned CI tool executables and the existing Bun install as declared runfiles."""
+
+load("//bazel:ci_tools.bzl", "ci_tools_extract")
+
+def _ci_tool_impl(rctx):
+    arch = {
+        "aarch64": "arm64",
+        "amd64": "amd64",
+        "arm64": "arm64",
+        "x86_64": "amd64",
+    }.get(rctx.os.arch, rctx.os.arch)
+    platform = "%s_%s" % (rctx.os.name, arch)
+    row = rctx.attr.rows.get(platform)
+    if row == None:
+        fail("ci_tool: no manifest row for %s; supported platforms: %s" % (platform, ", ".join(sorted(rctx.attr.rows.keys()))))
+    ci_tools_extract(
+        rctx,
+        row,
+        "exports_files([%r])\n" % rctx.attr.executable,
+        strip_top_directory = rctx.attr.strip_top_directory,
+    )
+
+ci_tool = repository_rule(
+    implementation = _ci_tool_impl,
+    attrs = {
+        "ci_tools": attr.label(allow_single_file = True, mandatory = True),
+        "executable": attr.string(mandatory = True),
+        "rows": attr.string_dict(mandatory = True, doc = "Manifest row names by <os>_<arch>, with amd64 and arm64 architecture names."),
+        "strip_top_directory": attr.bool(default = True),
+    },
+    doc = "A host executable from the shared CI manifest and archive downloader.",
+)
 
 def _bun_checkout_impl(rctx):
     # @bun_deps already performs the frozen, script-free install. Its package.json

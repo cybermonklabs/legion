@@ -1508,4 +1508,7 @@ for row in $real_rows; do
     "$(contains "$out" '^[0-9a-f]\{64\}$')"
 done
 
+echo "case: Bazel archive extraction and checksum refusal"
+PYTHONDONTWRITEBYTECODE=1 python3 "$repository/.github/scripts/ci_tools_bazel_test.py" "$repository"
+
 summary "ci-tools.sh"
