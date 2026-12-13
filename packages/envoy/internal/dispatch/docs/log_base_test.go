@@ -149,7 +149,7 @@ func loadedRoomKeepsNoLogBase(t *testing.T, preload bool, idle logBaseIdle) {
 			peer = connectReadOnlyPeer(t, room.server.URL, room.artifactID, "alice", text)
 			return
 		}
-		peer = connectPeer(t, room.server.URL, room.artifactID, "alice")
+		peer = connectWriter(t, room.server.URL, room.artifactID, "alice")
 		if err := peer.AwaitText(t, peerMarkdown, text); err != nil {
 			t.Fatalf("the browser never held the room's document: %v", err)
 		}
