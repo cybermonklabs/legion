@@ -88,6 +88,18 @@ The golangci-lint adapter requests verbose output (`tools/quality/internal/tools
 On a command timeout, the existing error capture retains the last 20 available lines of standard error, which can identify the last linter stage that logged progress.
 An invocation that ends before a stage logs its timing supplies no measurement of that stage.
 
+## Why the Go adapter sets -trimpath
+
+The Go adapter replaces caller `GOFLAGS` with `-trimpath` for both package inventory and golangci-lint (`tools/quality/internal/tools/golangci.go#golangciCall.run`).
+Without `-trimpath`, Go includes the absolute package directory in compiler cache identities, so unchanged workspace packages miss the cache when disposable worktree roots differ.
+With `-trimpath`, Go can reuse their export data when the other build inputs match; changed sources, dependencies, build settings and toolchains still invalidate the cache.
+This uses Go's build cache, not stored linter verdicts, and moves no compilation outside the existing phase deadline.
+Each side keeps its module and `GOWORK`, default build tags, selected packages and tests, and the base configuration.
+Source finding paths remain governed by the base configuration's `run.relative-path-mode: wd` and the existing JSON parser; the adapter adds no diagnostic path rewrite.
+
+Go caches built without `-trimpath` do not match these compiler actions.
+Removing the worktree path from cache identity does not establish that a cold base run or the complete report finishes within its bounds.
+
 ## Why every buildx step skips the builder's teardown
 
 `.github/scripts/check-action-pins.sh` holds every `docker/setup-buildx-action` step of the repository to `cleanup: false` under `with:`.

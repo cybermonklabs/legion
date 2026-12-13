@@ -216,11 +216,11 @@ type golangciCall struct {
 	GoWork   string
 }
 
-// run runs name with args in the directory of the call's module under the tree root, with GOWORK
-// set to GoWork and GOFLAGS cleared, and returns what command returns. It resolves no symbolic
-// link of root: each caller passes the tree it reads paths against.
+// run discards caller GOFLAGS so inventory and lint use the default build tags, and enables
+// -trimpath so unchanged packages can reuse Go's export cache across worktree roots.
+// It resolves no symbolic link of root: each caller passes the tree it reads paths against.
 func (call golangciCall) run(ctx context.Context, root, name string, args ...string) (output, error) {
-	return command(ctx, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
+	return command(ctx, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS=-trimpath"}, name, args...)
 }
 
 // golangciCalls groups the units of a plan that exist on side by the module that holds each
