@@ -61,11 +61,13 @@ func readFlowHTML(markdown string) flowHTMLRead {
 	return read
 }
 
-// A paragraph holding only multiline HTML that opens a block of HTML at its line's start is
-// written with every later line behind its holder's prefix, so the block keeps its whole value in
-// the list item, quote or footnote definition that holds it, and the blocks after it keep their
-// places. Both writers answer the same markdown and ranges, the HTML paragraph's range is the
-// block's own source, and a splice of a later top-level block reads as the whole render.
+// A paragraph holding only multiline HTML that a reader takes as one whole block of HTML holding
+// exactly that value is written with every later line behind its holder's prefix, so the block
+// keeps its whole value in the list item, quote or footnote definition that holds it, and the
+// blocks after it keep their places. So is such HTML once the words before it are deleted, as the
+// one-tag `<div a="…">` row is. Both writers answer the same markdown and ranges, the HTML
+// paragraph's range is the block's own source, and a splice of a later top-level block reads as
+// the whole render.
 func TestMultilineFlowHTMLStaysInItsHolder(t *testing.T) {
 	t.Parallel()
 	values := []string{
@@ -74,6 +76,7 @@ func TestMultilineFlowHTMLStaysInItsHolder(t *testing.T) {
 		"<div>\nbody\n</div>",
 		"<span>\nbody\n</span>",
 		"<!--\n \t \nc\n-->",
+		"<div a=\"\nfoo\n\">",
 	}
 	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}
 	quote := func(children ...*Node) *Node { return &Node{Type: "blockquote", Children: children} }

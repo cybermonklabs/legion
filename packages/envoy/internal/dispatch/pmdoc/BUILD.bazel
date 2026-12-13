@@ -168,6 +168,7 @@ go_test(
         "fixtures_test.go",
         "flanking_test.go",
         "flattened_text_test.go",
+        "flow_html_controls_test.go",
         "flow_html_holder_test.go",
         "footnotes_test.go",
         "fragment_test.go",
