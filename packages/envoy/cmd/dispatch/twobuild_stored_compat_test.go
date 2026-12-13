@@ -23,7 +23,7 @@ import (
 )
 
 const storedCompatBaseline = "398b70c60159342a5175dc81bf6a27d3dfde8aac"
-const storedCompatMain = "b60d365b8652033883baf645c427175e14133e91"
+const storedCompatMain = "47db61791228a58a99b917bcb3a630bedf5d3ede"
 
 func storedCompatBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
@@ -786,4 +786,71 @@ func TestStoredCompatSublistLedgerThroughBaselineRoutes(t *testing.T) {
 	waitForSettled(t, builds, uploaded.ID)
 	record("server-side insert outside the list", uploaded.ID)
 	t.Logf("SUBLIST-LEDGER-COVERAGE blank-line-reproduced=%d routes=4; zero reproductions count only under bullet marker", reproduced)
+}
+
+func TestStoredCompatTrailingLineFeedDecisionKeepsFootnoteSeparate(t *testing.T) {
+	builds := storedCompatBuilds(t)
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.createProject(t, "SCP", "Trailing line feed decision")
+	current := builds.startCurrent(t, referenceEnv())
+	for _, row := range compatSpellings {
+		if row.name == "trailing line feed" {
+			compatDecisionKeep(t, builds, previous, current, row)
+			return
+		}
+	}
+	t.Fatal("no trailing line feed representative")
+}
+
+func TestStoredCompatTablesThenEmptyItemsAcrossBuilds(t *testing.T) {
+	builds := newTwoBuildsOf(t, openPreviousBuild(t))
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.createProject(t, "SCT", "Tables then empty items")
+	issue, _ := createDocument(t, previous, "SCT", "Mixed-build table reading", "A document for the read comparison.\n")
+	current := builds.startCurrent(t, referenceEnv())
+	input, err := os.ReadFile(filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "testdata", "corpus", "tables-then-empty-items.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, writer := range []*dispatchProcess{previous, current} {
+		t.Run(builds.buildName(writer), func(t *testing.T) {
+			attempt := writer.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, map[string]any{
+				"name": fmt.Sprintf("tables-%d.md", index), "content": string(input), "actor": typedNodesActor(),
+			}), agentBearer())
+			t.Logf("TABLES-WRITE baseline=%s writer=%s input=%q status=%d answer=%s", builds.build.commit, builds.buildName(writer), input, attempt.status, attempt.body)
+			if attempt.status != http.StatusCreated {
+				if writer == current {
+					t.Errorf("H did not store the table comparison input: %s", attempt)
+				}
+				return
+			}
+			var upload struct {
+				Artifact struct {
+					ID string `json:"id"`
+				} `json:"artifact"`
+			}
+			if err := json.Unmarshal(attempt.body, &upload); err != nil || upload.Artifact.ID == "" {
+				t.Fatalf("read table upload: %s", attempt)
+			}
+			id := upload.Artifact.ID
+			waitForSettled(t, builds, id)
+			var markdown string
+			var renderer, version int
+			if err := builds.database.Pool.QueryRow(context.Background(), `select markdown, renderer_version, number from artifact_versions where artifact_id=$1 order by number desc limit 1`, id).Scan(&markdown, &renderer, &version); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("TABLES-STORED baseline=%s writer=%s version=%d renderer=%d markdown=%q", builds.build.commit, builds.buildName(writer), version, renderer, markdown)
+			for _, reader := range []*dispatchProcess{previous, current} {
+				for _, route := range []string{
+					"/api/v1/artifacts/" + id + "/text?blocks=true",
+					fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", id, version),
+				} {
+					header := asUser(dispatchTestLogin)
+					header.Set("Dispatch-Trees", "1")
+					answer := reader.send(t, http.MethodGet, route, "", header)
+					t.Logf("TABLES-READ baseline=%s writer=%s reader=%s route=%s status=%d answer=%s", builds.build.commit, builds.buildName(writer), builds.buildName(reader), route, answer.status, answer.body)
+				}
+			}
+		})
+	}
 }

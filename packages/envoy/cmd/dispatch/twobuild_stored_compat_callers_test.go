@@ -218,7 +218,7 @@ func compatDecisionKeep(t *testing.T, builds *twoBuilds, previous, current *disp
 	if before, after, held := strings.Cut(body, "\n\n[^"); held {
 		body, definitions = before+"\n", "[^"+after+"\n"
 	}
-	markdown := "::::::::decision{#compat-decision}\n" + body + "\nKept content before change.[^keep]\n::::::::\n\n" + definitions + "[^keep]: Note.\n\nAn unrelated paragraph.\n"
+	markdown := "::::::::decision{#compat-decision}\n" + strings.TrimRight(body, "\n") + "\n\nKept content before change.[^keep]\n::::::::\n\n" + definitions + "[^keep]: Note.\n\nAn unrelated paragraph.\n"
 	answer := previous.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, map[string]any{
 		"name": "choices.md", "content": markdown, "actor": typedNodesActor(),
 	}), agentBearer())
