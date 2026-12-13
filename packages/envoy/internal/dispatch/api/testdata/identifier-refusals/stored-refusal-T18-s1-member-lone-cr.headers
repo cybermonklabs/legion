@@ -1,0 +1,11 @@
+HTTP/1.1 409 Conflict
+Content-Type: application/json
+Deprecation: @1795824000
+Idempotency-Key: l3242-t18-69-63f02532a496
+Link: </api/v2/session-groups>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Sun, 13 Dec 2026 17:20:17 GMT
+Content-Length: 149
+

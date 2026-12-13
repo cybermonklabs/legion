@@ -1,0 +1,1 @@
+{"code":"INVALID_JSON","error":"the agent mark on capture-t40\rsession: json: cannot unmarshal string into Go struct field agentMarkV2Input.pinned of type bool"}
