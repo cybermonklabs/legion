@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,18 +15,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+// censusLines collects the census line of each fact the process commits (store.UseCensusLines)
+// until the test ends.
+func censusLines(t *testing.T) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var lines []string
+	t.Cleanup(store.UseCensusLines(func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, line)
+	}))
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(lines)
+	}
+}
+
 // An approving review owes its issue's slot where its issue stands in reviewing: the move out of
 // reviewing binds the slot past the review (record.SlotRule.BindsPastReview, the daemon's own
 // rule), and admission restores it in the same fact (admit's SettleFact, restoreOwedSlots), an
-// admission grant that reads the project's live issues and writes its slots. So the approval reads,
-// in its transaction and before it takes any lock, whether its issue stands in reviewing
-// (treelock.ForApproval). Where it does, the take answers treelock.ErrConditionFailed before it
-// takes anything, and the approval runs again exclusive, as a grant must; its handlers run once,
-// under the exclusive barrier. Where it does not, it takes its pull request's tree. So an approval
-// of a pull request whose issue stands in reviewing takes the exclusive barrier on its only take,
-// with the fallback named "condition", and an approval of one whose issue stands in implementing
-// takes that issue's tree with no fallback. The control is the pull request's tree for every
-// approval: the first approval then takes its tree first, and the test fails on its takes.
+// admission grant that reads the project's live issues and writes its slots, which R2 runs
+// exclusive. So the approval reads, before it takes any lock, whether its issue stands in
+// reviewing (treelock.ForApproval). Where it does, it begins exclusive, its census line naming why
+// (treelock.SlotOwed), as Verification v34 lets a PullRequestReview begin exclusive for that
+// reason alone; where it does not, it begins shared on its pull request's tree with no such reason
+// (Verification v35). So the approval of a pull request whose issue stands in reviewing takes the
+// exclusive barrier on its only take, falls back nowhere, and its census line says slot_owed; the
+// approval of one whose issue stands in implementing takes that issue's tree, falls back nowhere,
+// and its census line names no reason. The controls: the pull request's tree for every approval
+// fails the first case's takes; the owed-slot reason for every approval fails the second's takes
+// and census line.
 func TestAnApprovalThatOwesASlotRunsExclusiveFromItsFirstTake(t *testing.T) {
 	// Not parallel: treelock.UseHooks and the default logger are the process's.
 	const reviewing, implementing = "CAPTURE-1", "CAPTURE-2"
@@ -45,6 +66,7 @@ func TestAnApprovalThatOwesASlotRunsExclusiveFromItsFirstTake(t *testing.T) {
 	takes := &takeRecord{}
 	useTakeHolds(t, takes.hook)
 	fallbacks := fallbackLines(t)
+	lines := censusLines(t)
 	approve := func(name string, number int, issue string) []string {
 		t.Helper()
 		before := len(fallbacks())
@@ -56,8 +78,8 @@ func TestAnApprovalThatOwesASlotRunsExclusiveFromItsFirstTake(t *testing.T) {
 		}
 		return fallbacks()[before:]
 	}
-	if got := approve("approval-reviewing", 1, reviewing); !slices.Equal(got, []string{"intake.PullRequestReview (condition)"}) {
-		t.Errorf("the approval of %s's pull request, its issue in reviewing, fell back %v, want its one condition fallback", reviewing, got)
+	if got := approve("approval-reviewing", 1, reviewing); len(got) != 0 {
+		t.Errorf("the approval of %s's pull request, its issue in reviewing, fell back %v, want none: it begins exclusive", reviewing, got)
 	}
 	if got := takes.of("approval-reviewing"); !slices.Equal(got, []string{"exclusive []"}) {
 		t.Errorf("the approval of %s's pull request, its issue in reviewing, took %v, want the exclusive barrier alone", reviewing, got)
@@ -67,6 +89,10 @@ func TestAnApprovalThatOwesASlotRunsExclusiveFromItsFirstTake(t *testing.T) {
 	}
 	if got := takes.of("approval-implementing"); !slices.Equal(got, []string{"trees [" + implementing + "]"}) {
 		t.Errorf("the approval of %s's pull request, its issue in implementing, took %v, want its tree's key alone", implementing, got)
+	}
+	want := []string{"PullRequestReview\texclusive\t-\tslot_owed", "PullRequestReview\tshared\t-\t-"}
+	if got := lines(); !slices.Equal(got, want) {
+		t.Errorf("the approvals' census lines are %q, want %q: the reviewing approval begins exclusive for its owed slot, the other shared with no reason", got, want)
 	}
 }
 
@@ -96,6 +122,7 @@ func TestAnApprovalReadsItsConditionAgainUnderItsTreesKey(t *testing.T) {
 	moving := newTreesTakeHold(marked("mover"))
 	useTakeHolds(t, takes.hook, moving)
 	fallbacks := fallbackLines(t)
+	lines := censusLines(t)
 	moved := make(chan error, 1)
 	go func() {
 		moved <- store.TransactScoped(markHold(context.Background(), "mover"), secondPool(t, pool, w.pool.Project()), "move to reviewing",
@@ -132,5 +159,9 @@ func TestAnApprovalReadsItsConditionAgainUnderItsTreesKey(t *testing.T) {
 	}
 	if got := takes.of("approval"); !slices.Equal(got, []string{"trees [" + tree + "]", "exclusive []"}) {
 		t.Errorf("the approval took %v, want its tree's key, then the exclusive barrier", got)
+	}
+	want := []string{"PullRequestReview\tshared\tcondition\t-"}
+	if got := lines(); !slices.Equal(got, want) {
+		t.Errorf("the approval's census line is %q, want %q: it began shared and fell back on its read under the key", got, want)
 	}
 }
