@@ -218,10 +218,10 @@ func TestRenewLoopOutlivesAnOutageOnlyAtTheLeaseBound(t *testing.T) {
 				lease:     c.lease,
 			}
 			client, signer, enrollmentID, _ := renewalSession(t, "http://broker.invalid")
-			if client.http.Timeout != rig.timeout {
-				t.Fatalf("the renewer's client times out after %v, but the lease bound counts %v", client.http.Timeout, rig.timeout)
+			if client.HTTP().Timeout != rig.timeout {
+				t.Fatalf("the renewer's client times out after %v, but the lease bound counts %v", client.HTTP().Timeout, rig.timeout)
 			}
-			client.http.Transport = rig
+			client.HTTP().Transport = rig
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			clk := outageClock{

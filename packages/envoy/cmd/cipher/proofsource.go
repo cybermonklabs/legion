@@ -1,14 +1,14 @@
 // packages/envoy/cmd/cipher/proofsource.go
 //
-// Signer produces the compact JWS this process puts in a broker call's Proof header, and the
-// signed credential-request object POST /v1/requests embeds (the broker puts
-// authorization_details and reason inside
-// that signed object, not plain top-level fields). An agent box or pod has its own key on tmpfs
-// under AGENT_SECRETS_KEY_DIR and signs both directly for its own enrollment id (fileSigner), as
-// do a person's sign-in and a machine's own session; a machine session has no key of its own and
-// asks agent-secrets-helper, over AGENT_SECRETS_HELPER_SOCK, which signs only for processes that
-// descend from a registered session root (helperSigner) — the session's key never leaves the
-// helper process, so building the request object is also the helper's job in that mode.
+// A session's Signer (internal/cipherclient/session) produces the compact JWS this process puts in
+// a broker call's Proof header, and the signed credential-request object POST /v1/requests embeds
+// (the broker puts authorization_details and reason inside that signed object, not plain
+// top-level fields). An agent box or pod has its own key on tmpfs under AGENT_SECRETS_KEY_DIR and
+// signs both directly for its own enrollment id (session.KeySigner), as do a person's sign-in and
+// a machine's own session; a machine session has no key of its own and asks agent-secrets-helper,
+// over AGENT_SECRETS_HELPER_SOCK, which signs only for processes that descend from a registered
+// session root (helperSigner) — the session's key never leaves the helper process, so building the
+// request object is also the helper's job in that mode.
 // signerChain (chain.go) is the one place that chooses between them, and it builds a helperSigner
 // only after probeHelper said the caller is in a session. The operator's own machine and
 // grant commands sign as this machine's login instead, through the helper's sign-launcher op
@@ -17,7 +17,6 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,69 +25,11 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock"
 )
-
-// proofSigner signs one broker call and returns the compact JWS for its Proof header: all a call
-// that asks for no secret needs, such as the machine and grant commands' (launcherSigner).
-type proofSigner interface {
-	Sign(method, url string) (string, error)
-}
-
-// Signer is a session's proofSigner, which also builds and signs a credential-request object
-// naming the secrets the session is asking for, the lifetime its grant lasts (lifetimeSeconds, or
-// nil when it lasts until the session ends) and the target that narrows its one secret
-// (locations, record.TargetLocations, nil for none). audience is the broker the object is for.
-type Signer interface {
-	proofSigner
-	SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error)
-}
-
-// fileSigner signs with the key and enrollment id an agent box or pod keeps under
-// AGENT_SECRETS_KEY_DIR.
-//
-// register is how this session is made again when the broker says the enrollment stale is not
-// live, and it answers the key and the enrollment id to sign with from then on. It is set for the
-// two sessions this command registers itself — a person's sign-in on this box, which registers
-// its box key again, and a machine that proves an identity of its own, which registers a key of
-// its own each time (machineReregister) — and nil for every other, a box or pod its launcher
-// enrolled above all: that enrollment is the launcher's to make again, and registering one here
-// would leave the launcher's own key dir naming a session the launcher never made.
-//
-// person is the person whose sign-in this signer is, and "" for every other: a sign-in's signer
-// is the one whose enrollment the command keeps renewed while it is in use (keepSignIn).
-type fileSigner struct {
-	key          *ecdsa.PrivateKey
-	enrollmentID string
-	register     func(ctx context.Context, stale string) (*ecdsa.PrivateKey, string, error)
-	person       string
-}
-
-func (f *fileSigner) Sign(method, url string) (string, error) {
-	return proof.Sign(f.key, f.enrollmentID, method, url, time.Now())
-}
-
-// Reenroll registers this session again and signs with the key and enrollment it gets from here
-// on (client.reenroller). A signer with no register answers an error, so the broker's own refusal
-// is what the caller reports.
-func (f *fileSigner) Reenroll(ctx context.Context) error {
-	if f.register == nil {
-		return errors.New("nothing here can register this session again: its enrollment is its launcher's to make")
-	}
-	key, id, err := f.register(ctx, f.enrollmentID)
-	if err != nil {
-		return err
-	}
-	f.key, f.enrollmentID = key, id
-	return nil
-}
-
-func (f *fileSigner) SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error) {
-	return record.Sign(f.key, audience.Raw(), record.SecretDetails(names, locations), reason, "", lifetimeSeconds, time.Now())
-}
 
 // helperSigner asks agent-secrets-helper, over its unix socket, to sign for this process's
 // registered machine session. The helper resolves the session (and its enrollment id) from the
@@ -212,7 +153,7 @@ func (h *helperSigner) SignRequestObject(audience cipheraddr.Address, names []st
 	}
 	if len(locations) > 0 {
 		if signed, err := record.SignedLocations(resp.RequestObject); err != nil || !slices.Equal(signed, locations) {
-			return "", &refusedBeforeCall{fmt.Sprintf("agent-secrets-helper at %s signed the request without its --target, as a helper from before --target does; nothing was sent: restart the helper so it runs this release", h.sock)}
+			return "", &session.RefusedBeforeCall{Text: fmt.Sprintf("agent-secrets-helper at %s signed the request without its --target, as a helper from before --target does; nothing was sent: restart the helper so it runs this release", h.sock)}
 		}
 	}
 	return resp.RequestObject, nil

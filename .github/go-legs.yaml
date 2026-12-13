@@ -244,6 +244,8 @@ packages/envoy:
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
       - internal/intake/delivery
+      - internal/intake/github
+      - internal/intake/grants
       - internal/intake/handover
       - internal/intake/held
       - internal/intake/hooks
@@ -256,6 +258,7 @@ packages/envoy:
       - cmd/intake-receiver
       - cmd/intake-processor
       - internal/serviceboot
+      - internal/cipherclient/session
       - cmd/natsprobe                           # 2 s
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s

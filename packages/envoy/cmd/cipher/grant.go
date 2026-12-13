@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -45,7 +46,7 @@ func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 	c := newClient(base)
 	grants, raw, err := c.OperatorGrants(ctx, signer)
 	if err != nil {
-		return operatorFail(stderr, form, c.source(ctx), signer.failure, err)
+		return operatorFail(stderr, form, sourceOf(ctx, c), signer.failure, err)
 	}
 	if *asJSON {
 		writeVerbatim(stdout, raw)
@@ -54,7 +55,7 @@ func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, strings.Join(grantColumns, "\t"))
 	for _, g := range grants.Grants {
-		fmt.Fprintln(tw, strings.Join(grantRow(c.baseURL, g), "\t"))
+		fmt.Fprintln(tw, strings.Join(grantRow(c.Base(), g), "\t"))
 	}
 	if err := tw.Flush(); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets %s: %v\n", form, err)
@@ -63,7 +64,7 @@ func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 	// The source line goes to stderr, so the table on stdout stays one row per grant for a
 	// script. Every SECRETS cell names secrets of this one store, never another CLI's of the
 	// same name.
-	fmt.Fprintf(stderr, "Every row is a grant from %s.\n", c.source(ctx))
+	fmt.Fprintf(stderr, "Every row is a grant from %s.\n", sourceOf(ctx, c))
 	return 0
 }
 
@@ -91,7 +92,7 @@ var grantColumns = []string{"GRANT_ID", "SECRETS", "GRANTED", "APPROVER", "DECID
 // for a shared secret — and the judge as its decider, "judge:<model id>". APPROVER alone read as
 // the owner's own approval of a request that owner never saw. An automatic grant nobody decided
 // prints "-" under both.
-func grantRow(base cipheraddr.Address, g OperatorGrant) []string {
+func grantRow(base cipheraddr.Address, g session.OperatorGrant) []string {
 	session := g.Enrollment.Kind + "/" + g.Enrollment.RuntimeID
 	if g.Enrollment.Slot != nil {
 		session += "/" + *g.Enrollment.Slot
@@ -162,7 +163,7 @@ func cmdGrantRevoke(args []string, stdout, stderr io.Writer) int {
 	ctx := context.Background()
 	c := newClient(base)
 	if err := c.RevokeOperatorGrant(ctx, signer, grantID); err != nil {
-		return operatorFail(stderr, form, c.source(ctx), signer.failure, err)
+		return operatorFail(stderr, form, sourceOf(ctx, c), signer.failure, err)
 	}
 	fmt.Fprintf(stdout, "revoked %s at %s\n", grantID, brokerSource(base))
 	return 0
@@ -174,18 +175,18 @@ func cmdGrantRevoke(args []string, stdout, stderr io.Writer) int {
 func grantRevokeInSession(form, grantID string, stdout, stderr io.Writer) int {
 	prefix := "agent-secrets " + form
 	c, failed, err := revokeAsSession(grantID, stderr)
-	var broker *apiError
+	var broker *session.Refusal
 	switch {
 	case failed != nil:
 		return sessionFailed(stderr, prefix, failed)
 	case err == nil:
-		fmt.Fprintf(stdout, "revoked %s at %s\n", grantID, brokerSource(c.baseURL))
+		fmt.Fprintf(stdout, "revoked %s at %s\n", grantID, brokerSource(c.Base()))
 		return 0
 	case errors.As(err, &broker) && broker.Code == "NOT_YOURS":
 		fmt.Fprintf(stderr, "%s: grant %s was given to another broker identity (enrollment) than the one this process signs as; its holder ends it, or its operator from their own shell (agent-secrets grant revoke %s), or its approver on Dispatch's Live grants page\n", prefix, grantID, grantID)
 		return 1
 	default:
-		refuse(stderr, prefix, c.source(context.Background()), err)
+		refuse(stderr, prefix, sourceOf(context.Background(), c), err)
 		return 1
 	}
 }

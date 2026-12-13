@@ -1,6 +1,7 @@
 // packages/envoy/cmd/cipher/client_settings.go
 //
-// The two broker routes the secret forms call: GET /v1/settings, which takes no credential, and
+// The two broker routes only the secret forms call, on the broker client
+// (internal/cipherclient/session): GET /v1/settings, which takes no credential, and
 // POST /v1/secrets/{name}/reread, which answers a session's proof in full and a call with none
 // with the same 202 for every name.
 package main
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // Settings is GET /v1/settings's exact response shape: the store and namespace every agent secret
@@ -132,16 +134,18 @@ type SettingsKind struct {
 	Variables []string `json:"variables"`
 }
 
-func (c *client) Settings(ctx context.Context) (Settings, error) {
-	raw, err := c.do(ctx, http.MethodGet, c.route("/v1/settings"), nil, nil)
+// readSettings reads c's broker's settings, which print as that broker's address lets its answer
+// print (Settings.words).
+func readSettings(ctx context.Context, c *session.Client) (Settings, error) {
+	raw, err := c.Do(ctx, http.MethodGet, c.Route("/v1/settings"), nil, nil)
 	if err != nil {
 		return Settings{}, err
 	}
 	var settings Settings
-	if err := c.decode(raw, &settings, "decode settings"); err != nil {
+	if err := c.Decode(raw, &settings, "decode settings"); err != nil {
 		return Settings{}, err
 	}
-	settings.answeredBy = c.baseURL
+	settings.answeredBy = c.Base()
 	return settings, nil
 }
 
@@ -158,24 +162,24 @@ type Reread struct {
 	Told   bool   `json:"-"`
 }
 
-// RereadSecret asks the broker to read the secret name from its store now, as whoever just wrote
+// rereadSecret asks the broker to read the secret name from its store now, as whoever just wrote
 // it does, so the write is served (or gone) at once instead of at its next reload. name is a
 // validated agent secret name, so it needs no escaping in the path. With signer the call is a
 // session's, and the broker answers it once the reread is done with what it now serves (Told); a
 // signer that can register its session again (a person's sign-in) does so once where the broker
-// says the enrollment is not live (doProofStatus), and the retry spends a second token of both
+// says the enrollment is not live (DoProofStatus), and the retry spends a second token of both
 // reread buckets. With a nil signer the call carries no proof, and a broker of this release
 // answers 202 at once, before it reads the store, and says nothing more (Told false); a broker
 // from before that answer says what it serves to either call.
-func (c *client) RereadSecret(ctx context.Context, signer proofSigner, name string) (Reread, error) {
+func rereadSecret(ctx context.Context, c *session.Client, signer session.ProofSigner, name string) (Reread, error) {
 	path := "/v1/secrets/" + name + "/reread"
 	var status int
 	var raw []byte
 	var err error
 	if signer != nil {
-		status, raw, err = c.doProofStatus(ctx, signer, http.MethodPost, path, nil)
+		status, raw, err = c.DoProofStatus(ctx, signer, http.MethodPost, path, nil)
 	} else {
-		status, raw, err = c.doStatus(ctx, http.MethodPost, c.route(path), nil, nil)
+		status, raw, err = c.DoStatus(ctx, http.MethodPost, c.Route(path), nil, nil)
 	}
 	if err != nil {
 		return Reread{}, err
@@ -184,7 +188,7 @@ func (c *client) RereadSecret(ctx context.Context, signer proofSigner, name stri
 		return Reread{Name: name}, nil
 	}
 	var reread Reread
-	if err := c.decode(raw, &reread, "decode reread"); err != nil {
+	if err := c.Decode(raw, &reread, "decode reread"); err != nil {
 		return Reread{}, err
 	}
 	reread.Told = true

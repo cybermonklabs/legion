@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // ttlFlag is --ttl's usage line, the request form's and the exec form's alike.
@@ -37,7 +38,7 @@ func ttlSeconds(flags *flagSet, ttl time.Duration) (*int, error) {
 // any request naming the same secrets, whatever lifetime either asked for); the error names it.
 // This check stays: a client can meet an older broker or helper on every future independent
 // rollout.
-func grantedLifetime(ctx context.Context, c *client, signer Signer, result RequestResult, ttl *int) error {
+func grantedLifetime(ctx context.Context, c *session.Client, signer session.Signer, result session.RequestResult, ttl *int) error {
 	if ttl == nil || result.State == "denied" || (result.LifetimeSeconds != nil && *result.LifetimeSeconds == *ttl) {
 		return nil
 	}
@@ -47,7 +48,7 @@ func grantedLifetime(ctx context.Context, c *client, signer Signer, result Reque
 	}
 	// The request and grant ids are the broker's, so each prints as the broker's address lets its
 	// answer print, or by its shape (idWords); the calls below take them as they came.
-	words := func(id string) string { return idWords(c.baseURL, id) }
+	words := func(id string) string { return idWords(c.Base(), id) }
 	mismatch := fmt.Sprintf("the broker gave request %s %s, not --ttl %ds", words(result.RequestID), given, *ttl)
 	const why = "the broker or this machine's agent-secrets-helper is from before --ttl; restart the helper on the pinned release, or request without --ttl"
 	switch {

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -429,7 +430,7 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 			if code != exitPending {
 				t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d, waiting for the secret's person", code, stdout, stderr, exitPending)
 			}
-			var asked RequestResult
+			var asked session.RequestResult
 			if err := json.Unmarshal([]byte(stdout), &asked); err != nil || asked.RecordID == nil {
 				t.Fatalf("request --json printed %q (%v); want the pending request with its record", stdout, err)
 			}
@@ -607,7 +608,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		if code != exitPending {
 			t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
 		}
-		var asked RequestResult
+		var asked session.RequestResult
 		if err := json.Unmarshal([]byte(stdout), &asked); err != nil {
 			t.Fatal(err)
 		}

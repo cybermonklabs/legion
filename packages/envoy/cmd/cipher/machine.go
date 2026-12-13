@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -246,7 +247,7 @@ func cmdMachineList(args []string, stdout, stderr io.Writer) int {
 	// The source line and the legend go to stderr, so the table on stdout stays one row per
 	// login for a script.
 	fmt.Fprintf(stderr, "Every row is a login to %s.\n", brokerSource(base))
-	if slices.ContainsFunc(machines.Credentials, func(m OperatorMachine) bool { return m.Expired }) {
+	if slices.ContainsFunc(machines.Credentials, func(m session.OperatorMachine) bool { return m.Expired }) {
 		fmt.Fprintln(stderr, "STATE expired: the login enrolls no more sessions, but sessions it enrolled still run until they end; revoking it ends them.")
 	}
 	return 0
@@ -259,7 +260,7 @@ func cmdMachineList(args []string, stdout, stderr io.Writer) int {
 // a tab among them, would start a line of its own or split the cell, and not at all beside an
 // address that carries a credential; the credential id, as every id the broker answers prints
 // (idWords), still whole there where it is a UUID the address does not hold.
-func machineRow(base cipheraddr.Address, m OperatorMachine) []string {
+func machineRow(base cipheraddr.Address, m session.OperatorMachine) []string {
 	state := "ok"
 	if m.Expired {
 		state = "expired"
@@ -314,7 +315,7 @@ func sameID(a, b string) bool {
 // of failure, the class of the helper's mode the signer read (launcherSigner.failure): a machine
 // login in machine-login mode, the helper's own trade loop in identity mode.
 func operatorFail(stderr io.Writer, form string, src source, failure cipherclient.Failure, err error) int {
-	var broker *apiError
+	var broker *session.Refusal
 	var refused *launcherRefusal
 	switch {
 	case errors.As(err, &refused):

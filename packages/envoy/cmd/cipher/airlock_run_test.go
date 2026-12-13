@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // cipherStandIn is the stand-in Cipher of the run form's tests of names, kinds and variables. It
@@ -370,14 +371,14 @@ func (e releaseEntry) edit(t *testing.T, held json.RawMessage) json.RawMessage {
 }
 
 // servedEntry decodes e's edited airlock entry from the capture used to serve it.
-func (c releaseCaptures) servedEntry(t *testing.T, e releaseEntry) AirlockName {
+func (c releaseCaptures) servedEntry(t *testing.T, e releaseEntry) session.AirlockName {
 	t.Helper()
 	from := cmp.Or(e.file, c.file)
 	held, ok := c.from(t, from).names[e.from]
 	if !ok {
 		t.Fatalf("the capture %s holds no airlock entry %s", from, e.from)
 	}
-	var entry AirlockName
+	var entry session.AirlockName
 	if err := json.Unmarshal(e.edit(t, held), &entry); err != nil {
 		t.Fatalf("decode the entry %s of %s: %v", e.from, from, err)
 	}
@@ -973,7 +974,7 @@ func TestABrokerThatNamesNoKindsRefusesADottedName(t *testing.T) {
 		}
 		s := newCipherStandIn(t)
 		s.answerSettingsCapture(t, "settings-error-envelope.json", http.StatusInternalServerError)
-		refusal := (&apiError{Status: http.StatusInternalServerError, Code: envelope.Code, Message: envelope.Error, AnswerID: envelope.AnswerID}).Error()
+		refusal := (&session.Refusal{Status: http.StatusInternalServerError, Code: envelope.Code, Message: envelope.Error, AnswerID: envelope.AnswerID}).Error()
 		line := "agent-secrets: " + brokerSource(cipheraddr.New(s.URL())).String() +
 			" could not say which kinds it declares (GET /v1/settings), which the dotted name x.y needs: " + refusal + "; nothing was asked\n"
 		requireRefusedBeforeTheRequest(t, s, binary, keyDir, 1, line, "x.y")

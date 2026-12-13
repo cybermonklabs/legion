@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -85,7 +86,7 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	}
 	keyDir := writeKeyDir(t, boxKey, enrolled.EnrollmentID)
 	stdout, stderr, exit := runAgentSecrets(t, binary, rig.URL, keyDir, nil, "request", "TEST_AUTO_SECRET", "--json")
-	var granted RequestResult
+	var granted session.RequestResult
 	if err := json.Unmarshal([]byte(stdout), &granted); exit != 0 || err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("request TEST_AUTO_SECRET from the box: exit %d, stdout %q, stderr %q; want it granted at once", exit, stdout, stderr)
 	}
@@ -93,7 +94,7 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	if stdout, stderr, exit := runAgentSecrets(t, binary, rig.URL, keyDir, nil, "self"); exit != 0 || !strings.Contains(stdout, wantGrant) {
 		t.Fatalf("self after the grant: exit %d, stdout %q, stderr %q; want a line starting %q", exit, stdout, stderr, wantGrant)
 	}
-	values, err := newClient(cipheraddr.New(rig.URL)).GrantValues(testwait.Context(t), &fileSigner{key: boxKey, enrollmentID: enrolled.EnrollmentID}, *granted.GrantID, releaseCall{})
+	values, err := newClient(cipheraddr.New(rig.URL)).GrantValues(testwait.Context(t), &session.KeySigner{Key: boxKey, EnrollmentID: enrolled.EnrollmentID}, *granted.GrantID, session.ReleaseCall{})
 	if err != nil || values.Values["TEST_AUTO_SECRET"] != "test-auto-secret-v1" {
 		t.Fatalf("grant values of the agent-tier secret: %+v %v; want TEST_AUTO_SECRET released", values, err)
 	}

@@ -79,6 +79,11 @@ func WithProfiles(file string) Option {
 	return internal.WithProfiles(file)
 }
 
+// WithService registers the same account for a service's token login and pod identity.
+func WithService(account, service string) Option {
+	return internal.WithService(account, service)
+}
+
 // WithAirlockProxy starts the real proxy and GitHub stand, using directory's captured fixtures
 // when nonempty. The Rig's ProxyURL, ProxyCA, GitHubURL, GitHubCA and GitHubCalls accessors expose
 // its endpoints, roots and credential-free call identities. Use WithProfiles for its proxy rules.

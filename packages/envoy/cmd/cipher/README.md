@@ -692,3 +692,36 @@ the value on stdin, for example `agent-secrets secret set DEMO_API_KEY < value.t
 cd packages/envoy
 go test ./cmd/cipher/... ./cmd/cipher-helper/...
 ```
+
+## Go services that request their own grants
+
+`github.com/sjawhar/envoy/cipherclient` exposes the same request, status, release and revoke implementation that this command uses.
+`NewSessionClient` takes a broker address and an HTTP client.
+Its `CreateRequest` and `GetRequest` methods return both the decoded answer and the broker's exact response bytes.
+`GrantValues` preserves released values byte for byte.
+
+A service calls `EnrollPod` with its registered service name and a function that reads its projected pod token.
+The broker must list that account for both token login and the service's pod identity.
+The session key stays in memory.
+Run `PodSession.KeepLease` for the session's lifetime; each renewal rereads the projected token.
+
+For a proxied profile, construct `NewProxyGrant` with the pod session and the explicit profile entry, and run `ProxyGrant.Run`.
+Use that grant as the HTTP client's transport.
+It installs the released proxy, its CA and its placeholder on a transport of its own, without changing the process environment, writing a credential, or disabling TLS verification.
+It refuses releases that hand over a value.
+Renewal requests a new grant before expiry and keeps the old transport until every response body using it closes.
+Call `ProxyGrant.Close` after stopping the renewal loop to revoke grants and close idle connections.
+Always close response bodies, including when their status is an error.
+
+The first request uses the broker's default lifetime.
+Successors use distinct positive lifetimes within the first served lifetime, because asking for the same lifetime can return the same live grant.
+If the broker refuses its default with `GRANT_REQUIRES_LIFETIME`, this client does not parse a duration from the error message or guess a maximum.
+The entry remains unavailable, and the intake gate logs and counts each failed attempt.
+
+Webhook intake's `internal/intake/grants` gate starts dependent loops only while their grant is served.
+Its GitHub client follows every `Link` page, waits for rate limits and accounts calls through `githubrate`.
+Both receive explicit configuration, including the GitHub REST root and profile entries.
+The read entry covers check runs, check suites, commit statuses and pull requests.
+The hook's configured delivery entry covers `GET /app/hook/deliveries`; App-token redelivery POSTs remain refused by the proxy until its operation policy permits them.
+Dispatch access is separate: use `MachineIdentity`, `New` with a session of the service's own, `NewTokenTransport` and `Client.Run` to trade the service account's identity, not its machine-login credential.
+

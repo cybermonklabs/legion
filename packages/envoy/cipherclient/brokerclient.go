@@ -1,15 +1,11 @@
-// Package cipherclient is a public re-export of internal/cipherclient's token client, existing
-// solely so a module outside github.com/sjawhar/envoy — packages/daemon's `legion controller
-// start`, which mints its own Dispatch token, and its daemon's own Dispatch client — can use it:
-// Go's internal-package rule refuses to let any package whose own import path does not start with
-// github.com/sjawhar/envoy import a package under github.com/sjawhar/envoy/internal/..., however
-// workspace-linked the two modules are. packages/envoy/ciphertest is the same facade for the
-// broker's test rig, and says the same.
+// Package cipherclient exposes the broker's token and session clients to Go services, including
+// modules outside github.com/sjawhar/envoy. Its token client trades platform identities for
+// Dispatch access tokens; its session client enrolls pods, requests and releases grants, and
+// renews proxied grants without handing the service an upstream credential.
 //
-// This changes no behaviour — every type here is an alias for the internal package's own, and
-// every function forwards to it — so internal/cipherclient remains the one place the client's
-// behaviour is described and changed, and the repository still holds one implementation of the
-// RFC 8693 trade, one renewal loop and one DPoP signer.
+// Types alias the internal implementations and constructors forward to them. The token client
+// remains in internal/cipherclient, separate from internal/cipherclient/session: programs that
+// only trade access tokens need not link the broker's proof and request-object packages.
 package cipherclient
 
 import (

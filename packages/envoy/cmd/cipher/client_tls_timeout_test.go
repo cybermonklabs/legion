@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
@@ -20,7 +21,7 @@ import (
 // net/http's own TLS handshake timeout, after http.DefaultTransport's 10 s, and the client
 // records it (tlsTimeouts): one line naming agent-secrets, the broker's host and port alone,
 // nothing of the call's path or query, and the handshake timeout as its event. The record leaves
-// the call's error as it is, an unreachableError that a later call may cure: `the broker at <host>
+// the call's error as it is, a session.UnreachableError that a later call may cure: `the broker at <host>
 // did not answer in time: GET <URL without its query> (AGENT_SECRETS_URL names <base>): net/http:
 // TLS handshake timeout`.
 func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
@@ -28,12 +29,12 @@ func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 	stderr := swapTLSTimeouts(t)
 	host := tlstimeouttest.Silent(t)
 	base := cipheraddr.New("https://" + host)
-	_, err := newClient(base).do(context.Background(), http.MethodGet, "https://"+host+"/v1/requests/req-1?wait=30", nil, nil)
-	want := "the broker at " + brokerHost(base) + " did not answer in time: GET https://" + host + "/v1/requests/req-1 (" +
+	_, err := newClient(base).Do(context.Background(), http.MethodGet, "https://"+host+"/v1/requests/req-1?wait=30", nil, nil)
+	want := "the broker at " + session.BrokerHost(base) + " did not answer in time: GET https://" + host + "/v1/requests/req-1 (" +
 		brokerURLVar + " names https://" + host + "): net/http: TLS handshake timeout"
-	var unreached *unreachableError
-	if err == nil || err.Error() != want || !errors.As(err, &unreached) || !retryable(err) {
-		t.Errorf("the call answered %v, want the retryable unreachableError %q", err, want)
+	var unreached *session.UnreachableError
+	if err == nil || err.Error() != want || !errors.As(err, &unreached) || !session.Retryable(err) {
+		t.Errorf("the call answered %v, want the retryable session.UnreachableError %q", err, want)
 	}
 	lines := stderr.Lines("tls handshake timeout recorded")
 	if strings.Count(lines, "\n") != 1 || !strings.HasPrefix(lines, "agent-secrets: tls handshake timeout recorded: host="+host+" event=handshake_timeout ") {

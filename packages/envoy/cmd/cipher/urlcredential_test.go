@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -84,7 +85,7 @@ func TestTheCLIsBrokerClientFollowsNoRedirect(t *testing.T) {
 			defer broker.Close()
 
 			c := newClient(cipheraddr.New(broker.URL))
-			_, _, _ = c.doStatus(context.Background(), http.MethodGet, broker.URL+"/v1/enrollments/self", nil, map[string]string{"Proof": "the-session-proof"})
+			_, _, _ = c.DoStatus(context.Background(), http.MethodGet, broker.URL+"/v1/enrollments/self", nil, map[string]string{"Proof": "the-session-proof"})
 			if got := targetCalls.Load(); got != 0 {
 				t.Errorf("the redirect's target received %d requests, want none", got)
 			}
@@ -116,7 +117,7 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 		}
 		body, _ := json.Marshal(map[string]string{"code": "REQUEST_INVALID", "error": words, "answer_id": answerID})
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set(answerIDHeader, answerID)
+		w.Header().Set(session.AnswerIDHeader, answerID)
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write(body)
 	}))
@@ -138,7 +139,7 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 		if asked.Load() == before {
 			t.Fatalf("status never reached the broker\nstderr: %s", stderr.String())
 		}
-		_, err := newClient(cipheraddr.New(address)).do(context.Background(), http.MethodGet, address+"/v1/requests/req-1", nil, nil)
+		_, err := newClient(cipheraddr.New(address)).Do(context.Background(), http.MethodGet, address+"/v1/requests/req-1", nil, nil)
 		if err == nil {
 			t.Fatal("the client took the broker's refusal as an answer")
 		}
@@ -194,60 +195,6 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 			t.Errorf("the pod login's stderr %q does not name the clean broker's status and code", podStderr.String())
 		}
 	})
-}
-
-// TestTheRefusalsToldApartByTheirWordsHoldBesideACredentialedAddress: two refusals are told apart
-// by the broker's words as well as their code - an older broker's 400 INVALID_NARROWING naming
-// the release's command as an unknown field (callRefused), and its PROOF_INVALID saying an
-// enrollment is not live (enrollmentNotLive). Beside an address that carries a credential the
-// client prints none of those words, and each still reads as it does beside a clean one; the
-// same codes with other words, another refusal of the release and a skewed clock's proof failure,
-// read as neither, beside either address.
-func TestTheRefusalsToldApartByTheirWordsHoldBesideACredentialedAddress(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		answers := map[string]struct {
-			status      int
-			code, words string
-		}{
-			"/older-release": {http.StatusBadRequest, "INVALID_NARROWING", `body must be one valid JSON object: json: unknown field "command"`},
-			"/other-refusal": {http.StatusBadRequest, "INVALID_NARROWING", "the release cannot be read"},
-			"/ended":         {http.StatusUnauthorized, "PROOF_INVALID", "proof invalid: not live"},
-			"/skewed":        {http.StatusUnauthorized, "PROOF_INVALID", "iat outside the proof skew"},
-		}
-		answer := answers[r.URL.Path]
-		body, _ := json.Marshal(map[string]string{"code": answer.code, "error": answer.words})
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(answer.status)
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(srv.Close)
-	for name, address := range map[string]string{
-		"a clean address":                  srv.URL,
-		"an address carrying a credential": strings.Replace(srv.URL, "://", "://demouser7q:demopass9z-not-a-secret@", 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := newClient(cipheraddr.New(address))
-			refusal := func(path string) error {
-				t.Helper()
-				_, err := c.do(context.Background(), http.MethodPost, address+path, nil, nil)
-				if err == nil {
-					t.Fatalf("%s: the client took the broker's refusal as an answer", path)
-				}
-				return err
-			}
-			for path, want := range map[string]bool{"/older-release": true, "/other-refusal": false} {
-				if err := refusal(path); callRefused(err) != want {
-					t.Errorf("%s answered %v, read as an older broker's refusal of the command %v; want %v", path, err, !want, want)
-				}
-			}
-			for path, want := range map[string]bool{"/ended": true, "/skewed": false} {
-				if err := refusal(path); enrollmentNotLive(err) != want {
-					t.Errorf("%s answered %v, read as an ended enrollment %v; want %v", path, err, !want, want)
-				}
-			}
-		})
-	}
 }
 
 // TestAnAudienceRefusalPrintsNoCredentialItsWordsRepeat: the machine source refuses a Google

@@ -33,8 +33,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/fileowner"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -245,7 +245,7 @@ const airlockBuildLifetime = time.Hour
 // are another matter: WGETRC's can hold http_password, so no error names the file WGETRC or a
 // bundle variable names or quotes what it holds - readTrustFile and commandWgetrcLines skip a file
 // they cannot read, and print nothing of it.
-func writeProxyFiles(own, command []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
+func writeProxyFiles(own, command []string, release *session.AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
 	// The grant id becomes one path element, so it must be one: the broker's ids are opaque, and
 	// a "." or a ".." would make this run tidy or write somewhere else entirely. A grant id that
 	// is no path element is not printed: it is the broker's text, which beside an address that
@@ -653,7 +653,7 @@ func proxyTrustDirGrant(name string) (string, bool) {
 // gets released.bundleClash, a *releaseRefusal, and nothing is made or written. Where it writes a
 // bundle, it names on stderr each trust setting given as a relative path (relativeTrustSettings),
 // one line each.
-func prepareProxyTrustForCommand(environ []string, released releasedEnv, release *AirlockRelease, grantID string, expiresAt *time.Time, stderr io.Writer) (airlockFiles, error) {
+func prepareProxyTrustForCommand(environ []string, released releasedEnv, release *session.AirlockRelease, grantID string, expiresAt *time.Time, stderr io.Writer) (airlockFiles, error) {
 	command := released.command(environ)
 	if proxyRootsTrusted(command, release.CACertificate, systemTrust) {
 		return airlockFiles{}, nil
@@ -816,11 +816,12 @@ func isAirlockProxyVar(variable string) bool {
 // slots, is the variable rule's (releasedVariables), which refuses a release that would put a
 // name in one of these. environ is the inherited environment, before the variable rule's drop, and
 // released is that rule's answer for release.
-func airlockVars(environ []string, released releasedEnv, release *AirlockRelease, files airlockFiles) (map[string]string, error) {
-	proxy, err := airlockProxyURL(release)
+func airlockVars(environ []string, released releasedEnv, release *session.AirlockRelease, files airlockFiles) (map[string]string, error) {
+	proxyURL, err := release.ProxyCredentialURL()
 	if err != nil {
 		return nil, err
 	}
+	proxy := proxyURL.String()
 	git := gitProxyPairs(released.gitPlan, released.inheritedGit, proxy)
 	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(git))
 	holds := [...]string{holdsProxy: proxy, holdsNoProxy: airlockNoProxy(environ, release), holdsNodeSwitch: "1"}
@@ -837,24 +838,6 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 	}
 	maps.Copy(vars, git)
 	return vars, nil
-}
-
-// airlockProxyURL is the proxy URL the command gets: the broker's own, with this grant's proxy
-// password as the password of its credential. net/url writes the credential, so a password
-// holding a character that must be percent-encoded is encoded once and exactly, and the URL
-// parses back into the same password. A proxy URL it cannot use is refused without the URL, and
-// without net/url's words, which quote it whole: it is the broker's answer, and beside an
-// AGENT_SECRETS_URL that is not clean whoever answers can put that address's credential in it.
-func airlockProxyURL(release *AirlockRelease) (string, error) {
-	parsed, err := url.Parse(release.ProxyURL)
-	if err != nil {
-		return "", errors.New("the broker's airlock proxy URL (proxy_url) is not a URL")
-	}
-	if parsed.Host == "" {
-		return "", errors.New("the broker's airlock proxy URL (proxy_url) names no host")
-	}
-	parsed.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)
-	return parsed.String(), nil
 }
 
 // The variables git reads its configuration from in the environment (git-config(1),
@@ -956,7 +939,7 @@ func foldedHosts(hosts []string) []string {
 // a kind of its own (githubxwrite for GITHUB_WRITE), so a GitHub name is found by its hosts. A
 // document, such as a github-app's installations map, is no password, and an AWS key pair has more
 // than one slot.
-func githubPlaceholder(held AirlockName) (string, bool) {
+func githubPlaceholder(held session.AirlockName) (string, bool) {
 	if len(held.Slots) != 1 || !slices.ContainsFunc(held.Hosts, func(host string) bool { return fold.ASCII(host) == githubHost }) {
 		return "", false
 	}
@@ -1104,7 +1087,7 @@ func (g inheritedGitConfig) writes(variable string, pairs int) bool {
 // (Bun's fetch, which `dispatch` runs on, takes `other.test dispatch.example.test` as two
 // entries), so each piece is held to the bound hosts on its own, and the list is written back
 // with commas alone.
-func airlockNoProxy(environ []string, release *AirlockRelease) string {
+func airlockNoProxy(environ []string, release *session.AirlockRelease) string {
 	inherited := envValue(environ, "no_proxy")
 	if inherited == "" {
 		inherited = envValue(environ, "NO_PROXY")
@@ -1496,7 +1479,7 @@ type filledVariable struct{ variable, holds string }
 // command loses for it (drops), each in order and once.
 type releasedName struct {
 	nameArg
-	held    *AirlockName
+	held    *session.AirlockName
 	awsPair bool
 	fills   []filledVariable
 	drops   []string
@@ -1505,7 +1488,7 @@ type releasedName struct {
 // releasedNames is each name the release answers for, in the order the run names them, then each
 // the run does not name, in sorted order, which only a broker that answers a name it was not
 // asked for gives.
-func releasedNames(environ []string, git inheritedGitConfig, args []nameArg, values map[string]string, release *AirlockRelease) []releasedName {
+func releasedNames(environ []string, git inheritedGitConfig, args []nameArg, values map[string]string, release *session.AirlockRelease) []releasedName {
 	released := make(map[string]bool, len(values))
 	for name := range values {
 		released[name] = true
@@ -1527,7 +1510,7 @@ func releasedNames(environ []string, git inheritedGitConfig, args []nameArg, val
 	}
 	names := make([]releasedName, len(ordered))
 	for i, arg := range ordered {
-		var held *AirlockName
+		var held *session.AirlockName
 		if release != nil {
 			if entry, ok := release.Names[arg.Name]; ok {
 				held = &entry
@@ -1554,7 +1537,7 @@ func releasedNames(environ []string, git inheritedGitConfig, args []nameArg, val
 // value is moved to VARIABLE and the name's own variable holds a session or git setting the run
 // keeps. It also loses each variable the name fills and, behind the proxy, each variable its
 // entry names and an AWS key pair's three.
-func newReleasedName(environ []string, git inheritedGitConfig, arg nameArg, value string, held *AirlockName) releasedName {
+func newReleasedName(environ []string, git inheritedGitConfig, arg nameArg, value string, held *session.AirlockName) releasedName {
 	n := releasedName{nameArg: arg, held: held}
 	if held == nil {
 		_, dotted := kindLabel(arg.Name)
@@ -1667,7 +1650,7 @@ func keptSessionVariable(environ []string, variable string) bool {
 // pair the rule refuses whatever its VARIABLEs is named whole. The last refusal, a name that would
 // go in a variable the trust bundle is named in, holds only where the command needs the bundle,
 // and is answered with the trust decision (releasedEnv.bundleClash).
-func releasedVariables(environ []string, args []nameArg, values map[string]string, release *AirlockRelease) (releasedEnv, error) {
+func releasedVariables(environ []string, args []nameArg, values map[string]string, release *session.AirlockRelease) (releasedEnv, error) {
 	git := readInheritedGitConfig(environ)
 	names := releasedNames(environ, git, args, values, release)
 	filledBy := map[string]string{}

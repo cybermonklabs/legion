@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // fillLine is the refusal of two names whose release puts both in variable.
@@ -90,12 +91,12 @@ func bundleClashText(name, variable string) string {
 
 // servedRelease is the release s answers, as the client decodes it, for a row that calls the
 // variable rule in this process.
-func (s *cipherStandIn) servedRelease(t *testing.T) GrantValues {
+func (s *cipherStandIn) servedRelease(t *testing.T) session.GrantValues {
 	t.Helper()
 	s.mu.Lock()
 	body := s.release
 	s.mu.Unlock()
-	var values GrantValues
+	var values session.GrantValues
 	if err := json.Unmarshal(body, &values); err != nil {
 		t.Fatalf("decode the stand-in's release: %v", err)
 	}
@@ -226,7 +227,7 @@ func TestAnAWSPairFillsItsThreeVariablesWhateverItsKind(t *testing.T) {
 	// requireSlots fails t unless child holds each of the pair's two or three slot placeholders,
 	// each distinct, once in its own variable, and no stale value; a pair of two slots leaves
 	// AWS_SESSION_TOKEN to want, which is "" for none.
-	requireSlots := func(t *testing.T, child []string, entry AirlockName, session string) {
+	requireSlots := func(t *testing.T, child []string, entry session.AirlockName, session string) {
 		t.Helper()
 		id, secret := entry.Slots[slotAWSAccessKeyID], entry.Slots[slotAWSSecretAccessKey]
 		if id == "" || secret == "" || id == secret || session == id || session == secret {
@@ -374,7 +375,7 @@ func TestTheChildInheritsNoValueOfAGrantedVariable(t *testing.T) {
 			staleValues = append(staleValues, "stale-"+key)
 		}
 		child := s.requireChild(t, binary, keyDir, append(staleParent, "UNRELATED=keep"), "GITHUB_READ", "UONE=MOVED", "utwo.owner", "AWSPAIR")
-		entry := func(name string) AirlockName { return captures.servedEntry(t, served[name]) }
+		entry := func(name string) session.AirlockName { return captures.servedEntry(t, served[name]) }
 		github := entry("GITHUB_READ")
 		for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_READ"} {
 			requireChildValue(t, child, key, github.Value)
@@ -432,10 +433,10 @@ type frozenAirlockName struct {
 // decodeBoth decodes the release capture file as this client does and as the frozen
 // decoder (frozenRelease) does, failing t unless both read it and agree on every member the
 // frozen copy has.
-func decodeBoth(t *testing.T, file string) GrantValues {
+func decodeBoth(t *testing.T, file string) session.GrantValues {
 	t.Helper()
 	raw := readCapture(t, file)
-	var now GrantValues
+	var now session.GrantValues
 	if err := json.Unmarshal(raw, &now); err != nil {
 		t.Fatalf("this client cannot decode %s: %v", file, err)
 	}
@@ -894,7 +895,7 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 	// which each of the eight trust file settings names.
 	root := proxyTestRoot(t, "test proxy root of the variables a run writes")
 	rootFile := writeLoginFile(t, "root.pem", root)
-	trustRelease := func(t *testing.T, s *cipherStandIn) *AirlockRelease {
+	trustRelease := func(t *testing.T, s *cipherStandIn) *session.AirlockRelease {
 		t.Helper()
 		release := s.servedRelease(t).Airlock
 		release.CACertificate = root

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // cell is the value of the column named head in a row grantRow built. A name grantColumns does
@@ -49,22 +50,22 @@ func TestGrantListNamesTheApproverAndTheDecider(t *testing.T) {
 	owned := func(s string) *string { return &s }
 	for _, tc := range []struct {
 		name              string
-		grant             OperatorGrant
+		grant             session.OperatorGrant
 		approver, decider string
 	}{
 		{
 			name:     "the model judge approved it in the owner's stead",
-			grant:    OperatorGrant{Granted: "approval", Approver: owned(owner), DecidedBy: owned(judge)},
+			grant:    session.OperatorGrant{Granted: "approval", Approver: owned(owner), DecidedBy: owned(judge)},
 			approver: owner, decider: judge,
 		},
 		{
 			name:     "the owner approved it herself",
-			grant:    OperatorGrant{Granted: "approval", Approver: owned(owner), DecidedBy: owned(owner)},
+			grant:    session.OperatorGrant{Granted: "approval", Approver: owned(owner), DecidedBy: owned(owner)},
 			approver: owner, decider: owner,
 		},
 		{
 			name:     "the policy gave it without asking",
-			grant:    OperatorGrant{Granted: "automatic"},
+			grant:    session.OperatorGrant{Granted: "automatic"},
 			approver: "-", decider: "-",
 		},
 	} {

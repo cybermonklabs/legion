@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/shellword"
 )
@@ -618,7 +619,7 @@ func orDash(s string) string {
 // reads a secret's type from the type tag (Settings.SecretTypeTag, requireTypeTag).
 type secretSession struct {
 	ctx          context.Context
-	broker       *client
+	broker       *session.Client
 	backend      secretstore.Writer
 	src          source
 	readsTypeTag bool
@@ -627,7 +628,7 @@ type secretSession struct {
 	// signerOnce finds, at the first reread, the broker identity every reread is signed with,
 	// signer, or why this process holds none, noSigner (rereadSigner).
 	signerOnce sync.Once
-	signer     proofSigner
+	signer     session.ProofSigner
 	noSigner   error
 }
 
@@ -636,7 +637,7 @@ type secretSession struct {
 // launcher, trade or register), looked up the first time a reread needs it, so a form that rereads
 // nothing looks for none, and one with no identity waits on nothing and trades nothing. It
 // answers nil and why where the process holds none; askReread then sends the reread unsigned.
-func (s *secretSession) rereadSigner() (proofSigner, error) {
+func (s *secretSession) rereadSigner() (session.ProofSigner, error) {
 	s.signerOnce.Do(func() { s.signer, s.noSigner = heldSigner() })
 	return s.signer, s.noSigner
 }
@@ -657,7 +658,7 @@ var errSignedRereadMissingProof = errors.New("the broker received no Proof heade
 func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, unsigned, err error) {
 	signer, unsigned := s.rereadSigner()
 	if signer != nil {
-		r, err = s.broker.RereadSecret(ctx, signer, name)
+		r, err = rereadSecret(ctx, s.broker, signer, name)
 		switch {
 		case err == nil && !r.Told:
 			return r, errSignedRereadMissingProof, nil
@@ -666,7 +667,7 @@ func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, u
 		}
 		unsigned = fmt.Errorf("the signed reread failed: %w", err)
 	}
-	r, err = s.broker.RereadSecret(ctx, nil, name)
+	r, err = rereadSecret(ctx, s.broker, nil, name)
 	return r, unsigned, err
 }
 
@@ -677,11 +678,11 @@ func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, u
 // (500, 503 REQUEST_ENDED), a name no secret can carry (400), a spent reread limit (429) and a
 // broker that could not be reached are not: an unsigned call would meet each of them too.
 func proofFailed(err error) bool {
-	var unsigned *signError
+	var unsigned *session.SignError
 	if errors.As(err, &unsigned) {
 		return true
 	}
-	var refused *apiError
+	var refused *session.Refusal
 	if !errors.As(err, &refused) {
 		return false
 	}
@@ -862,7 +863,7 @@ func openSession(ctx context.Context, opts secretstore.WriterOptions, stderr io.
 		return nil, err
 	}
 	broker := newClient(base)
-	settings, err := broker.Settings(ctx)
+	settings, err := readSettings(ctx, broker)
 	if err != nil {
 		return nil, fmt.Errorf("read the settings of %s: %w", brokerSource(base), err)
 	}
@@ -1031,7 +1032,7 @@ func sayUnchecked(s *secretSession, stderr io.Writer, form, name, secretType str
 			shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType), cipherclient.SignInCommand, name, secretType)
 		return
 	}
-	route := s.broker.baseURL.Call(s.broker.route("/v1/secrets/" + name + "/reread"))
+	route := s.broker.Base().Call(s.broker.Route("/v1/secrets/" + name + "/reread"))
 	fmt.Fprintf(stderr, "agent-secrets %s: %s took the reread of %s, but how it serves %s was not checked (%v), so this exit 0 says only that the write stands. To check it, run `curl -s -X POST -H \"Proof: $(agent-secrets sign --method POST --url %s)\" %s` where this command has a broker identity (`%s`)\n",
 		form, s.src.brokerAt(), name, name, unsigned, route, route, cipherclient.SignInCommand)
 }

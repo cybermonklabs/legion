@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // TestTheAnswerDecodersPrintTheAnswerOnlyAsTheAddressLetsItPrint: every decoder of client.go,
@@ -37,7 +38,7 @@ func TestTheAnswerDecodersPrintTheAnswerOnlyAsTheAddressLetsItPrint(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer := &fileSigner{key: key, enrollmentID: "enr-test"}
+	signer := &session.KeySigner{Key: key, EnrollmentID: "enr-test"}
 	ctx := context.Background()
 	decoders := []struct {
 		call string
@@ -45,41 +46,41 @@ func TestTheAnswerDecodersPrintTheAnswerOnlyAsTheAddressLetsItPrint(t *testing.T
 		// time.Parse's error quotes; else a JSON number, which the decoder refuses quoting
 		// nothing of it.
 		body string
-		run  func(c *client) error
+		run  func(c *session.Client) error
 	}{
-		{"decode create request response", `4815162342`, func(c *client) error {
-			_, _, err := c.postRequest(ctx, signer, func(bool) ([]byte, error) { return []byte("{}"), nil })
+		{"decode create request response", `4815162342`, func(c *session.Client) error {
+			_, _, err := c.CreateRequest(ctx, signer, []string{"SCRATCH_TEST"}, "", nil, "", nil)
 			return err
 		}},
-		{"decode request status", `{"state":"granted","decided_at":` + echo + `}`, func(c *client) error {
+		{"decode request status", `{"state":"granted","decided_at":` + echo + `}`, func(c *session.Client) error {
 			_, _, err := c.GetRequest(ctx, signer, "req-1", 0)
 			return err
 		}},
-		{"decode grant values", `{"values":{},"expires_at":` + echo + `}`, func(c *client) error {
-			_, err := c.GrantValues(ctx, signer, "grant-1", releaseCall{})
+		{"decode grant values", `{"values":{},"expires_at":` + echo + `}`, func(c *session.Client) error {
+			_, err := c.GrantValues(ctx, signer, "grant-1", session.ReleaseCall{})
 			return err
 		}},
-		{"decode self", `{"enrollment_id":"enr-test","lease_expires_at":` + echo + `}`, func(c *client) error {
+		{"decode self", `{"enrollment_id":"enr-test","lease_expires_at":` + echo + `}`, func(c *session.Client) error {
 			_, _, err := c.Self(ctx, signer)
 			return err
 		}},
-		{"decode renew response", `{"lease_expires_at":` + echo + `}`, func(c *client) error {
+		{"decode renew response", `{"lease_expires_at":` + echo + `}`, func(c *session.Client) error {
 			_, err := c.RenewEnrollment(ctx, signer, "enr-test", "")
 			return err
 		}},
-		{"decode settings", `4815162342`, func(c *client) error {
-			_, err := c.Settings(ctx)
+		{"decode settings", `4815162342`, func(c *session.Client) error {
+			_, err := readSettings(ctx, c)
 			return err
 		}},
-		{"decode reread", `4815162342`, func(c *client) error {
-			_, err := c.RereadSecret(ctx, signer, "SCRATCH_TEST")
+		{"decode reread", `4815162342`, func(c *session.Client) error {
+			_, err := rereadSecret(ctx, c, signer, "SCRATCH_TEST")
 			return err
 		}},
-		{"decode machine logins", `{"credentials":[{"credential_id":"lcred-1","issued_at":` + echo + `}]}`, func(c *client) error {
+		{"decode machine logins", `{"credentials":[{"credential_id":"lcred-1","issued_at":` + echo + `}]}`, func(c *session.Client) error {
 			_, _, err := c.OperatorMachines(ctx, signer)
 			return err
 		}},
-		{"decode grants", `{"grants":[{"grant_id":"grant-1","created_at":` + echo + `}]}`, func(c *client) error {
+		{"decode grants", `{"grants":[{"grant_id":"grant-1","created_at":` + echo + `}]}`, func(c *session.Client) error {
 			_, _, err := c.OperatorGrants(ctx, signer)
 			return err
 		}},

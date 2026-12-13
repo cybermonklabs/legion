@@ -130,16 +130,16 @@ func TestAnAirlockProxyURLThatCannotBeUsedIsNotPrinted(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			release := testRelease("AIRLOCK_ME", nil, nil)
 			release.ProxyURL = row.proxy
-			_, err := airlockProxyURL(release)
+			_, err := release.ProxyCredentialURL()
 			if err == nil {
-				t.Fatalf("airlockProxyURL accepted %q", row.proxy)
+				t.Fatalf("ProxyCredentialURL accepted %q", row.proxy)
 			}
 			wantNamedNotPrinted(t, "the refusal", err.Error(), []string{"airlock proxy URL"}, row.secret)
 		})
 	}
 	t.Run("control: a URL that names a host", func(t *testing.T) {
-		if _, err := airlockProxyURL(testRelease("AIRLOCK_ME", nil, nil)); err != nil {
-			t.Fatalf("airlockProxyURL: %v", err)
+		if _, err := testRelease("AIRLOCK_ME", nil, nil).ProxyCredentialURL(); err != nil {
+			t.Fatalf("ProxyCredentialURL: %v", err)
 		}
 	})
 }

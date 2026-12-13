@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // TestARefusalNamesTheBrokersAnswerID: a broker behind the answer recorder its binary installs
@@ -60,10 +61,10 @@ func TestARefusalNamesTheBrokersAnswerID(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			driven++
-			_, err := newClient(cipheraddr.New(row.base)).do(context.Background(), http.MethodGet, row.base+row.path, nil, nil)
-			var refusal *apiError
+			_, err := newClient(cipheraddr.New(row.base)).Do(context.Background(), http.MethodGet, row.base+row.path, nil, nil)
+			var refusal *session.Refusal
 			if !errors.As(err, &refusal) {
-				t.Fatalf("the refusal read as %v, want an *apiError", err)
+				t.Fatalf("the refusal read as %v, want a *session.Refusal", err)
 			}
 			want := row.want
 			if row.base == recorded.URL {

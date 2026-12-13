@@ -113,6 +113,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/tlstimeout"
@@ -592,9 +593,9 @@ func refuse(stderr io.Writer, prefix string, src source, err error) {
 // helper failure names its socket: no broker request could begin without its signature. A
 // refusal made before any call (refusedBeforeCall) takes no trailer either.
 func refusalText(src source, err error) string {
-	var unreached *unreachableError
+	var unreached *session.UnreachableError
 	var helperFailure *helperError
-	var notSent *refusedBeforeCall
+	var notSent *session.RefusedBeforeCall
 	switch {
 	case errors.As(err, &unreached):
 		return unreached.Error()
@@ -686,7 +687,7 @@ func parseKeyPEM(data []byte, name string) (*ecdsa.PrivateKey, error) {
 // returns "" because nothing needs it as a literal except RenewEnrollment's URL path, and a
 // machine session's lease is renewed by the helper itself — cmdRenew refuses outright once it
 // sees an empty id from a successful build.
-func buildSigner(stderr io.Writer) (enrollmentID string, signer Signer, err error) {
+func buildSigner(stderr io.Writer) (enrollmentID string, signer session.Signer, err error) {
 	return buildChainSigner(stderr, true)
 }
 
@@ -695,7 +696,7 @@ func buildSigner(stderr io.Writer) (enrollmentID string, signer Signer, err erro
 // the machine uses it (signInSource, keepSignIn); one this command cannot keep renewed costs the
 // command nothing, and stderr says why the sign-in's grants and pending requests will end with its
 // lease.
-func buildChainSigner(stderr io.Writer, passOver bool) (enrollmentID string, signer Signer, err error) {
+func buildChainSigner(stderr io.Writer, passOver bool) (enrollmentID string, signer session.Signer, err error) {
 	wait, err := enrollWait()
 	if err != nil {
 		return "", nil, &settingError{err}
@@ -739,11 +740,11 @@ func sessionFailed(stderr io.Writer, prefix string, err error) int {
 // So does one whose enrollment the broker no longer holds: an enrollment the renewer did not keep
 // (signin_renewer.go) ends after BROKER_LEASE_SECONDS, and without this the box would answer
 // nothing but a dead id until somebody ran `agent-secrets login` again — which would make a
-// second box key and a second sign-in on that person's list (client.reenroller). keep, nil for
+// second box key and a second sign-in on that person's list (session.Reenroller). keep, nil for
 // renew's chain, keeps the enrollment renewed (signInSource): once for the signer, and again for an
 // enrollment registered on the way, since the renewer that held the one before it may have ended
 // when the broker refused it.
-func signInSigner(record cipherclient.SignInRecord, key *ecdsa.PrivateKey, keep func(person string)) (*fileSigner, error) {
+func signInSigner(record cipherclient.SignInRecord, key *ecdsa.PrivateKey, keep func(person string)) (*signInKeySigner, error) {
 	// The box key is the sign-in's own, recorded at the broker with it, so it is the key a
 	// registration made again signs with too.
 	register := func(ctx context.Context, _ string) (*ecdsa.PrivateKey, string, error) {
@@ -765,24 +766,33 @@ func signInSigner(record cipherclient.SignInRecord, key *ecdsa.PrivateKey, keep 
 	} else if keep != nil {
 		keep(record.Person)
 	}
-	return &fileSigner{key: key, enrollmentID: record.EnrollmentID, register: register, person: record.Person}, nil
+	return &signInKeySigner{KeySigner: &session.KeySigner{Key: key, EnrollmentID: record.EnrollmentID, Register: register}, person: record.Person}, nil
+}
+
+// signInKeySigner is a person's sign-in on this box as a session's signer: the box key and the
+// sign-in's enrollment (session.KeySigner, which registers the session again through the
+// sign-in), and person, whose sign-in it is: the signer whose enrollment the command keeps
+// renewed while it is in use (keepSignIn, signInPerson).
+type signInKeySigner struct {
+	*session.KeySigner
+	person string
 }
 
 // sessionContext resolves the broker URL and this process's Signer every session-authenticated
 // subcommand (renew, request, status, cancel, revoke, self, and the exec form) needs, plus the
 // enrollment id buildSigner read (empty in helper mode). A missing broker URL is a settingError.
 // stderr is the command's, which buildSigner's wait for a launcher still enrolling speaks on.
-func sessionContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID string, signer Signer, err error) {
+func sessionContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID string, signer session.Signer, err error) {
 	return chainSessionContext(stderr, true)
 }
 
 // renewContext is sessionContext for renew, whose chain never passes over a person's sign-in
 // (signerChain): renew reports an enrollment the broker no longer holds rather than renew another.
-func renewContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID string, signer Signer, err error) {
+func renewContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID string, signer session.Signer, err error) {
 	return chainSessionContext(stderr, false)
 }
 
-func chainSessionContext(stderr io.Writer, passOver bool) (base cipheraddr.Address, enrollmentID string, signer Signer, err error) {
+func chainSessionContext(stderr io.Writer, passOver bool) (base cipheraddr.Address, enrollmentID string, signer session.Signer, err error) {
 	base = brokerBaseURL()
 	if base.Empty() {
 		return cipheraddr.Address{}, "", nil, &settingError{fmt.Errorf("%s is required: it names the secrets broker this command reads every secret from, and this command reads no local secrets file", brokerURLVar)}
@@ -1016,12 +1026,12 @@ func tokenUnreadable(enrollmentID string, err error) string {
 // (leasetime.Production in every ordinary build) and clock.Real: 2, 4, 8, 10, 10 … seconds after
 // failures, and a third of the lease, or of a second. Where the broker answered a failed renewal
 // 503 ISSUER_UNAVAILABLE, it waits the wait that answer asked for where that is longer than its
-// backoff (apiError.RetryAfter, a minute at most): the broker answers so when it could not check
+// backoff (session.Refusal.RetryAfter, a minute at most): the broker answers so when it could not check
 // the pod's token because its issuer's key set could not be read, and asks for no renewal before
 // then. Only that answer of the broker's own is read: a broker that does not serve answers no such
 // code, so through a gap in its serving renew keeps the backoff the broker's lease bound walks
 // (leasetime), whatever wait a front door's 503 names.
-func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podTokenFile string, model leasetime.Model, stderr io.Writer, clk clock.Clock) int {
+func renewLoop(ctx context.Context, c *session.Client, signer session.Signer, enrollmentID, podTokenFile string, model leasetime.Model, stderr io.Writer, clk clock.Clock) int {
 	backoff := model.BackoffInitial
 	for {
 		var token string
@@ -1039,13 +1049,13 @@ func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podT
 				return 0
 			}
 			wait := backoff
-			var refused *apiError
+			var refused *session.Refusal
 			if errors.As(err, &refused) {
 				if refused.Permanent() {
-					fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: %s\n", enrollmentID, brokerSource(c.baseURL), refusalWords(refused))
+					fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: %s\n", enrollmentID, brokerSource(c.Base()), refusalWords(refused))
 					return exitRenewRefused
 				}
-				if refused.Code == issuerUnavailable {
+				if refused.Code == session.IssuerUnavailable {
 					wait = max(wait, refused.RetryAfter)
 				}
 			}
@@ -1102,11 +1112,11 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	// `request` takes no --target: it asks for each name as its profile stands.
 	result, raw, err := c.CreateRequest(ctx, signer, names, *reason, ttl, requestSessionID(), nil)
 	if err != nil {
-		refuse(stderr, "agent-secrets request", c.source(ctx), err)
+		refuse(stderr, "agent-secrets request", sourceOf(ctx, c), err)
 		return 1
 	}
 	if err := grantedLifetime(ctx, c, signer, result, ttl); err != nil {
-		fmt.Fprintf(stderr, "agent-secrets request: %s\n", refusalText(c.source(ctx), err))
+		fmt.Fprintf(stderr, "agent-secrets request: %s\n", refusalText(sourceOf(ctx, c), err))
 		return 1
 	}
 	if *asJSON {
@@ -1118,10 +1128,10 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		// repeat in any value. It was redact.OneLine alone until the values beside a
 		// credentialed address were found to print whole; --json still prints the body as it
 		// came, since it is asked for by name.
-		fmt.Fprintf(stdout, "request_id: %s\nstate: %s\nsource: %s\n", idWords(c.baseURL, result.RequestID), c.baseURL.Words(result.State), c.source(ctx))
-		printDetail(stdout, c.baseURL, result.Detail)
+		fmt.Fprintf(stdout, "request_id: %s\nstate: %s\nsource: %s\n", idWords(c.Base(), result.RequestID), c.Base().Words(result.State), sourceOf(ctx, c))
+		printDetail(stdout, c.Base(), result.Detail)
 		if result.State == "pending" {
-			fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
+			fmt.Fprintln(stdout, waitingOn(c.Base(), result.Approver, result.ApproveURL, result.JudgeDeciding))
 		}
 	}
 	switch result.State {
@@ -1159,24 +1169,24 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	c := newClient(base)
 	result, raw, err := c.GetRequest(ctx, signer, positional[0], 0)
 	if err != nil {
-		refuse(stderr, "agent-secrets status", c.source(ctx), err)
+		refuse(stderr, "agent-secrets status", sourceOf(ctx, c), err)
 		return 1
 	}
 	if *asJSON {
 		writeVerbatim(stdout, raw)
 		return 0
 	}
-	fmt.Fprintf(stdout, "state: %s\nsource: %s\n", c.baseURL.Words(result.State), c.source(ctx))
+	fmt.Fprintf(stdout, "state: %s\nsource: %s\n", c.Base().Words(result.State), sourceOf(ctx, c))
 	if result.State == "pending" {
-		fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
+		fmt.Fprintln(stdout, waitingOn(c.Base(), result.Approver, result.ApproveURL, result.JudgeDeciding))
 	}
 	if result.GrantID != nil {
-		fmt.Fprintf(stdout, "grant_id: %s\n", idWords(c.baseURL, *result.GrantID))
+		fmt.Fprintf(stdout, "grant_id: %s\n", idWords(c.Base(), *result.GrantID))
 	}
 	if result.Decision != nil {
-		fmt.Fprintf(stdout, "decided_by: %s\n", c.baseURL.Words(result.Decision.By))
+		fmt.Fprintf(stdout, "decided_by: %s\n", c.Base().Words(result.Decision.By))
 	}
-	printDetail(stdout, c.baseURL, result.Detail)
+	printDetail(stdout, c.Base(), result.Detail)
 	return 0
 }
 
@@ -1200,7 +1210,7 @@ func cmdCancel(args []string, stdout, stderr io.Writer) int {
 	ctx := context.Background()
 	c := newClient(base)
 	if err := c.CancelRequest(ctx, signer, positional[0]); err != nil {
-		refuse(stderr, "agent-secrets cancel", c.source(ctx), err)
+		refuse(stderr, "agent-secrets cancel", sourceOf(ctx, c), err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "cancelled at %s\n", brokerSource(base))
@@ -1225,10 +1235,10 @@ func cmdRevoke(args []string, stdout, stderr io.Writer) int {
 	case failed != nil:
 		return sessionFailed(stderr, "agent-secrets revoke", failed)
 	case err != nil:
-		refuse(stderr, "agent-secrets revoke", c.source(context.Background()), err)
+		refuse(stderr, "agent-secrets revoke", sourceOf(context.Background(), c), err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "revoked at %s\n", brokerSource(c.baseURL))
+	fmt.Fprintf(stdout, "revoked at %s\n", brokerSource(c.Base()))
 	return 0
 }
 
@@ -1238,7 +1248,7 @@ func cmdRevoke(args []string, stdout, stderr io.Writer) int {
 // process has no such identity, for the form to report through sessionFailed, so the exit code
 // comes from a function broker-refgen follows; otherwise err is the broker's answer to c's call,
 // unreported, for the form to word. stderr is the form's, for the enrollment wait.
-func revokeAsSession(grantID string, stderr io.Writer) (c *client, failed, err error) {
+func revokeAsSession(grantID string, stderr io.Writer) (c *session.Client, failed, err error) {
 	base, _, signer, failed := sessionContext(stderr)
 	if failed != nil {
 		return nil, failed, nil
@@ -1270,7 +1280,7 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 	c := newClient(base)
 	result, raw, err := c.Self(ctx, signer)
 	if err != nil {
-		refuse(stderr, "agent-secrets "+name, c.source(ctx), err)
+		refuse(stderr, "agent-secrets "+name, sourceOf(ctx, c), err)
 		return 1
 	}
 	if *asJSON {
@@ -1281,15 +1291,15 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 	if result.Operator != nil {
 		operator = *result.Operator
 	}
-	words := c.baseURL.Words
+	words := c.Base().Words
 	fmt.Fprintf(stdout, "enrollment_id: %s\nkind: %s\noperator: %s\nprojects: %s\nlease_expires_at: %s\nsource: %s\n",
-		idWords(c.baseURL, result.EnrollmentID), words(result.Kind), words(operator), words(orDash(oauthwire.JoinProjects(result.Projects))), result.LeaseExpiresAt.Format(time.RFC3339), c.source(ctx))
+		idWords(c.Base(), result.EnrollmentID), words(result.Kind), words(operator), words(orDash(oauthwire.JoinProjects(result.Projects))), result.LeaseExpiresAt.Format(time.RFC3339), sourceOf(ctx, c))
 	for _, g := range result.Grants {
 		if g.ExpiresAt == nil {
-			fmt.Fprintf(stdout, "grant: %s (request %s, until this session ends)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID))
+			fmt.Fprintf(stdout, "grant: %s (request %s, until this session ends)\n", idWords(c.Base(), g.GrantID), idWords(c.Base(), g.RequestID))
 			continue
 		}
-		fmt.Fprintf(stdout, "grant: %s (request %s, expires %s)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID), g.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(stdout, "grant: %s (request %s, expires %s)\n", idWords(c.Base(), g.GrantID), idWords(c.Base(), g.RequestID), g.ExpiresAt.Format(time.RFC3339))
 	}
 	return 0
 }
@@ -1381,7 +1391,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	// all of them: the injection line, and each refusal, whether the request is refused, waits
 	// out its decision, or releases no value. A run that names a dotted name reads the settings
 	// before it asks anything, for the kinds (readKinds), and its lines name that answer.
-	src := sync.OnceValue(func() source { return c.source(ctx) })
+	src := sync.OnceValue(func() source { return sourceOf(ctx, c) })
 	var kinds []SettingsKind
 	if dotted := firstDottedName(nameArgs); dotted != "" {
 		read, declared, outcome := readKinds(ctx, c, dotted, stderr)
@@ -1412,14 +1422,14 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	// shownID is the request's id as the lines below print it: the broker's, so as its address
 	// lets its answer print, and beside an address that does not, whole where it has the broker's
 	// id shape (idWords). requestID itself is what the polls ask after.
-	shownID := idWords(c.baseURL, requestID)
+	shownID := idWords(c.Base(), requestID)
 	// pollErr is the last status poll's failure while the polls fail in a way a retry can cure
 	// (retryable), and nil once one reads the request again. Such a poll does not end the wait:
 	// the approver may still decide before --wait runs out, and a grant this command has stopped
 	// waiting for is one nothing collects.
 	var pollErr error
 	if state == "pending" {
-		reportPending(stderr, c.baseURL, shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, *wait, src())
+		reportPending(stderr, c.Base(), shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, *wait, src())
 		keepPending(signer, requestID, stderr)
 		// A renewer killed while the command waits is started again within a second: the
 		// request waits on the enrollment, which nothing else renews while no other command runs.
@@ -1451,10 +1461,10 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 				// The judge held the request and has given it up: it is its person's now, and the
 				// agent is told who that is and where they decide it, once.
 				if judging && !status.JudgeDeciding && state == "pending" {
-					fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, status.Approver, status.ApproveURL, false))
+					fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.Base(), status.Approver, status.ApproveURL, false))
 					judging = false
 				}
-			case retryable(err):
+			case session.Retryable(err):
 				// Said once per run of failed polls, not once per poll.
 				if pollErr == nil {
 					fmt.Fprintf(stderr, "agent-secrets: %s; still waiting for request %s\n", refusalText(src(), err), shownID)
@@ -1475,20 +1485,20 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	case "granted":
 	case "pending":
 		if pollErr != nil {
-			fmt.Fprintf(stderr, "agent-secrets: the wait for request %s to %s ran out while its status could not be read: %v; nothing was run. %s\n", shownID, src(), pollErr, statusHint(c.baseURL, requestID))
+			fmt.Fprintf(stderr, "agent-secrets: the wait for request %s to %s ran out while its status could not be read: %v; nothing was run. %s\n", shownID, src(), pollErr, statusHint(c.Base(), requestID))
 			return exitPending
 		}
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s is still waiting for approval; nothing was run. %s\n", shownID, src(), statusHint(c.baseURL, requestID))
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s is still waiting for approval; nothing was run. %s\n", shownID, src(), statusHint(c.Base(), requestID))
 		return exitPending
 	case "denied":
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was denied%s\n", shownID, src(), deniedBecause(c.baseURL, detail))
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was denied%s\n", shownID, src(), deniedBecause(c.Base(), detail))
 		projectHint(stderr, detail)
 		return exitDenied
 	case "cancelled", "expired":
 		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was %s\n", shownID, src(), state)
 		return 1
 	default:
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s is in unexpected state %s\n", shownID, src(), c.baseURL.Words(strconv.Quote(state)))
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s is in unexpected state %s\n", shownID, src(), c.Base().Words(strconv.Quote(state)))
 		return 1
 	}
 	if grantID == nil {
@@ -1496,7 +1506,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	values, err := c.GrantValues(ctx, signer, *grantID, releaseCall{Command: record.ClipCommand(command), Reason: *reason})
+	values, err := c.GrantValues(ctx, signer, *grantID, session.ReleaseCall{Command: record.ClipCommand(command), Reason: *reason})
 	if err != nil {
 		refuse(stderr, "agent-secrets", src(), err)
 		return 1
@@ -1590,10 +1600,10 @@ const (
 // the run is refused as one this broker cannot carry out (kindsTooOld); any other failed read is
 // kindsUnread. Each refusal's line is printed here. It answers the source that answer describes,
 // which the run's lines name in place of a read of their own, and the declared kinds.
-func readKinds(ctx context.Context, c *client, dotted string, stderr io.Writer) (source, []SettingsKind, kindsRead) {
-	read := brokerSource(c.baseURL)
-	settings, err := c.Settings(ctx)
-	var refused *apiError
+func readKinds(ctx context.Context, c *session.Client, dotted string, stderr io.Writer) (source, []SettingsKind, kindsRead) {
+	read := brokerSource(c.Base())
+	settings, err := readSettings(ctx, c)
+	var refused *session.Refusal
 	switch {
 	case err == nil:
 		read = read.withSettings(settings)
@@ -1672,7 +1682,7 @@ var sessionIdentityVars = map[string]bool{
 //
 // The set entries are appended in sorted order, so one grant's child environment is one string
 // whatever Go's map iteration gave.
-func buildChildEnv(environ []string, released releasedEnv, release *AirlockRelease, files airlockFiles) ([]string, error) {
+func buildChildEnv(environ []string, released releasedEnv, release *session.AirlockRelease, files airlockFiles) ([]string, error) {
 	set := make(map[string]string, len(released.set))
 	maps.Copy(set, released.set)
 	if release != nil {

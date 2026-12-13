@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -77,7 +78,7 @@ func TestBuildSignerSelectsMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := signer.(*fileSigner); !ok {
+	if _, ok := signer.(*session.KeySigner); !ok {
 		t.Fatalf("key.pem present means file mode: %T", signer)
 	}
 	if id != testEnrollmentID {
@@ -149,7 +150,7 @@ func TestBuildSignerFallsBackToTheRuntimeDirDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := signer.(*fileSigner); !ok || id != testEnrollmentID {
+	if _, ok := signer.(*session.KeySigner); !ok || id != testEnrollmentID {
 		t.Fatalf("the default key dir means file mode: %T %q", signer, id)
 	}
 
@@ -200,7 +201,7 @@ func TestFileSignerMatchesWhatProofVerifyExpects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer := &fileSigner{key: key, enrollmentID: "enr-round-trip"}
+	signer := &session.KeySigner{Key: key, EnrollmentID: "enr-round-trip"}
 	const method, url = http.MethodGet, "https://broker.example/v1/enrollments/self"
 	compact, err := signer.Sign(method, url)
 	if err != nil {
@@ -364,7 +365,7 @@ func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 
 	older, _ := fakeHelper(t, helper.Response{OK: true, RequestObject: signed(nil)})
 	_, err = (&helperSigner{sock: older}).SignRequestObject(cipheraddr.New("https://secrets.test"), []string{"GITHUB_READ"}, "why", nil, locations)
-	var notSent *refusedBeforeCall
+	var notSent *session.RefusedBeforeCall
 	if !errors.As(err, &notSent) || !strings.Contains(err.Error(), "agent-secrets-helper at "+older) || !strings.Contains(err.Error(), "without its --target") {
 		t.Fatalf("a helper that signed no target = %v; want a refusal before anything is sent, naming the helper and --target", err)
 	}

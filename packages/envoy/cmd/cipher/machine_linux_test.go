@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -174,7 +175,7 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	}
 	keyDir := writeKeyDir(t, boxKey, enrolled.EnrollmentID)
 	stdout, stderr, exit := runAgentSecrets(t, binary, rig.URL, keyDir, nil, "request", "TEST_AUTO_SECRET", "--json")
-	var granted RequestResult
+	var granted session.RequestResult
 	if err := json.Unmarshal([]byte(stdout), &granted); exit != 0 || err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("request TEST_AUTO_SECRET from the box: exit %d, stdout %q, stderr %q; want it granted at once", exit, stdout, stderr)
 	}
@@ -198,7 +199,7 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	if stdout, stderr, exit := grant("revoke", grantID); exit != 0 || stdout != "revoked "+grantID+" at "+brokerSource(cipheraddr.New(rig.URL)).String()+"\n" || stderr != "" {
 		t.Fatalf("grant revoke: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
 	}
-	if _, err := newClient(cipheraddr.New(rig.URL)).GrantValues(testwait.Context(t), &fileSigner{key: boxKey, enrollmentID: enrolled.EnrollmentID}, grantID, releaseCall{}); err == nil {
+	if _, err := newClient(cipheraddr.New(rig.URL)).GrantValues(testwait.Context(t), &session.KeySigner{Key: boxKey, EnrollmentID: enrolled.EnrollmentID}, grantID, session.ReleaseCall{}); err == nil {
 		t.Fatal("the box read the revoked grant's values")
 	}
 	if stdout, _, _ := grant("list"); strings.Contains(stdout, grantID) {
@@ -390,7 +391,7 @@ func (s *grantSession) run(args ...string) grantSessionResult {
 func (s *grantSession) requestAutoSecret() string {
 	s.t.Helper()
 	res := s.run("request", "TEST_AUTO_SECRET", "--json")
-	var granted RequestResult
+	var granted session.RequestResult
 	if err := json.Unmarshal([]byte(res.Stdout), &granted); res.Code != 0 || err != nil || granted.State != "granted" || granted.GrantID == nil {
 		s.t.Fatalf("request TEST_AUTO_SECRET inside the session: exit %d, stdout %q, stderr %q; want it granted at once", res.Code, res.Stdout, res.Stderr)
 	}

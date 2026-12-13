@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // testAirlockPlaceholder is one placeholder in the broker's own shape: placeholder.Prefix and
@@ -32,12 +33,12 @@ const testAirlockPlaceholder = "agent-secrets-placeholder-aBcD1234aBcD1234aBcD12
 const testAirlockCertificate = "-----BEGIN CERTIFICATE-----\nMIIAIRLOCKPROXYCERTIFICATE\n-----END CERTIFICATE-----\n"
 
 // testRelease is a release of one airlock name bound to hosts, with the slots given.
-func testRelease(name string, hosts []string, slots map[string]string) *AirlockRelease {
-	return &AirlockRelease{
+func testRelease(name string, hosts []string, slots map[string]string) *session.AirlockRelease {
+	return &session.AirlockRelease{
 		ProxyURL:      "http://airlock.broker.example:3128",
 		CACertificate: testAirlockCertificate,
 		ProxyPassword: testAirlockPlaceholder,
-		Names:         map[string]AirlockName{name: {Value: testAirlockPlaceholder, Slots: slots, Hosts: hosts}},
+		Names:         map[string]session.AirlockName{name: {Value: testAirlockPlaceholder, Slots: slots, Hosts: hosts}},
 	}
 }
 
@@ -45,13 +46,13 @@ func testRelease(name string, hosts []string, slots map[string]string) *AirlockR
 // and the command's, as a test that releases no value into the command's environment has, so the
 // release fills nothing, takes nothing away and clashes with no trust variable. Its lines about a
 // relative trust setting are left out.
-func prepareAirlock(environ []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
+func prepareAirlock(environ []string, release *session.AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
 	return prepareProxyTrustForCommand(environ, releasedEnv{}, release, grantID, expiresAt, io.Discard)
 }
 
 // releasedOf is releasedVariables' answer for a run that names each released name with no
 // =VARIABLE, failing t on a refusal.
-func releasedOf(t *testing.T, environ []string, values map[string]string, release *AirlockRelease) releasedEnv {
+func releasedOf(t *testing.T, environ []string, values map[string]string, release *session.AirlockRelease) releasedEnv {
 	t.Helper()
 	released, err := releasedVariables(environ, nil, values, release)
 	if err != nil {
@@ -62,7 +63,7 @@ func releasedOf(t *testing.T, environ []string, values map[string]string, releas
 
 // childEnvMap is buildChildEnv's answer as a map, for a test that asks after single variables,
 // for a run that names each released name with no =VARIABLE.
-func childEnvMap(t *testing.T, environ []string, values map[string]string, release *AirlockRelease, files airlockFiles) map[string]string {
+func childEnvMap(t *testing.T, environ []string, values map[string]string, release *session.AirlockRelease, files airlockFiles) map[string]string {
 	t.Helper()
 	env, err := buildChildEnv(environ, releasedOf(t, environ, values, release), release, files)
 	if err != nil {
@@ -283,7 +284,7 @@ func TestAirlockNoProxyReachesTheClusterAPIServerDirectly(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		environ []string
-		release *AirlockRelease
+		release *session.AirlockRelease
 		want    string
 	}{
 		{"unset", []string{broker, inherited}, release, before},
@@ -411,10 +412,11 @@ func TestAirlockProxyURLCarriesThePasswordAndParsesBack(t *testing.T) {
 	} {
 		release := testRelease("AIRLOCK_ME", nil, nil)
 		release.ProxyPassword = password
-		got, err := airlockProxyURL(release)
+		credentialURL, err := release.ProxyCredentialURL()
 		if err != nil {
-			t.Fatalf("airlockProxyURL: %v", err)
+			t.Fatalf("ProxyCredentialURL: %v", err)
 		}
+		got := credentialURL.String()
 		parsed, err := url.Parse(got)
 		if err != nil {
 			t.Fatalf("the proxy URL %q does not parse: %v", got, err)
@@ -441,8 +443,8 @@ func TestAirlockProxyURLRefusesAnUnusableOne(t *testing.T) {
 	t.Parallel()
 	release := testRelease("AIRLOCK_ME", nil, nil)
 	release.ProxyURL = "not a url at all"
-	if _, err := airlockProxyURL(release); err == nil {
-		t.Fatalf("airlockProxyURL accepted %q", release.ProxyURL)
+	if _, err := release.ProxyCredentialURL(); err == nil {
+		t.Fatalf("ProxyCredentialURL accepted %q", release.ProxyURL)
 	}
 }
 

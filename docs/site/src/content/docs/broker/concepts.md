@@ -221,6 +221,24 @@ service with its own Kubernetes token rather than as a person. A pod whose accou
 `BROKER_POD_OPERATORS` maps to a person records that person as its operator as well
 ([a person's pod](#a-persons-pod)).
 
+### A Go service's own grants
+
+The public Go package `github.com/sjawhar/envoy/cipherclient` shares the command's session request and release implementation.
+`EnrollPod` enrolls a service's own pod with its projected token and keeps the signing key in memory.
+`PodSession.KeepLease` renews its enrollment with the current projected token.
+`ProxyGrant.Run` requests and releases a configured proxied entry and renews its grant before expiry.
+The service uses `ProxyGrant` as its HTTP transport: only the proxy holds the upstream credential.
+
+The broker reuses a live grant for an identical request lifetime.
+The client therefore requests each successor within the first served lifetime, choosing a positive lifetime no grant it still holds uses.
+It installs only a different grant whose expiry advances the current one.
+It keeps replaced grants until their response bodies close, then revokes them.
+Shutdown refuses new calls and drains the old grants without interrupting those bodies.
+
+An entry that is refused or not served starts no dependent intake loop.
+Intake logs each failed grant attempt at ERROR and counts it by entry, retrying with a backoff of at most five minutes.
+A `GRANT_REQUIRES_LIFETIME` response has no structured maximum for this client to read; it stays a refusal rather than causing the client to guess a lifetime.
+
 ### A sign-in's renewal
 
 A person's sign-in on a machine registers one enrollment, which every session of that person on

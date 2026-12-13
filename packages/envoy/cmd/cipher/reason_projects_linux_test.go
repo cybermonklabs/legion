@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,7 +64,7 @@ func TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI(t *tes
 	t.Logf("the refusal: %s", strings.TrimSpace(stderr))
 
 	stdout, stderr, exit = runAgentSecrets(t, binary, rig.URL, keyDir, nil, "request", "TEST_AUTO_SECRET", "--json", "--reason", reason(record.MaxReasonProjects))
-	var granted RequestResult
+	var granted session.RequestResult
 	if err := json.Unmarshal([]byte(stdout), &granted); exit != 0 || err != nil || granted.State != "granted" {
 		t.Fatalf("request with a reason naming %d projects: exit %d, stdout %q, stderr %q; want it granted at once", record.MaxReasonProjects, exit, stdout, stderr)
 	}

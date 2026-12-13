@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // TestABrokerRefusalReadsAsOneLine: a refusal from a broker at a clean address reads as one line
@@ -56,10 +57,10 @@ func TestABrokerRefusalReadsAsOneLine(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]string{"code": row.code, "error": row.words})
 			}))
 			defer srv.Close()
-			_, err := newClient(cipheraddr.New(srv.URL)).do(context.Background(), http.MethodGet, srv.URL+"/v1/requests/req-1", nil, nil)
-			var refusal *apiError
+			_, err := newClient(cipheraddr.New(srv.URL)).Do(context.Background(), http.MethodGet, srv.URL+"/v1/requests/req-1", nil, nil)
+			var refusal *session.Refusal
 			if !errors.As(err, &refusal) {
-				t.Fatalf("the refusal read as %v, want an *apiError", err)
+				t.Fatalf("the refusal read as %v, want a *session.Refusal", err)
 			}
 			if got := refusal.Error(); got != row.want {
 				t.Errorf("the refusal reads %q, want %q", got, row.want)
@@ -67,7 +68,7 @@ func TestABrokerRefusalReadsAsOneLine(t *testing.T) {
 			if strings.ContainsAny(refusal.Error(), "\r\n\x1b") {
 				t.Errorf("the refusal reads %q, which holds a control character", refusal.Error())
 			}
-			if row.raw == "" && (refusal.Code != row.code || !refusal.says(row.words)) {
+			if row.raw == "" && (refusal.Code != row.code || !refusal.Says(row.words)) {
 				t.Errorf("the refusal holds the code %q and words it says, want the code %q and the words %q as they came", refusal.Code, row.code, row.words)
 			}
 		})

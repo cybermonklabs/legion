@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -70,9 +71,9 @@ func passedOver(format string, args ...any) error {
 // and no machine trade (heldSigner).
 type signerSource struct {
 	name     string
-	build    func(ctx context.Context) (enrollmentID string, signer Signer, err error)
+	build    func(ctx context.Context) (enrollmentID string, signer session.Signer, err error)
 	describe func(ctx context.Context) (string, error)
-	held     func() (proofSigner, error)
+	held     func() (session.ProofSigner, error)
 }
 
 // signerChain is the chain for a process whose key directory is dir, in R4's order. passOver is
@@ -87,13 +88,13 @@ func signerChain(dir string, passOver bool, stderr io.Writer) []signerSource {
 // selectSigner is this process's signer: the first source of the chain that has one, after a
 // machine session an older client left in dir is moved to the machine cache. A source passed
 // over on the way is named on stderr (walkChain).
-func selectSigner(dir string, stderr io.Writer, passOver bool) (string, Signer, error) {
+func selectSigner(dir string, stderr io.Writer, passOver bool) (string, session.Signer, error) {
 	if err := migrateKeyDirMachineSession(dir); err != nil {
 		return "", nil, err
 	}
 	type built struct {
 		id     string
-		signer Signer
+		signer session.Signer
 	}
 	_, got, err := walkChain(signerChain(dir, passOver, stderr), stderr, func(source signerSource) (built, error) {
 		id, signer, err := source.build(context.Background())
@@ -135,8 +136,8 @@ func describeSource(dir string, stderr io.Writer) (name, detail string, err erro
 // registers no machine session.
 // A sign-in this machine cannot renew is passed over as the chain passes it over
 // (signInPassedOver), and says nothing on stderr: the reread signs only to read more.
-func heldSigner() (proofSigner, error) {
-	name, signer, err := walkChain(signerChain(keyDir(), true, nil), nil, func(source signerSource) (proofSigner, error) {
+func heldSigner() (session.ProofSigner, error) {
+	name, signer, err := walkChain(signerChain(keyDir(), true, nil), nil, func(source signerSource) (session.ProofSigner, error) {
 		return source.held()
 	})
 	if err != nil && !errors.Is(err, errNoBrokerIdentity) {
@@ -198,7 +199,7 @@ var errNoBrokerIdentity = errors.New("no broker identity for this process")
 // dir holds key.pem, so no line names it or a file in it by its path: each names the setting
 // (keyDirName), with the system's reason where a file call failed.
 func keyDirSource(dir string) signerSource {
-	build := func(context.Context) (string, Signer, error) {
+	build := func(context.Context) (string, session.Signer, error) {
 		keyPath := filepath.Join(dir, keyFile)
 		if !exists(keyPath) {
 			if freshMarker(clock.Real(), dir) {
@@ -217,14 +218,14 @@ func keyDirSource(dir string) signerSource {
 			}
 			return "", nil, err
 		}
-		return id, &fileSigner{key: key, enrollmentID: id}, nil
+		return id, &session.KeySigner{Key: key, EnrollmentID: id}, nil
 	}
 	return signerSource{name: "key-dir", build: build, describe: func(ctx context.Context) (string, error) {
 		if _, _, err := build(ctx); err != nil {
 			return "", err
 		}
 		return keyDirName(), nil
-	}, held: func() (proofSigner, error) {
+	}, held: func() (session.ProofSigner, error) {
 		_, signer, err := build(context.Background())
 		return signer, err
 	}}
@@ -282,7 +283,7 @@ func signInSource(passOver bool, stderr io.Writer) signerSource {
 		}
 		return record, key, signInPassedOver(ctx, record, key)
 	}
-	build := func(ctx context.Context) (string, Signer, error) {
+	build := func(ctx context.Context) (string, session.Signer, error) {
 		record, key, err := find(ctx)
 		if err != nil {
 			return "", nil, err
@@ -291,7 +292,7 @@ func signInSource(passOver bool, stderr io.Writer) signerSource {
 		if err != nil {
 			return "", nil, err
 		}
-		return signer.enrollmentID, signer, nil
+		return signer.EnrollmentID, signer, nil
 	}
 
 	return signerSource{
@@ -301,7 +302,7 @@ func signInSource(passOver bool, stderr io.Writer) signerSource {
 			record, _, err := find(ctx)
 			return record.Person, err
 		},
-		held: func() (proofSigner, error) {
+		held: func() (session.ProofSigner, error) {
 			_, signer, err := build(context.Background())
 			return signer, err
 		},
@@ -327,8 +328,8 @@ func signInPassedOver(ctx context.Context, record cipherclient.SignInRecord, key
 		if base.Empty() {
 			return nil
 		}
-		_, _, err := newClient(base).proofCall(ctx, &fileSigner{key: key, enrollmentID: record.EnrollmentID}, http.MethodGet, "/v1/enrollments/self", nil)
-		if err != nil && !enrollmentNotLive(err) {
+		_, _, err := newClient(base).ProofCall(ctx, &session.KeySigner{Key: key, EnrollmentID: record.EnrollmentID}, http.MethodGet, "/v1/enrollments/self", nil)
+		if err != nil && !session.EnrollmentNotLive(err) {
 			return fmt.Errorf("ask the broker %s names whether %s's sign-in holds a live enrollment, since this machine cannot renew it (GET /v1/enrollments/self): %w",
 				brokerURLVar, record.Person, err)
 		}
@@ -367,7 +368,7 @@ func helperSource() signerSource {
 			return "", helperFailure(answer.sock, helperRefusal(answer.resp), true)
 		}
 	}
-	build := func(context.Context) (string, Signer, error) {
+	build := func(context.Context) (string, session.Signer, error) {
 		sock, err := find()
 		if err != nil {
 			return "", nil, err
@@ -379,7 +380,7 @@ func helperSource() signerSource {
 		name:     "helper",
 		build:    build,
 		describe: func(context.Context) (string, error) { return find() },
-		held: func() (proofSigner, error) {
+		held: func() (session.ProofSigner, error) {
 			_, signer, err := build(context.Background())
 			return signer, err
 		},
@@ -392,7 +393,7 @@ func helperSource() signerSource {
 func machineChainSource() signerSource {
 	return signerSource{
 		name: "machine",
-		build: func(ctx context.Context) (string, Signer, error) {
+		build: func(ctx context.Context) (string, session.Signer, error) {
 			signer, err := readMachineCache()
 			if err == nil && signer == nil {
 				signer, err = registerMachine(ctx, "")
@@ -400,7 +401,7 @@ func machineChainSource() signerSource {
 			if err != nil {
 				return "", nil, err
 			}
-			return signer.enrollmentID, signer, nil
+			return signer.EnrollmentID, signer, nil
 		},
 		describe: func(ctx context.Context) (string, error) {
 			cached, err := readMachineCache()
@@ -419,7 +420,7 @@ func machineChainSource() signerSource {
 			}
 			return identity.Describe(), nil
 		},
-		held: func() (proofSigner, error) {
+		held: func() (session.ProofSigner, error) {
 			signer, err := readMachineCacheNow()
 			if err != nil {
 				return nil, err
@@ -475,8 +476,8 @@ func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []ciphe
 	if err := requireTrustedBrokerURL(base); err != nil {
 		return nil, nil, &settingError{err}
 	}
-	settings, err := newClient(base).Settings(ctx)
-	var refused *apiError
+	settings, err := readSettings(ctx, newClient(base))
+	var refused *session.Refusal
 	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
 		// A broker that serves no settings at all publishes no exchange audience either.
 		settings, err = Settings{}, nil

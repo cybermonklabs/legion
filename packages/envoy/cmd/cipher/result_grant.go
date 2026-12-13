@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/tlstimeout"
@@ -201,12 +202,12 @@ func (r *runIdentity) cut(text string) string {
 }
 
 // airlockReleaseOf is the token endpoint's airlock release as the exec form reads one.
-func airlockReleaseOf(release oauthwire.AirlockRelease) *AirlockRelease {
-	names := make(map[string]AirlockName, len(release.Names))
+func airlockReleaseOf(release oauthwire.AirlockRelease) *session.AirlockRelease {
+	names := make(map[string]session.AirlockName, len(release.Names))
 	for name, held := range release.Names {
-		names[name] = AirlockName(held)
+		names[name] = session.AirlockName(held)
 	}
-	return &AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
+	return &session.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
 }
 
 // dispatchHost is the host DISPATCH_URL names, without its port and ASCII lower-cased as the proxy

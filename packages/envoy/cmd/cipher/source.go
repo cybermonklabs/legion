@@ -29,12 +29,12 @@ package main
 import (
 	"cmp"
 	"context"
-	"net/url"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // sourceSettingsTimeout bounds the settings read describe makes. It is short because naming the
@@ -57,42 +57,32 @@ type source struct {
 	kind string
 }
 
-// brokerSource is the source naming the broker at base, with its store still unread.
+// brokerSource is the source naming the broker at base, with its store still unread. Its host is
+// the address's host and port where the address prints as written, and redact.NotPrinted where it
+// does not (session.BrokerHost), so a credential in the variable never prints.
 func brokerSource(base cipheraddr.Address) source {
-	return source{host: brokerHost(base)}
-}
-
-// brokerHost is base's host and port when base prints as written (redact.URL), and
-// redact.NotPrinted when it does not (user info, a query, an escape, no http(s) scheme, anything
-// its allow-list does not prove clean), so a credential in the variable never prints.
-func brokerHost(base cipheraddr.Address) string {
-	shown := base.String()
-	parsed, err := url.Parse(shown)
-	if err != nil || parsed.Host == "" {
-		return shown
-	}
-	return parsed.Host
+	return source{host: session.BrokerHost(base)}
 }
 
 // describe is s with the broker's own store read onto it (GET /v1/settings, the public route
 // every session may call), best effort: a broker that does not answer within
 // sourceSettingsTimeout, or one too old to serve the route, leaves s as it was.
-func (s source) describe(ctx context.Context, c *client) source {
+func (s source) describe(ctx context.Context, c *session.Client) source {
 	ctx, cancel := context.WithTimeout(ctx, sourceSettingsTimeout)
 	defer cancel()
-	settings, err := c.Settings(ctx)
+	settings, err := readSettings(ctx, c)
 	if err != nil {
 		return s
 	}
 	return s.withSettings(settings)
 }
 
-// source is where c's own answers come from: the broker c calls, with that broker's store read
+// sourceOf is where c's own answers come from: the broker c calls, with that broker's store read
 // onto it (describe). Every form that prints or refuses an answer about a secret names it, and
 // calls this only on the path that needs it, so a form whose output is the broker's body
 // verbatim (--json) makes no settings call at all.
-func (c *client) source(ctx context.Context) source {
-	return brokerSource(c.baseURL).describe(ctx, c)
+func sourceOf(ctx context.Context, c *session.Client) source {
+	return brokerSource(c.Base()).describe(ctx, c)
 }
 
 // withSettings is s naming the store the broker's settings describe, as its registry entry names

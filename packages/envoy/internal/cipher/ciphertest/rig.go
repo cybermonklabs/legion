@@ -215,6 +215,7 @@ type rigConfig struct {
 	minters        map[string]requests.Minter
 	accessLifetime time.Duration
 	personPods     []personPod
+	services       map[string]string
 	projectAccess  *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
@@ -403,6 +404,18 @@ func WithPersonPod(account, service, person string) Option {
 	return func(c *rigConfig) { c.personPods = append(c.personPods, personPod{account, service, person}) }
 }
 
+// WithService registers account as service for both token login and pod identity. A pod can
+// enroll itself and request service-owned entries with the same projected account token, as a
+// broker configured with that account in BROKER_SERVICE_LOGINS and BROKER_SERVICES permits.
+func WithService(account, service string) Option {
+	return func(c *rigConfig) {
+		if c.services == nil {
+			c.services = make(map[string]string)
+		}
+		c.services[account] = service
+	}
+}
+
 // WithSecretStore has the broker read store in place of its memory store, and its GET /v1/settings
 // answer store: name with fields, that store's own settings fields: a test of the CLI against a
 // store the CLI writes in its own way (the AWS store over its Secrets Manager fake) hands the CLI
@@ -475,6 +488,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// service DaemonAccount logs in as, which is what lets that login enrol those pods
 	// (enroll.Service.podUnderTokenLogin).
 	servicesByAccount := map[string]string{WorkerAccount: "legion-daemon"}
+	for account, service := range config.services {
+		serviceLogins[account] = service
+		servicesByAccount[account] = service
+	}
 	// The policy's metrics as main wires them: the store-read counter before the first load,
 	// which NewCurrent takes, and the gauge of unservable secrets once NewCurrent has answered.
 	// The loader serves a secret tagged with a project only where the broker can ask Dispatch

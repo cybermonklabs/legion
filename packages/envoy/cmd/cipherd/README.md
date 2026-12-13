@@ -157,6 +157,14 @@ For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTG
 memory store over a file the script writes, and the clients), run
 `packages/envoy/scripts/dev-broker.sh`.
 
+Go services use the public `cipherclient` package for the command's session request and release calls.
+For a service pod to enroll itself, list its account for the registered service in both `BROKER_SERVICE_LOGINS` and `BROKER_SERVICES`.
+Give the pod its own projected token and a proxied profile that lists the service as a requester.
+The client's `EnrollPod`, `PodSession.KeepLease` and `ProxyGrant.Run` keep the enrollment and grants live without writing a credential or changing the process's proxy settings.
+The command's README describes the client lifecycle and shutdown order.
+A first request that exceeds a profile's maximum remains refused with `GRANT_REQUIRES_LIFETIME`; the current API exposes no structured maximum to negotiate.
+
+
 ## Google groups
 
 A secret's `owner` tag, and any entry of its `requesters` tag, may name a Google group as `group:`

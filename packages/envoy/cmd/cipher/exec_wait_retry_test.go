@@ -1,22 +1,16 @@
 package main
 
 import (
-	"errors"
-	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -238,44 +232,5 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 				t.Errorf("the command asked the backoffs %q, want %q", got, row.backoffs)
 			}
 		})
-	}
-}
-
-// TestOnlyAFailureARetryCanCureIsRetried pins retryable, the exec form's wait's test of a failed
-// status poll: a transport failure, or an outage (any 5xx, a 408 or a 429) with the broker's
-// envelope or without it, is polled again; every other refusal, and a call never sent, is not.
-func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
-	t.Parallel()
-	const base = "http://broker.example"
-	reset := unreachable(cipheraddr.New(base), http.MethodGet, base+"/v1/requests/"+flakyRequestID, &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)})
-	for _, row := range []struct {
-		err  error
-		want bool
-	}{
-		{reset, true},
-		{fmt.Errorf("wrapped: %w", reset), true},
-		{&cutOffError{base: cipheraddr.New(base), method: http.MethodGet, url: base + "/v1/requests/x", cause: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}}, true},
-		{&cutOffError{base: cipheraddr.New(base), method: http.MethodGet, url: base + "/v1/requests/x", cause: io.ErrUnexpectedEOF}, true},
-		// The helper's socket failing under a machine session's proof is the local signer's
-		// failure, not a poll that did not reach the broker: it ends the wait, as before.
-		{fmt.Errorf("sign proof: %w", &net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}), false},
-		{&unreachableError{"the broker's address is not a valid URL", cipheraddr.New(base), http.MethodGet, base, errNothingSent, ""}, false},
-		{&apiError{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "slow down"}, true},
-		{&apiError{Status: http.StatusBadGateway, Message: "<html>502 Bad Gateway</html>"}, true},
-		{&apiError{Status: http.StatusServiceUnavailable, Code: "SHUTTING_DOWN", Message: "shutting down"}, true},
-		{&apiError{Status: http.StatusGatewayTimeout, Message: "upstream timed out"}, true},
-		{&apiError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such request"}, false},
-		{&apiError{Status: http.StatusUnauthorized, Code: "PROOF_INVALID", Message: "proof invalid"}, false},
-		{&apiError{Status: http.StatusInternalServerError, Message: "internal"}, true},
-		{&apiError{Status: http.StatusNotImplemented, Message: "<html>501 Not Implemented</html>"}, true},
-		{&apiError{Status: http.StatusHTTPVersionNotSupported, Message: "<html>505</html>"}, true},
-		{&apiError{Status: http.StatusRequestTimeout, Message: "<html>408 Request Timeout</html>"}, true},
-		{&apiError{Status: http.StatusConflict, Code: "CONFLICT", Message: "conflict"}, false},
-		{&refusedBeforeCall{"a request id must name one path segment"}, false},
-		{errors.New("decode request status: unexpected end of JSON input"), false},
-	} {
-		if got := retryable(row.err); got != row.want {
-			t.Errorf("retryable(%v) = %t, want %t", row.err, got, row.want)
-		}
 	}
 }

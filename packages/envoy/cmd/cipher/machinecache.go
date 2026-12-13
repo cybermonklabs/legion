@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -88,7 +89,7 @@ const (
 // readMachineCache is the signer of the session the machine cache holds, or nil and no error
 // where it holds none, read under the cache's shared lock. A session there that cannot be read
 // is an error naming the file: the source is present but broken.
-func readMachineCache() (*fileSigner, error) {
+func readMachineCache() (*session.KeySigner, error) {
 	dir := machineCacheDir()
 	if !machineCacheHolds(dir) {
 		return nil, nil
@@ -102,7 +103,7 @@ func readMachineCache() (*fileSigner, error) {
 }
 
 // readMachineCacheHeld is readMachineCache's read of dir, by a caller already holding its lock.
-func readMachineCacheHeld(dir string) (*fileSigner, error) {
+func readMachineCacheHeld(dir string) (*session.KeySigner, error) {
 	if !machineCacheHolds(dir) {
 		return nil, nil
 	}
@@ -114,7 +115,7 @@ func readMachineCacheHeld(dir string) (*fileSigner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fileSigner{key: key, enrollmentID: id, register: machineReregister}, nil
+	return &session.KeySigner{Key: key, EnrollmentID: id, Register: machineReregister}, nil
 }
 
 // readMachineCacheNow is readMachineCache for heldSigner, which must not wait: it takes the
@@ -122,7 +123,7 @@ func readMachineCacheHeld(dir string) (*fileSigner, error) {
 // across its token trade and enrollment (registerMachine) makes the cache hold nothing now, a
 // sourceAbsent, rather than a wait for that registration. Its signer never trades a machine
 // identity again: a lapsed session names the machine's session and agent-secrets self as its cure.
-func readMachineCacheNow() (*fileSigner, error) {
+func readMachineCacheNow() (*session.KeySigner, error) {
 	dir := machineCacheDir()
 	if !machineCacheHolds(dir) {
 		return nil, absent("%s holds no session", machineCacheName)
@@ -142,7 +143,7 @@ func readMachineCacheNow() (*fileSigner, error) {
 	case signer == nil:
 		return nil, absent("%s holds no session", machineCacheName)
 	}
-	signer.register = func(context.Context, string) (*ecdsa.PrivateKey, string, error) {
+	signer.Register = func(context.Context, string) (*ecdsa.PrivateKey, string, error) {
 		return nil, "", fmt.Errorf("this machine's session in %s is not live; this secret form does not trade a machine identity here: run agent-secrets self", machineCacheName)
 	}
 	return signer, nil
@@ -156,7 +157,7 @@ func readMachineCacheNow() (*fileSigner, error) {
 // the credential that trade mints and kept in the cache. It answers a sourceAbsent where the
 // machine proves no identity, and refuses, before anything is traded, a machine whose session
 // would have nowhere to be kept, since every command would then trade and enroll again.
-func registerMachine(ctx context.Context, stale string) (*fileSigner, error) {
+func registerMachine(ctx context.Context, stale string) (*session.KeySigner, error) {
 	dir := machineCacheDir()
 	if dir == "" {
 		identity, skipped, err := machineSource(ctx, false)
@@ -180,7 +181,7 @@ func registerMachine(ctx context.Context, stale string) (*fileSigner, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cached != nil && cached.enrollmentID != stale {
+	if cached != nil && cached.EnrollmentID != stale {
 		return cached, nil
 	}
 	identity, skipped, err := machineSource(ctx, true)
@@ -198,10 +199,10 @@ func registerMachine(ctx context.Context, stale string) (*fileSigner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fileSigner{key: key, enrollmentID: id, register: machineReregister}, nil
+	return &session.KeySigner{Key: key, EnrollmentID: id, Register: machineReregister}, nil
 }
 
-// machineReregister is fileSigner.register for the machine's own session, which the broker said
+// machineReregister is session.KeySigner.Register for the machine's own session, which the broker said
 // is not live as stale: registerMachine's session, made again under a fresh key unless another
 // process of this machine already did.
 func machineReregister(ctx context.Context, stale string) (*ecdsa.PrivateKey, string, error) {
@@ -212,7 +213,7 @@ func machineReregister(ctx context.Context, stale string) (*ecdsa.PrivateKey, st
 	if err != nil {
 		return nil, "", err
 	}
-	return signer.key, signer.enrollmentID, nil
+	return signer.Key, signer.EnrollmentID, nil
 }
 
 // writeMachineCache keeps key and enrollmentID as the machine's session in dir, each file written

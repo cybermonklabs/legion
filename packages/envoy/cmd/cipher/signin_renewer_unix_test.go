@@ -518,7 +518,7 @@ func TestASlowBrokerReadDoesNotHoldTheRenewal(t *testing.T) {
 	})
 	renewer, log := unitRenewer(t, clock, mux)
 	// With no Timeout of its own, only need()'s bound can end a held read.
-	renewer.broker.http.Timeout = 0
+	renewer.broker.HTTP().Timeout = 0
 	renewer.bounds = bounds
 	ctx, cancel := context.WithCancel(context.Background())
 	// A row that fails ends the renewer too, so its held read ends and the stand-in can close.

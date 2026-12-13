@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -63,7 +64,7 @@ type noWaitClock struct {
 	want string
 }
 
-func renewalSession(t *testing.T, broker string) (*client, Signer, string, string) {
+func renewalSession(t *testing.T, broker string) (*session.Client, session.Signer, string, string) {
 	t.Helper()
 	dir := newKeyDir(t)
 	t.Setenv("AGENT_SECRETS_URL", broker)
@@ -609,7 +610,7 @@ func TestUsageDocumentsPermanentRenewalRefusalExit(t *testing.T) {
 func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
 	t.Parallel()
 	summary := strings.ReplaceAll(lookupCommand("renew").summary, "\n", " ")
-	for _, want := range append(append([]string(nil), terminalRenewal.Codes...), terminalRenewal.LegacyCode, `"`+terminalRenewal.LegacyMessage+`"`) {
+	for _, want := range append(append([]string(nil), session.TerminalRenewal.Codes...), session.TerminalRenewal.LegacyCode, `"`+session.TerminalRenewal.LegacyMessage+`"`) {
 		if !strings.Contains(summary, want) {
 			t.Errorf("renew help %q does not name %s", summary, want)
 		}

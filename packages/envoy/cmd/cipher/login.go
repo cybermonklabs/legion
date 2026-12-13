@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -312,18 +313,6 @@ func keyPEM(key *ecdsa.PrivateKey) []byte {
 	return pemBytes
 }
 
-// launcherKeySigner signs a launcher call with a credential this machine holds the key of: the
-// box key a sign-in made, and the credential the trade minted under it. The helper's own
-// launcher proofs are signed the same way, by the helper, with the key it holds.
-type launcherKeySigner struct {
-	key          *ecdsa.PrivateKey
-	credentialID string
-}
-
-func (l *launcherKeySigner) Sign(method, url string) (string, error) {
-	return proof.SignLauncher(l.key, l.credentialID, method, url, time.Now())
-}
-
 // enrollUnderCredential registers a session on this machine under the launcher credential a
 // trade minted, and answers its enrollment id. who names whose session it is, for the refusal
 // alone: a person's address, or the machine itself.
@@ -347,7 +336,7 @@ func enrollUnderCredential(ctx context.Context, base cipheraddr.Address, key *ec
 	if err != nil {
 		return "", err
 	}
-	raw, err := newClient(base).doProof(ctx, &launcherKeySigner{key: key, credentialID: credentialID},
+	raw, err := newClient(base).DoProof(ctx, &session.LauncherSigner{Key: key, CredentialID: credentialID},
 		"POST", "/v1/enrollments", body)
 	if err != nil {
 		return "", fmt.Errorf("register %s's session on this machine: %w", who, err)

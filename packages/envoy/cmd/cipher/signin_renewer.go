@@ -69,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -186,8 +187,8 @@ func (r keptSignIn) path(name string) string { return filepath.Join(r.dir, name)
 
 // signInPerson is the person whose sign-in signer is, and whether it is a sign-in's: the one test
 // of which signers a command keeps renewed.
-func signInPerson(signer Signer) (string, bool) {
-	signIn, ok := signer.(*fileSigner)
+func signInPerson(signer session.Signer) (string, bool) {
+	signIn, ok := signer.(*signInKeySigner)
 	if !ok || signIn.person == "" || !renewalSupported {
 		return "", false
 	}
@@ -214,7 +215,7 @@ func keepSignIn(person string) error {
 // keepPending records that signer's request requestID waits for a person, where signer is a
 // person's sign-in, so its renewer keeps the enrollment until the request is decided, cancelled or
 // expired. A request it could not record is said on stderr: the command goes on.
-func keepPending(signer Signer, requestID string, stderr io.Writer) {
+func keepPending(signer session.Signer, requestID string, stderr io.Writer) {
 	person, ok := signInPerson(signer)
 	if !ok {
 		return
@@ -231,7 +232,7 @@ func keepPending(signer Signer, requestID string, stderr io.Writer) {
 // the command said at its start whether it could keep the sign-in renewed. It answers the stop,
 // which returns once the watch has ended; for any other signer than a sign-in's it watches
 // nothing.
-func watchRenewer(signer Signer) (stop func()) {
+func watchRenewer(signer session.Signer) (stop func()) {
 	person, ok := signInPerson(signer)
 	if !ok {
 		return func() {}
@@ -273,7 +274,7 @@ func notKept(person string, err error) string {
 // notePending records requestID, which the renewer reads back with GET /v1/requests/{id}: an id
 // that call would refuse (pathID) is refused here.
 func (r keptSignIn) notePending(requestID string) error {
-	if err := pathID("a request id", requestID); err != nil {
+	if err := session.PathID("a request id", requestID); err != nil {
 		return err
 	}
 	if requestID == "" || requestID == "." || requestID == ".." || filepath.Base(requestID) != requestID {
@@ -535,7 +536,7 @@ func detachedRenewerCommand(self string) *exec.Cmd {
 type signInRenewer struct {
 	renewal keptSignIn
 	store   cipherclient.SignInStore
-	broker  *client
+	broker  *session.Client
 	trade   func(context.Context, cipherclient.SignInRecord, *ecdsa.PrivateKey) (time.Time, error)
 	stderr  io.Writer
 	after   func(time.Duration) <-chan time.Time
@@ -696,7 +697,7 @@ cycle:
 			}
 			continue
 		}
-		signer := &fileSigner{key: key, enrollmentID: id}
+		signer := &session.KeySigner{Key: key, EnrollmentID: id}
 		if lease > 0 {
 			// Decided once a cycle: a renewal that fails is retried below without asking again,
 			// so no retry spends its time on these reads.
@@ -728,9 +729,9 @@ cycle:
 			if ctx.Err() != nil {
 				return 0
 			}
-			var refused *apiError
+			var refused *session.Refusal
 			if errors.As(err, &refused) && refused.Permanent() {
-				r.logf("enrollment %s permanently refused by %s: %s", id, brokerSource(r.broker.baseURL), refusalWords(refused))
+				r.logf("enrollment %s permanently refused by %s: %s", id, brokerSource(r.broker.Base()), refusalWords(refused))
 				r.renewal.recordRefused(id)
 				if !r.endRefused(id) {
 					return exitRenewRefused
@@ -868,7 +869,7 @@ func (r *signInRenewer) endRefused(id string) bool {
 // the blind limit at most (runSignInRenewer). All the reads of one call share a third of the lease
 // (leasetime.RenewAfter) on the renewer's bounds clock, so however slowly the broker answers them,
 // the renewal that follows has a third of the lease left before the lease lapses.
-func (r *signInRenewer) need(ctx context.Context, signer *fileSigner, s renewalState, lease time.Duration) renewalNeed {
+func (r *signInRenewer) need(ctx context.Context, signer *session.KeySigner, s renewalState, lease time.Duration) renewalNeed {
 	if r.now().Sub(s.used) < lease {
 		return stillNeeded
 	}
@@ -877,13 +878,13 @@ func (r *signInRenewer) need(ctx context.Context, signer *fileSigner, s renewalS
 	unreadable := false
 	for _, id := range s.pending {
 		status, _, err := r.broker.GetRequest(ctx, signer, id, 0)
-		var refused *apiError
+		var refused *session.Refusal
 		switch {
 		case err == nil && status.State == "pending":
 			return stillNeeded
 		case err == nil, errors.As(err, &refused) && (refused.Status == 403 || refused.Status == 404):
 			_ = os.Remove(filepath.Join(r.renewal.path(renewalPendingDir), id))
-		case enrollmentNotLive(err):
+		case session.EnrollmentNotLive(err):
 			// The renewal that follows says so.
 			return stillNeeded
 		default:
@@ -892,7 +893,7 @@ func (r *signInRenewer) need(ctx context.Context, signer *fileSigner, s renewalS
 	}
 	self, _, err := r.broker.Self(ctx, signer)
 	switch {
-	case enrollmentNotLive(err):
+	case session.EnrollmentNotLive(err):
 		return stillNeeded
 	case err != nil:
 		return cannotTell

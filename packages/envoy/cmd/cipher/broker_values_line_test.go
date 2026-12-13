@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 )
 
 // forged is a broker-answer value that, printed as it came, would end the line it is on, start a
@@ -204,15 +205,15 @@ func TestTheTablesPrintTheBrokersValuesOnOneLine(t *testing.T) {
 	t.Parallel()
 	slot := forged
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-	plain := OperatorGrant{GrantID: "grant-1", Granted: "approved", Names: []string{"A", "B"},
+	plain := session.OperatorGrant{GrantID: "grant-1", Granted: "approved", Names: []string{"A", "B"},
 		Approver: new("ada@example.com"), DecidedBy: new("judge:model-1"),
-		Enrollment: OperatorGrantEnrollment{Kind: "session", RuntimeID: "h:1:1", Operator: "ada@example.com"}, ExpiresAt: &at}
+		Enrollment: session.OperatorGrantEnrollment{Kind: "session", RuntimeID: "h:1:1", Operator: "ada@example.com"}, ExpiresAt: &at}
 	if got, want := grantRow(cipheraddr.New("https://broker.example"), plain), []string{"grant-1", "A,B", "approved", "ada@example.com", "judge:model-1", "session/h:1:1", "ada@example.com", "2026-11-17T09:00:00Z"}; strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("grantRow of plain values = %q, want %q", got, want)
 	}
 	tabbed := "a\tb"
-	row := grantRow(cipheraddr.New("https://broker.example"), OperatorGrant{GrantID: forged, Granted: forged, Names: []string{forged}, Approver: &slot, DecidedBy: &tabbed,
-		Enrollment: OperatorGrantEnrollment{Kind: forged, RuntimeID: "h:1:1", Operator: forged, Slot: &slot}})
+	row := grantRow(cipheraddr.New("https://broker.example"), session.OperatorGrant{GrantID: forged, Granted: forged, Names: []string{forged}, Approver: &slot, DecidedBy: &tabbed,
+		Enrollment: session.OperatorGrantEnrollment{Kind: forged, RuntimeID: "h:1:1", Operator: forged, Slot: &slot}})
 	for i, cell := range row {
 		if strings.ContainsAny(cell, "\t\r\n\x1b") {
 			t.Errorf("grantRow cell %d (%s) = %q, which holds a control character", i, grantColumns[i], cell)
@@ -222,11 +223,11 @@ func TestTheTablesPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		t.Errorf("grantRow = %q, want the grant id %s and the decider %s", row, quotedForged, strconv.Quote(tabbed))
 	}
 
-	if got, want := machineRow(cipheraddr.New("https://broker.example"), OperatorMachine{CredentialID: "lcred-1", Host: "box", ApprovedBy: "ada@example.com", IssuedAt: at, ExpiresAt: at}),
+	if got, want := machineRow(cipheraddr.New("https://broker.example"), session.OperatorMachine{CredentialID: "lcred-1", Host: "box", ApprovedBy: "ada@example.com", IssuedAt: at, ExpiresAt: at}),
 		[]string{"lcred-1", "box", "ada@example.com", "2026-11-17T09:00:00Z", "2026-11-17T09:00:00Z", "ok"}; strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("machineRow of plain values = %q, want %q", got, want)
 	}
-	cells := machineRow(cipheraddr.New("https://broker.example"), OperatorMachine{CredentialID: forged, Host: forged, ApprovedBy: tabbed, IssuedAt: at, ExpiresAt: at, Expired: true})
+	cells := machineRow(cipheraddr.New("https://broker.example"), session.OperatorMachine{CredentialID: forged, Host: forged, ApprovedBy: tabbed, IssuedAt: at, ExpiresAt: at, Expired: true})
 	if cells[0] != quotedForged || cells[1] != quotedForged || cells[2] != strconv.Quote(tabbed) || cells[5] != "expired" {
 		t.Errorf("machineRow = %q, want the credential and the host %s and the approver %s", cells, quotedForged, strconv.Quote(tabbed))
 	}
@@ -292,9 +293,9 @@ func TestTheBrokersValuesPrintNothingBesideACredentialedAddress(t *testing.T) {
 	t.Run("the grant and machine tables", func(t *testing.T) {
 		base := cipheraddr.New("http://demouser7q:demopass9z-not-a-secret@broker.example")
 		at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-		grant := grantRow(base, OperatorGrant{GrantID: planted, Granted: planted, Names: []string{planted}, Approver: &planted,
-			Enrollment: OperatorGrantEnrollment{Kind: planted, RuntimeID: planted, Operator: planted}, ExpiresAt: &at})
-		machine := machineRow(base, OperatorMachine{CredentialID: planted, Host: planted, ApprovedBy: planted, IssuedAt: at, ExpiresAt: at})
+		grant := grantRow(base, session.OperatorGrant{GrantID: planted, Granted: planted, Names: []string{planted}, Approver: &planted,
+			Enrollment: session.OperatorGrantEnrollment{Kind: planted, RuntimeID: planted, Operator: planted}, ExpiresAt: &at})
+		machine := machineRow(base, session.OperatorMachine{CredentialID: planted, Host: planted, ApprovedBy: planted, IssuedAt: at, ExpiresAt: at})
 		wantNamedNotPrinted(t, "the rows", strings.Join(grant, "|")+"|"+strings.Join(machine, "|"), []string{cipheraddr.WordsNotPrinted}, planted)
 	})
 }
@@ -539,8 +540,8 @@ func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 	t.Run("the grant and machine tables", func(t *testing.T) {
 		at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 		cells := func(base cipheraddr.Address, id string) string {
-			grant := grantRow(base, OperatorGrant{GrantID: id, Names: []string{"SOME_SECRET"}, ExpiresAt: &at})
-			machine := machineRow(base, OperatorMachine{CredentialID: id, IssuedAt: at, ExpiresAt: at})
+			grant := grantRow(base, session.OperatorGrant{GrantID: id, Names: []string{"SOME_SECRET"}, ExpiresAt: &at})
+			machine := machineRow(base, session.OperatorMachine{CredentialID: id, IssuedAt: at, ExpiresAt: at})
 			return grant[0] + "|" + machine[0]
 		}
 		withPassword := cipheraddr.New("http://tokuser:" + uuidPassword + "@broker.example")

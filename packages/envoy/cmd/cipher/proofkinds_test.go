@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
@@ -74,7 +75,7 @@ func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := &fileSigner{key: fileKey, enrollmentID: roleEnrollment}
+	session := &session.KeySigner{Key: fileKey, EnrollmentID: roleEnrollment}
 	pod := map[string]string{cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.KeyDirVar: keyDir}
 	machineKey, err := cipherclient.MachineKey(func(name string) string { return pod[name] })
 	if err != nil {

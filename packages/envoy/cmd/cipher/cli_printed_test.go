@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient/session"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -401,14 +402,14 @@ func TestAnIdAPersonTypedIsLeftOutOfAFailedCallsRoute(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := newClient(cipheraddr.New(refused))
-		signer := &fileSigner{key: key, enrollmentID: "enr-test"}
+		signer := &session.KeySigner{Key: key, EnrollmentID: "enr-test"}
 		for route, err := range map[string]error{
 			"POST " + refused + "/v1/operator/machines/(the machine id, not printed)/revoke": c.RevokeOperatorMachine(context.Background(), signer, secret),
 			"POST " + refused + "/v1/operator/grants/(the grant id, not printed)/revoke":     c.RevokeOperatorGrant(context.Background(), signer, secret),
 		} {
-			var unreachable *unreachableError
+			var unreachable *session.UnreachableError
 			if !errors.Is(err, syscall.ECONNREFUSED) || !errors.As(err, &unreachable) {
-				t.Fatalf("%s = %v; want an unreachableError that is ECONNREFUSED", route, err)
+				t.Fatalf("%s = %v; want a session.UnreachableError that is ECONNREFUSED", route, err)
 			}
 			wantNamedNotPrinted(t, "the error", err.Error(), []string{route}, []string{secret}...)
 		}

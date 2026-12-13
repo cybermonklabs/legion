@@ -602,7 +602,7 @@ func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
 // second would become up to ten.
 func TestTheWaitLimitEndsInsideTheClientsCallTimeout(t *testing.T) {
 	t.Parallel()
-	timeout := newClient(cipheraddr.New("http://broker.invalid")).http.Timeout
+	timeout := newClient(cipheraddr.New("http://broker.invalid")).HTTP().Timeout
 	if limit := time.Duration(record.MaxRequestWaitSeconds) * time.Second; timeout <= limit {
 		t.Fatalf("record.MaxRequestWaitSeconds is %s, want under the client's whole-call timeout (%s)", limit, timeout)
 	}
