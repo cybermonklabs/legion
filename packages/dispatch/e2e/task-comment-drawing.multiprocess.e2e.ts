@@ -877,7 +877,7 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
       "the head projects each cut's comment as pinned main does"
     ).toEqual(mainParts.map(({ label }) => label));
     const pickedTrees: Carried[] = [];
-    for (const { excerpt, label } of drawnParts) {
+    for (const [index, { excerpt, label }] of drawnParts.entries()) {
       expect(
         commentsShown(label),
         `${excerpt.name}: the label projects the comment`
@@ -890,6 +890,7 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
         excerpt: excerpt.name,
         head: label,
         owed_log: owedExcerptLog(excerpt, found),
+        pinned: mainParts[index].label,
       });
     }
 
