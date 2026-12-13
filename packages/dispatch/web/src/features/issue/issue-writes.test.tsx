@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { realClock } from "../../__tests__/fake-clock";
-import { openIssueDetails } from "../../__tests__/issue-details";
+import { openIssueDetails, sidebarRow } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
@@ -1913,13 +1913,13 @@ test("IssuePage mounts the header without reading who has signed in until the as
   }
 });
 
-test("IssuePage saves a parent from the header's parent editor", async () => {
+test("IssuePage saves a parent from the sidebar's Parent row", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
   const { unmount } = renderIssuePage();
 
   try {
-    await openIssueDetails(user);
+    const sidebar = await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
     const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
@@ -1929,10 +1929,9 @@ test("IssuePage saves a parent from the header's parent editor", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
     );
-    // The sidebar draws the parent as one unit - its mark, its key, its status word and its
-    // title (`IssueKeyLine`, the design's 21.2 rule 5) - so the link is named by its key and
-    // what the read adds after it, where today's header named it by the key alone.
-    const link = (await screen.findByRole("link", {
+    // The header's breadcrumb also names the parent, so only the sidebar's Parent row can
+    // show that this editor's save drew its link.
+    const link = (await within(sidebarRow(sidebar, "Parent")).findByRole("link", {
       name: /^CORE-9\b/,
     })) as HTMLAnchorElement;
     expect(link).toHaveAttribute("href", "/issues/CORE-9");
@@ -1953,7 +1952,7 @@ test("IssuePage gives a parent draft cancelled while its write is out the parent
   const { unmount } = renderIssuePage();
 
   try {
-    await openIssueDetails(user);
+    const sidebar = await openIssueDetails(user);
     await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
     let parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
@@ -1971,7 +1970,9 @@ test("IssuePage gives a parent draft cancelled while its write is out the parent
     await act(async () => {
       firstSave.resolve(narrowIssue({ ...issue, parent: "CORE-9" }));
     });
-    const link = await screen.findByRole("link", { name: /^CORE-9\b/ });
+    const link = await within(sidebarRow(sidebar, "Parent")).findByRole("link", {
+      name: /^CORE-9\b/,
+    });
     expect(link).toHaveAttribute("href", "/issues/CORE-9");
     await user.click(screen.getByRole("button", { name: "Edit parent issue" }));
     parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
