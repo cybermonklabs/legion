@@ -970,10 +970,10 @@ type SessionConsumerDelete struct {
 // nothing out has. Each of those is the same 0 to the caller and means the same thing to it, since
 // a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
 // reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does
-// with it. A delete whose resume record could not be published returns 0 with its error and deletes
-// nothing: the listener tries the delete again by the consumer's name at its next sweep interval
-// (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
-// unrecorded. A delete whose record landed and whose own call then failed returns that
+// with it. A delete whose resume record could not be published answers a floor of 0 with its error
+// and deletes nothing: the listener tries the delete again by the consumer's name at its next
+// sweep interval (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its
+// position unrecorded. A delete whose record landed and whose own call then failed answers that
 // recorded floor with its error.
 //
 // Dropping the consumer's pending start (RestartAtFloor) goes before the delete, and that order
@@ -1004,10 +1004,10 @@ func (w *consumerReplyWitness) Value(key any) any {
 // DeleteAnswered is Delete with a report of whether the server answered a consumer API
 // request made by this operation. A not-found reply counts; a grant refusal or cleanup that
 // needs no consumer request does not. answered is independent of the returned error.
-func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (deleted SessionConsumerDelete, answered bool, err error) {
+func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (result SessionConsumerDelete, answered bool, err error) {
 	w := &consumerReplyWitness{Context: ctx}
-	deleted, err = s.deleteSession(w, sessionID, listed)
-	return deleted, w.replied.Load(), err
+	result, err = s.deleteSession(w, sessionID, listed)
+	return result, w.replied.Load(), err
 }
 
 // deleteSession is the shared cleanup for Delete and DeleteAnswered.
@@ -1281,59 +1281,38 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, caller JetStrea
 	return page, nil
 }
 
-// listConsumers reads every page of the stream's consumer list ($JS.API.CONSUMER.LIST;
-// nats-server v2.15.1 answers 256 consumers a page) and hands read each consumer the server read,
-// once. It returns the names the server named missing, each once, and the offline ones with their
-// reasons. The server counts a page's consumers from the read's offset in name order, and a page
-// holds each of them read, missing, or both: a hub whose servers for a consumer are all down names
-// it missing and also places an entry for it that it builds from the consumer's assignment, with
-// its configuration and no top-level name (server/jetstream_cluster.go,
-// jsClusteredConsumerListRequest). Such an entry is missing and is never read, and it holds the
-// one position its name in Missing holds. So a page's positions are the distinct names it holds,
-// in Missing and in its entries' names together, each page starts past them all, and the read ends
-// once that passes the server's count, or at a page that held no name: a page whose consumers are
-// all missing ends nothing. A page the server refuses, or that does not come, fails the whole
-// read, so no list a page left out of is returned. It is ListConsumers' paging;
-// ListSessionConsumers pages with a loop of its own.
+// listConsumers keeps the census's whole-list deduplication and missing/offline evidence while
+// sharing eachListedConsumer's page positions with session readers. A consumer created or deleted
+// during a read can move a later page's names across the offset, so its first observation wins.
 func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstream.ConsumerInfo)) (missing []string, offline map[string]string, err error) {
 	seen := map[string]bool{}
-	for offset := 0; ; {
-		page, err := s.listConsumerPage(ctx, CallerCensus, false, offset)
-		if err != nil {
-			return nil, nil, err
-		}
-		held := map[string]bool{}
+	err = s.eachListedConsumer(ctx, CallerCensus, false, func(page consumerListPage) {
 		for _, name := range page.Missing {
-			if name == "" {
-				continue
-			}
-			held[name] = true
-			if !seen[name] {
+			if name != "" && !seen[name] {
 				seen[name] = true
 				missing = append(missing, name)
 			}
 		}
-		for _, info := range page.Consumers {
-			if info.Name == "" || held[info.Name] {
+		for name, reason := range page.Offline {
+			if name == "" {
 				continue
 			}
-			held[info.Name] = true
-			if !seen[info.Name] {
-				seen[info.Name] = true
-				read(info)
-			}
-		}
-		for name, reason := range page.Offline {
+			seen[name] = true
 			if offline == nil {
 				offline = map[string]string{}
 			}
 			offline[name] = reason
 		}
-		offset += len(held)
-		if len(held) == 0 || offset >= page.Total {
-			return missing, offline, nil
+	}, func(info *jetstream.ConsumerInfo) {
+		if !seen[info.Name] {
+			seen[info.Name] = true
+			read(info)
 		}
+	})
+	if err != nil {
+		return nil, nil, err
 	}
+	return missing, offline, nil
 }
 
 // ListSessionConsumers reads every session consumer the stream holds, by session id, with the
@@ -1351,7 +1330,7 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 		return s.freshList(ctx)
 	}
 	listed := map[string]*jetstream.ConsumerInfo{}
-	err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
+	err := s.eachListedConsumer(ctx, CallerSessionConsumers, true, nil, func(info *jetstream.ConsumerInfo) {
 		if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
 			listed[sessionID] = info
 		}
@@ -1378,12 +1357,19 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 // at a page that names no consumer at all, which a single server answers when every consumer of the
 // page closed between its listing and their info, while its total still counts them. A list the
 // NATS user may not make is ErrConsumerNotGranted (consumerRequest).
-func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) error {
+//
+// pageRead, when not nil, sees each whole page before its records are handed on, so the census
+// keeps the page's Missing and Offline names. caller and gated are the page request's accounting
+// caller and marker gate: census reads are not session-consumer operations.
+func (s *SessionConsumers) eachListedConsumer(ctx context.Context, caller JetStreamCaller, gated bool, pageRead func(consumerListPage), each func(*jetstream.ConsumerInfo)) error {
 	positions := map[string]struct{}{}
 	for offset := 0; ; {
-		page, err := s.listConsumerPage(ctx, CallerSessionConsumers, true, offset)
+		page, err := s.listConsumerPage(ctx, caller, gated, offset)
 		if err != nil {
 			return err
+		}
+		if pageRead != nil {
+			pageRead(page)
 		}
 		clear(positions)
 		for _, name := range page.Missing {
@@ -2103,7 +2089,9 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (deleted boo
 // the gate does not admit on the connection it would go out on is ErrMarkerUnread, unsent. A reply
 // records the answered call before decoding it (SessionConsumers.ConsumerCallAnswered). The
 // census reads and makes no consumer a selection record names: its own durable, which no naming
-// family holds, and the stream's list and each consumer's info, which it only reads.
+// family holds, and the stream's list and each consumer's info, which it only reads. A gated
+// reply records the answered session-consumer call before decoding it
+// (SessionConsumers.ConsumerCallAnswered).
 func (c *Client) consumerRequest(ctx context.Context, caller JetStreamCaller, gated bool, subject string, request, response any) error {
 	var data []byte
 	if request != nil {
@@ -2119,9 +2107,11 @@ func (c *Client) consumerRequest(ctx context.Context, caller JetStreamCaller, ga
 	if err != nil {
 		return err
 	}
-	c.consumerAnswered.Store(true)
-	if w, ok := ctx.Value(consumerReplyWitnessKey{}).(*consumerReplyWitness); ok {
-		w.replied.Store(true)
+	if gated {
+		c.consumerAnswered.Store(true)
+		if w, ok := ctx.Value(consumerReplyWitnessKey{}).(*consumerReplyWitness); ok {
+			w.replied.Store(true)
+		}
 	}
 	if err := json.Unmarshal(reply.Data, response); err != nil {
 		return fmt.Errorf("bus: read the answer of %s: %w", subject, err)

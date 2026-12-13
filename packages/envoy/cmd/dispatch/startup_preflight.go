@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
-func prepareStartup() *startupState {
+func prepareStartup() (prepared *startupState) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	env := processSettings()
 	if len(os.Args) > 1 {
@@ -91,9 +91,13 @@ func prepareStartup() *startupState {
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	// The registry /metrics serves, with the process's one lifetime and JetStream API bank, before
-	// connectMessageBus starts the first NATS client, whose background connect can send a request at
-	// once (dispatchMetrics); configureRuntime hands this same registry to the API.
+	// The return transfers cleanup to main; a panic before it must still cancel the signal context.
+	defer func() {
+		if prepared == nil {
+			cancel()
+		}
+	}()
+	// Background NATS connects can send immediately, so their bank must exist before they start.
 	met, intakeCounts, apiBank, publishes := dispatchMetrics()
 	return &startupState{
 		env:          env,

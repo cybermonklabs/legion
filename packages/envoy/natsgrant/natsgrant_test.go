@@ -77,6 +77,11 @@ func withStateBuckets(t *testing.T, want set, machineID string) set {
 	return want
 }
 
+// withPublish is s with entries after its publish list, in a list of its own.
+func withPublish(s set, entries []string) set {
+	return set{Publish: slices.Concat(s.Publish, entries), Subscribe: s.Subscribe}
+}
+
 // knownSessionPurge and streamNames are the entries every set built on listenerGrant has gained
 // since the merge base the fixture records, beside the state buckets' subjects (withStateBuckets):
 // streamNames right after accountInfo, and the known-session store's purge of its replaced chunks'
@@ -919,11 +924,12 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
 // none of the census bucket's calls, its purge included (listenerCensusCalls), and no read of the
 // stream's consumer names (migrationNamesRead), all of which Listener holds and the edge's grant
-// never does; and in place of the write of every key of the selection bucket, a session's record (a
-// key of one token) and its own durable's record. In subscribe: its own machine's inbox prefix in
-// place of every reply inbox, every session's relay subject and its own machine's relay receipts,
-// and neither role-lane queue group. Its publish deny is Listener's. So a change to Listener
-// reaches Edge, and the golden above says that it did.
+// never does.
+// In place of the write of every key of the selection bucket, it holds a session's record (a key
+// of one token) and its own durable's record. In subscribe: its own machine's inbox prefix in place
+// of every reply inbox, every session's relay subject and its own machine's relay receipts, and
+// neither role-lane queue group. Its publish deny is Listener's. So a change to Listener reaches
+// Edge, and the golden above says that it did.
 func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+id, natsgrant.EdgeInboxPrefix(id), "EdgeInboxPrefix(%q)", id)

@@ -224,12 +224,6 @@ func (p *Proxy) WaitClientEOF(ctx context.Context, want int) error {
 	}
 }
 
-func (p *Proxy) recordSub(subject string) {
-	p.mu.Lock()
-	p.subs = append(p.subs, subject)
-	p.mu.Unlock()
-}
-
 func (p *Proxy) recordClientEOF() {
 	p.mu.Lock()
 	p.clientEOFs++
@@ -508,11 +502,13 @@ func (p *Proxy) recordKept(c *proxyConn, line []byte) {
 }
 
 // recordSubscription records that c's client subscribed to subject under sid, so a kept delivery
-// on c names the subscription it reached (recordKept).
+// on c names the subscription it reached (recordKept), and adds subject to the wire-order list
+// Subscriptions reads.
 func (p *Proxy) recordSubscription(c *proxyConn, sid, subject []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	c.subscriptions[string(sid)] = string(subject)
+	p.subs = append(p.subs, string(subject))
 }
 
 // recorded closes the channel Traffic hands out, at each record, and makes the next one. The
@@ -737,7 +733,6 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) {
 			p.recordSubscription(c, sid, subject)
-			p.recordSub(string(subject))
 		}
 	}
 	go func() {

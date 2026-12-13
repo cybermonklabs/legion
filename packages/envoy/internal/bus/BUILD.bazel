@@ -28,6 +28,7 @@ go_library(
         "jsapi_observation.go",
         "jsapi_observation_control.go",
         "jsapi_observers.go",
+        "jsapi_owner.go",
         "keeper.go",
         "kept_expiry.go",
         "kv.go",

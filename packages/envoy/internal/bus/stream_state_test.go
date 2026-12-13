@@ -198,7 +198,7 @@ func TestCaptureTheStreamInfoAnswerWithAHole(t *testing.T) {
 		t.Fatalf("delete %d: %v", stored[1], err)
 	}
 	conn := owner.Connection()
-	reply, err := conn.RequestWithContext(forgedWait(t), streamInfoSubject, nil)
+	reply, err := conn.RequestWithContext(rowWait(t), streamInfoSubject, nil)
 	if err != nil {
 		t.Fatalf("read the stream's info: %v", err)
 	}

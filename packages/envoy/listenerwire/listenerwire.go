@@ -27,9 +27,11 @@
 // field whose absence the listener reads differently is a pointer, written whenever the client
 // sets it (MessageBody.Payload and Handoff, PublishRequest.Keep and DispatchPost,
 // SubscribeDelivery.Resume, SubscribeResume.Seq, RoleSetRequest.IfClaimRevision and
-// LegionProjectRequest.Answering), or carries no omitempty, so an empty value arrives as the
-// empty value it is (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags
-// the listener has always written them with.
+// LegionProjectRequest.Answering), raw JSON that is nil when the client sets nothing
+// (RoleSetRequest.IfHolderSessionID, where an explicit null differs from an absent field), or
+// carries no omitempty, so an empty value arrives as the empty value it is
+// (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags the listener has
+// always written them with.
 // LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
 // it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
 // every answer it gives (recorded_at).
@@ -808,10 +810,11 @@ type UnsubscribeResponse struct {
 	Removed []string `json:"removed"`
 }
 
-// RoleSetRequest is the body of POST /v1/roles/set: a session's claim of a role. The listener
-// trims SessionID, Role, PreviousSessionID and ClientInstanceID before it reads them, and refuses
-// a claim that names no session or no role (400). Its 200 answers the claimant's interest record
-// with the claim's warnings, which no Go client reads.
+// RoleSetRequest is the body of POST /v1/roles/set and of its conditional route, POST
+// /v1/roles/set-if-holder: a session's claim of a role. The listener trims SessionID, Role,
+// PreviousSessionID and ClientInstanceID before it reads them, and refuses a claim that names no
+// session or no role (400). Its 200 answers the claimant's interest record with the claim's
+// warnings, which no Go client reads.
 type RoleSetRequest struct {
 	SessionID string `json:"session_id,omitempty"`
 	Role      string `json:"role,omitempty"`
@@ -848,6 +851,12 @@ type RoleSetRequest struct {
 	// record the route decided on, which it reads again and decides again once where that record
 	// moved in between. It is a pointer because an explicit 0 and an absent field differ.
 	IfClaimRevision *uint64 `json:"if_claim_revision,omitempty"`
+	// IfHolderSessionID is the holder condition of the conditional route, POST
+	// /v1/roles/set-if-holder: it must name this claim's own session, and that route then accepts
+	// an unheld role, this session, or its named predecessor. Any other route refuses it (400),
+	// and so does one that is null, names another session or comes with IfClaimRevision. It is
+	// raw because an explicit null and an absent field differ.
+	IfHolderSessionID json.RawMessage `json:"if_holder_session_id,omitempty"`
 	// ClientInstanceID is the client instance of the process making this claim: the id its plugin
 	// minted at its own start, the same one its registration carries
 	// (SubscribeRequest.ClientInstanceID). The claim records it as the process that holds the

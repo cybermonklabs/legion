@@ -1215,15 +1215,15 @@ func (m *sessionDelivery) granted() {
 // listener that gives its sessions consumer delivery holds (natsgrant.Listener and
 // natsgrant.ListenerHost). The server's answer is how this listener learns it gives consumer
 // delivery: nothing in its configuration says so, and a listener connecting as a host or Dispatch
-// user is refused every one of those calls. consumerGrantHeld is closed from here on.
+// user is refused every one of those calls. consumerGrantReady is closed from here on.
 func (m *sessionDelivery) markConsumerGrantHeld() {
 	m.grantHeldOnce.Do(func() { close(m.grantHeld) })
 }
 
-// consumerGrantHeldCh is closed once a session consumer call of this listener has succeeded
+// consumerGrantReady is closed once a session consumer call of this listener has succeeded
 // (markConsumerGrantHeld): from then on the listener gives its sessions consumer delivery, and the
 // census store, which only such a listener's grant carries, opens its bucket (openOnceGranted).
-func (m *sessionDelivery) consumerGrantHeldCh() <-chan struct{} {
+func (m *sessionDelivery) consumerGrantReady() <-chan struct{} {
 	return m.grantHeld
 }
 

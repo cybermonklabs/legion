@@ -33,25 +33,23 @@ import (
 )
 
 // countedMode is a command mode that sends JetStream API requests: the row starts it as a real
-// process, on a NATS of its own whose one recorder starts first, with an inbox prefix of its own.
-// provision, where set, makes what the mode needs and does not make itself before the recorder
-// starts, so the fixture's requests are no request of the mode's. serve starts it and returns the
-// read of its /metrics and what ends it.
+// process, on a NATS of its own whose one recorder starts before the process, with an inbox prefix
+// of its own. serve starts it and returns the read of its /metrics and what ends it.
 type countedMode struct {
-	command   string
-	name      string
-	serve     func(t *testing.T, natsURL, prefix string) (scrape func() string, finish func())
-	provision func(t *testing.T, natsURL string)
+	command     string
+	name        string
+	provisioned bool
+	serve       func(t *testing.T, natsURL, prefix string) (scrape func() string, finish func())
 }
 
 // countedModes are every counted command mode, by the command whose build serves it.
 var countedModes = []countedMode{
-	{"github.com/sjawhar/envoy/cmd/listener", "the listener", serveListenerMode, nil},
-	{"github.com/sjawhar/envoy/cmd/dispatch", "Dispatch's server", serveDispatchServer, provisionNotificationStream},
-	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks", serveSweepMode(false), nil},
-	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks --dry-run", serveSweepMode(true), nil},
-	{"github.com/sjawhar/envoy/cmd/mcp", "envoy-mcp", serveBridgeMode, nil},
-	{"github.com/sjawhar/envoy/cmd/natstail", "natstail", serveTailMode, nil},
+	{"github.com/sjawhar/envoy/cmd/listener", "the listener", false, serveListenerMode},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "Dispatch's server", true, serveDispatchServer},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks", false, serveSweepMode(false)},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks --dry-run", false, serveSweepMode(true)},
+	{"github.com/sjawhar/envoy/cmd/mcp", "envoy-mcp", false, serveBridgeMode},
+	{"github.com/sjawhar/envoy/cmd/natstail", "natstail", false, serveTailMode},
 }
 
 // exemptCommands are the other commands under packages/envoy/cmd and packages/envoy/infra/cmd
@@ -135,10 +133,12 @@ func TestEveryCommandThatLinksTheBusIsCountedOrExempt(t *testing.T) {
 	for i, mode := range countedModes {
 		t.Run(mode.name, func(t *testing.T) {
 			_, natsURL := testnats.Start(t)
-			prefix := "_INBOX_jsapi_command_" + strconv.Itoa(i)
-			if mode.provision != nil {
-				mode.provision(t, natsURL)
+			// Dispatch's server owns no stream, so the stream is made before the recorder starts:
+			// the recorder then holds only the program's own requests.
+			if mode.provisioned {
+				bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 			}
+			prefix := "_INBOX_jsapi_command_" + strconv.Itoa(i)
 			recorder := testnats.RecordJSAPI(t, natsURL, prefix)
 			scrape, finish := mode.serve(t, natsURL, prefix)
 			testwait.Until(t, mode.name+"'s first counted JetStream API attempt", func() (string, bool) {
@@ -212,22 +212,16 @@ func serveListenerMode(t *testing.T, natsURL, prefix string) (func() string, fun
 	return func() string { return listener.Metrics(t) }, func() { listener.Stopped(t) }
 }
 
-// provisionNotificationStream makes the notification stream Dispatch's server publishes to and
-// does not own (bus.ConnectOwningStream: only a shared listener owns it).
-func provisionNotificationStream(t *testing.T, natsURL string) {
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-}
-
 // serveDispatchServer starts Dispatch's server with a GitHub App, so its two delivery intakes
 // connect beside its publisher and the Legion state intake, and returns once both delivery
-// durables are bound. The row's provision made the stream before the recorder started.
+// durables are bound. The row made the stream before the recorder started.
 func serveDispatchServer(t *testing.T, natsURL, prefix string) (func() string, func()) {
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "[]")
 	}})
 	env := githubAppEnv(t, github)
 	env["DISPATCH_NATS_INBOX_PREFIX"] = prefix
-	server := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, SkipProvision: true})
+	server := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, SkipProvision: true, Env: env})
 	server.waitHealthy(t)
 	for _, durable := range deliveryDurables {
 		server.waitForLog(t, 30*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)

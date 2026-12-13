@@ -58,9 +58,10 @@ const inboxes = nats.InboxPrefix + ">"
 const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 
 // listenerGrant is the grant every user that runs envoy-listener holds as machine machineID, built
-// from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls) and
-// the selection bucket's calls to it, ListenerHost those and the subscribe to every notification topic,
-// Dispatch what Dispatch itself needs, and Host the session's entries. Publish, in this order:
+// from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls), the
+// consumer names read, the census bucket's calls and the selection bucket's calls to it,
+// ListenerHost those and the subscribe to every notification topic, Dispatch what Dispatch
+// itself needs, and Host the session's entries. Publish, in this order:
 //   - every notification topic (bus.NotificationTopicPrefix) but the two lanes the deny below
 //     names: the stream's subjects, the role lanes, every exception lane, the session relay
 //     subjects (bus.DeliverSubjectPrefix), and any other topic the listener publishes over core
@@ -177,17 +178,18 @@ func sessionConsumerCalls() []string {
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the session consumers' calls (sessionConsumerCalls), the read of the
-// stream's consumer names (migrationNames) and the census bucket's calls (Census), which only this
-// set and the sets built on it hold, but for the read of the names, which Dispatch holds too:
-// ListenerHost, WebhookListener and WebhookListenerHost hold all of them, and Edge the session
-// consumers' calls alone. Last come the session consumers' selection bucket's leader read and key
-// writes (KVRecordStore of consumernames.SessionBucket), which the fresh consumer naming mode keeps
-// and the operator alone creates, and whose writes Edge narrows (edgeSelectionWrites). A hub that
-// renders this set for its own listener gives that listener consumer delivery and the census
-// store; a listener connecting as a host or Dispatch user has neither, and has no session of its
-// own registered at all: every registration it cannot give a consumer is refused by name and
-// writes nothing. It keeps the listener grant's deny of Dispatch's lane and GitHub's lane: the
-// listener that receives GitHub's webhook takes WebhookListener instead.
+// stream's consumer names (migrationNames) and the census bucket's calls (Census).
+// ListenerHost, WebhookListener and WebhookListenerHost hold all of them.
+// Dispatch holds the read of the names too, and Edge the session consumers' calls alone.
+// Last come the session consumers' selection bucket's leader read and key writes
+// (KVRecordStore of consumernames.SessionBucket), which the fresh consumer naming mode keeps and
+// the operator alone creates, and whose writes Edge narrows (edgeSelectionWrites).
+// A hub that renders this set for its own listener gives that listener consumer delivery and the
+// census store; a listener connecting as a host or Dispatch user has neither, and has no session
+// of its own registered at all: every registration it cannot give a consumer is refused by name
+// and writes nothing.
+// It keeps the listener grant's deny of Dispatch's lane and GitHub's lane.
+// The listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
 func Listener(machineID string) Permissions {
@@ -202,14 +204,16 @@ func Listener(machineID string) Permissions {
 // migrationNames is the read of a page of the notification stream's consumer names
 // (bus.StreamConsumerNamesSubject), the one stream's alone, with which a start that owns the stream
 // lists its consumers when it moves the role lanes off a stream an older listener made with them
-// (internal/bus migrateRoleLanesOffStream), page by page, before it reads and updates each one. The
-// listener owns the stream (bus.ConnectOwningStream), and Dispatch keeps migrationNames for rolling
-// compatibility with older Dispatch builds that still connected owning the stream; each holds it
-// beside its other grants rather than in listenerGrant, which Host is built on too: a host's
-// sessions share Host's user and list no consumer, and neither the session's sets nor Host hold it.
-// Edge, built on Listener, takes it out, since an edge listener owns no stream. It reads names
-// alone, no consumer's configuration; the read and the update of each consumer the migration then
-// makes keep their own grants' reach.
+// (internal/bus migrateRoleLanesOffStream), page by page, before it reads and updates each one. Only
+// a listener's start owns the stream (bus.ConnectOwningStream); envoy-dispatch's owns none, but the
+// envoy-listener beside it connects as Dispatch's user, so Listener and Dispatch hold it, each beside
+// its other grants rather than in listenerGrant, which Host is built on too: a host's sessions share
+// Host's user and list no consumer, and neither the session's sets nor Host hold it. Edge, built on
+// Listener, takes it out, since an edge listener owns no stream. It reads names alone, no consumer's
+// configuration; the read and the update of each consumer the migration then makes keep their own
+// grants' reach, so the start of the listener under Dispatch's user is refused the read of a
+// consumer that is not its own (Dispatch) and returns that refusal.
+// Dispatch also retains it for older envoy-dispatch builds that connected owning the stream.
 const migrationNames = bus.StreamConsumerNamesSubject
 
 // Census are the calls of the census bucket (bus.CensusBucket) that the census store of a listener
@@ -367,7 +371,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 //
-// It holds none of the census bucket's calls (Census) that Listener adds after them, the purge of
+// It holds none of the census bucket's calls (Census) that Listener adds, the purge of
 // the bucket included, and the edge listener runs no census store (cmd/listener's
 // startCensusStore): only a listener that gives its sessions consumer delivery under a listener
 // grant counts the stream.
@@ -707,11 +711,12 @@ func DispatchDurables() []string {
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
 // every session's agent stream control subject, the document-room subjects, the intake processor's
 // coverage ask (bus.IntakeCoverageAskSubject), and last the read of the stream's consumer names
-// (migrationNames), with which an older envoy-dispatch build's start, which connected owning the
-// stream, lists the consumers of a stream that still carries the role lanes; today's Dispatch owns
-// no stream and makes no such read. That set reads no consumer but its own durables and its
-// listener's, so such a start is refused the read of the first other consumer it lists, and
-// returns the refusal. Subscribe: every session's agent stream frames.
+// (migrationNames), with which the start of the listener beside envoy-dispatch, an owning one,
+// lists the consumers of a stream that still carries the role lanes. envoy-dispatch's own start
+// owns no stream; older builds that owned it retain the same read during a rolling release.
+// This user reads no consumer but Dispatch's durables and its listener's, so that start is refused
+// the read of the first other consumer it lists, and returns the refusal.
+// Subscribe: every session's agent stream frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It

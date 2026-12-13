@@ -132,7 +132,7 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,
-			"Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other",
+			"Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (an estimate: the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other",
 			metrics.Label{Name: "kind", Values: relayMoveKinds}),
 		replies: met.NewFixedCounter(relayRepliesMetric,
 			"Replies on a relay frame's reply subject, once each by word: received, progress, done, nak, other; the socket's marked withheld answers count nothing",

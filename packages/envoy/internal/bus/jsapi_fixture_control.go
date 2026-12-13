@@ -22,10 +22,14 @@ import (
 type APIObservationClient struct {
 	Client *Client
 	Conn   *nats.Conn
-	legacy nats.JetStreamContext
-	typed  jetstream.JetStream
-	mu     sync.Mutex
-	sub    *nats.Subscription
+	// SubjectsRead reports whether Connect's read of the deployed stream's subjects was answered
+	// before Connect returned: the client kept an answer of it (deployedSubjects), and no other read
+	// of the subjects had started yet.
+	SubjectsRead bool
+	legacy       nats.JetStreamContext
+	typed        jetstream.JetStream
+	mu           sync.Mutex
+	sub          *nats.Subscription
 }
 
 // NewAPIObservationClient connects before constructing either SDK context.
@@ -44,7 +48,7 @@ func NewAPIObservationClient(uri, prefix, seed string, bank *JetStreamAPIBank) (
 		client.Close()
 		return nil, err
 	}
-	return &APIObservationClient{Client: client, Conn: client.Connection(), legacy: legacy, typed: typed}, nil
+	return &APIObservationClient{Client: client, Conn: client.Connection(), SubjectsRead: client.deployedSubjects.Load() != nil, legacy: legacy, typed: typed}, nil
 }
 
 // APIObservationResult records native returns, including errors.Is evidence.

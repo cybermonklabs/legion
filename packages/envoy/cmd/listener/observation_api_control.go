@@ -33,7 +33,7 @@ func observeAPIEvent(api bus.APIObservation) {
 		point.Offset = strconv.Itoa(*api.Offset)
 	}
 	report := observedAPI{Family: api.Family, Origin: api.Origin, Caller: api.Caller, Code: api.Code, Kind: api.Kind, Outcome: api.Outcome, Offset: api.Offset, Error: api.Error, CallbackID: api.CallbackID, DeliverSubject: api.DeliverSubject,
-		Source: api.Source, Subject: api.Subject, CutAt: api.CutAt}
+		Source: api.Source, Subject: api.Subject, CutAt: api.CutAt, Epoch: api.Epoch, AnsweredEpoch: api.AnsweredEpoch}
 	if len(api.Owned) > 0 {
 		report.Owned = make([]observedAPIOwned, len(api.Owned))
 		for i, owned := range api.Owned {
@@ -106,7 +106,7 @@ func apiObservationRoutes(mux *http.ServeMux) {
 				writeObservationError(w, http.StatusConflict, fmt.Errorf("client %s already exists", command.Client))
 				return
 			}
-			writeObservationJSON(w, http.StatusOK, map[string]any{"opened": true})
+			writeObservationJSON(w, http.StatusOK, map[string]any{"opened": true, "subjects_read": client.SubjectsRead})
 			return
 		}
 		observationAPIClients.Lock()

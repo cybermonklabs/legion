@@ -22,7 +22,7 @@ import (
 )
 
 // listenerCensusCalls are the census bucket's calls that Listener and the sets built on it list
-// after the task bucket's reads, written out literally: the calls nats.go's KV makes on the bucket
+// after the read of the stream's consumer names, written out literally: the calls nats.go makes on the bucket
 // with the create and the keeper's raise of its stream, and the purge of its stream that the census
 // store's marker pass sends. Host, Dispatch, the session's set, Edge and Measure hold none of them.
 var listenerCensusCalls = []string{
@@ -61,7 +61,7 @@ var censusSubjects = []string{
 // writes nothing.
 var measureCensusReads = []string{"$JS.API.STREAM.INFO.KV_envoy_census"}
 
-// Census is what Listener lists after the task bucket's reads, followed only by the selection
+// Census is what Listener lists after the read of the stream's consumer names, followed only by the selection
 // bucket's calls (KVRecordStore of consumernames.SessionBucket), and nothing else lists it: no other
 // set's publish list collides, by nats-server's own rule for two subjects one literal subject could
 // match (SubjectsCollide), with a call on the bucket, but Measure's account-wide stream info

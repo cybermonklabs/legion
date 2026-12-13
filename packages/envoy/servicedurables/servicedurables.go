@@ -12,7 +12,10 @@
 // name (internal/bus's ServiceDurableOf), never a fresh physical name's random suffix.
 package servicedurables
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // values is the list Values answers, in the order docs/architecture.md lists it, other last.
 var values = []string{
@@ -63,7 +66,7 @@ var legionGoForms = []struct{ suffix, value string }{
 // Values is every value of the `durable` label, in the order docs/architecture.md lists them
 // between its service-durable-values markers, other last. Each call answers a list of its own.
 func Values() []string {
-	return append([]string(nil), values...)
+	return slices.Clone(values)
 }
 
 // Label is the value of the durable name among Values: Dispatch's three durables and the OSS

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -2383,7 +2384,7 @@ func consumerListStandIn(t *testing.T, names []string, pageSize int, entry func(
 	if err := stand.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's subscription: %v", err)
 	}
-	consumers, err := ConnectSessionConsumers([]string{server.URL()}, 0, nil, answered(t)...)
+	consumers, err := ConnectSessionConsumers([]string{server.URL()}, 0, nil, answered(t, WithJetStreamAPIBank(NewJetStreamAPIBank(metrics.NewProcessIdentity())))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -2432,9 +2433,17 @@ func TestTheConsumerListReadsPastAPageWhoseConsumersAreAllMissing(t *testing.T) 
 		return readInfo(names[i]), false
 	})
 
+	before := bankCounts(consumers.client.apiBank())
 	list, err := consumers.ListConsumers(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("list the consumers: %v", err)
+	}
+	wantCounts := countsOf(rawAnswered("CONSUMER.LIST", "census", "none", 3), operation("census", "api", "success", "none", 3))
+	if got := countsSince(before, bankCounts(consumers.client.apiBank())); !maps.Equal(got, wantCounts) {
+		t.Errorf("the three pages counted\n%swant\n%s", sortedCounts(got), sortedCounts(wantCounts))
+	}
+	if consumers.ConsumerCallAnswered() {
+		t.Error("a census list recorded evidence of the session consumer grant")
 	}
 	read := map[string]bool{}
 	for _, info := range list.Consumers {
@@ -2484,9 +2493,14 @@ func TestAnOfflineConsumersUnnamedEntryHoldsOnePositionOfItsPage(t *testing.T) {
 		}, true
 	})
 
+	before := bankCounts(consumers.client.apiBank())
 	list, err := consumers.ListConsumers(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("list the consumers: %v", err)
+	}
+	wantCounts := countsOf(rawAnswered("CONSUMER.LIST", "census", "none", 2), operation("census", "api", "success", "none", 2))
+	if got := countsSince(before, bankCounts(consumers.client.apiBank())); !maps.Equal(got, wantCounts) {
+		t.Errorf("the two pages counted\n%swant\n%s", sortedCounts(got), sortedCounts(wantCounts))
 	}
 	read := map[string]bool{}
 	for _, info := range list.Consumers {
@@ -2656,15 +2670,21 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			_, uri := testnats.StartConfig(t, "", nil, true)
 			asked := serveConsumerList(t, uri, shapes, tc.total, positions)
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithJetStreamAPIBank(NewJetStreamAPIBank(metrics.NewProcessIdentity())))...)
 			if err != nil {
 				t.Fatalf("connect session consumers: %v", err)
 			}
 			t.Cleanup(consumers.Close)
 
+			before := bankCounts(consumers.client.apiBank())
 			listed, err := consumers.ListSessionConsumers(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("list the session consumers: %v; the list asked for the pages at offsets %v", err, asked())
+			}
+			pages := uint64(len(tc.offsets))
+			wantCounts := countsOf(rawAnswered("CONSUMER.LIST", "session_consumers", "none", pages), operation("session_consumers", "api", "success", "none", pages))
+			if got := countsSince(before, bankCounts(consumers.client.apiBank())); !maps.Equal(got, wantCounts) {
+				t.Errorf("the pages counted\n%swant\n%s", sortedCounts(got), sortedCounts(wantCounts))
 			}
 			if got := asked(); !slices.Equal(got, tc.offsets) {
 				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
@@ -3018,8 +3038,8 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		if deleted, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || deleted.Floor != 0 {
-			t.Fatalf("Delete of an id that names no consumer = %+v, %v; want floor 0, nil", deleted, err)
+		if deleted, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || deleted != (SessionConsumerDelete{}) {
+			t.Fatalf("Delete of an id that names no consumer = %+v, %v; want no deletion, nil", deleted, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("a fixed-mode delete that sent no consumer request recorded an answer")
@@ -3030,8 +3050,8 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		if deleted, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || deleted.Floor != 0 {
-			t.Fatalf("Delete of a key the naming rule refuses = %+v, %v; want floor 0, nil", deleted, err)
+		if deleted, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || deleted != (SessionConsumerDelete{}) {
+			t.Fatalf("Delete of a key the naming rule refuses = %+v, %v; want no deletion, nil", deleted, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("a fresh-mode delete of a refused key recorded a consumer answer")
@@ -3042,8 +3062,8 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		if deleted, err := consumers.Delete(testwait.Context(t), "ses_no_selection_record", nil); err != nil || deleted.Floor != 0 {
-			t.Fatalf("Delete of a session with no selection record = %+v, %v; want floor 0, nil", deleted, err)
+		if deleted, err := consumers.Delete(testwait.Context(t), "ses_no_selection_record", nil); err != nil || deleted != (SessionConsumerDelete{}) {
+			t.Fatalf("Delete of a session with no selection record = %+v, %v; want no deletion, nil", deleted, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("a fresh-mode delete with no current consumer recorded a consumer answer")
@@ -3080,15 +3100,15 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 	t.Run("fixed mode: not-found reply then no-call cleanup", func(t *testing.T) {
 		_, consumers := sessionConsumersOnStream(t)
 		ctx := testwait.Context(t)
-		if deleted, answered, err := consumers.DeleteAnswered(ctx, "ses_missing_answer", nil); deleted.Floor != 0 || !answered || err != nil {
-			t.Fatalf("DeleteAnswered of a missing consumer = %+v, %t, %v; want floor 0, true, nil", deleted, answered, err)
+		if deleted, answered, err := consumers.DeleteAnswered(ctx, "ses_missing_answer", nil); deleted != (SessionConsumerDelete{}) || !answered || err != nil {
+			t.Fatalf("DeleteAnswered of a missing consumer = %+v, %t, %v; want no deletion, true, nil", deleted, answered, err)
 		}
 		if !consumers.ConsumerCallAnswered() {
 			t.Fatal("the real not-found reply did not set the permanent reply record")
 		}
 		for range 2 {
-			if deleted, answered, err := consumers.DeleteAnswered(ctx, "ses.no.consumer", nil); deleted.Floor != 0 || answered || err != nil {
-				t.Fatalf("no-call DeleteAnswered after an earlier reply = %+v, %t, %v; want floor 0, false, nil", deleted, answered, err)
+			if deleted, answered, err := consumers.DeleteAnswered(ctx, "ses.no.consumer", nil); deleted != (SessionConsumerDelete{}) || answered || err != nil {
+				t.Fatalf("no-call DeleteAnswered after an earlier reply = %+v, %t, %v; want no deletion, false, nil", deleted, answered, err)
 			}
 		}
 	})
@@ -3124,8 +3144,8 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 			t.Fatal("the answered fresh cleanup left no permanent reply record")
 		}
 		for _, key := range []string{sessionID, "ses_no_selection_record", "ses.no.consumer"} {
-			if deleted, answered, err := consumers.DeleteAnswered(ctx, key, nil); deleted.Floor != 0 || answered || err != nil {
-				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %+v, %t, %v; want floor 0, false, nil", key, deleted, answered, err)
+			if deleted, answered, err := consumers.DeleteAnswered(ctx, key, nil); deleted != (SessionConsumerDelete{}) || answered || err != nil {
+				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %+v, %t, %v; want no deletion, false, nil", key, deleted, answered, err)
 			}
 		}
 	})
@@ -3133,8 +3153,8 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		conn, _ := grantedClient(t, clocktest.New(time.Now()))
 		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
 		deleted, answered, err := consumers.DeleteAnswered(testwait.Context(t), "ses_denied_delete", nil)
-		if deleted.Floor != 0 || answered || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
-			t.Fatalf("denied DeleteAnswered = %+v, %t, %v; want floor 0, false, ErrConsumerNotGranted wrapping ErrPublishDenied", deleted, answered, err)
+		if deleted != (SessionConsumerDelete{}) || answered || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("denied DeleteAnswered = %+v, %t, %v; want no deletion, false, ErrConsumerNotGranted wrapping ErrPublishDenied", deleted, answered, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("the denied request set the permanent reply record")
@@ -3178,8 +3198,8 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 		for range 256 {
 			for _, key := range []string{"ses.no.consumer", "ses_concurrent_no_selection"} {
-				if deleted, answered, err := consumers.DeleteAnswered(ctx, key, nil); deleted.Floor != 0 || answered || err != nil {
-					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %+v, %t, %v; want floor 0, false, nil", key, deleted, answered, err)
+				if deleted, answered, err := consumers.DeleteAnswered(ctx, key, nil); deleted != (SessionConsumerDelete{}) || answered || err != nil {
+					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %+v, %t, %v; want no deletion, false, nil", key, deleted, answered, err)
 				}
 			}
 		}

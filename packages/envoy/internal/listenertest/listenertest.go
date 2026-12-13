@@ -8,6 +8,9 @@
 // import, and the tests of cmd/listener, of cmd/dispatch and of the programs beside it (the probe)
 // start the same listener.
 //
+// Tests without a listener use OpenCIStore, OpenRoleRegistry and OpenSessionRegistry so their
+// buckets carry the same configuration as the listener's.
+//
 // A package whose tests call Binary or Start runs them through cmdtest.Main (or cmdtest.Run), which
 // makes and removes the directory the binary is built into.
 package listenertest

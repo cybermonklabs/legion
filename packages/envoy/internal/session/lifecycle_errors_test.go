@@ -36,10 +36,22 @@ func (kv *lifecycleFailures) Delete(key string, opts ...natsgo.DeleteOpt) error 
 	return kv.KeyValue.Delete(key, opts...)
 }
 
+// wrap is the failures over handle, for WithSessionBucketWrap: over its legacy handle, and as its
+// jetstream twin (lifecycleFailuresJS) over the jetstream handle the registry's writes and deletes
+// under their caller's context go through (watchHandleFor).
+func (kv *lifecycleFailures) wrap(handle bus.KeyValue) bus.KeyValue {
+	kv.KeyValue = handle.Legacy()
+	return bus.NewKeyValue(kv, watchHandleFor(kv, handle.WatchHandle()), handle.Streams())
+}
+
 func (kv *lifecycleFailures) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &lifecycleFailuresJS{KeyValue: inner, kv: kv}
 }
 
+// lifecycleFailuresJS is lifecycleFailures' jetstream twin, which the registry's native calls
+// reach: a registration's write (bus.KeyValue.UpdateWithin) and a stop's or a reap's delete
+// (bus.KeyValue.DeleteWithin, and so DeleteAt and DeleteAtRead). It fails the same calls with the
+// same error under the wrapper's own switches.
 type lifecycleFailuresJS struct {
 	jetstream.KeyValue
 	kv *lifecycleFailures
@@ -82,10 +94,7 @@ func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) 
 		met := metrics.New()
 		faults := &lifecycleFailures{}
 		now := &clock{}
-		reg := lifecycleRegistry(t, setupNATS(t), met, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute), WithSessionBucketWrap(func(raw bus.KeyValue) bus.KeyValue {
-			faults.KeyValue = raw.Legacy()
-			return bus.NewKeyValue(faults, watchHandleFor(faults, raw.WatchHandle()), raw.Streams())
-		}))
+		reg := lifecycleRegistry(t, setupNATS(t), met, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute), WithSessionBucketWrap(faults.wrap))
 		const key = "ses_native_error"
 		faults.writes.Store(true)
 		if _, err := reg.PutWithin(testwait.Context(t), key, lifecycleEntry("one")); err == nil {

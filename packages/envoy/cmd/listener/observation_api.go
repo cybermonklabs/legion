@@ -2,9 +2,12 @@ package main
 
 // API barriers share the listener's existing control registry. A parked event is
 // emitted only after reach returned a closed gate, never on callback arrival alone.
+// api-answer-accounted is reached once the bank has counted an answer and before the
+// operation that asked for it counts its outcome, so a hold there keeps that outcome uncounted.
 const (
 	barrierAPIAttemptRecorded            = "api-attempt-recorded"
 	barrierAPIAnswerBeforeAccounting     = "api-answer-before-accounting"
+	barrierAPIAnswerAccounted            = "api-answer-accounted"
 	barrierAPIRawRefusalBeforeAccounting = "api-raw-refusal-before-accounting"
 	barrierAPICutCopied                  = "api-cut-copied"
 	barrierAPIStartupComplete            = "api-startup-requests-complete"
@@ -34,6 +37,8 @@ type observedAPI struct {
 	Subject        string             `json:"subject,omitempty"`
 	CutAt          float64            `json:"cut_at,omitempty"`
 	Owned          []observedAPIOwned `json:"owned,omitempty"`
+	Epoch          uint64             `json:"epoch,omitempty"`
+	AnsweredEpoch  *uint64            `json:"answered_epoch,omitempty"`
 }
 
 // observedAPIOwned is one count of the bank's owner ledger as an api-cut-copied report names it

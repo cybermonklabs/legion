@@ -9,6 +9,7 @@ import (
 const (
 	BarrierAPIAttemptRecorded            = "api-attempt-recorded"
 	BarrierAPIAnswerBeforeAccounting     = "api-answer-before-accounting"
+	BarrierAPIAnswerAccounted            = "api-answer-accounted"
 	BarrierAPIRawRefusalBeforeAccounting = "api-raw-refusal-before-accounting"
 	BarrierAPICutCopied                  = "api-cut-copied"
 	BarrierAPIStartupComplete            = "api-startup-requests-complete"
@@ -43,6 +44,10 @@ type APIReport struct {
 	Subject        string          `json:"subject,omitempty"`
 	CutAt          float64         `json:"cut_at,omitempty"`
 	Owned          []APIOwnedCount `json:"owned,omitempty"`
+	// Epoch orders each count against the bank's copied cuts.
+	Epoch uint64 `json:"epoch,omitempty"`
+	// AnsweredEpoch links an outcome to its operation's latest answer before the cut.
+	AnsweredEpoch *uint64 `json:"answered_epoch,omitempty"`
 }
 
 // APIOwnedCount is one count of the bank's owner ledger at a cut, cumulative over the listener's
@@ -86,6 +91,9 @@ type APIResult struct {
 	Status             string `json:"status"`
 	SubscriptionClosed bool   `json:"subscription_closed"`
 	NumSubscriptions   int    `json:"num_subscriptions,omitempty"`
+	// SubjectsRead is, for an open, whether the client's Connect saw its read of the deployed
+	// stream's subjects answered.
+	SubjectsRead bool `json:"subjects_read"`
 }
 
 func (c *Control) API(t testing.TB, command APICommand) APIResult {

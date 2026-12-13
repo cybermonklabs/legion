@@ -201,6 +201,11 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	waitFor(t, "the replica to drop the socket's subscription", func() bool {
 		return rig.client.Connection().NumSubscriptions() == held
 	})
+	// The count drops when the replica unsubscribes, before its UNSUB reaches the server; the
+	// flush's PONG comes back once the server has taken it, so the probe meets no subscriber.
+	if err := rig.client.Connection().Flush(); err != nil {
+		t.Fatalf("flush the replica's unsubscribe: %v", err)
+	}
 	if probeSessionConnection(t.Context(), clock.Real(), prober, probing, session, logger) {
 		t.Fatal("the probe of a session whose socket closed read connected, want stopped")
 	}

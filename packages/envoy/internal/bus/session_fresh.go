@@ -657,7 +657,7 @@ func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string]
 		return sets, nil
 	}
 	sets := map[string][]*jetstream.ConsumerInfo{}
-	err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
+	err := s.eachListedConsumer(ctx, CallerSessionConsumers, true, nil, func(info *jetstream.ConsumerInfo) {
 		if sessionID := freshSessionOf(info); sessionID != "" {
 			sets[sessionID] = append(sets[sessionID], info)
 		}

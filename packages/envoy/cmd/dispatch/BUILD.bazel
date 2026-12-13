@@ -351,6 +351,7 @@ go_test(
         "subcommand_schema_test.go",
         "supertag_nodes_test.go",
         "templates_test.go",
+        "traffic_live_test.go",
         "trusted_proxy_test.go",
         "twobuild_cli_test.go",
         "twobuild_dependencies_test.go",
@@ -510,6 +511,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
@@ -531,6 +533,7 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
@@ -757,9 +760,12 @@ filegroup(
 )
 
 # The commands built through cmdtest.BuildCommand with the host go: cmd/cipherd
-# (twobuild_forward_repair_test.go), cmd/dev-oidc-issuer (served_addresses_e2e_test.go) and
-# cmd/github-native-cost (native_receipts_test.go). These are their sources (bazel/go:srcs.bzl),
-# not Bazel-built binaries, so dispatch_test's Bazel build compiles none of these commands.
+# (twobuild_forward_repair_test.go), cmd/dev-oidc-issuer (served_addresses_e2e_test.go),
+# cmd/github-native-cost (native_receipts_test.go), cmd/listener (acks_live_test.go,
+# jsapi_commands_test.go, jsapi_live_test.go, recipients_live_test.go and traffic_live_test.go,
+# through listenertest.Binary), and cmd/mcp and cmd/natstail (jsapi_commands_test.go). These are
+# their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's Bazel build
+# compiles none of these commands.
 # keep
 go_srcs(
     name = "commands_go_srcs",
@@ -767,6 +773,9 @@ go_srcs(
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/github-native-cost",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/mcp",
+        "//packages/envoy/cmd/natstail",
     ],
 )
 

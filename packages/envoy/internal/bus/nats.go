@@ -4116,7 +4116,17 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 	publishCtx := requestContext(options)
 	once := append(slices.Clip(options), nats.RetryAttempts(0))
 	resent := false
+	// pending is whether the last send's evidence is still to be reported to ctx's publish
+	// observer, which takes each native send's evidence once (PublishObserver). A send no stream
+	// took is reported when the send after it starts (sentAgain); any other send is reported at the
+	// first report below that reads its answer. So the first send, reported before the reconnect,
+	// is not reported again when the resend does not start (nearEnd).
+	pending := false
 	observe := func(ack *nats.PubAck, sendErr error, live bool) {
+		if !pending {
+			return
+		}
+		pending = false
 		if observer, observation := storedObservation(ctx, msg.Subject, TransportJetStream); observer != nil {
 			observation.Err, observation.Refused = sendErr, serverPublishRefusal(sendErr)
 			observation.Sent = ack != nil || observation.Refused || live && sendUnanswered(sendErr)
@@ -4187,25 +4197,20 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 	live := false
 	// sentAgain is send, sent again while no stream takes the publish (sentAgainWhileNoStream), with
 	// the moment its first send began and the message of its last send, whose answer it returns.
+	// Each send it makes again first reports the one before it, which no stream took (observe).
 	sentAgain := func() (time.Time, *nats.Msg, *nats.PubAck, error) {
 		var first time.Time
 		var last *nats.Msg
-		var prevAck *nats.PubAck
-		var prevErr error
-		var prevLive bool
-		attempts := 0
+		var lastErr error
 		ack, err := sentAgainWhileNoStream(ctx, func() (*nats.PubAck, error) {
-			if attempts > 0 {
-				observe(prevAck, prevErr, prevLive)
-			}
-			attempts++
+			observe(nil, lastErr, live)
 			live = ctx.Err() == nil
 			sentAt, sent, ack, err := send()
+			pending = true
 			if first.IsZero() {
 				first = sentAt
 			}
-			last = sent
-			prevAck, prevErr, prevLive = ack, err, live
+			last, lastErr = sent, err
 			return ack, err
 		}, willNotTake)
 		return first, last, ack, err

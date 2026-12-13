@@ -122,31 +122,15 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 		holders = read
 	}
 	judged := judgmentOf(topic, holders)
-	visited, _ := ctx.Value(countVisitsKey{}).(func(from countStore, sessionID string))
-	counted := map[string]struct{}{}
-	count := func(from countStore, sessionID string, topics []string) {
-		if visited != nil {
-			visited(from, sessionID)
-		}
-		if sessionID == sender {
-			return
-		}
-		if _, dup := counted[sessionID]; dup || !judged.keeps(sessionID, topics) {
-			return
-		}
-		counted[sessionID] = struct{}{}
+	judged.visited, _ = ctx.Value(countVisitsKey{}).(func(from countStore, sessionID string))
+	total := judged.eachRecipient(d, func(sessionID string) bool { return sessionID == sender }, func(sessionID string) {
 		if connected == nil {
 			return
 		}
 		if _, state := d.sessions.Lookup(sessionID); state == session.Live {
 			*connected++
 		}
-	}
-	d.known.MatchEach(topic, func(record session.KnownSession) { count(knownSessionRecords, record.SessionID, record.Topics) })
-	for _, interest := range d.registry.MatchAllMachines(topic) {
-		count(interestRows, interest.SessionID, interest.Topics)
-	}
-	total := len(counted)
+	})
 	return &total, connected
 }
 
@@ -171,9 +155,10 @@ const (
 	interestRows
 )
 
-// recipientJudgment is what recipientCounts judges each matched session's topics by: the holders
-// of the lane subject is published on (store.Registry.ReadLaneHolders), whether a session naming
-// subject itself follows it (literal), and what it has read of each topic it judged (facts).
+// recipientJudgment is what the publish route's count (recipientCounts) and the stream census
+// (censusCountOf) judge each matched session's topics by: the holders of the lane subject is
+// stored on (store.Registry.ReadLaneHolders), whether a session naming subject itself follows it
+// (literal), and what it has read of each topic it judged (facts).
 type recipientJudgment struct {
 	holders store.LaneHolders
 	subject string
@@ -185,6 +170,8 @@ type recipientJudgment struct {
 	// (topicFact): the followers of a broad topic share most of their topics, so one count reads
 	// each of those once rather than once for each follower.
 	facts map[string]topicFact
+	// visited is the test's matcher-output hook, before exclusions or deduplication.
+	visited func(from countStore, sessionID string)
 }
 
 // topicFact is what holds of one topic for every session that follows it, against the subject of
@@ -253,7 +240,10 @@ func (j recipientJudgment) filtered(sessionID, topic string) bool {
 // the records, so it must not call back into that store or block (session.KnownSessions.MatchEach).
 func (j recipientJudgment) eachRecipient(d *listenerDeps, skip func(sessionID string) bool, visit func(sessionID string)) int {
 	counted := map[string]struct{}{}
-	count := func(sessionID string, topics []string) {
+	count := func(from countStore, sessionID string, topics []string) {
+		if j.visited != nil {
+			j.visited(from, sessionID)
+		}
 		if skip(sessionID) {
 			return
 		}
@@ -265,9 +255,9 @@ func (j recipientJudgment) eachRecipient(d *listenerDeps, skip func(sessionID st
 			visit(sessionID)
 		}
 	}
-	d.known.MatchEach(j.subject, func(record session.KnownSession) { count(record.SessionID, record.Topics) })
+	d.known.MatchEach(j.subject, func(record session.KnownSession) { count(knownSessionRecords, record.SessionID, record.Topics) })
 	for _, interest := range d.registry.MatchAllMachines(j.subject) {
-		count(interest.SessionID, interest.Topics)
+		count(interestRows, interest.SessionID, interest.Topics)
 	}
 	return len(counted)
 }

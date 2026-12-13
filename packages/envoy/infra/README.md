@@ -5836,23 +5836,17 @@ asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-min
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
 
-After the session consumers' calls, in `ListenerPermissions`, `ListenerHostPermissions` and
-`WebhookListenerHostPermissions`, and at the end of `DispatchPermissions`' publish list, comes the
-read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
-(`bus.StreamConsumerNamesSubject`), the one stream's alone. A start of the listener that moves the
-role lanes off a stream an older listener created with them lists the stream's consumers with it,
-page by page, before it reads and updates each one; a grant without it refuses that start at its
-first page. It reads names alone, no consumer's configuration. `HostPermissions`,
-`SessionPermissions` and the auth service's session grant hold none of it, and `EdgePermissions`
-takes it out, since an edge listener owns no stream.
+After the session consumers' calls, in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and at the end of `DispatchPermissions`' publish list, comes the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS` (`bus.StreamConsumerNamesSubject`), the one stream's alone.
+A listener's start that moves the role lanes off a stream an older listener created with them lists the stream's consumers with it, page by page, before it reads and updates each one; a grant without it refuses that start at its first page.
+It reads names alone, no consumer's configuration.
+`HostPermissions`, `SessionPermissions` and the auth service's session grant hold none of it, and `EdgePermissions` takes it out, since an edge listener owns no stream.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
 
-After the read of the stream's consumer names, and in `ListenerPermissions`,
-`ListenerHostPermissions` and `WebhookListenerHostPermissions` alone, come the calls of the census
+After the read of the stream's consumer names, and in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions` alone, come the calls of the census
 bucket `envoy_census` (`natsgrant.Census`), which holds the stream census's committed record and
 the floor counting's checkpoint: the calls nats.go's KV makes on the bucket with its create and
 the keeper's raise (`natsgrant.KVWrite` of the bucket, from `$JS.API.STREAM.INFO.KV_envoy_census`
@@ -5868,9 +5862,7 @@ measurement user hold none of its writes and not its purge. Adding these subject
 hub's rendered authorization, as any change to a set does: a VM hub is replaced, a clustered hub
 reloads it, and a listener under the NATS auth service takes the grant at its next connection.
 
-Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
-come the session consumers' selection bucket's calls, `envoy_session_consumers`,
-which a listener in the fresh consumer naming mode
+Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions` come the session consumers' selection bucket's calls, `envoy_session_consumers`, which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
 in the default fixed mode reads at its start and on every new connection, making no consumer call
 on that connection until the read says the cutover has not converted the bucket: the leader read
@@ -6202,16 +6194,12 @@ filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `d
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix; the intake processor's coverage ask: it
-publishes `envoy.intake.coverage.ask` and subscribes its own machine's answers,
-`envoy.intake.coverage.reply.<m>.>`; and, last, the read of the stream's consumer names,
-`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, kept for rolling compatibility with older Dispatch
-builds that still ran the stream migration at start (current Dispatch connects with `bus.Connect`
-and runs no migration). It holds no subject of `envoy_intake_state`. A
-`gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the user, so it holds
-none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a
-read of a session's relay subject, that is refused.
+agent-stream frames; publication and subscription on `dispatch.rooms.>` for document-room messages and their replies under the same prefix; the intake processor's coverage ask: it publishes `envoy.intake.coverage.ask` and subscribes its own machine's answers, `envoy.intake.coverage.reply.<m>.>`; and, last, the read of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`.
+The listener beside `envoy-dispatch`, which shares this user and owns the stream (`bus.ConnectOwningStream`), uses that read when its start migrates a stream that still carries the role lanes.
+The grant also remains compatible with older Dispatch builds that ran the stream migration at start; current Dispatch connects with `bus.Connect` and runs no migration.
+It holds no subject of `envoy_intake_state`.
+A `gcp:NatsHub` user with `dispatchMachineId` holds it.
+No session shares the user, so it holds none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
 denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to
@@ -6837,11 +6825,11 @@ a later release.
 The listener's set covers a stream it creates, or one a listener of the same names created. A
 stream an older listener created with the role lanes on it is migrated by the listener's start-up
 (`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
-consumers, reads and updates every one, and purges the role lanes. The set grants the list
-(`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`) and, through the session consumers' calls, the
-read and update of every consumer, but not the purge of `ENVOY_NOTIFICATIONS`, so on such a stream,
-as on a hub given a backup of one, the server refuses the migration at its purge.
-Dispatch's server connects with `bus.Connect` and does not attempt the stream migration.
+consumers, reads and updates every one, and purges the role lanes.
+The set grants the list (`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`) and, through the session consumers' calls, the read and update of every consumer, but not the purge of `ENVOY_NOTIFICATIONS`.
+On such a stream, as on a hub given a backup of one, the server refuses the migration at its purge.
+The listener beside `envoy-dispatch`, which shares Dispatch's user and owns the stream (`bus.ConnectOwningStream`), attempts the same migration: its grant holds the list but reads no consumer but Dispatch's own durables and its listener's, so the server refuses it the read of the first other consumer the list names, and the start returns that refusal, naming the consumer.
+`envoy-dispatch` itself connects with `bus.Connect` and does not attempt the stream migration.
 It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.
 
 ## Changing the module

@@ -491,7 +491,7 @@ type SessionRegistry struct {
 	// changed is every change the work under r.mu made, lapsed every session whose entry it
 	// dropped at its deadline or for lack of evidence in a completed read (lapsedLocked,
 	// sweptLocked), and deleted every session whose entry a delivered delete or purge marker
-	// removed while no delete of this registry's own was in flight for it (sessionCache.Apply).
+	// removed while no delete of this registry's own was in flight for it (sessionCache.apply).
 	// unlockAndNotify reports them once the lock is released. Guarded by r.mu.
 	changed []Change
 	lapsed  []string
@@ -820,10 +820,9 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 }
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could not
-// decode, which evicted the session. A delete or purge marker that removed the entry the copy held
-// is reported to OnDelete, unless a delete of this registry's own is in flight for the session
-// (beginOwnDeleteLocked), whose marker it can be. A record BeforeMoveHeard takes is applied when
-// that hook applies it, and not here.
+// decode, which evicted the session. A record BeforeMoveHeard takes is applied when that hook
+// applies it, and not here. A delete or purge marker that removes a cached entry is reported to
+// OnDelete unless a delete of this registry's own is in flight (beginOwnDeleteLocked).
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	if hold := BeforeMoveHeard; hold != nil && hold(entry.Key, func() { c.apply(entry) }) {
 		return
@@ -1614,10 +1613,8 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 func (r *SessionRegistry) GetRevision(sessionID string) (SessionEntry, uint64, error) {
 	now := r.now()
 	r.mu.RLock()
-	// The epoch is read inside mu, beside the entry and the fence: the copy takes a new read's
-	// epoch (sessionCache.BeginRead) and moves its fence only under mu, so FenceFor compares this
-	// epoch with the copy's own as of one moment. The field is set once when the registry opens;
-	// only a test replaces it, and it does so under mu (useKV).
+	// The watcher field is read under r.mu, which a test holds for writing when it replaces the
+	// field (useKV, cmd/listener's swapSessionHandle): the relay loop calls this beside such a swap.
 	var epoch uint64
 	if r.watcher != nil {
 		epoch = r.watcher.Epoch()

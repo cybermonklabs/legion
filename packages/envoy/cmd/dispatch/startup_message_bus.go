@@ -118,10 +118,7 @@ func dispatchPublisherOptions(env settingValues) []bus.ConnectOption {
 	}
 }
 
-// natsInboxPrefix is DISPATCH_NATS_INBOX_PREFIX as every Dispatch NATS client that sends
-// JetStream API requests takes it, used as written (bus.WithInboxPrefix): the server's publisher
-// and intakes and redeliver-webhooks' client name their request replies under it, so a recorder of
-// $JS.API.> tells this process's requests from another program's. Empty keeps NATS's _INBOX.
+// A recorder can attribute every Dispatch API request by its reply subject.
 func natsInboxPrefix(env settingValues) bus.DialOption {
 	return bus.WithInboxPrefix(env.get("DISPATCH_NATS_INBOX_PREFIX"))
 }

@@ -181,23 +181,28 @@ func (l *Listener) AwaitHealthy(t testing.TB) {
 func CensusCaughtUp(t testing.TB, stream jetstream.Stream) uint64 {
 	t.Helper()
 	var last uint64
+	// reading is the last whole reading, which a failed read names beside its error: the wait reads
+	// once more at its give-up moment, under testwait.Context, whose deadline is that moment, so
+	// that read fails and a give-up would otherwise name its error and not where the census stood.
+	reading := "none"
+	failed := func(what string) string { return what + "; the last whole reading: " + reading }
 	testwait.Until(t, "the census to acknowledge every message the stream holds", func() (string, bool) {
 		ctx := testwait.Context(t)
 		state, err := stream.Info(ctx)
 		if err != nil {
-			return err.Error(), false
+			return failed(err.Error()), false
 		}
 		last = state.State.LastSeq
 		durable, err := stream.Consumer(ctx, bus.CensusDurable)
 		if err != nil {
-			return fmt.Sprintf("the stream's last sequence %d, the census durable: %v", last, err), false
+			return failed(fmt.Sprintf("the stream's last sequence %d, the census durable: %v", last, err)), false
 		}
 		info, err := durable.Info(ctx)
 		if err != nil {
-			return fmt.Sprintf("the stream's last sequence %d, the census durable's info: %v", last, err), false
+			return failed(fmt.Sprintf("the stream's last sequence %d, the census durable's info: %v", last, err)), false
 		}
-		return fmt.Sprintf("the stream's last sequence %d, the durable's floor %d with %d pending and %d unacknowledged", last, info.AckFloor.Stream, info.NumPending, info.NumAckPending),
-			info.AckFloor.Stream == last && info.NumPending == 0 && info.NumAckPending == 0
+		reading = fmt.Sprintf("the stream's last sequence %d, the durable's floor %d with %d pending and %d unacknowledged", last, info.AckFloor.Stream, info.NumPending, info.NumAckPending)
+		return reading, info.AckFloor.Stream == last && info.NumPending == 0 && info.NumAckPending == 0
 	})
 	return last
 }

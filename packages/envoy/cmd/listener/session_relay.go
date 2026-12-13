@@ -358,10 +358,10 @@ type sessionRelays struct {
 	// taken before that list. gain is the evidence of the bind whose gain the loop applies
 	// (bindings), which each relay that gain starts keeps (relayRecord.gain); nil otherwise.
 	// gaining is set while the loop applies a gain, which makes each relay it starts one the gain
-	// made, and registering holds the sessions a registration was under way for since the pass
-	// took its notices (relayRegistrations.take), whose relays a pass starts are ones a
-	// registration made (startCauseOf). listRefusedLogged is set once a list refused for want of
-	// the grant is logged. Only the loop reads or writes the fields.
+	// made, and registering holds the sessions a registration was under way for since the pass took
+	// its notices (relayRegistrations.take), whose relays a pass starts are ones a registration made
+	// (startCauseOf). listRefusedLogged is set once a list refused for want of the grant is logged.
+	// Only the loop reads or writes the fields.
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
 	gain              *bindEvidence
@@ -867,8 +867,7 @@ func (cfg *listenerDeliveryHandlerConfig) sessionReplyInbox() string {
 
 // startSessionRelays starts the relay of delivery's session consumers and makes it delivery's
 // relay (sessionDelivery.relay). It relays nothing until setOwned(true).
-// bindings is the final holder of the listener's bind evidence, nil for a test that keeps none.
-// It is set before session-cache callbacks are registered and never replaced after that.
+// bindings is the listener's holder of its binds' evidence, nil for a test that keeps none.
 //
 // Its frames' reply subjects are under an inbox of its own (sessionReplyInbox), which it
 // subscribes on the session consumers' connection. An edge listener's consumers hold at most
@@ -932,8 +931,7 @@ func (m *sessionRelays) holdsBinding() bool { return m != nil && m.owned.Load() 
 
 // setOwned records whether this task holds its machine's durable binding. Gaining it starts the
 // relay of every session the cache holds for this machine, each restarted at its ack floor; losing
-// it stops every relay. The consumer sweep hears of each gain and loss (sweep), so that its next
-// pass after a gain waits for the list the loop makes for it.
+// it stops every relay.
 //
 // The change, the sweep's notice and the notice to the loop are made together under eventsMu: the
 // loop never reads the change without its notice, and the sweep hears of a gain before the loop
@@ -953,16 +951,13 @@ func (m *sessionRelays) setOwned(owned bool) {
 		m.eventsMu.Unlock()
 		return
 	}
+	m.ownershipChanged = true
 	if owned {
+		m.ownedBind = m.bindings.evidence()
 		m.sweep.bindingGained()
 	} else {
-		m.sweep.bindingLost()
-	}
-	m.ownershipChanged = true
-	if !owned {
 		m.ownershipLost = true
-	} else {
-		m.ownedBind = m.bindings.evidence()
+		m.sweep.bindingLost()
 	}
 	m.eventsMu.Unlock()
 	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
@@ -1542,6 +1537,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		// Recorded before the unlock (relayRun.restartedAt); its records are written after it
 		// (takeStart).
 		var written relayStartWrites
+		if err == nil && kept {
+			run.restartedAt.Store(run.listedAt)
+		}
+		unlock()
 		if err == nil && kept {
 			m.consumerCounts().started(sessionID, start)
 			written = m.takeStart(run, start)

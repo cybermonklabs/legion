@@ -246,20 +246,21 @@ the fresh consumer naming mode and never makes the bucket itself
 the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
 runs a listener.
 
-The same sets that hold the session consumers' calls, and `DispatchPermissions` beside them (kept
-on Dispatch for rolling compatibility with older builds that ran the stream migration at start),
-hold the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
-(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which the start of a listener
-that moves the role lanes off a stream an older listener created with them lists the stream's
-consumers. A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant
-takes it out.
+The same sets that hold the session consumers' calls, and `DispatchPermissions` beside them, hold
+the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which a listener's start that
+moves the role lanes off a stream an older listener created with them lists the stream's consumers.
+`DispatchPermissions` holds it for the listener beside `envoy-dispatch`, which connects as
+Dispatch's user; `envoy-dispatch` itself owns no stream.
+The same grant remains compatible with older Dispatch builds that ran the stream migration at start.
+A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant takes it out.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the task bucket `legion_tasks`.
 The topology service keeps its declared store's provisioning calls
 ([Permission sets](../README.md#permission-sets)).
 
-The same three sets, and no other, also hold the calls of the census bucket `envoy_census`
+`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no other set, also hold the calls of the census bucket `envoy_census`
 (`natsgrant.Census`), which holds the stream census's committed record and the floor counting's
 checkpoint: the bucket's KV calls with its create and the keeper's raise, and
 `$JS.API.STREAM.PURGE.KV_envoy_census`, which the census store sends filtered to one deleted

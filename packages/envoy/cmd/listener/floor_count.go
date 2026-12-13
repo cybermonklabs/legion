@@ -609,7 +609,7 @@ func (f *floorCounter) commit(ctx context.Context, next *floorState) {
 		return
 	}
 	f.series.withhold()
-	f.observe(ctx, barrierFloorBeforeCommit, f.observed(f.at))
+	f.observe(ctx, barrierFloorBeforeCommit, f.observedAt(f.at))
 	commitCtx, cancel := f.within(ctx)
 	commit, err := f.cfg.store.CommitFloor(commitCtx, f.at, censusstate.FloorProposal{Stream: f.stream, Owner: f.owner, State: raw})
 	cancel()
@@ -639,14 +639,14 @@ func (f *floorCounter) landed(ctx context.Context, read censusstate.FloorRead, s
 	f.at, f.state, f.stream, f.claimed = read, state, read.Record.Stream, true
 	clear(f.outstanding)
 	clear(f.warned)
-	report := f.observed(read)
+	report := f.observedAt(read)
 	f.observe(ctx, barrierFloorAfterCommitBeforePublish, report)
 	f.series.publish(state.pending())
 	f.observe(ctx, barrierFloorAfterPublish, report)
 }
 
-// observed is the floor boundaries' report of read's checkpoint.
-func (f *floorCounter) observed(read censusstate.FloorRead) observedFloor {
+// observedAt is the floor boundaries' report of read's checkpoint.
+func (f *floorCounter) observedAt(read censusstate.FloorRead) observedFloor {
 	report := observedFloor{Revision: read.Revision}
 	if read.Record != nil {
 		report.Nonce = read.Record.Nonce

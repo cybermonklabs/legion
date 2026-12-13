@@ -31,6 +31,15 @@ func TestTheRecorderGivesEachJetStreamRequestToItsProgram(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, recorder.Close()) })
 
+	// An answered request is not yet one the recorder's connection has: the server hands a request
+	// to its subscriptions one after another on the read goroutine of the connection that sent it,
+	// JetStream's API subscription and the recorder's in an order of its own, and JetStream answers
+	// on goroutines of its own, so a program can hold its answer before the request is queued for
+	// the recorder. The server answers a connection's ping only once that goroutine has handled
+	// everything sent before it, so each program flushes its connection after its last request
+	// (Recorder.Flush: "flush those connections first"). The requests below go out on the
+	// recorder's own connection, ahead of its Flush, and need no flush of their own.
+	ctx := testnats.Context(t)
 	var programs sync.WaitGroup
 	for _, row := range []struct {
 		prefix string
@@ -47,6 +56,9 @@ func TestTheRecorderGivesEachJetStreamRequestToItsProgram(t *testing.T) {
 				}
 				_ = recorder.Counts()
 				_ = recorder.Subjects()
+			}
+			if err := conn.FlushWithContext(ctx); err != nil {
+				t.Errorf("flush %s's connection after its requests: %v", row.prefix, err)
 			}
 		})
 	}

@@ -240,9 +240,9 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 // attempt-dedupe skip and reports no second wake. A report the stream did not store both copies
 // of sends the message back for the agent wait, so its next delivery reads the record again and
 // tries the report again; it takes a free slot when there is one, and is sent back whether or not
-// it got one. At the stream's last delivery (consumerMaxDeliver), or with nothing that redelivers
-// or bounds the message - a core delivery, or metadata that does not parse - a report not stored
-// is logged and the message is acknowledged, since the stream sends it no more.
+// it got one. At the stream's last delivery (deliveryMessage.lastDelivery), or with nothing that
+// redelivers or bounds the message - a core delivery, or metadata that does not parse - a report
+// not stored is logged and the message is acknowledged, since the stream sends it no more.
 //
 // An edge listener reports no wake (cfg.edge): its grant may not publish the wake topic
 // (natsgrant.Edge), so the stream would never store the report and the message would be sent

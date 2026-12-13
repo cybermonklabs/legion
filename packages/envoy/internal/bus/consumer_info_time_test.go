@@ -103,7 +103,7 @@ func TestTheDurableJudgmentUsesTheReplyTimestamp(t *testing.T) {
 	if _, err := responder.Subscribe(streamInfoSubject, func(msg *nats.Msg) { _ = msg.Respond(stream.Reply) }); err != nil {
 		t.Fatalf("subscribe the stream info subject: %v", err)
 	}
-	if err := responder.FlushWithContext(forgedWait(t)); err != nil {
+	if err := responder.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush the responder's subscriptions: %v", err)
 	}
 	client, err := Connect([]string{uri}, answered(t)...)

@@ -250,8 +250,9 @@ func TestARecordWriteAtRevisionZeroIsRefusedWhereTheRecordExists(t *testing.T) {
 // answerLost is a bucket handle whose writes of FrontierKey land and answer as a connection that
 // lost their answer does, while lose is set; land false writes nothing and answers the same, a
 // write the server never stored. after, when set, runs once the write is made, before it answers.
-// The store sends its commit under its caller's context (bus.KeyValue.UpdateWithin), through the
-// bucket's jetstream handle, so useKV installs the twin there too (Watching).
+// The store sends that write under its caller's context (bus.KeyValue.UpdateWithin), through the
+// bucket's jetstream handle, so the fault is the handle's jetstream twin's (Watching), which useKV
+// installs.
 type answerLost struct {
 	natsgo.KeyValue
 	lose  atomic.Bool
@@ -263,7 +264,7 @@ func (kv *answerLost) Update(key string, value []byte, revision uint64) (uint64,
 	return kv.update(key, func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
 }
 
-// update is a write of key through either handle, which write sends to the bucket.
+// update applies the same lost-answer fault to legacy and context-bound writes.
 func (kv *answerLost) update(key string, write func() (uint64, error)) (uint64, error) {
 	if key != FrontierKey || !kv.lose.Load() {
 		return write()

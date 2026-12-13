@@ -186,14 +186,34 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_NATS_INBOX_PREFIX": func(t *testing.T) {
-		// Its readers: the server's NATS clients, whose publisher's connect this is
-		// (dispatchPublisherOptions, as main makes it), and redeliver-webhooks' client. Each names its
-		// request replies under the prefix, so the one recorder of $JS.API.> holds its requests
-		// there; unset, a client keeps NATS's _INBOX.
+		// Provisioning precedes the recorder so it sees only the publisher's and sweep's requests.
 		_, url := testnats.Start(t)
+		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 		const server, sweep = "_INBOX_settings_server", "_INBOX_settings_sweep"
 		recorder := testnats.RecordJSAPI(t, url, server, sweep, "_INBOX")
-		readStreamAsPublisher(t, url, map[string]string{"DISPATCH_NATS_INBOX_PREFIX": server})
+		connectPublisher := func(prefix string) {
+			values := map[string]string{"NATS_URLS": url}
+			if prefix != "" {
+				values["DISPATCH_NATS_INBOX_PREFIX"] = prefix
+			}
+			cfg, err := envoyJSON(t, values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			met, intakeCounts, apiBank, publishes := dispatchMetrics()
+			state := &startupState{
+				env: bootEnvironment(values), boot: resolveWith(t, values), envoyConfig: cfg,
+				ctx: ctx, cancel: cancel, met: met, intakeCounts: intakeCounts, apiBank: apiBank, publishes: publishes,
+			}
+			closeStream, closeNATS := state.connectMessageBus()
+			t.Cleanup(func() {
+				cancel()
+				closeStream()
+				closeNATS()
+			})
+		}
+		connectPublisher(server)
 		key, pemText := githubapptest.Key(t)
 		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 		var stdout logtest.Buffer
@@ -215,7 +235,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if counts := recorder.Counts(); counts[server] == 0 || counts[sweep] == 0 || counts["_INBOX"] != 0 || counts[jsapitap.Unattributed] != 0 {
 			t.Errorf("JetStream API requests by inbox prefix: %v; want the publisher's under %s and redeliver-webhooks' under %s, and none under another", counts, server, sweep)
 		}
-		readStreamAsPublisher(t, url, nil)
+		connectPublisher("")
 		if err := recorder.Flush(testwait.Context(t)); err != nil {
 			t.Fatal(err)
 		}
@@ -263,22 +283,4 @@ func connectSettingsBus(t *testing.T, url string) *bus.Client {
 	}
 	t.Cleanup(client.Close)
 	return client
-}
-
-// readStreamAsPublisher connects as the server's publisher does (dispatchPublisherOptions), with
-// the settings values over the boot environment, and makes the publisher's start read of the stream
-// (checkStreamAtStart), one JetStream API request.
-func readStreamAsPublisher(t *testing.T, url string, values map[string]string) {
-	t.Helper()
-	client, err := bus.Connect([]string{url}, dispatchPublisherOptions(bootEnvironment(values))...)
-	if err != nil {
-		t.Fatalf("connect as the publisher: %v", err)
-	}
-	defer client.Close()
-	if !client.AwaitConnected(testwait.Context(t)) {
-		t.Fatal("the publisher's client never connected")
-	}
-	if _, err := client.StreamExists(testwait.Context(t)); err != nil {
-		t.Fatalf("the publisher's read of the stream: %v", err)
-	}
 }

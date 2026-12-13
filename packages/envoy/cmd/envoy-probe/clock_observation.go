@@ -43,10 +43,17 @@ import (
 // times the probe serves and writes read as whole seconds until the clock is moved.
 var probeClock = clocktest.New(time.Now().Truncate(time.Second))
 
-// observation is the controlled clock and the start of the control server on the loopback
-// address ENVOY_PROBE_CONTROL_ADDR names, whose bound address the probe writes. It refuses an
-// address that is not loopback, and no address at all, since the clock moves only through it.
-func observation(lookup func(string) (string, bool)) (clock.Clock, func(*probe.Probe) error, error) {
+// init replaces observation's default (clock_real.go), the real clock and no control, with this
+// build's controlled clock and control server.
+func init() {
+	observation = observationControl
+}
+
+// observationControl is this build's observation: the controlled clock and the start of the
+// control server on the loopback address ENVOY_PROBE_CONTROL_ADDR names, whose bound address the
+// probe writes. It refuses an address that is not loopback, and no address at all, since the clock
+// moves only through it.
+func observationControl(lookup func(string) (string, bool)) (clock.Clock, func(*probe.Probe) error, error) {
 	addr, _ := lookup(probe.ControlAddrSetting)
 	if addr = strings.TrimSpace(addr); addr == "" {
 		return nil, nil, fmt.Errorf("%s is required by the probe's observation build: its clock moves only through that control server", probe.ControlAddrSetting)

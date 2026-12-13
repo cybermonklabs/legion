@@ -1,3 +1,5 @@
+//go:build unix
+
 package listenertest_test
 
 import (

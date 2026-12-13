@@ -304,7 +304,18 @@ type deregistrationFaults struct {
 	release  chan struct{}
 }
 
-func (kv *deregistrationFaults) beforeDelete(key string) error {
+func (kv *deregistrationFaults) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	if _, err := kv.fault(key); err != nil {
+		return err
+	}
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+// fault runs the row's fault for a delete of key through this handle or its jetstream twin, before
+// the delete is sent: it writes the stored record back through the legacy handle (lostRace),
+// answers natsgo.ErrTimeout (failing), or reports its arrival and waits for the row's release
+// (held), and it reports whether the delete was held. Every other key passes.
+func (kv *deregistrationFaults) fault(key string) (bool, error) {
 	kv.mu.Lock()
 	lostRace, failing, held := key == kv.lostRace, key == kv.failing, key == kv.held
 	arrived, release := kv.arrived, kv.release
@@ -313,37 +324,51 @@ func (kv *deregistrationFaults) beforeDelete(key string) error {
 	case lostRace:
 		entry, err := kv.KeyValue.Get(key)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if _, err := kv.KeyValue.Put(key, entry.Value()); err != nil {
-			return err
+			return false, err
 		}
 	case failing:
-		return natsgo.ErrTimeout
+		return false, natsgo.ErrTimeout
 	case held:
 		close(arrived)
 		<-release
 	}
-	return nil
+	return held, nil
 }
 
-func (kv *deregistrationFaults) Delete(key string, opts ...natsgo.DeleteOpt) error {
-	if err := kv.beforeDelete(key); err != nil {
-		return err
-	}
-	return kv.KeyValue.Delete(key, opts...)
+// wrap is the faults over handle, for WithSessionBucketWrap: over its legacy handle, and as its
+// jetstream twin (deregistrationFaultsJS) over the jetstream handle the registry's deletes under
+// their caller's context go through (watchHandleFor).
+func (kv *deregistrationFaults) wrap(handle bus.KeyValue) bus.KeyValue {
+	kv.KeyValue = handle.Legacy()
+	return bus.NewKeyValue(kv, watchHandleFor(kv, handle.WatchHandle()), handle.Streams())
 }
 
-type deregistrationWatchFaults struct {
+func (kv *deregistrationFaults) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &deregistrationFaultsJS{KeyValue: inner, kv: kv}
+}
+
+// deregistrationFaultsJS is deregistrationFaults' jetstream twin, which the route's deletes reach
+// (bus.KeyValue.DeleteWithin, and so DeleteAt and DeleteAtRead): each delete takes the same fault
+// over the wrapper's own state (deregistrationFaults.fault). A held delete stands for one already
+// on the wire when the route or its caller stops waiting, so it is sent under a context their end
+// does not end (context.WithoutCancel), as the legacy delete, which takes no context, went on.
+type deregistrationFaultsJS struct {
 	jetstream.KeyValue
-	faults *deregistrationFaults
+	kv *deregistrationFaults
 }
 
-func (w *deregistrationWatchFaults) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	if err := w.faults.beforeDelete(key); err != nil {
+func (j *deregistrationFaultsJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	held, err := j.kv.fault(key)
+	if err != nil {
 		return err
 	}
-	return w.KeyValue.Delete(ctx, key, opts...)
+	if held {
+		ctx = context.WithoutCancel(ctx)
+	}
+	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
 // hold arms a held delete of key and returns its arrival and release.
@@ -370,10 +395,7 @@ func TestEachDeregistrationIsCountedOnceByResultAndCaller(t *testing.T) {
 	t.Run("each result of a session's request", func(t *testing.T) {
 		t.Parallel()
 		faults := &deregistrationFaults{}
-		_, sessions := setupSessionsTest(t, nil, nil, session.WithSessionBucketWrap(func(raw bus.KeyValue) bus.KeyValue {
-			faults.KeyValue = raw.Legacy()
-			return bus.NewKeyValue(faults, &deregistrationWatchFaults{KeyValue: raw.WatchHandle(), faults: faults}, raw.Streams())
-		}))
+		_, sessions := setupSessionsTest(t, nil, nil, session.WithSessionBucketWrap(faults.wrap))
 		met := metrics.New()
 		budget := clocktest.New(time.Now())
 		handler := deleteSessionHandler(&listenerDeps{sessions: sessions, census: newCensusSeries(met), clock: budget}, logging.New("test"))
@@ -553,7 +575,7 @@ func TestDeregistrationCountsOnlyItsFirstFinalStatus(t *testing.T) {
 			handler.ServeHTTP(writer, httptest.NewRequest(http.MethodDelete, "/v1/sessions/ses_absent_panic", nil))
 		}()
 		if !panicked || writer.Code != http.StatusOK {
-			t.Fatalf("panic=%t, status=%d; want a propagated panic after200", panicked, writer.Code)
+			t.Fatalf("panic=%t, status=%d; want a propagated panic after 200", panicked, writer.Code)
 		}
 		requireDeregistrations(t, met, map[[2]string]float64{{"deleted", "session"}: 1})
 	})
@@ -595,7 +617,7 @@ func TestDeregistrationCountsOnlyItsFirstFinalStatus(t *testing.T) {
 		writer := &deregistrationStatusWriter{ResponseRecorder: httptest.NewRecorder(), after: cancel}
 		handler.ServeHTTP(writer, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/sessions/ses_absent_commit?client_instance_id=instance", nil))
 		if writer.Code != http.StatusOK || ctx.Err() == nil {
-			t.Fatalf("status=%d, context=%v; want200 with the caller ended after it", writer.Code, ctx.Err())
+			t.Fatalf("status=%d, context=%v; want 200 with the caller ended after it", writer.Code, ctx.Err())
 		}
 		requireDeregistrations(t, met, map[[2]string]float64{{"deleted", "session"}: 1})
 	})

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -19,7 +20,7 @@ import (
 )
 
 // l-v-floor, the floor counting's process check (docs/architecture.md, "Service durables", "The
-// census bucket"; D15 F11-F15): listener executables of the observation build count the floors of a
+// census bucket"; cases F11-F15): listener executables of the observation build count the floors of a
 // filtered durable named as the daemon's are and of a durable outside the list in code, which the
 // test acknowledges on as their programs would, beside a session's consumer and the census
 // durable. The test keeps its own count of each acknowledgement and of each message it made
@@ -251,7 +252,11 @@ func servedPositions(t *testing.T, listener *censusListener) map[string]uint64 {
 func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", floorLivePayload), []string{"-js"}, true)
-	env := []string{config.StreamCensusListIntervalEnvVar + "=2s"}
+	// No session consumer sweep may pass during the run (reapWiringSweepInterval): the fixture's
+	// session consumer is one of a session the registry never holds, so a sweep reads it as gone,
+	// and its delete stores a resume record on the notification stream, a message the census is
+	// pinned to deliver, which ends the quiet the gap below waits on.
+	env := []string{config.StreamCensusListIntervalEnvVar + "=2s", "ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL=" + reapWiringSweepInterval(t).String()}
 	a := startCensusListener(t, uri, "floor-a", env...)
 	wire := newCensusWire(t, uri, nil)
 	wire.caughtUp(t)
@@ -500,10 +505,26 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	between := rig.storeN(t, floorWakeSubject, 2)
 	run.wire.caughtUp(t)
 	kept = run.read(t, "the gap: before the holder stops", holder)
+	// The gap's premise: the fixture's session consumer is still on the stream, so no session
+	// consumer sweep deleted it and stored a resume record the census would be pinned to deliver.
+	if _, err := run.wire.consumers.Info(run.wire.ctx, floorLiveSession); errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("the gap: the session consumer of %s is gone before the holder stops: a session consumer sweep took it and stored a resume record, so the gap's stream is not quiet", floorLiveSession)
+	} else if err != nil {
+		t.Fatalf("the gap: read the session consumer of %s: %v", floorLiveSession, err)
+	}
 	holder.Killed(t)
+	// reading is the pin wait's last whole reading, which a failed read names beside its error:
+	// the wait reads once more at its give-up moment, under the wire's testwait.Context, whose
+	// deadline is that moment, so that read fails and would otherwise name its error alone and
+	// not where the census durable stood (listenertest.CensusCaughtUp).
+	reading := "none"
 	testwait.Until(t, "the census durable's pin to lapse on the quiet stream", func() (string, bool) {
-		pin := run.wire.info(t).PinnedClientID
-		return pin, pin == ""
+		info, err := run.wire.consumers.CensusInfo(run.wire.ctx)
+		if err != nil {
+			return fmt.Sprintf("read the census durable's info: %v; the last whole reading: %s", err, reading), false
+		}
+		reading = fmt.Sprintf("pin id %q, delivered stream sequence %d, %d pending and %d unacknowledged", info.PinnedClientID, info.Delivered, info.NumPending, info.NumAckPending)
+		return reading, info.PinnedClientID == ""
 	})
 	run.wake.acked(t, between...)
 	run.wake.awaitFloor(t, between[1])

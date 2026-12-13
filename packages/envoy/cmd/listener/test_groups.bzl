@@ -331,6 +331,7 @@ GROUPS = [
         "TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject",
         "TestEachActReadsTheRecordInBothDirections",
         "TestEachExitOfTheSendRouteWakesAsToday",
+        "TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas",
         "TestEachSeriesOfTheNoProjectCounterReadsZeroFromTheStart",
         "TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne",
         "TestEdgeAdmitsOnlyTokensOfItsProjects",

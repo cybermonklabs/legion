@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -127,10 +128,12 @@ func awaitNativeArrival(t *testing.T, what string, arrived <-chan struct{}) {
 	}
 }
 
-// wrap is the hold over kv, for WithSessionBucketWrap.
-func (kv *nativeHold) wrap(raw bus.KeyValue) bus.KeyValue {
-	kv.KeyValue = raw.Legacy()
-	return bus.NewKeyValue(kv, watchHandleFor(kv, raw.WatchHandle()), raw.Streams())
+// wrap is the hold over handle, for WithSessionBucketWrap: over its legacy handle, and as its
+// jetstream twin (nativeHoldJS) over the jetstream handle the registry's writes and deletes under
+// their caller's context go through (watchHandleFor).
+func (kv *nativeHold) wrap(handle bus.KeyValue) bus.KeyValue {
+	kv.KeyValue = handle.Legacy()
+	return bus.NewKeyValue(kv, watchHandleFor(kv, handle.WatchHandle()), handle.Streams())
 }
 
 // take reports whether this call of key is the one the hold holds, disarming it.
@@ -164,6 +167,13 @@ func (kv *nativeHold) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &nativeHoldJS{KeyValue: inner, kv: kv}
 }
 
+// nativeHoldJS is nativeHold's jetstream twin, which the registry's native calls reach: a
+// registration's write (bus.KeyValue.UpdateWithin) and a stop's or a reap's delete
+// (bus.KeyValue.DeleteWithin, and so DeleteAt and DeleteAtRead). It holds the same call over the
+// hold's own state. The held call stands for one already on the wire when its caller stops waiting,
+// so it is sent under a context its caller's end does not end (context.WithoutCancel), as the
+// legacy call, which takes no context, went on; its answer is reported as the legacy handle names
+// it (bustest.LegacyNamed), so bus.IsCASConflict reads a lost reap.
 type nativeHoldJS struct {
 	jetstream.KeyValue
 	kv *nativeHold
@@ -175,7 +185,7 @@ func (j *nativeHoldJS) Update(ctx context.Context, key string, value []byte, las
 	}
 	close(j.kv.arrived)
 	<-j.kv.release
-	revision, err := j.KeyValue.Update(context.WithoutCancel(ctx), key, value, last)
+	revision, err := bustest.LegacyNamed(j.KeyValue.Update(context.WithoutCancel(ctx), key, value, last))
 	j.kv.answered <- err
 	return revision, err
 }
@@ -186,7 +196,7 @@ func (j *nativeHoldJS) Delete(ctx context.Context, key string, opts ...jetstream
 	}
 	close(j.kv.arrived)
 	<-j.kv.release
-	err := j.KeyValue.Delete(context.WithoutCancel(ctx), key, opts...)
+	_, err := bustest.LegacyNamed(0, j.KeyValue.Delete(context.WithoutCancel(ctx), key, opts...))
 	j.kv.answered <- err
 	return err
 }
@@ -383,7 +393,7 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 			t.Fatalf("native reaps = %v and %v, want one success and one CAS refusal", rawA, rawB)
 		}
 		if got := counterValue(t, metA, "envoy_sessions_reaped_total") + counterValue(t, metB, "envoy_sessions_reaped_total"); got != 1 {
-			t.Fatalf("existing Reaped counter totals %d, want1", got)
+			t.Fatalf("existing Reaped counter totals %d, want 1", got)
 		}
 		if got := lifecycleSample(t, metA, reapedSample) + lifecycleSample(t, metB, reapedSample); got != 1 {
 			t.Fatalf("the two listeners counted %d reaped ends in all, want 1: one record was deleted once", got)
@@ -433,7 +443,7 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 						return err
 					case "reap":
 						if reaped := reg.ReapSessions(ctx, SessionReaper{Reaped: legacy}); reaped != 0 {
-							t.Errorf("the abandoned reaper pass reported %d removals, want0", reaped)
+							t.Errorf("the abandoned reaper pass reported %d removals, want 0", reaped)
 						}
 						return ctx.Err()
 					default:
@@ -487,6 +497,6 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 func requireLateLifecycle(t *testing.T, met *metrics.Registry, series string, before int64, operation string) {
 	t.Helper()
 	if delta := lifecycleSample(t, met, series) - before; delta != 1 {
-		t.Fatalf("%s after its caller stopped waiting: %s delta = %d, want1 after independently reported native completion", operation, series, delta)
+		t.Fatalf("%s after its caller stopped waiting: %s delta = %d, want 1 after independently reported native completion", operation, series, delta)
 	}
 }

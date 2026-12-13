@@ -202,10 +202,9 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
-	// The registry prepareStartup built before any NATS client started, which the bank counts into.
-	met := startup.met
-	registerStreamMetric(met, startup.presence)
-	built.Metrics = met
+	// Reusing the pre-connect registry keeps the API on the same bank as the NATS clients.
+	registerStreamMetric(startup.met, startup.presence)
+	built.Metrics = startup.met
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
