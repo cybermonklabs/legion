@@ -4735,7 +4735,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if errors.Is(brought, runtime.ErrAwaitsPodUpdate) {
 			pod := refusingPod(brought)
 			const made = "before this start could run in it"
-			prefix := r.podWaitPrefix(ctx, row, issue.Key, slot, role, pod, made)
+			role := startRole(payload)
+			prefix := r.podWaitPrefix(ctx, row, issue.Key, targetSlot, role, pod, made)
 			return wait.Errorf("%s%s of %s: %w", prefix, role, issue.Key, brought)
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {

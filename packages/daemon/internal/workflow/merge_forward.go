@@ -293,7 +293,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, s TaskScope, pr 
 // back into merging (askMergerAtEntry). A pull request that is not open or a tree that lingers
 // tells nobody. stored is the plan of issue's run, which the ready's fact read once (claimReady).
 func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token, runs []record.Run) error {
-	pr, err := askAgain(ctx, e.store, tx, issue, stored, fact.Role, token, fact.Launch, e.now(), runs)
+	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, stored, fact.Role, token, fact.Launch, e.now(), runs)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -362,10 +362,10 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 		return err
 	}
 	var launch uint64
-	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) {
+	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) && !lostRole(merger.Role, e.cfg.Deployment) {
 		launch = merger.Launch
 	}
-	pr, err := askAgain(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, launch, e.now(), runs)
+	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, s.plan, claim.RoleMerger, token, launch, e.now(), runs)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -447,9 +447,12 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // claim the executor's row reached and no runs, which askAgain then reads where it needs them; the
 // executor makes that end without an engine, so askAgain writes the row through store (queueAsk,
 // queuedRow).
-func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
+// A ready supplies its current launch role. An ask's end supplies the asked role only after
+// judging the current launch role separately. A retained launch role can provision its own slot,
+// even when the claim's fixed agent name came from a role the deployment removed.
+func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	launch uint64, now time.Time, runs []record.Run) (*record.PullRequest, error) {
-	if launch == 0 || !record.InWorkflow(issue) {
+	if launch == 0 || !record.InWorkflow(issue) || lostRole(role, deployment) {
 		return nil, nil
 	}
 	task, run, ran, err := agentRun(ctx, store, tx, issue, stored, role, token)
@@ -574,8 +577,10 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // claim of the worker on the row's role's step as the executor read it when the row ran (the
 // daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
 // claim the delivery reached, which the executor reads before the publish, and 0 for a row that
-// ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
-// has failed or retired or the daemon holds none. It answers whether it sent the ask again.
+// ends undelivered; launch and launchRole are the current launch and role read together by the
+// executor, with launch 0 where the claim failed, retired or is absent. The role is not the
+// asked role or the agent's name. deployment is the executing daemon's current deployment.
+// It answers whether it sent the ask again.
 //
 // Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
 // row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and
@@ -599,8 +604,8 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // daemon's deliverHeld), so a copy an earlier launch's session took credits no later launch, and a
 // launch that came up and took the publish between that read and the publish is told the ask again
 // here. No launch is left untold.
-func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, key string, ask record.MergeForwardMessage, token claim.Token,
-	delivered bool, told, launch uint64, now time.Time) (bool, error) {
+func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, key string, ask record.MergeForwardMessage, token claim.Token,
+	launchRole claim.Role, delivered bool, told, launch uint64, now time.Time) (bool, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return false, err
@@ -608,11 +613,14 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 	if err := recordAskEnd(ctx, store, tx, *issue, ask, delivered, told); err != nil {
 		return false, err
 	}
+	if lostRole(launchRole, deployment) {
+		return false, nil
+	}
 	stored, err := store.Plan(ctx, tx, key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	pr, err := askAgain(ctx, store, tx, *issue, stored, ask.Role, token, launch, now, nil)
+	pr, err := askAgain(ctx, store, tx, deployment, *issue, stored, ask.Role, token, launch, now, nil)
 	return pr != nil, err
 }
 

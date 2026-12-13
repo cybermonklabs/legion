@@ -124,6 +124,8 @@ const (
 	// round, which for a launcher runtime.DriftCredentialWait names only a waiting start opens
 	// (internal/daemon's waitingStartDrift).
 	restartedByNothing
+	// A removed current role cannot restart until the deployment defines it again.
+	restartedByLostRole
 )
 
 // told is the sentence of the refusal's report that says what starts the claim of role again.
@@ -135,6 +137,8 @@ func (r refusedRestart) told(role claim.Role) string {
 		return fmt.Sprintf("the issue's tree lingers, so the daemon starts the %s again only if the tree is re-admitted.", role)
 	case restartedByNothing:
 		return fmt.Sprintf("the issue is out of the workflow and no start of the %s is queued, so nothing starts it again until one is, and no start waits to open that pod's update round for it.", role)
+	case restartedByLostRole:
+		return fmt.Sprintf("the deployment no longer defines the %s's role, so no start is queued; define that role again before starting the claim.", role)
 	}
 	return fmt.Sprintf("the daemon starts the %s again once another pod stands.", role)
 }
@@ -193,11 +197,18 @@ func startBringsBack(queued []record.QueuedSupervise) bool {
 // (supervise's startHolds). Nor is one queued for an issue out of the workflow, such as one whose
 // look or retro had its launch refused after its start row finished: nothing starts the claim
 // again until a start of it is queued, and that is logged too.
+// The refused launch's role decides availability, not its claim's fixed agent name. A defined
+// role can provision that claim's slot in a new pod; an older pod's missing slot is an update wait.
 func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token, pod string) (refusedRestart, error) {
 	if record.OutOfWorkflow(issue.Status) {
 		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch of a claim whose issue is out of the workflow; nothing starts it until a start of it is queued",
 			"issue", issue.Key, "status", issue.Status, "role", role, "claim", token)
 		return restartedByNothing, nil
+	}
+	if lostRole(role, e.cfg.Deployment) {
+		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch whose current role the deployment no longer defines",
+			"issue", issue.Key, "role", role, "claim", token)
+		return restartedByLostRole, nil
 	}
 	scope, err := e.scopeOfRole(ctx, tx, issue, role, token)
 	if err != nil {

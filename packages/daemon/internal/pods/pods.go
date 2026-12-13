@@ -949,4 +949,3 @@ func (d IdleDecline) checked() time.Time {
 	}
 	return d.CheckedAt
 }
-

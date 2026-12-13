@@ -12,6 +12,7 @@ package workflow
 // conflict no longer interrupts a tester's round), is told and refused the same way.
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -224,4 +225,130 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The agent's name stays fixed when a keyed step changes its launch role.
+type mergeForwardLaunchCase struct {
+	name    string
+	steps   []string
+	agent   claim.Agent
+	role    claim.Role
+	dropped bool
+	sends   bool
+}
+
+var mergeForwardLaunchCases = []mergeForwardLaunchCase{
+	{name: "checker removed after the agent became implementer", steps: []string{"checker:a", "implementer:a"},
+		agent: "checker", role: claim.RoleImplementer, dropped: true, sends: true},
+	{name: "control: the origin checker role still defined", steps: []string{"checker:a", "implementer:a"},
+		agent: "checker", role: claim.RoleImplementer, sends: true},
+	{name: "the current checker role removed", steps: []string{"implementer:a", "checker:a"},
+		agent: "implementer", role: "checker", dropped: true},
+	{name: "control: the current checker role still defined", steps: []string{"implementer:a", "checker:a"},
+		agent: "implementer", role: "checker", sends: true},
+}
+
+// Both runs name one claim, so the stored role and not a token suffix must decide the guard.
+func seedMergeForwardLaunch(t *testing.T, pool *pgxpool.Pool, tc mergeForwardLaunchCase) (*Engine, claim.Token) {
+	t.Helper()
+	root := stepRoot(t, pool, plan.RunsAs(string(tc.role)))
+	seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, tc.steps...)
+	token := agentClaim(t, root.Key, tc.agent)
+	for i := range 2 {
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 1}, token,
+			record.RunEntry{Entry: 1, Task: "Do this step."}, stepClock.Add(time.Duration(i)*time.Second), i == 1)
+	}
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: tc.role, Claim: token, StepTask: "a", StepPlace: 2})
+	seedClaimSessionAs(t, pool, token, tc.role, "ses-key-a")
+	asked := ownTaskAsk(phase.Testing)
+	asked.Head = conflictHead
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead,
+		Failing: []string{}, MergeForward: &asked})
+	engine := deploymentEngine()
+	if tc.dropped {
+		engine.cfg.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+	}
+	return engine, token
+}
+
+func wantMergeForwardLaunchAsk(t *testing.T, pool *pgxpool.Pool, tc mergeForwardLaunchCase, token claim.Token) {
+	t.Helper()
+	got := mergeForwardMessages(t, pool)
+	if !tc.sends {
+		if len(got) != 0 {
+			t.Fatalf("the removed current role was sent %+v, want nothing", got)
+		}
+		return
+	}
+	want := sentAgain(implementerAsked(plan.RunsAs(string(tc.role)), record.ConflictCheckNotGreen), 1)
+	if tc.agent != claim.Agent(claim.RoleImplementer) {
+		want.Claim = token
+	}
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("the launch was sent %+v, want only %+v: the stored claim gets its own merge and no hold", got, want)
+	}
+}
+
+func TestAReadyReasksTheStoredClaimByItsCurrentLaunchRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range mergeForwardLaunchCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine, token := seedMergeForwardLaunch(t, pool, tc)
+			ready := intake.ClaimReady{Issue: "LEGION-208", Role: tc.role, Claim: token, Launch: 1}
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "the launch's ready", apply("ready", ready))
+			mustTake(t, "the same launch's later ready", apply("ready-again", ready))
+			wantMergeForwardLaunchAsk(t, pool, tc, token)
+		})
+	}
+}
+
+func TestAnAskEndReasksTheStoredClaimByItsCurrentLaunchRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range mergeForwardLaunchCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine, token := seedMergeForwardLaunch(t, pool, tc)
+			ask := implementerAsked(phase.Testing, record.ConflictCheckNotGreen)
+			for attempt := range 2 {
+				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					if err := intake.SerializeFacts(ctx, tx); err != nil {
+						return err
+					}
+					again, err := MergeForwardAskEnded(ctx, engine.store, tx, engine.Deployment(), "LEGION-208", ask, token,
+						tc.role, false, 0, 1, engine.now())
+					if err == nil && again != (tc.sends && attempt == 0) {
+						t.Errorf("ask end %d re-asked %t, want %t", attempt, again, tc.sends && attempt == 0)
+					}
+					return err
+				})
+			}
+			wantMergeForwardLaunchAsk(t, pool, tc, token)
+		})
+	}
+	t.Run("a delivered row records its launch before skipping a removed current role", func(t *testing.T) {
+		tc := mergeForwardLaunchCase{steps: []string{"implementer:a", "checker:a"}, agent: "implementer", role: "checker", dropped: true}
+		pool := migratedPool(t)
+		engine, token := seedMergeForwardLaunch(t, pool, tc)
+		ask := implementerAsked(phase.Testing, record.ConflictCheckNotGreen)
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			if err := intake.SerializeFacts(ctx, tx); err != nil {
+				return err
+			}
+			again, err := MergeForwardAskEnded(ctx, engine.store, tx, engine.Deployment(), "LEGION-208", ask, token,
+				tc.role, true, 1, 2, engine.now())
+			if err == nil && again {
+				t.Errorf("the delivered row's end re-asked a removed current role")
+			}
+			return err
+		})
+		if got := mergeForwardMessages(t, pool); len(got) != 0 {
+			t.Fatalf("the removed current role was sent %+v, want nothing", got)
+		}
+		if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.SentLaunch != 1 {
+			t.Fatalf("the record's ask after the delivered row = %+v, want SentLaunch 1 recorded before skipping the re-ask", mf)
+		}
+	})
 }
