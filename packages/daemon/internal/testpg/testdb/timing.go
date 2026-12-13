@@ -50,6 +50,9 @@ func writeTemplateTiming(took time.Duration, server string) error {
 		return fmt.Errorf("open %s for the template's timing line: %w", path, err)
 	}
 	_, err = file.Write(append(line, '\n'))
+	if err == nil {
+		_, err = file.Write(append(line, '\n'))
+	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
