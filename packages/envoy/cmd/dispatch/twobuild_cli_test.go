@@ -20,6 +20,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,18 +50,20 @@ var twoBuildCLI struct {
 func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	t.Helper()
 	checkout := b.executable.input.Directory
-	// Every failure inside Do goes to twoBuildCLI.err, never to t: a row that ended inside Do would
-	// leave the Once done with no error and no path for every later row.
 	twoBuildCLI.Do(func() {
+		// testtmp can end the row; a completed Once must still leave later rows an error.
+		twoBuildCLI.err = errors.New("the current CLI build did not finish")
+		// Bun interprets '?' and '\\' in module paths.
+		base := filepath.Dir(testtmp.Without(t, "", "?\\"))
 		script := filepath.Join(checkout, "..", "..", "..", "envoy-client", "scripts", "build-dispatch-cli.sh")
 		ctx := testwait.Context(t)
-		// cmdtest owns this binary's directory until TestMain exits, unlike the first row's
-		// TempDir. The bundle is consequently built once and survives all later CLI rows.
-		dir := filepath.Join(filepath.Dir(b.executable.path), "twobuild-cli")
-		if err := os.Mkdir(dir, 0o700); err != nil {
+		// A sibling survives the selecting row's cleanup; TestMain removes it after all rows.
+		dir, err := os.MkdirTemp(base, "twobuild-cli-")
+		if err != nil {
 			twoBuildCLI.err = err
 			return
 		}
+		twoBuildCLIDir = dir
 		cmd := exec.CommandContext(ctx, "bash", script, dir)
 		cmd.Dir = checkout
 		if output, err := cmd.CombinedOutput(); err != nil {
@@ -68,6 +71,7 @@ func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 			return
 		}
 		twoBuildCLI.path = filepath.Join(dir, "dispatch.js")
+		twoBuildCLI.err = nil
 	})
 	if twoBuildCLI.err != nil {
 		t.Fatal(twoBuildCLI.err)

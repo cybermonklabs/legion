@@ -338,6 +338,7 @@ go_test(
         "supertag_nodes_test.go",
         "templates_test.go",
         "trusted_proxy_test.go",
+        "twobuild_cli_paths_test.go",
         "twobuild_cli_test.go",
         "twobuild_consumption_test.go",
         "twobuild_dependencies_test.go",
