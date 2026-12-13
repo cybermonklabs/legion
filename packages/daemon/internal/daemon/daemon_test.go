@@ -2722,30 +2722,71 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 
 func TestRunStopsWithTheErrorWhenItsIntakeEndsDuringTheSettle(t *testing.T) {
 	t.Parallel()
-	natsURL := workflowNATS(t)
-	cfg := workflowConfig(t, natsURL)
-	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.workflowTokens = &workflowTokenRecorder{}
-	held := startDaemonHeldAtSettle(t, cfg, o, quietLogger())
-	js := workflowJetStream(t, natsURL)
-	stream, err := js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := "legion-go-" + cfg.Project + "-dispatch"
-	testwait.Eventually(t, "intake pulling during the held settle before its durable is deleted", func() bool {
-		consumer, err := stream.Consumer(t.Context(), name)
-		return err == nil && consumer.CachedInfo().NumWaiting > 0
+	t.Run("intake ends while the probe is held", func(t *testing.T) {
+		natsURL := workflowNATS(t)
+		cfg := workflowConfig(t, natsURL)
+		cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+		o := fakeRuntime(fake.NewRuntime(), &built{})
+		o.workflowTokens = &workflowTokenRecorder{}
+		pending, joined := make(chan struct{}), make(chan struct{})
+		o.probe = func(ctx context.Context, _ runtime.Runtime) (bootprobe.ImageReport, error) {
+			close(pending)
+			<-ctx.Done()
+			defer close(joined)
+			return bootprobe.ImageReport{}, context.Cause(ctx)
+		}
+		d, _, logs, _ := launchDaemonFor(t, cfg, o, quietLogger())
+		testwait.Receive(t, "the image probe to hold the verdict", pending)
+		stream, err := workflowJetStream(t, natsURL).Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := "legion-go-" + cfg.Project + "-dispatch"
+		testwait.Eventually(t, "intake pulling while the image probe is held", func() bool {
+			consumer, err := stream.Consumer(t.Context(), name)
+			return err == nil && consumer.CachedInfo().NumWaiting > 0
+		})
+		if err := stream.DeleteConsumer(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+		err = testwait.Receive(t, "the pending probe's boot to return its intake error", d.done)
+		d.stopped.Store(true)
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("run = %v, want the intake error naming %s, not context canceled", err, name)
+		}
+		select {
+		case <-joined:
+		default:
+			t.Fatal("run returned before the cancelled probe joined")
+		}
+		neverStarted(t, logs.String())
 	})
-	if err := stream.DeleteConsumer(t.Context(), name); err != nil {
-		t.Fatal(err)
-	}
-	err = testwait.Receive(t, "the held boot to end with its intake's error", held.d.done)
-	held.d.stopped.Store(true)
-	if err == nil || !strings.Contains(err.Error(), name) {
-		t.Fatalf("run = %v, want the daemon stopped during its settle by its intake naming %s", err, name)
-	}
-	neverStarted(t, held.logs.String())
+	t.Run("intake ends while the settle is held", func(t *testing.T) {
+		natsURL := workflowNATS(t)
+		cfg := workflowConfig(t, natsURL)
+		o := fakeRuntime(fake.NewRuntime(), &built{})
+		o.workflowTokens = &workflowTokenRecorder{}
+		held := startDaemonHeldAtSettle(t, cfg, o, quietLogger())
+		js := workflowJetStream(t, natsURL)
+		stream, err := js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := "legion-go-" + cfg.Project + "-dispatch"
+		testwait.Eventually(t, "intake pulling during the held settle before its durable is deleted", func() bool {
+			consumer, err := stream.Consumer(t.Context(), name)
+			return err == nil && consumer.CachedInfo().NumWaiting > 0
+		})
+		if err := stream.DeleteConsumer(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+		err = testwait.Receive(t, "the held boot to end with its intake's error", held.d.done)
+		held.d.stopped.Store(true)
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("run = %v, want the daemon stopped during its settle by its intake naming %s", err, name)
+		}
+		neverStarted(t, held.logs.String())
+	})
 }
 
 // readinessAttempt and bootprobe.Run are only useful if run() actually wires them together. Here

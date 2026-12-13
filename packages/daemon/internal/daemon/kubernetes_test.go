@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -329,6 +330,84 @@ func TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses(t *testing.T)
 	if count, _ := boots(t, cfg); count != 0 {
 		t.Errorf("a boot whose image was refused was recorded %d times", count)
 	}
+}
+
+func TestTheImageProbeRunsBesideTheBootsListingAndCatchUp(t *testing.T) {
+	t.Parallel()
+	testBootBesideImageProbe(t, nil)
+}
+
+func TestAProbeRefusedAfterTheListingFailsTheBootAndRunsNoOutboxRow(t *testing.T) {
+	t.Parallel()
+	testBootBesideImageProbe(t, errors.New("worker image refused after the listing"))
+}
+
+func testBootBesideImageProbe(t *testing.T, refusal error) {
+	t.Helper()
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	pending := make(chan struct{})
+	release := make(chan struct{})
+	o.probe = func(ctx context.Context, _ runtime.Runtime) (bootprobe.ImageReport, error) {
+		close(pending)
+		select {
+		case <-release:
+			return bootprobe.ImageReport{}, refusal
+		case <-ctx.Done():
+			return bootprobe.ImageReport{}, context.Cause(ctx)
+		}
+	}
+	d, serving, logs, _ := launchDaemonFor(t, cfg, o, quietLogger())
+	testwait.Receive(t, "the image probe to begin", pending)
+	testwait.Eventually(t, "the listing's admission pass and consumers to begin while the image probe is held", func() bool {
+		text := logs.String()
+		return strings.Contains(text, `"msg":"admission: pass"`) &&
+			strings.Contains(text, `"stage":"consumers"`)
+	})
+	st, err := store.Open(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	pool := st.Pool()
+	var queued int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = $1`, string(record.OutboxKindStateBoot)).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 1 {
+		t.Fatalf("the held probe has %d pending boot publications, want one", queued)
+	}
+	close(release)
+	if refusal == nil {
+		select {
+		case <-serving:
+		case err := <-d.done:
+			d.stopped.Store(true)
+			t.Fatalf("the passed probe's boot exited before serving: %v", err)
+		case <-testwait.Context(t).Done():
+			t.Fatal("the passed probe's boot never served")
+		}
+		return
+	}
+	err = testwait.Receive(t, "the refused probe's boot to end", d.done)
+	d.stopped.Store(true)
+	if !errors.Is(err, refusal) {
+		t.Fatalf("run = %v, want the probe's refusal %v", err, refusal)
+	}
+	var attempted int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox
+		where kind = $1 and attempts = 0 and lease_until is null`, string(record.OutboxKindStateBoot)).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where attempts <> 0 or lease_until is not null`).Scan(&attempted); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 1 || attempted != 0 {
+		t.Fatalf("the refused boot left %d untouched boot publications and %d attempted rows, want one and none", queued, attempted)
+	}
+	neverStarted(t, logs.String())
 }
 
 // Under kubernetes the worker stream is TCP on the daemon's bind, at a port the listener resolves

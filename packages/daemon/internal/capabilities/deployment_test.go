@@ -392,6 +392,8 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 		{"a decided limits gap", Deployment{Runtime: "tmux", Decided: decided}, ResourceLimits, StatusDecided, "the tmux runtime sets no requests or limits on a pane"},
 
 		{"tmux runs no probe pod", Deployment{Runtime: "tmux"}, PoolCapacity, StatusPresent, "the tmux runtime runs no probe pod"},
+		{"the probe has not reported pool capacity", Deployment{Runtime: "kubernetes"}, PoolCapacity, StatusOpen, "not read: no probe has reported yet"},
+		{"an unread pool is not first-attempt capacity even with a decision", Deployment{Runtime: "kubernetes", Decided: decided}, PoolCapacity, StatusDecided, "not read: no probe has reported yet"},
 		{"the probe pod scheduled at once", satisfied, PoolCapacity, StatusPresent, "the image probe pod scheduled at its first attempt"},
 		{"the probe pod waited on capacity", Deployment{Runtime: "kubernetes", Probed: true, ProbeCapacityWaits: 2, ProbeCapacityReason: full}, PoolCapacity, StatusOpen,
 			"the image probe pod was Unschedulable 2 time(s) at boot before it scheduled: " + full + "; the pool had no room for its 500m / 1Gi reservation"},
