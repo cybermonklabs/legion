@@ -13,7 +13,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { afterComponents, FRAME_WAIT_MS } from "../../components/after-components";
+import { afterComponents, afterFrameAhead, FRAME_WAIT_MS } from "../../components/after-components";
 import { useFollowing } from "./slots/following";
 
 /**
@@ -73,8 +73,9 @@ export interface MarginDrawer {
   readonly pressed?: boolean;
   /** Whether the opening's prepared readers may start, without revealing their sections. */
   readonly readsReady?: boolean;
-  /** Holds only this section's commit until its opening read settles, within its bounds; a
-   *  `required` read holds it past them until it settles (`DETAILS_STAGES`). */
+  /** Ties an opening read to its section (`DETAILS_STAGES`): a rows read draws the rows as it
+   *  settles, or draws them again where they are drawn; a history read holds only that section's
+   *  commit until it settles, within its bounds, and a `required` one past them. */
   readonly holdRead?: (
     section: DetailsReadSection,
     read: Promise<unknown>,
@@ -147,13 +148,16 @@ export interface MarginDrawerPage {
  * - `history`: Pinned and the whole first page, without waiting for Development.
  * - `parts`: the other sections and Legion, after both preceding sections have painted.
  *
- * Each group allows 80 ms after its first answer, or 120 ms without one. The actively fetching
- * history log is required and holds its group past both bounds; a paused log is not registered.
- * The group commits as that read settles where a bound has ended or nothing else is out, and
- * otherwise allows the rest 40 ms where no earlier answer started the 80. Rows and history
- * commit in separate tasks even when both groups are already ready; parts wait for the second
- * section's frame. An address, key or landing draws every stage immediately, including when it
- * takes over a press's unfinished opening.
+ * Rows draw at the first of their reads to settle, or 120 ms without one, and each rows read that
+ * settles after that draws them again in its own answer's task, so no row waits for another
+ * row's answer or for TanStack's notification. History allows 80 ms after its first answer, or
+ * 120 ms without one. The actively fetching history log is required and holds its group past
+ * both bounds; a paused log is not registered. The group commits as that read settles where a
+ * bound has ended or nothing else is out, and otherwise allows the rest 40 ms where no earlier
+ * answer started the 80. Rows and history commit in separate tasks: the second waits for the
+ * frame that paints the first, then goes ahead of the tasks already queued (`afterFrameAhead`).
+ * Parts wait for the second section's frame. An address, key or landing draws every stage
+ * immediately, including when it takes over a press's unfinished opening.
  */
 export const DETAILS_STAGES = ["rows", "history", "parts"] as const;
 
@@ -165,7 +169,9 @@ type DetailsReadSection = Exclude<DetailsStage, "parts">;
 
 /** Details open for an issue. `press` stages the sections independently after acknowledgment;
  *  other openings draw every stage immediately. `drawn` counts committed stages, from zero
- *  through `DETAILS_STAGES.length`; `rows` and `history` identify which sections committed. */
+ *  through `DETAILS_STAGES.length`; `rows` and `history` identify which sections committed, and
+ *  `rowsRedrawn` how many rows reads that settled after the rows committed drew them again;
+ *  `rowsOut` is how many rows reads were still out at the last rows draw. */
 interface DetailsOpening {
   readonly drawn: number;
   readonly history: boolean;
@@ -174,6 +180,8 @@ interface DetailsOpening {
   readonly press: boolean;
   readonly readsReady: boolean;
   readonly rows: boolean;
+  readonly rowsRedrawn: number;
+  readonly rowsOut: number;
 }
 
 /** One section's promises and bounds, owned by a single opening. */
@@ -215,9 +223,10 @@ interface DetailsHeld {
  * on: the shell makes one hold for its life, so every load opens it shut, and leaving the issue
  * forgets it (`follow`), so coming back to the issue - by a link or by Back - finds it shut, as a
  * load does. A press's sections draw independently after the acknowledgment frame: rows and
- * history each in a task of its own, and the parts after the second section's frame
- * (`afterComponents`). A shut, navigation, or non-press opening that takes over an unfinished
- * press cancels its read task, acknowledgment wait, bounds and next stage.
+ * history each in a task of its own, the second after the first one's frame
+ * (`afterFrameAhead`), and the parts after the second section's frame (`afterComponents`). A
+ * shut, navigation, or non-press opening that takes over an unfinished press cancels its read
+ * task, acknowledgment wait, bounds and next stage.
  */
 export class DetailsHold {
   #held: DetailsHeld = {};
@@ -305,6 +314,8 @@ export class DetailsHold {
       press,
       readsReady: !press,
       rows: !press,
+      rowsRedrawn: 0,
+      rowsOut: 0,
     };
     if (press) {
       const section = (): DetailsSectionReads => ({
@@ -346,8 +357,9 @@ export class DetailsHold {
     if (opening !== undefined && opening.issue !== issue) this.setOpen(opening.issue, false);
   }
 
-  /** Registers a promise only with the section and opening that still own its commit. A
-   *  `required` one holds the section past its bounds until it settles. */
+  /** Registers a promise only with the section and opening that still own its commit. A rows read
+   *  draws the rows where none of theirs has, and draws drawn rows again; a history read holds
+   *  its section within the bounds, and a `required` one past them, until it settles. */
   holdRead(
     opening: DetailsOpening,
     section: DetailsReadSection,
@@ -357,6 +369,17 @@ export class DetailsHold {
     const batch = this.#openingReads;
     if (batch === undefined || batch.opening.identity !== opening.identity) return;
     const group = batch[section];
+    if (section === "rows") {
+      group.pending += 1;
+      const answered = () => {
+        if (this.#openingReads !== batch) return;
+        group.pending -= 1;
+        if (group.ready) this.#redrawRows(batch);
+        else this.#ready(batch, section);
+      };
+      void read.then(answered, answered);
+      return;
+    }
     if (group.ready) return;
     group.pending += 1;
     if (required) group.requiredPending += 1;
@@ -453,7 +476,8 @@ export class DetailsHold {
   }
 
   /** Each section commits in a task of its own, including when both answers arrived before the
-   *  ack paint; the parts wait until the second section has painted. */
+   *  ack paint; the second waits for the first one's frame, and the parts until the second
+   *  section has painted. */
   #drawReady(batch: DetailsOpeningReads): void {
     const from = this.#held.opening;
     if (this.#openingReads !== batch || !batch.ackPainted || batch.painting || !from) return;
@@ -468,6 +492,7 @@ export class DetailsHold {
       ...from,
       ...(section === undefined ? {} : { [section]: true }),
       drawn: from.drawn + 1,
+      rowsOut: batch.rows.pending,
     };
     batch.painting = true;
     flushSync(() => this.#set({ ...this.#held, opening }));
@@ -486,9 +511,23 @@ export class DetailsHold {
       this.#stopStage = afterComponents(release);
       return;
     }
-    // The other section needs no frame of this one's: a task keeps the two commits apart.
-    const task = window.setTimeout(release, 0);
-    this.#stopStage = () => window.clearTimeout(task);
+    // The other section's commit waits for this one's paint, then runs ahead of the tasks queued
+    // before it - TanStack's notifications among them - rather than behind them.
+    this.#stopStage = afterFrameAhead(release);
+  }
+
+  /** Draws the drawn rows again for a rows read that settled after they drew, at once and with
+   *  no read listener told: rows that have not drawn yet read that answer as they draw. */
+  #redrawRows(batch: DetailsOpeningReads): void {
+    const from = this.#held.opening;
+    if (this.#openingReads !== batch || from === undefined || !from.rows) return;
+    this.#held = {
+      ...this.#held,
+      opening: { ...from, rowsOut: batch.rows.pending, rowsRedrawn: from.rowsRedrawn + 1 },
+    };
+    flushSync(() => {
+      for (const listener of [...this.#listeners]) listener();
+    });
   }
 
   #set(held: DetailsHeld): void {
@@ -520,6 +559,11 @@ interface DrawerSource {
   readonly drawer: () => MarginDrawer;
   /** The number of committed stages, or -1 while shut. */
   readonly drawn: () => number;
+  /** -1 until the rows are drawn, then how many later rows reads drew them again. */
+  readonly rowsDrawn: () => number;
+  /** Whether the rows are drawn with no rows read of the opening still out, or the opening is
+   *  drawn whole. */
+  readonly rowsSettled: () => boolean;
   readonly stageDrawn: (stage: DetailsStage) => boolean;
   readonly subscribe: (listener: () => void) => () => void;
   readonly subscribeReads: (listener: () => void) => () => void;
@@ -584,6 +628,21 @@ function heldSource(hold: DetailsHold, issue: string | undefined, following: str
     drawn: () => {
       const opening = hold.held().opening;
       return opening !== undefined && opening.issue === issue ? opening.drawn : -1;
+    },
+    rowsDrawn: () => {
+      const opening = hold.held().opening;
+      return opening !== undefined && opening.issue === issue && opening.rows
+        ? opening.rowsRedrawn
+        : -1;
+    },
+    rowsSettled: () => {
+      const opening = hold.held().opening;
+      return (
+        opening !== undefined &&
+        opening.issue === issue &&
+        opening.rows &&
+        (opening.rowsOut === 0 || opening.drawn === DETAILS_STAGES.length)
+      );
     },
     stageDrawn: (stage) => {
       const opening = hold.held().opening;
@@ -733,6 +792,25 @@ export function useDetailsDrawn(stage: DetailsStage): boolean {
     source?.subscribe ?? noChanges,
     () => source?.stageDrawn(stage) ?? false
   );
+}
+
+/**
+ * -1 while Details' rows are not drawn, as `useDetailsDrawn("rows")` is false; once they are, how
+ * many rows reads of a press's opening that settled after them drew them again. A reader is drawn
+ * again by each of those answers, in that answer's own task, rather than by TanStack's later
+ * notification.
+ */
+export function useDetailsRowsDrawn(): number {
+  const source = useContext(DrawerSourceContext);
+  return useSyncExternalStore(source?.subscribe ?? noChanges, () => source?.rowsDrawn() ?? -1);
+}
+
+/** Whether Details' rows are drawn with every rows read of a press's opening settled, or with the
+ *  opening drawn whole: true from the draw where no press opened Details. The readers that adopt
+ *  one opening read for several rows mount here together, before any of them releases it. */
+export function useDetailsRowsSettled(): boolean {
+  const source = useContext(DrawerSourceContext);
+  return useSyncExternalStore(source?.subscribe ?? noChanges, () => source?.rowsSettled() ?? false);
 }
 
 /** Whether Details stands drawn whole: open with every one of `DETAILS_STAGES` drawn, or no

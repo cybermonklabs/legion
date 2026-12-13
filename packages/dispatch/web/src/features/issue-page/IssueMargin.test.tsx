@@ -16,7 +16,7 @@ import { Link, MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
-import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
@@ -1488,6 +1488,75 @@ test("History draws its whole first page while Development and Blocks are unansw
   }
 });
 
+// TanStack's notifications are held, so each row below can only be drawn by its own answer's
+// commit: Development's link with GitHub's answer while Blocks is out, then Blocks' None with
+// its own later answer.
+test("Development's link draws with its own answer while Blocks is out, and Blocks with its own later answer", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    blocked_by: [],
+    external_links: [{ kind: "github_pr", url: "https://github.com/acme/web/pull/7" }],
+  });
+  const github = Promise.withResolvers<Response>();
+  const blocks = Promise.withResolvers<GraphReferences>();
+  const githubRest = spyOn(api, "githubRest").mockReturnValue(github.promise);
+  const references = spyOn(api, "getReferences").mockReturnValue(blocks.promise);
+  const reference = buildDispatchReference({ key: issue.key, kind: "issue" });
+  const blocksNone = () =>
+    within(detailsRow(PROPERTY_LABELS.blocks)).queryByText(CONTROL_LABELS.none);
+  const stages: { history: boolean; parts: boolean; rows: boolean }[] = [];
+  let notifications: HeldNotifications | undefined;
+  const view = renderBesideControl((rows, history, parts) => {
+    if (rows || history) stages.push({ history, parts, rows });
+  });
+  try {
+    await screen.findByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    await onFakeClock(async () => {
+      const frames = framesByHand();
+      try {
+        act(() => screen.getByTestId("issue-details-control").click());
+        notifications = holdNotifications();
+        await tick(0);
+        await frames.run();
+        await tick(0);
+        // History's reads answer at once: its commit, frame and task come first.
+        await frames.run();
+        await tick(0);
+        expect(githubRest).toHaveBeenCalledTimes(1);
+        expect(blocksReads(references, reference)).toBe(1);
+        expect(stages.some(({ rows }) => rows)).toBe(false);
+        await act(async () =>
+          github.resolve(
+            new Response(JSON.stringify({ state: "open", title: "Ship the web app" }), {
+              headers: { "Content-Type": "application/json" },
+            })
+          )
+        );
+        await onRealTurns(
+          () => stages.some(({ rows }) => rows),
+          "Development's rows drawn with GitHub's answer while Blocks is out",
+          { state: () => JSON.stringify(stages) }
+        );
+        expect(
+          within(detailsRow(PROPERTY_LABELS.pull_request)).queryAllByRole("link")[0]
+        ).toHaveTextContent("Ship the web app");
+        expect(blocksNone(), "Blocks drew None before its read answered").toBeNull();
+        await act(async () => blocks.resolve(NOTHING_REFERENCES));
+        await onRealTurns(() => blocksNone() !== null, "Blocks' None drawn with its own answer");
+      } finally {
+        frames.restore();
+      }
+    });
+  } finally {
+    notifications?.tell();
+    view.unmount();
+    references.mockRestore();
+    githubRest.mockRestore();
+    restore();
+  }
+});
+
 test("a returning reader's first History commit waits for the unread boundary after the log answers", async () => {
   const { getIssue, getMyState, pinReads, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, blocked_by: [], external_links: [] });
@@ -1539,6 +1608,9 @@ test("a returning reader's first History commit waits for the unread boundary af
       try {
         act(() => screen.getByTestId("issue-details-control").click());
         await tick(0);
+        await frames.run();
+        await tick(0);
+        // The rows' frame and its task, after which History commits as soon as it may.
         await frames.run();
         await tick(0);
         await act(async () => log.resolve([claimEvent(3, at(600))]));
@@ -6131,7 +6203,8 @@ test("Add reads no control in the commit that draws a press's rows, nor as a his
         visibility,
         "the commit that drew the press's rows read the controls Add reaches"
       ).not.toHaveBeenCalled();
-      // The history commits in the task after the rows', with no frame between them.
+      // The history commits in a task after the rows' frame.
+      await frames.run();
       await tick(0);
       expect(visibility, "the history commit read the controls Add reaches").not.toHaveBeenCalled();
       await frames.run();

@@ -102,6 +102,8 @@ import { IssueRouteControl } from "./IssueRouteControl";
 import {
   useDetailsDrawn,
   useDetailsReadEffect,
+  useDetailsRowsDrawn,
+  useDetailsRowsSettled,
   useDetailsWhole,
   useMarginDrawsSlot,
 } from "./margin-slot";
@@ -213,8 +215,9 @@ function waitingKeys(answer: GraphReferences | undefined): string[] {
 
 /**
  * Sends the prepared Development and References reads in the press's own queued task, beside
- * History's reads (`DetailsHistory`). Only Development's promises hold the rows commit, so
- * neither History nor a folded References section delays Development and Blocks.
+ * History's reads (`DetailsHistory`). Only Development's promises draw the rows: the first to
+ * settle draws them and each later one draws them again (`DetailsHold.holdRead`), so neither
+ * History, a folded References section nor another row's read delays Development and Blocks.
  * Each read uses its row's key and options and is sent only where the row would read it:
  * in an open Development, the blocker titles, what waits on the issue and GitHub for each drawn
  * link; in an open References, Referenced by's list if it was open. Fresh cached answers are
@@ -357,13 +360,28 @@ function PanelStaging({
 }
 
 /**
- * Mounts a section's deferred readers only while its rows are drawn. Keeping the stage's
- * subscription here avoids redrawing the whole panel as that stage advances. Closing Details
- * or the section unmounts these readers; a closed stage builds none of their elements.
+ * Mounts a section's deferred readers only while its rows are drawn, and draws them again as a
+ * later rows read of the opening settles. Keeping the stage's subscription here avoids redrawing
+ * the whole panel as that stage advances. Closing Details or the section unmounts these readers;
+ * a closed stage builds none of their elements.
  */
 function PanelRows({ children, open }: { children: () => ReactNode; open: boolean }): ReactNode {
-  const drawn = useDetailsDrawn("rows");
-  return drawn && open ? children() : null;
+  return useDetailsRowsDrawn() >= 0 && open ? children() : null;
+}
+
+/**
+ * Mounts Blocked by's and Blocks' active readers once every rows read of the opening has settled.
+ * The two rows can name one issue, so both adopt one opening names read: mounted in one commit,
+ * neither releases that claim before the other has taken it (`AdoptedRead`).
+ */
+function SettledRowsReaders({
+  children,
+  open,
+}: {
+  children: () => ReactNode;
+  open: boolean;
+}): ReactNode {
+  return useDetailsRowsSettled() && open ? children() : null;
 }
 
 /**
@@ -379,9 +397,9 @@ function PanelRows({ children, open }: { children: () => ReactNode; open: boolea
  * answers (`useTitlesRetry`); a changed set or an answer without that press hands nothing on.
  */
 function BlocksRow({ issueReference }: { issueReference: string }): ReactNode {
-  // Refresh the disabled observer's optimistic result in the rows commit, not TanStack's
-  // later notification task. The row itself stays mounted through closes and section folds.
-  useDetailsDrawn("rows");
+  // Refresh the disabled observer's optimistic result in the commit of each rows answer, not
+  // TanStack's later notification task. The row itself stays mounted through closes and folds.
+  useDetailsRowsDrawn();
   const queryClient = useQueryClient();
   const blockingRead = waitingOnQuery(issueReference);
   const blocking = useQuery({ ...blockingRead, enabled: false });
@@ -438,7 +456,7 @@ function BlocksRow({ issueReference }: { issueReference: string }): ReactNode {
 }
 
 /**
- * Blocks' active readers, mounted only under Development's existing `PanelRows` stage. Its
+ * Blocks' active readers, mounted only under Development's `SettledRowsReaders`. Its
  * read-only observer follows the waiting set without subscribing the panel, so the titles'
  * active reader starts here once that set is known. Each keyed reader adopts an opening read's
  * answer or failure without a second mount fetch (`AdoptedRead`).
@@ -669,7 +687,7 @@ export function IssueMarginPanel({
   // set is out (`keptUntilFailed`).
   // The titles' data observer stays read-only (`enabled: false`), preserving its previous-answer
   // placeholder across key changes. `<AdoptedRead />` below owns its active subscription once
-  // Development's `PanelRows` draws it, adopting any opening read without retrying an early failure.
+  // `SettledRowsReaders` draws it, adopting any opening read without retrying an early failure.
   const queryClient = useQueryClient();
   const blockerRead = issueTitlesQuery(blockers);
   const blockerTitles = useQuery({
@@ -1291,7 +1309,7 @@ export function IssueMarginPanel({
         openingReads={openingReads}
         referencedBy={referencesOpen && referencesSectionOpen}
       />
-      <PanelRows open={developmentOpen}>
+      <SettledRowsReaders open={developmentOpen}>
         {() => (
           <>
             {blockers.length > 0 ? (
@@ -1304,7 +1322,7 @@ export function IssueMarginPanel({
             <BlocksReads issueReference={issueReference} openingReads={openingReads} />
           </>
         )}
-      </PanelRows>
+      </SettledRowsReaders>
       <DetailsHistory issue={issue} openingReads={openingReads} state={state} />
     </PanelStaging>
   );

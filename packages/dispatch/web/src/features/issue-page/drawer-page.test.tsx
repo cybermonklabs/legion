@@ -190,23 +190,21 @@ test("a cached press commits rows, history and parts in separate post-paint task
       ]);
       for (let stage = 1; stage <= DETAILS_STAGES.length; stage += 1) {
         const before = [...drawn];
-        // History needs no frame: it follows the rows commit in a task of its own.
-        const framesAsked = stage === 2 ? 0 : 1;
-        expect(frames.asked(), `stage ${stage} asked for other frames`).toHaveLength(framesAsked);
-        if (framesAsked > 0) {
-          await tick(0);
-          expect(drawn, `stage ${stage} committed before its frame`).toEqual(before);
-          await frames.run();
-          expect(drawn, `stage ${stage} committed inside its frame`).toEqual(before);
-        }
+        // Each stage waits for the frame of the one before it: rows for the acknowledgment's,
+        // history for the rows', and the parts for the history's.
+        expect(frames.asked(), `stage ${stage} asked for other frames`).toHaveLength(1);
+        await tick(0);
+        expect(drawn, `stage ${stage} committed before its frame`).toEqual(before);
+        await frames.run();
+        expect(drawn, `stage ${stage} committed inside its frame`).toEqual(before);
         const beforeTask = setTimer.mock.calls.length;
         await tick(0);
         expect(drawn, `stage ${stage} did not commit in a task of its own`).toEqual([
           ...before,
           stage,
         ]);
-        // Rows queue history's task. History queues the parts' frame wait, with one fallback
-        // timer in case no frame comes.
+        // Rows and history each queue the next stage's frame wait, with one fallback timer in
+        // case no frame comes.
         expect(
           setTimer.mock.calls.length - beforeTask,
           `stage ${stage} queued other than its next stage's one wait`

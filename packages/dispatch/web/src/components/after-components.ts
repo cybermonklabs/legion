@@ -23,15 +23,49 @@ export const FRAME_WAIT_MS = 100;
  *  outlive the test that made it (`armHandOff` in `focus-place.ts`), so its end is cancelled under
  *  the next test's clock. */
 export function afterComponents(then: () => void): () => void {
-  let task: number | undefined;
+  return afterFrame(then, (run) => {
+    const task = window.setTimeout(run, 0);
+    return () => window.clearTimeout(task);
+  });
+}
+
+/** Runs `then` after a frame, or `FRAME_WAIT_MS` where no frame comes, as `afterComponents` does,
+ *  but in a task posted at `scheduler.postTask`'s "user-blocking" priority where the browser has
+ *  one: it runs ahead of the timers and other tasks already queued, which a task later as
+ *  `afterComponents` posts it waits behind. Elsewhere it is `afterComponents`. Answers what
+ *  cancels it. */
+export function afterFrameAhead(then: () => void): () => void {
+  // No DOM typing this package compiles against declares `scheduler`.
+  const scheduler: unknown = Reflect.get(globalThis, "scheduler");
+  if (
+    typeof scheduler !== "object" ||
+    scheduler === null ||
+    !("postTask" in scheduler) ||
+    typeof scheduler.postTask !== "function"
+  ) {
+    return afterComponents(then);
+  }
+  const postTask = scheduler.postTask;
+  return afterFrame(then, (run) => {
+    const posted = new AbortController();
+    const options = { priority: "user-blocking", signal: posted.signal };
+    Promise.resolve(postTask.call(scheduler, run, options)).catch(() => undefined);
+    return () => posted.abort();
+  });
+}
+
+/** Waits for a frame, or `FRAME_WAIT_MS` where none comes, then has `post` queue the task that
+ *  runs `then`; answers what cancels the wait, the task and `then`. */
+function afterFrame(then: () => void, post: (run: () => void) => () => void): () => void {
+  let cancelTask: (() => void) | undefined;
   let cancelled = false;
   const go = () => {
-    if (task !== undefined || cancelled) return;
+    if (cancelTask !== undefined || cancelled) return;
     window.cancelAnimationFrame(frame);
     window.clearTimeout(late);
-    task = window.setTimeout(() => {
+    cancelTask = post(() => {
       if (!cancelled) then();
-    }, 0);
+    });
   };
   const frame = window.requestAnimationFrame(go);
   const late = window.setTimeout(go, FRAME_WAIT_MS);
@@ -39,6 +73,6 @@ export function afterComponents(then: () => void): () => void {
     cancelled = true;
     window.cancelAnimationFrame(frame);
     window.clearTimeout(late);
-    window.clearTimeout(task);
+    cancelTask?.();
   };
 }

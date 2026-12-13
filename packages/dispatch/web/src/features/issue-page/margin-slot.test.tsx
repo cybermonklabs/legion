@@ -113,22 +113,18 @@ test("a cached opening paints rows, history and parts separately after ack", asy
       act(() => hold.setOpen("CORE-1", true, "reader", true));
       const pressDraws = openDraws;
       expect(stages).toEqual([[false, false, false]]);
-      // Rows wait for the ack frame and a task, history for a task of its own after the rows
-      // commit, and parts for the history's frame and a task.
-      for (const [expected, framed] of [
-        [[true, false, false], true],
-        [[true, true, false], false],
-        [[true, true, true], true],
+      // Rows wait for the ack frame and a task, history for the rows' frame and a task, and
+      // parts for the history's frame and a task.
+      for (const expected of [
+        [true, false, false],
+        [true, true, false],
+        [true, true, true],
       ] as const) {
         const before = stages.length;
-        if (framed) {
-          await tick(0);
-          expect(stages).toHaveLength(before);
-          await frames.run();
-          expect(stages).toHaveLength(before);
-        } else {
-          expect(frames.asked(), "history waited for the rows' frame").toEqual([]);
-        }
+        await tick(0);
+        expect(stages).toHaveLength(before);
+        await frames.run();
+        expect(stages).toHaveLength(before);
         await tick(0);
         expect(stages.at(-1)).toEqual([...expected]);
         expect(stages).toHaveLength(before + 1);
@@ -143,7 +139,7 @@ test("a cached opening paints rows, history and parts separately after ack", asy
 });
 
 test.each(["all settle", "first answer bound", "no answer bound"] as const)(
-  "opening reads hold their sections until %s without another notification task",
+  "history reads hold their section until %s without another notification task",
   async (how) => {
     await onFakeClock(async () => {
       const hold = new DetailsHold();
@@ -153,10 +149,8 @@ test.each(["all settle", "first answer bound", "no answer bound"] as const)(
       let starts = 0;
       const stop = onReadsReady(hold, (holdRead) => {
         starts += 1;
-        for (const section of ["rows", "history"] as const) {
-          holdRead(section, first.promise);
-          holdRead(section, last.promise);
-        }
+        holdRead("history", first.promise);
+        holdRead("history", last.promise);
       });
       try {
         hold.setOpen("CORE-1", true, "reader", true);
@@ -167,30 +161,33 @@ test.each(["all settle", "first answer bound", "no answer bound"] as const)(
         await frames.run();
         expect(hold.held().opening?.drawn).toBe(0);
         await tick(0);
+        expect(hold.held().opening?.rows, "rows held no read, yet waited").toBe(true);
+        expect(hold.held().opening?.drawn).toBe(1);
+        // The rows' frame and its task, after which history commits as soon as it may.
+        await frames.run();
+        await tick(0);
         if (how === "no answer bound") {
-          await tick(117, 1);
-          expect(hold.held().opening?.drawn).toBe(0);
-          // One step alone: tick's last round of 0 ms would run the history's own task too.
+          await tick(116, 1);
+          expect(hold.held().opening?.drawn).toBe(1);
+          // One step alone: tick's last round of 0 ms would run a later task too.
           await act(async () => jest.advanceTimersByTime(1));
         } else {
           await act(async () => first.resolve());
-          expect(hold.held().opening?.drawn).toBe(0);
+          expect(hold.held().opening?.drawn).toBe(1);
           if (how === "all settle") {
             await act(async () => last.reject(new Error("read failed")));
           } else {
             await tick(78, 1);
-            expect(hold.held().opening?.drawn).toBe(0);
+            expect(hold.held().opening?.drawn).toBe(1);
             await act(async () => jest.advanceTimersByTime(1));
           }
         }
-        expect(hold.held().opening?.drawn).toBe(1);
+        expect(hold.held().opening?.history).toBe(true);
+        expect(hold.held().opening?.drawn).toBe(2);
         await act(async () => {
           first.resolve();
           last.resolve();
         });
-        expect(hold.held().opening?.drawn).toBe(1);
-        expect(frames.asked(), "history waited for the rows' frame").toEqual([]);
-        await tick(0);
         expect(hold.held().opening?.drawn).toBe(2);
         await frames.run();
         expect(hold.held().opening?.drawn).toBe(2);
@@ -268,7 +265,12 @@ test.each(["rows", "history"] as const)(
         expect(hold.held().opening?.drawn).toBe(1);
         await act(async () => last.resolve());
         expect(hold.held().opening?.drawn, "both sections committed in one task").toBe(1);
-        expect(frames.asked(), "the second section waited for the first one's frame").toEqual([]);
+        await tick(0);
+        expect(
+          hold.held().opening?.drawn,
+          "the second section went before the first one's frame"
+        ).toBe(1);
+        await frames.run();
         await tick(0);
         expect(hold.held().opening?.rows).toBe(true);
         expect(hold.held().opening?.history).toBe(true);
@@ -337,9 +339,7 @@ test("a required read that answers first leaves the rest of its section 40 ms", 
     const frames = framesByHand();
     const required = Promise.withResolvers<void>();
     const other = Promise.withResolvers<void>();
-    let starts = 0;
     const stop = onReadsReady(hold, (holdRead) => {
-      starts += 1;
       holdRead("history", required.promise, true);
       holdRead("history", other.promise);
     });
@@ -349,6 +349,9 @@ test("a required read that answers first leaves the rest of its section 40 ms", 
       await frames.run();
       await tick(0);
       expect(hold.held().opening?.drawn).toBe(1);
+      // The rows' frame and its task, after which history commits as soon as it may.
+      await frames.run();
+      await tick(0);
       await act(async () => required.resolve());
       await tick(38, 1);
       expect(hold.held().opening?.history, "history went before its 40 ms").toBe(false);
@@ -385,6 +388,102 @@ test("the press queues read starters before React listeners and notifies no rend
       hold.setOpen("CORE-1", false);
       stop();
       stopReads();
+      frames.restore();
+    }
+  });
+});
+
+/** `scheduler.postTask` by hand: each posted task waits, with the priority it was posted at,
+ *  until the row runs it. */
+function postedTasksByHand(): {
+  readonly posted: { readonly priority: string | undefined; readonly run: () => void }[];
+  readonly restore: () => void;
+} {
+  const posted: { priority: string | undefined; run: () => void }[] = [];
+  const holder = globalThis as { scheduler?: unknown };
+  const before = holder.scheduler;
+  holder.scheduler = {
+    postTask: (run: () => void, options?: { priority?: string }) => {
+      posted.push({ priority: options?.priority, run });
+      return new Promise<void>(() => undefined);
+    },
+  };
+  return {
+    posted,
+    restore: () => {
+      holder.scheduler = before;
+    },
+  };
+}
+
+test("rows draw at their first answered read, and each later rows read draws them again in its own answer", async () => {
+  await onFakeClock(async () => {
+    const hold = new DetailsHold();
+    const frames = framesByHand();
+    const first = Promise.withResolvers<void>();
+    const last = Promise.withResolvers<void>();
+    const history = Promise.withResolvers<void>();
+    const stop = onReadsReady(hold, (holdRead) => {
+      holdRead("rows", first.promise);
+      holdRead("rows", last.promise);
+      holdRead("history", history.promise);
+    });
+    try {
+      hold.setOpen("CORE-1", true, "reader", true);
+      await tick(0);
+      await frames.run();
+      await tick(0);
+      expect(hold.held().opening?.drawn).toBe(0);
+      await act(async () => first.resolve());
+      expect(hold.held().opening?.rows, "rows waited for a read that had not answered").toBe(true);
+      expect(hold.held().opening?.rowsRedrawn).toBe(0);
+      await act(async () => last.reject(new Error("read failed")));
+      expect(
+        hold.held().opening?.rowsRedrawn,
+        "a later rows answer waited for a task to be drawn"
+      ).toBe(1);
+      expect(hold.held().opening?.history).toBe(false);
+      expect(hold.held().opening?.drawn).toBe(1);
+    } finally {
+      hold.setOpen("CORE-1", false);
+      stop();
+      frames.restore();
+    }
+  });
+});
+
+test("the second section waits for the first one's frame, then commits in a user-blocking task", async () => {
+  await onFakeClock(async () => {
+    const hold = new DetailsHold();
+    const frames = framesByHand();
+    const tasks = postedTasksByHand();
+    const rows = Promise.withResolvers<void>();
+    const history = Promise.withResolvers<void>();
+    const stop = onReadsReady(hold, (holdRead) => {
+      holdRead("rows", rows.promise);
+      holdRead("history", history.promise);
+    });
+    try {
+      hold.setOpen("CORE-1", true, "reader", true);
+      await tick(0);
+      await frames.run();
+      await tick(0);
+      await act(async () => rows.resolve());
+      expect(hold.held().opening?.drawn).toBe(1);
+      await act(async () => history.resolve());
+      await tick(0);
+      expect(hold.held().opening?.history, "history committed before the rows' frame").toBe(false);
+      expect(tasks.posted, "a task was posted before the rows' frame").toEqual([]);
+      await frames.run();
+      expect(tasks.posted.map(({ priority }) => priority)).toEqual(["user-blocking"]);
+      expect(hold.held().opening?.history, "history committed inside the rows' frame").toBe(false);
+      await act(async () => tasks.posted[0]?.run());
+      expect(hold.held().opening?.history).toBe(true);
+      expect(hold.held().opening?.drawn).toBe(2);
+    } finally {
+      hold.setOpen("CORE-1", false);
+      stop();
+      tasks.restore();
       frames.restore();
     }
   });

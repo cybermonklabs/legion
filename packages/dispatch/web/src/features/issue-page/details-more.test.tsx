@@ -16,7 +16,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { frameAndTasks, nextFrame } from "../../__tests__/frames";
+import { nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
@@ -4706,7 +4706,7 @@ test("a press queues history reads but reveals entries only after ack; an addres
     expectHistoryWaiting();
     // A frame asked for after the ack's reads what stands inside the ack frame, and a timer it
     // queues behind the ack's own task reads what stands after the rows commit in that task: the
-    // history commits in a task of its own after both.
+    // history commits in a task of its own after the rows' frame.
     const busy: { frame?: string | null; rowsTask?: string | null } = {};
     window.requestAnimationFrame(() => {
       busy.frame = history().getAttribute("aria-busy");
@@ -4722,6 +4722,11 @@ test("a press queues history reads but reveals entries only after ack; an addres
     expect(busy.rowsTask, "the history drew in the rows' task, not in a task of its own").toBe(
       "true"
     );
+    expect(history().getAttribute("aria-busy"), "the history drew before the rows' frame").toBe(
+      "true"
+    );
+    await frames.run();
+    await waitInAct(0);
     expect(
       history().getAttribute("aria-busy"),
       "the answered reads did not reveal history in its own post-ack stage"
