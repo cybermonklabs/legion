@@ -455,6 +455,19 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	}
 }
 
+func TestTheAuthServiceAnswersEventStoreItsGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"event-store-token": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+	})}
+	services, err := config.ParseNATSServices("event-store/-/*="+listenerAccount, boot.Settings{})
+	require.NoError(t, err)
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("event-store-token"))
+	require.NoError(t, err)
+	require.Equal(t, natsgrant.EventStore(), decision.Grant)
+}
+
 // Check l16 of dispatch://INFRA-3589 (R18) at the auth service: a listener whose machine id is a
 // fully qualified host name is listed under that id, as the listener starts with it
 // (bus.CheckListenerMachineID), and the grant the service answers it with names the durable and

@@ -6384,17 +6384,19 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
-Seven grants have no static set on a hub with the auth callout, since no such hub renders a user
+Eight grants have no static set on a hub with the auth callout, since no such hub renders a user
 for them: the auth service alone answers them, to the `BROKER_NATS_SERVICES` entries of kinds
-`operator`, `probe`, `jsread`, `stepdown`, `ossv-find`, `ossv-find-consumers` and `topology`. The
-first two are each listed once, as `operator/-/*=<account>` and `probe/-/*=<account>`, `jsread`
-once for each account the deployment's Legion pods run under, as `jsread/-/*=<account>`,
-`stepdown` once for each account the operator's step-down command runs under, as
-`stepdown/-/*=<account>`, `ossv-find` and `ossv-find-consumers` each for the one account of the
-OSS Verify find-index runner and of the Job that makes its consumer, as `ossv-find/-/*=<account>`
-and `ossv-find-consumers/-/*=<account>`, and `topology` once for each account of the provisioning
-Job that runs `envoy-infra topology apply`, as `topology/-/*=<account>`; that account holds no
-other entry for the user `service`, so the Job runs under an account of its own.
+`operator`, `probe`, `jsread`, `stepdown`, `ossv-find`, `ossv-find-consumers`, `event-store` and
+`topology`. The first two are each listed once, as `operator/-/*=<account>` and
+`probe/-/*=<account>`, `jsread` once for each account the deployment's Legion pods run under, as
+`jsread/-/*=<account>`, `stepdown` once for each account the operator's step-down command runs
+under, as `stepdown/-/*=<account>`, `ossv-find` and `ossv-find-consumers` each for the one account
+of the OSS Verify find-index runner and of the Job that makes its consumer, as
+`ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>`, `event-store` once for the
+account of the event store's writer, as `event-store/-/*=<account>`, and `topology` once for each
+account of the provisioning Job that runs `envoy-infra topology apply`, as
+`topology/-/*=<account>`; that account holds no other entry for the user `service`, so the Job
+runs under an account of its own.
 A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every
 other kind with the user `service`, so one account may be named in a `stepdown` entry and in one
@@ -6433,10 +6435,11 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   writing a key of a bucket they write and direct-getting it with that reply; Measure can copy a
   listener lease message, with its headers, onto any captured subject; Daemon can have a
   notification it may pull stored, under the notification's own subject, in any stream that
-  captures the pull's reply subject, and OSSVFind can the same with a notification its durable
-  admits; Edge, which writes buckets but holds no direct get of them, can publish a notification
-  and have it stored elsewhere through its pull of any consumer, as Daemon can; OSSVFindConsumers,
-  while its durable is absent, can create it as a push consumer whose deliver subject it chooses,
+  captures the pull's reply subject, and OSSVFind and EventStore can the same with a notification
+  each one's durable admits; Edge, which writes buckets but holds no direct get of them, can
+  publish a notification and have it stored elsewhere through its pull of any consumer, as Daemon
+  can; OSSVFindConsumers and EventStore, while each one's durable is absent, can create it as a
+  push consumer whose deliver subject they choose,
   and Edge can create such consumers on a bucket's stream or the notification stream, so that while
   some client subscribes that subject any stream capturing it stores each message the consumer's
   filters admit (`EdgePermissions`, above, says what such a delivery reaches); every

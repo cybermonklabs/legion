@@ -1,0 +1,356 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// errStreamReset sends the writer back to setup, which records the reset and moves the checkpoint.
+var errStreamReset = errors.New("notification stream was restored or recreated")
+
+// errStoreBehind sends the writer back to setup, which takes the store's checkpoint and reads back
+// what the durable acknowledged past it.
+var errStoreBehind = errors.New("the store's newest checkpoint is older than the writer's: the store was restored")
+
+const (
+	reasonExpired   = "expired before covered; count unknown"
+	reasonRestored  = "stream restored; count unknown"
+	reasonRecreated = "stream recreated; count unknown"
+)
+
+// checkpointKey keys the checkpoint and the gaps by the stream's persistent id, which restore,
+// reconcile and leader election keep, so a recreated stream's sequences start a checkpoint of
+// their own.
+func checkpointKey(id string) string {
+	return streamName + "@" + id
+}
+
+func streamID(info *nats.StreamInfo) (string, error) {
+	id := info.Config.Metadata[bus.StreamIDMetadataKey]
+	if id == "" {
+		return "", bus.ErrNoStreamID
+	}
+	return id, nil
+}
+
+func checkpointDecision(covered, first, last uint64, caughtUp bool) (uint64, uint64, uint64) {
+	var gapFirst, gapLast uint64
+	if first > covered && first-covered > 1 {
+		gapFirst, gapLast = covered+1, first-1
+		covered = gapLast
+	}
+	if caughtUp && last > covered {
+		covered = last
+	}
+	return gapFirst, gapLast, covered
+}
+
+type checkpointRow struct {
+	Stream     string `json:"stream"`
+	Covered    uint64 `json:"covered_through,string"`
+	LastSeen   uint64 `json:"last_seen,string"`
+	LastSeenNS int64  `json:"last_seen_ns,string"`
+	AtMillis   int64  `json:"at_ms,string"`
+}
+
+// loadCheckpoint reads the newest checkpoint row of the replica the writer now writes.
+func (w *writer) loadCheckpoint(ctx context.Context) (checkpointRow, bool, error) {
+	var row checkpointRow
+	body, err := w.clickhouse.query(ctx, "SELECT stream,toString(covered_through) AS covered_through,toString(last_seen) AS last_seen,toString(toUnixTimestamp64Nano(last_seen_published_at)) AS last_seen_ns,toString(toUnixTimestamp64Milli(at)) AS at_ms FROM events.writer_checkpoint FINAL WHERE startsWith(stream, '"+streamName+"@') ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow")
+	if err != nil {
+		return row, false, err
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return row, false, nil
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(body), &row); err != nil {
+		return row, false, fmt.Errorf("decode checkpoint: %w", err)
+	}
+	return row, true, nil
+}
+
+// readCheckpoint takes the store's newest checkpoint as the writer's own; with none, the writer
+// holds no checkpoint either.
+func (w *writer) readCheckpoint(ctx context.Context) (bool, error) {
+	row, found, err := w.loadCheckpoint(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		w.checkpointAt = time.Time{}
+		return false, nil
+	}
+	w.stream, w.covered, w.lastSeen, w.lastSeenAt, w.checkpointAt = row.Stream, row.Covered, row.LastSeen, time.Unix(0, row.LastSeenNS).UTC(), time.UnixMilli(row.AtMillis)
+	return true, nil
+}
+
+// checkStore refuses to go on when the store holds an older checkpoint than the newest the writer
+// read or wrote there, or none: a restore of the store, which no request of the writer's need see
+// fail, took its rows back too. The writer's own checkpoint would cover what the store lost.
+func (w *writer) checkStore(ctx context.Context) error {
+	if w.checkpointAt.IsZero() {
+		return nil
+	}
+	row, found, err := w.loadCheckpoint(ctx)
+	if err != nil {
+		return err
+	}
+	if !found || time.UnixMilli(row.AtMillis).Before(w.checkpointAt) {
+		return errStoreBehind
+	}
+	return nil
+}
+
+// setup runs at start and after every failure: it reads the checkpoint from the replica the
+// writer now writes, records a restore or recreation of the stream, creates the durable when it
+// is gone, and reads back what the durable acknowledged past the checkpoint's coverage, which a
+// store restored from a backup no longer holds.
+func (w *writer) setup(ctx context.Context) error {
+	found, err := w.readCheckpoint(ctx)
+	if err != nil {
+		return err
+	}
+	info, err := w.js.StreamInfo(streamName, nats.Context(ctx))
+	if err != nil {
+		return err
+	}
+	id, err := streamID(info)
+	if err != nil {
+		return err
+	}
+	if found {
+		reason, err := w.streamReset(ctx, info)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			err = w.reset(ctx, info, reason)
+		} else if info.State.LastSeq > w.lastSeen {
+			err = w.storeCheckpoint(ctx, w.covered, info.State.LastSeq, info.State.LastTime)
+		}
+		if err != nil {
+			return err
+		}
+	} else {
+		w.stream, w.covered = checkpointKey(id), 0
+		// With no durable this is the first start, which covers what expired before it. A durable
+		// with no checkpoint acknowledged messages the store holds no record of, so all it passed
+		// is read back.
+		if _, err := w.js.ConsumerInfo(streamName, natsgrant.EventStoreDurable, nats.Context(ctx)); errors.Is(err, nats.ErrConsumerNotFound) {
+			if info.State.FirstSeq > 0 {
+				w.covered = info.State.FirstSeq - 1
+			}
+		} else if err != nil {
+			return err
+		}
+		if err := w.storeCheckpoint(ctx, w.covered, info.State.LastSeq, info.State.LastTime); err != nil {
+			return err
+		}
+	}
+	consumer, err := w.js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: natsgrant.EventStoreDurable, DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckExplicitPolicy, FilterSubjects: captureFilters, AckWait: 10 * time.Second}, nats.Context(ctx))
+	if err != nil {
+		return fmt.Errorf("create consumer: %w", err)
+	}
+	if floor := consumer.AckFloor.Stream; floor > w.covered {
+		return w.readBack(ctx, floor)
+	}
+	return nil
+}
+
+// streamReset names how the stream behind the checkpoint was reset, or returns "": a new
+// persistent id is a recreation; a last sequence below last_seen, or another message at
+// last_seen than the one seen there, is a restore.
+func (w *writer) streamReset(ctx context.Context, info *nats.StreamInfo) (string, error) {
+	id, err := streamID(info)
+	if err != nil {
+		return "", err
+	}
+	if checkpointKey(id) != w.stream {
+		return reasonRecreated, nil
+	}
+	if info.State.LastSeq < w.lastSeen {
+		return reasonRestored, nil
+	}
+	if w.lastSeen == 0 || w.lastSeen < info.State.FirstSeq {
+		return "", nil
+	}
+	// A restore whose new messages passed last_seen before the writer read the stream shows only
+	// here: the message at last_seen carries a later stream timestamp than the one seen. A first
+	// message past last_seen means the one at it was deleted, which is no restore.
+	msg, err := w.stored(ctx, ">", w.lastSeen)
+	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && msg.Sequence != w.lastSeen {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !msg.Time.Equal(w.lastSeenAt) {
+		return reasonRestored, nil
+	}
+	return "", nil
+}
+
+// reset records the range seen past coverage as a gap, unless it is empty, and moves the
+// checkpoint to the stream's current position. Coverage never stays above the stream's first
+// sequence, so a restored stream's reused sequences are counted again.
+func (w *writer) reset(ctx context.Context, info *nats.StreamInfo, reason string) error {
+	if w.covered < w.lastSeen {
+		if err := w.writeGap(ctx, w.covered+1, w.lastSeen, reason); err != nil {
+			return err
+		}
+	}
+	id, err := streamID(info)
+	if err != nil {
+		return err
+	}
+	covered := uint64(0)
+	if key := checkpointKey(id); key != w.stream {
+		w.stream = key
+	} else if first := info.State.FirstSeq; first > 0 {
+		covered = min(w.covered, first-1)
+	}
+	return w.storeCheckpoint(ctx, covered, info.State.LastSeq, info.State.LastTime)
+}
+
+// readBack stores each captured message from past the checkpoint's coverage through the
+// durable's acknowledgement floor, which the durable delivers no more, and records one gap for the
+// sequences from past the coverage that the stream no longer holds, past the floor too.
+func (w *writer) readBack(ctx context.Context, through uint64) error {
+	from := w.covered + 1
+	rows := w.rows[:0]
+	for _, filter := range captureFilters {
+		for seq := from; seq <= through; {
+			msg, err := w.stored(ctx, filter, seq)
+			if errors.Is(err, nats.ErrMsgNotFound) || err == nil && msg.Sequence > through {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("read back %s from %d: %w", filter, seq, err)
+			}
+			rows = append(rows, busRow{seq: msg.Sequence, subject: msg.Subject, at: msg.Time, raw: msg.Data})
+			if len(rows) == fetchBatch {
+				if err := w.insertAndCheckpoint(ctx, rows); err != nil {
+					return err
+				}
+				rows = rows[:0]
+			}
+			seq = msg.Sequence + 1
+		}
+	}
+	w.rows = rows
+	if len(rows) > 0 {
+		if err := w.insertAndCheckpoint(ctx, rows); err != nil {
+			return err
+		}
+	}
+	// Read after the messages, so a sequence that left the stream while they were read is in the gap.
+	info, err := w.js.StreamInfo(streamName, nats.Context(ctx))
+	if err != nil {
+		return err
+	}
+	covered := through
+	if first := info.State.FirstSeq; first > from {
+		if err := w.writeGap(ctx, from, first-1, reasonExpired); err != nil {
+			return err
+		}
+		covered = max(covered, first-1)
+	}
+	return w.storeCheckpoint(ctx, covered, max(w.lastSeen, covered), w.lastSeenAt)
+}
+
+func (w *writer) storeCheckpoint(ctx context.Context, covered, lastSeen uint64, lastSeenAt time.Time) error {
+	if err := w.checkStore(ctx); err != nil {
+		return err
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	for !now.After(w.checkpointAt) {
+		if !pause(ctx, time.Millisecond) {
+			return ctx.Err()
+		}
+		now = time.Now().UTC().Truncate(time.Millisecond)
+	}
+	if lastSeenAt.IsZero() {
+		lastSeenAt = time.Unix(0, 0)
+	}
+	lastSeenAt = lastSeenAt.UTC()
+	body, err := json.Marshal(struct {
+		Stream     string `json:"stream"`
+		Covered    uint64 `json:"covered_through"`
+		Last       uint64 `json:"last_seen"`
+		LastSeenAt string `json:"last_seen_published_at"`
+		At         string `json:"at"`
+	}{w.stream, covered, lastSeen, lastSeenAt.Format(publishedLayout), now.Format(millisLayout)})
+	if err != nil {
+		return err
+	}
+	if err := w.clickhouse.insert(ctx, "writer_checkpoint", append(body, '\n')); err != nil {
+		return err
+	}
+	w.covered, w.lastSeen, w.lastSeenAt, w.checkpointAt = covered, lastSeen, lastSeenAt, now
+	return nil
+}
+
+func (w *writer) writeGap(ctx context.Context, first, last uint64, reason string) error {
+	body, err := json.Marshal(struct {
+		Stream string `json:"stream"`
+		First  uint64 `json:"first_seq"`
+		Last   uint64 `json:"last_seq"`
+		At     string `json:"found_at"`
+		Reason string `json:"reason"`
+	}{w.stream, first, last, time.Now().UTC().Format(millisLayout), reason})
+	if err != nil {
+		return err
+	}
+	return w.clickhouse.insert(ctx, "gaps", append(body, '\n'))
+}
+
+func (w *writer) checkCoverage(ctx context.Context) error {
+	if err := w.checkStore(ctx); err != nil {
+		return err
+	}
+	snapshot, err := w.js.StreamInfo(streamName, nats.Context(ctx))
+	if err != nil {
+		return err
+	}
+	if reason, err := w.streamReset(ctx, snapshot); err != nil {
+		return err
+	} else if reason != "" {
+		return errStreamReset
+	}
+	if snapshot.State.LastSeq > w.lastSeen {
+		if err := w.storeCheckpoint(ctx, w.covered, snapshot.State.LastSeq, snapshot.State.LastTime); err != nil {
+			return err
+		}
+	}
+	consumer, err := w.js.ConsumerInfo(streamName, natsgrant.EventStoreDurable, nats.Context(ctx))
+	if err != nil {
+		return fmt.Errorf("read consumer: %w", err)
+	}
+	current, err := w.js.StreamInfo(streamName, nats.Context(ctx))
+	if err != nil {
+		return err
+	}
+	if reason, err := w.streamReset(ctx, current); err != nil {
+		return err
+	} else if reason != "" {
+		return errStreamReset
+	}
+	first, last, next := checkpointDecision(w.covered, current.State.FirstSeq, snapshot.State.LastSeq, consumer.NumPending == 0 && consumer.NumAckPending == 0)
+	if first != 0 {
+		if err := w.writeGap(ctx, first, last, reasonExpired); err != nil {
+			return err
+		}
+	}
+	if next > w.covered {
+		return w.storeCheckpoint(ctx, next, w.lastSeen, w.lastSeenAt)
+	}
+	return nil
+}
