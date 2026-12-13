@@ -7,7 +7,8 @@
  */
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -281,6 +282,34 @@ test("Answered by keeps the answers an agent made through the reader's approve t
     expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
   } finally {
     you.unmount();
+  }
+});
+
+test("changing Answered by releases an excluded Done row under the reader's hand", async () => {
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({ at: "2026-10-08T04:00:00Z" }),
+        answerEntry({
+          ask_id: "ask-token",
+          at: "2026-10-08T02:00:00Z",
+          event_id: 102,
+          through_token: throughToken(["approve"]),
+        }),
+      ]),
+  });
+  restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
+  const { unmount } = renderInbox(["/?show=done&answered_by=agent", "/?show=done"]);
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-token"]));
+    // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
+    fireEvent.pointerOver(row("ask-1"));
+    // Browser Back changes the query without moving the pointer resting over the excluded row.
+    fireEvent.click(screen.getByRole("button", { name: "History back" }));
+    await waitFor(() => expect(address()).toContain("answered_by=agent"));
+    await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
+  } finally {
+    unmount();
   }
 });
 
