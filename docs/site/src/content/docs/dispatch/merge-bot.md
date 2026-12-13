@@ -55,7 +55,7 @@ merely the window's readiness from being in the queue. For `cybermonklabs/legion
 requires `REQUIRED_CHECKS` in `.github/scripts/workflow_paths.py` alongside the ruleset's checks.
 Its current head needs strict success for `ci-ok` and `pr-title`, and also `private-names`
 when its base is the default branch. A stacked layer stages without `private-names`.
-The later queue writer will require that check at every exact head before queue entry; this stage
+Slice 3's queue writer will require that check at every exact head before queue entry; this stage
 enforces no queue-entry gate. Neutral and skipped runs do not count.
 Readiness excludes the window's `merge-window` check and the bot's `merge-bot` check.
 
