@@ -213,5 +213,155 @@ class MailboxControls(unittest.TestCase):
                 box.close()
 
 
+class DiagnosticControls(unittest.TestCase):
+    def test_failure_retains_stage_errno_and_source_template_not_host_values(self):
+        diagnostic = tiny.Diagnostics()
+        def denied():
+            raise PermissionError(errno.EACCES, "private credential", "/private/host/path")
+        with self.assertRaises(PermissionError) as refused:
+            diagnostic.run("pid1-network-open", "pid1-net", denied)
+        observed = diagnostic.describe(refused.exception)
+        self.assertEqual(observed["stage"], "pid1-network-open")
+        self.assertEqual(observed["exception"], "PermissionError")
+        self.assertEqual(observed["errno"], errno.EACCES)
+        self.assertEqual(observed["source_path"], "/proc/1/ns/net")
+        self.assertNotIn("private", json.dumps(observed))
+
+    def test_matching_pid_namespace_without_init_evidence_is_not_host_placement(self):
+        texts = {
+            "/proc/self/status": "CapEff:\t0000000000200000\nCapPrm:\t0000000000200000\nSeccomp:\t2\nNSpid:\t7\n",
+            "/proc/1/status": "Name:\tpython3\nPPid:\t0\nNSpid:\t1\n",
+            "/proc/1/comm": "python3\n",
+        }
+        def read_text(path, *args, **kwargs):
+            return texts[str(path)]
+        with mock.patch.object(Path, "read_text", read_text), \
+                mock.patch.object(tiny.os, "readlink", return_value="/private/python3"), \
+                mock.patch.object(tiny, "namespace", return_value=[19, 23]), \
+                mock.patch.object(tiny.os, "getpid", return_value=7), \
+                mock.patch.object(tiny.os, "geteuid", return_value=0), \
+                mock.patch.object(tiny, "runner_identity", side_effect=tiny.Refusal("runner-identity-unavailable")):
+            observed, runner = tiny.self_observation(tiny.Diagnostics())
+        self.assertTrue(observed["pid_namespace_equal"])
+        self.assertFalse(observed["host_init_relation_verified"])
+        self.assertEqual(observed["capabilities"]["CapEff"]["value"], 2097152)
+        self.assertEqual(observed["capabilities"]["Seccomp"]["value"], 2)
+        self.assertIsNone(runner)
+        self.assertNotIn("/private/python3", json.dumps(observed))
+        self.assertNotIn("[19, 23]", json.dumps(observed))
+
+    def test_missing_socket_still_reads_pid1_forwarding_without_api_or_mutation(self):
+        diagnostic, facts, operations = tiny.Diagnostics(), {}, []
+        entered = [False]
+        namespace_file = mock.mock_open()
+        namespace_file.return_value.fileno.return_value = 17
+        libc = mock.Mock()
+        def setns(*arguments):
+            entered[0] = True
+            return 0
+        libc.setns.side_effect = setns
+        def ns(pid, kind="net"):
+            return [5, 9] if pid == 1 or entered[0] else [5, 8]
+        def forward(family, arguments, check=True):
+            operations.append((family, arguments))
+            if arguments == ["-S", "FORWARD"]:
+                return "-P FORWARD DROP\n-A FORWARD -i private-bridge -j private-chain\n"
+            if arguments == ["-L", "FORWARD", "-n", "-v", "-x", "--line-numbers"]:
+                return "Chain FORWARD (policy DROP 0 packets, 0 bytes)\nnum pkts bytes target\n1 13 170 private-chain all -- * * 0.0.0.0/0 0.0.0.0/0\n"
+            self.fail("preflight attempted a mutation")
+        with mock.patch.object(Path, "lstat", side_effect=FileNotFoundError(errno.ENOENT, "private")), \
+                mock.patch("builtins.open", namespace_file), \
+                mock.patch.object(tiny.ctypes, "CDLL", return_value=libc), \
+                mock.patch.object(tiny, "namespace", side_effect=ns), \
+                mock.patch.object(tiny, "firewall", side_effect=forward), \
+                mock.patch.object(tiny.probe, "docker_get", side_effect=AssertionError("absent socket used")), \
+                mock.patch.object(tiny.OwnedRules, "install", side_effect=AssertionError("preflight installed rules")):
+            with self.assertRaises(tiny.Refusal) as refused:
+                tiny.read_only_preflight(diagnostic, facts, {"host_init_relation_verified": True})
+        self.assertTrue(entered[0])
+        self.assertFalse(facts["docker_socket"]["present"])
+        self.assertEqual(facts["docker_socket"]["failure"]["errno"], errno.ENOENT)
+        self.assertEqual(diagnostic.describe(refused.exception)["stage"], "job-identity")
+        self.assertEqual(facts["forward_before"][4]["counters"][0]["packets"], 13)
+        self.assertEqual({family for family, _ in operations}, {4, 6})
+        self.assertNotIn("private-chain", json.dumps(facts))
+        self.assertNotIn("private-bridge", json.dumps(facts))
+
+    def test_unenterable_pid1_network_stops_before_forward_reads_or_rules(self):
+        diagnostic, facts = tiny.Diagnostics(), {}
+        namespace_file = mock.mock_open()
+        namespace_file.return_value.fileno.return_value = 17
+        libc = mock.Mock()
+        libc.setns.return_value = -1
+        with mock.patch.object(Path, "lstat", side_effect=FileNotFoundError(errno.ENOENT, "private")), \
+                mock.patch("builtins.open", namespace_file), \
+                mock.patch.object(tiny.ctypes, "CDLL", return_value=libc), \
+                mock.patch.object(tiny.ctypes, "get_errno", return_value=errno.EPERM), \
+                mock.patch.object(tiny, "namespace", side_effect=lambda pid, kind="net": [5, 8 if pid == "self" else 9]), \
+                mock.patch.object(tiny, "firewall", side_effect=AssertionError("unentered namespace read")), \
+                mock.patch.object(tiny.OwnedRules, "install", side_effect=AssertionError("unentered namespace mutated")):
+            with self.assertRaises(OSError) as refused:
+                tiny.read_only_preflight(diagnostic, facts, {"host_init_relation_verified": False})
+        failure = diagnostic.describe(refused.exception)
+        self.assertEqual(failure["stage"], "pid1-network-entry")
+        self.assertEqual(failure["errno"], errno.EPERM)
+        self.assertEqual(failure["source_path"], "/proc/1/ns/net")
+        self.assertNotIn("forward_before", facts)
+
+    def test_public_rule_projection_hides_addresses_interfaces_and_chain_names(self):
+        rules = tiny.rule_spec({"bridge": "private-bridge", "veth": "private-veth",
+                                "job_addresses": {4: "192.0.2.17", 6: None},
+                                "subnets": {4: ["192.0.2.0/24"], 6: []}}, "1" * 64)
+        for specification in rules.values():
+            specification.update(references=1, counters=[
+                {"index": index + 1, "packets": 3, "bytes": 180, "target": rule[rule.index("-j") + 1]}
+                for index, rule in enumerate(specification["rules"])])
+        projected = tiny.public_rules(rules)
+        self.assertEqual(projected[4]["counters"][0]["packets"], 3)
+        self.assertEqual(projected[4]["counters"][1]["target_sha256"], tiny.probe.hashed("REJECT"))
+        encoded = json.dumps(projected)
+        for value in ("private-bridge", "private-veth", "192.0.2.17", "192.0.2.0/24", "BCT4_"):
+            self.assertNotIn(value, encoded)
+
+    def test_unavailable_controller_identity_uses_no_api_or_alternate_surface(self):
+        diagnostic = tiny.Diagnostics()
+        paths = []
+        def missing_identity(path, *args, **kwargs):
+            paths.append(str(path))
+            return ""
+        with mock.patch.object(Path, "read_text", missing_identity), \
+                mock.patch.object(tiny.probe, "docker_get", side_effect=AssertionError("unidentified API lookup")), \
+                mock.patch.object(tiny.OwnedRules, "install", side_effect=AssertionError("unidentified rule mutation")):
+            with self.assertRaises(tiny.Refusal) as refused:
+                tiny.controller_identity(diagnostic)
+        self.assertEqual(paths, ["/proc/self/mountinfo", "/proc/self/cgroup"])
+        self.assertEqual(diagnostic.describe(refused.exception)["stage"], "controller-container-identity")
+
+    def test_uncertain_attach_is_not_reported_as_no_rules_installed(self):
+        rules = tiny.rule_spec({"bridge": "br-fixture", "veth": "veth-fixture",
+                                "job_addresses": {4: "192.0.2.17", 6: None},
+                                "subnets": {4: ["192.0.2.0/24"], 6: []}}, "2" * 64)
+        def uncertain(family, arguments, check=True):
+            if arguments[0] == "-I":
+                raise TimeoutError(errno.ETIMEDOUT, "private command line")
+            return ""
+        owned = tiny.OwnedRules(rules, uncertain)
+        self.assertEqual(tiny.rule_state(owned)["rules_installed"], False)
+        with self.assertRaises(TimeoutError):
+            owned.install()
+        observed = tiny.rule_state(owned)
+        self.assertIsNone(observed["rules_installed"])
+        self.assertTrue(observed["installation_uncertain"])
+        self.assertTrue(observed["rule_mutation_attempted"])
+
+    def test_forward_equality_requires_both_independently_available_families(self):
+        before = {4: {"available": True, "configuration_sha256": "1" * 64},
+                  6: {"available": True, "configuration_sha256": "2" * 64}}
+        self.assertTrue(tiny.same_forward_configuration(before, copy.deepcopy(before)))
+        for after in ({}, {4: before[4]}, {4: before[4], 6: {"available": False}},
+                      {4: before[4], 6: {"available": True, "configuration_sha256": "3" * 64}}):
+            self.assertFalse(tiny.same_forward_configuration(before, after))
+
+
 if __name__ == "__main__":
     unittest.main()

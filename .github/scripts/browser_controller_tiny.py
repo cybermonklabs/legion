@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The unchanged UID1001 browser job cannot apply host forwarding rules itself."""
 import argparse
+import errno
 import ctypes
 import fcntl
 import hashlib
@@ -37,6 +38,176 @@ class Refusal(Exception):
 def require(condition, reason):
     if not condition:
         raise Refusal(reason)
+
+
+SOURCE_PATHS = {
+    "controller": "/source/.github/scripts/browser_controller_tiny.py",
+    "binding": "/source/.github/scripts/browser_controller_tiny.py (bound startup metadata)",
+    "self-status": "/proc/self/status",
+    "self-pid": "/proc/self/ns/pid",
+    "self-net": "/proc/self/ns/net",
+    "pid1-status": "/proc/1/status",
+    "pid1-comm": "/proc/1/comm",
+    "pid1-exe": "/proc/1/exe",
+    "pid1-pid": "/proc/1/ns/pid",
+    "pid1-net": "/proc/1/ns/net",
+    "namespace-executable": "/usr/bin/nsenter",
+    "self-mountinfo": "/proc/self/mountinfo",
+    "self-cgroup": "/proc/self/cgroup",
+    "docker-socket": "/proc/1/root/var/run/docker.sock",
+    "source-bind": "/source",
+    "host-source-bind": "/proc/1/root/<bound-host-workspace>",
+    "mailbox": "/source/.browser-controller-tiny-<run>-<attempt>/<message>.json",
+    "host-mailbox": "/proc/1/root/<bound-host-workspace>/.browser-controller-tiny-<run>-<attempt>/<message>.json",
+    "runner-process": "/proc/<observed-runner-or-ancestor-pid>/{comm,stat,ns/pid,ns/net}",
+    "job-process": "/proc/<observed-job-pid>/{stat,ns/net}",
+    "host-ip": "/usr/sbin/ip",
+    "forward4": "/usr/sbin/iptables (filter/FORWARD or owned chain)",
+    "forward6": "/usr/sbin/ip6tables (filter/FORWARD or owned chain)",
+    "forward-both": "/usr/sbin/{iptables,ip6tables} (filter/FORWARD or owned chain)",
+    "bridge4": "/proc/1/root/proc/sys/net/bridge/bridge-nf-call-iptables",
+    "bridge6": "/proc/1/root/proc/sys/net/bridge/bridge-nf-call-ip6tables",
+}
+
+
+class Diagnostics:
+    def __init__(self):
+        self.stage, self.path = "controller-start", SOURCE_PATHS["controller"]
+        self.stages, self.errors = {}, {}
+
+    def describe(self, error):
+        if error in self.errors:
+            return dict(self.errors[error])
+        cause, number = error, getattr(error, "errno", None)
+        while number is None and cause.__cause__ is not None:
+            cause = cause.__cause__
+            number = getattr(cause, "errno", None)
+        filename = getattr(cause, "filename", None)
+        source_path = filename if filename in SOURCE_PATHS.values() else self.path
+        return {"stage": self.stage, "exception": type(error).__name__,
+                "errno": number, "source_path": source_path}
+
+    def run(self, stage, path, operation, *arguments, **keywords):
+        require(path in SOURCE_PATHS, "unknown-source-owned-path")
+        self.stage, self.path = stage, SOURCE_PATHS[path]
+        try:
+            value = operation(*arguments, **keywords)
+        except Exception as error:
+            failure = self.describe(error)
+            self.errors[error] = failure
+            self.stages[stage] = {"available": False, **failure}
+            raise
+        self.stages[stage] = {"available": True, "source_path": SOURCE_PATHS[path]}
+        return value
+
+    def optional(self, stage, path, operation, *arguments, **keywords):
+        try:
+            value = self.run(stage, path, operation, *arguments, **keywords)
+        except Exception as error:
+            return None, {"available": False, "failure": self.describe(error)}
+        return value, {"available": True, "sha256": probe.hashed(value)}
+
+
+def self_observation(diagnostic):
+    result = {"effective_uid_is_root": os.geteuid() == 0, "self_is_pid1": os.getpid() == 1}
+    status, result["status"] = diagnostic.optional("controller-self-status", "self-status", Path("/proc/self/status").read_text)
+    result["capabilities"] = probe.capabilities(status or "")
+    self_pid, result["self_pid_namespace"] = diagnostic.optional(
+        "controller-self-pid-namespace", "self-pid", namespace, "self", "pid")
+    pid1_pid, result["pid1_pid_namespace"] = diagnostic.optional(
+        "controller-pid1-pid-namespace", "pid1-pid", namespace, 1, "pid")
+    pid1_status, result["pid1_status"] = diagnostic.optional("controller-pid1-status", "pid1-status", Path("/proc/1/status").read_text)
+    comm, result["pid1_comm"] = diagnostic.optional("controller-pid1-process", "pid1-comm", Path("/proc/1/comm").read_text)
+    executable, result["pid1_executable"] = diagnostic.optional("controller-pid1-executable", "pid1-exe", os.readlink, "/proc/1/exe")
+    runner, result["runner_processes"] = diagnostic.optional("controller-self-runner", "runner-process", runner_identity)
+    fields = dict(line.split(":", 1) for line in (pid1_status or "").splitlines() if ":" in line)
+    result["pid_namespace_equal"] = self_pid is not None and self_pid == pid1_pid
+    result["pid1_init_signature_observed"] = (comm is not None and comm.strip() == "systemd"
+        and executable is not None and Path(executable).name == "systemd"
+        and fields.get("PPid", "").strip() == "0" and fields.get("NSpid", "").split() == ["1"])
+    result["host_init_relation_verified"] = bool(result["pid_namespace_equal"] and not result["self_is_pid1"]
+        and result["pid1_init_signature_observed"] and runner is not None
+        and all(row["pid_namespace"] == pid1_pid and row["pid1_ancestor"] for row in runner.values()))
+    return result, runner
+
+
+def docker_surface(diagnostic):
+    path = Path(SOURCE_PATHS["docker-socket"])
+    current, evidence = diagnostic.optional("docker-socket-presence", "docker-socket", path.lstat)
+    if current is None:
+        return None, {"present": False if evidence["failure"]["errno"] == errno.ENOENT else None, **evidence}
+    is_socket = stat.S_ISSOCK(current.st_mode)
+    return path if is_socket else None, {"available": is_socket, "present": True, "is_socket": is_socket}
+
+
+def enter_pid1_network(diagnostic):
+    before = diagnostic.run("controller-network-before", "self-net", namespace, "self")
+    target = diagnostic.run("pid1-network-identity", "pid1-net", namespace, 1)
+    descriptor = diagnostic.run("pid1-network-open", "pid1-net", open, "/proc/1/ns/net", "rb")
+    with descriptor:
+        def enter():
+            libc = ctypes.CDLL(None, use_errno=True)
+            ctypes.set_errno(0)
+            if libc.setns(ctypes.c_int(descriptor.fileno()), ctypes.c_int(0x40000000)) != 0:
+                raise OSError(ctypes.get_errno(), "PID1 network entry refused")
+        diagnostic.run("pid1-network-entry", "pid1-net", enter)
+    diagnostic.run("pid1-network-equality", "self-net",
+                   lambda: require(namespace("self") == target == namespace(1), "pid1-network-not-equal"))
+    return before, target
+
+
+def forward_observation(diagnostic, phase="before"):
+    result = {}
+    for family in (4, 6):
+        key = "forward" + str(family)
+        configuration, evidence = diagnostic.optional("forward-configuration-" + phase + "-ipv" + str(family), key, firewall, family, ["-S", "FORWARD"])
+        if configuration is None:
+            result[family] = evidence
+            continue
+        listing, counters = diagnostic.optional("forward-counters-" + phase + "-ipv" + str(family), key, firewall, family,
+                                               ["-L", "FORWARD", "-n", "-v", "-x", "--line-numbers"])
+        if listing is None:
+            result[family] = {**counters, "configuration_sha256": probe.hashed(configuration)}
+            continue
+        rows = []
+        for line in listing.splitlines():
+            values = line.split()
+            if values and values[0].isdigit():
+                diagnostic.run("forward-counter-projection-" + phase + "-ipv" + str(family), key,
+                               lambda: require(len(values) >= 4 and values[1].isdigit() and values[2].isdigit(), "invalid-forward-counter"))
+                rows.append({"index": int(values[0]), "packets": int(values[1]), "bytes": int(values[2]),
+                             "target_sha256": probe.hashed(values[3])})
+        result[family] = {"available": True, "configuration_sha256": probe.hashed(configuration),
+                          "listing_sha256": probe.hashed(listing), "counters": rows}
+    return result
+
+
+def read_only_preflight(diagnostic, facts, self_evidence):
+    docker_socket, facts["docker_socket"] = docker_surface(diagnostic)
+    before, target = enter_pid1_network(diagnostic)
+    facts["pid1_network_entered"] = True
+    facts["network_namespaces"] = {"controller_before_sha256": probe.hashed(before),
+                                   "controller_during_sha256": probe.hashed(namespace("self")),
+                                   "pid1_sha256": probe.hashed(target)}
+    facts["forward_before"] = forward_observation(diagnostic)
+    diagnostic.run("forward-preflight", "forward-both",
+                   lambda: require(all(row.get("available") is True for row in facts["forward_before"].values()), "forward-preflight-unavailable"))
+    diagnostic.run("host-init-relation", "pid1-pid",
+                   lambda: require(self_evidence["host_init_relation_verified"], "host-init-relation-unavailable"))
+    facts["controller_host_netns_equal"] = True
+    diagnostic.run("controller-network-placement", "self-net",
+                   lambda: require(before != target, "controller-network-not-distinct"))
+    diagnostic.run("job-identity", "docker-socket",
+                   lambda: require(docker_socket is not None, "job-identity-unavailable-without-docker-api"))
+    return docker_socket, before
+
+
+def public_rules(snapshot):
+    return {family: {"chain_sha256": probe.hashed(row["chain"]), "jump_sha256": probe.hashed(row["jump"]),
+                     "rules_sha256": probe.hashed(row["rules"]), "references": row["references"],
+                     "counters": [{"index": counter["index"], "packets": counter["packets"], "bytes": counter["bytes"],
+                                   "target_sha256": probe.hashed(counter["target"])} for counter in row["counters"]]}
+            for family, row in snapshot.items()}
 
 
 def source_hashes():
@@ -232,17 +403,23 @@ class OwnedRules:
         self.specifications, self.execute = specifications, execute
         self.created, self.attached = set(), set()
         self.appended = {4: [], 6: []}
+        self.ever_attached, self.attachment_pending = set(), set()
+        self.mutation_attempted = False
 
     def install(self):
         for family, specification in self.specifications.items():
             chain = specification["chain"]
+            self.mutation_attempted = True
             self.execute(family, ["-N", chain])
             self.created.add(family)
             for rule in specification["rules"]:
                 self.execute(family, ["-A", chain, *rule])
                 self.appended[family].append(rule)
+            self.attachment_pending.add(family)
             self.execute(family, ["-I", "FORWARD", "1", *specification["jump"]])
             self.attached.add(family)
+            self.attachment_pending.remove(family)
+            self.ever_attached.add(family)
 
     def verify(self, family):
         specification = self.specifications[family]
@@ -291,9 +468,23 @@ def process_identity(pid):
     return {"pid": pid, "start_ticks": int(text[text.rindex(")") + 2:].split()[19])}
 
 
-def namespace(pid):
-    current = os.stat("/proc/" + str(pid) + "/ns/net")
+def namespace(pid, kind="net"):
+    require(kind in ("pid", "net"), "invalid-namespace-kind")
+    current = os.stat("/proc/" + str(pid) + "/ns/" + kind)
     return [current.st_dev, current.st_ino]
+
+
+def has_pid1_ancestor(pid):
+    seen = set()
+    for _ in range(32):
+        if pid == 1:
+            return True
+        if pid <= 1 or pid in seen:
+            return False
+        seen.add(pid)
+        text = Path("/proc/" + str(pid) + "/stat").read_text()
+        pid = int(text[text.rindex(")") + 2:].split()[1])
+    return False
 
 
 def runner_identity():
@@ -305,7 +496,9 @@ def runner_identity():
             name = (path / "comm").read_text().strip()
             if name in ("Runner.Worker", "Runner.Listener"):
                 require(name not in result and namespace(int(path.name)) == namespace(1), "runner-identity-ambiguous")
-                result[name] = process_identity(int(path.name))
+                result[name] = {**process_identity(int(path.name)),
+                                "pid_namespace": namespace(int(path.name), "pid"),
+                                "pid1_ancestor": has_pid1_ancestor(int(path.name))}
         except (FileNotFoundError, ProcessLookupError):
             continue
     require(set(result) == {"Runner.Worker", "Runner.Listener"}, "runner-identity-unavailable")
@@ -338,7 +531,7 @@ def loopback():
             with socket.create_connection((address, listener.getsockname()[1]), timeout=2):
                 accepted, _ = listener.accept()
                 accepted.close()
-        result[family] = {"outcome": "connected", "address": address}
+        result[family] = {"outcome": "connected", "address_sha256": probe.hashed(address)}
     return result
 
 
@@ -392,7 +585,8 @@ def client(plan_path, output):
     report = {"schema": 1, "kind": "browser-controller-tiny", **binding, "native_invoked": False,
               "confinement_proven": False, "dns_confinement_proven": False,
               "dns_limitation": "Docker embedded-DNS daemon-host egress is not covered by forwarded-only rules.",
-              "job_container_sha256": probe.hashed(job_id), "later_step": False, "complete": False}
+              "job_container_sha256": probe.hashed(job_id), "later_step": False, "complete": False,
+              "rules_installed": None, "cleanup_complete": False, "runner_unchanged": False}
     try:
         report["loopback_before"] = loopback()
         before = canaries("before")
@@ -401,6 +595,7 @@ def client(plan_path, output):
         box.write("begin.json", {**binding, "plan": plan, "job_id": job_id, "local": local_network()})
         active = box.wait("active.json", binding, time.monotonic() + 30)
         report["controller_active"] = active
+        report["rules_installed"] = active.get("rules_installed")
         require(active.get("active") is True, "controller-not-active")
         report["loopback_during"] = loopback()
         during = canaries("during")
@@ -412,13 +607,14 @@ def client(plan_path, output):
             request_stop(box, binding)
             done = box.wait("done.json", binding, time.monotonic() + 12)
             report["controller_done"] = done
+            report.update({key: done.get(key) for key in ("rules_installed", "cleanup_complete", "runner_unchanged")})
             after = canaries("after")
             report["after"] = after
             report["loopback_after"] = loopback()
             if "before" in report and "during" in report:
                 report.update(canary_verdict(report["before"], report["during"], after))
             counters = report.get("controller_sample", {}).get("rules", {}).get("4", {}).get("counters", [])
-            report["ipv4_reject_counter_observed"] = any(row["target"] == "REJECT" and row["packets"] > 0 for row in counters)
+            report["ipv4_reject_counter_observed"] = any(row["target_sha256"] == probe.hashed("REJECT") and row["packets"] > 0 for row in counters)
             report["complete"] = bool(report.get("ipv4_transition") and report["ipv4_reject_counter_observed"]
                                       and done.get("cleanup_complete") and done.get("runner_unchanged")
                                       and done.get("failure") is None)
@@ -456,158 +652,236 @@ def later(plan_path, output):
     require(report.get("complete") is True, "tiny-observations-incomplete")
 
 
+def controller_identity(diagnostic):
+    mounts = diagnostic.run("controller-container-mounts", "self-mountinfo", Path("/proc/self/mountinfo").read_text)
+    groups = diagnostic.run("controller-container-cgroups", "self-cgroup", Path("/proc/self/cgroup").read_text)
+    identity = probe.container_identity(mounts, groups)
+    diagnostic.run("controller-container-identity", "self-mountinfo",
+                   lambda: require(identity is not None, "controller-container-identity-unavailable"))
+    return identity
+
+
+def rule_state(owned):
+    return {"rule_mutation_attempted": owned.mutation_attempted if owned is not None else False,
+            "rules_installed": (True if owned.ever_attached else None if owned.attachment_pending else False) if owned is not None else False,
+            "installation_uncertain": bool(owned.attachment_pending) if owned is not None else False}
+
+
+def same_forward_configuration(before, after):
+    return (set(before) == {4, 6} and set(after) == {4, 6}
+            and all(before[family].get("available") is True and after[family].get("available") is True
+                    and before[family]["configuration_sha256"] == after[family]["configuration_sha256"] for family in (4, 6)))
+
+
 def service(started, sources):
-    environment = {key: os.environ.get("TINY_" + key.removeprefix("GITHUB_"), "")
-                   for key in ("GITHUB_SHA", "GITHUB_REF", "GITHUB_EVENT_NAME", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY")}
-    environment["TINY_CHECK_RUN_ID"] = os.environ.get("TINY_CHECK_RUN_ID", "")
-    expected = environment_binding(environment, sources)
-    workspace = os.environ.get("TINY_HOST_WORKSPACE", "")
-    require(os.geteuid() == 0 and os.getpid() != 1, "host-pid-or-root-unavailable")
-    require(Path(workspace).is_absolute() and ".." not in Path(workspace).parts, "host-bind-path-unavailable")
-    path = Path("/source") / channel_name(expected)
-    deadline = started + 900
-    while not path.exists() and time.monotonic() < deadline - 45 and not STOPPED:
-        time.sleep(0.05)
-    box = Mailbox(path, 1001)
-    owned = None
-    binding = None
-    verify_identity = None
-    facts = {"schema": 1, "native_invoked": False, "cleanup_complete": False, "runner_unchanged": False,
-             "dns_confinement_proven": False, "failure": None}
+    diagnostic = Diagnostics()
+    box, owned, binding, baseline_runner, verify_identity = None, None, None, None, None
+    channel_path = "mailbox"
+    removed = False
+    facts = {"schema": 1, "native_invoked": False, "cleanup_complete": False, "restoration_verified": False,
+             "runner_unchanged": False, "dns_confinement_proven": False, "host_output_touched": False,
+             "failure": None, "sources": sources, **rule_state(None)}
     try:
-        request = box.wait("begin.json", expected, deadline - 45)
+        facts["controller_self"], baseline_runner = diagnostic.run(
+            "controller-self", "self-status", self_observation, diagnostic)
+        environment = {key: os.environ.get("TINY_" + key.removeprefix("GITHUB_"), "")
+                       for key in ("GITHUB_SHA", "GITHUB_REF", "GITHUB_EVENT_NAME", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY")}
+        environment["TINY_CHECK_RUN_ID"] = os.environ.get("TINY_CHECK_RUN_ID", "")
+        expected = diagnostic.run("source-run-binding", "binding", environment_binding, environment, sources)
+        facts.update(expected)
+        workspace = os.environ.get("TINY_HOST_WORKSPACE", "")
+        diagnostic.run("source-bind-admission", "host-source-bind",
+                       lambda: require(Path(workspace).is_absolute() and ".." not in Path(workspace).parts, "host-bind-path-unavailable"))
+        path = Path("/source") / channel_name(expected)
+        deadline = started + 900
+        def open_mailbox():
+            while not path.exists() and time.monotonic() < deadline - 45 and not STOPPED:
+                time.sleep(0.05)
+            return Mailbox(path, 1001)
+        box = diagnostic.run("signal-mailbox-open", "mailbox", open_mailbox)
+        request = diagnostic.run("signal-begin", "mailbox", box.wait, "begin.json", expected, deadline - 45)
         binding = {**expected, "nonce": request["nonce"]}
+        facts.update(binding)
         admission_environment = {**environment, "LEGION_BROWSER_CONTAINER_PROBE": "true",
                                  "PROBE_PROJECT": "chromium-alone", "GITHUB_JOB": "alone"}
-        probe.admission(request.get("plan"), admission_environment, expected["head"], 1001)
-        require(HEX64.fullmatch(request.get("job_id", "")), "invalid-job-container-id")
-        own_id = probe.container_identity(Path("/proc/self/mountinfo").read_text(), Path("/proc/self/cgroup").read_text())
-        require(own_id is not None, "controller-container-identity-unavailable")
-        docker_socket = Path("/proc/1/root/var/run/docker.sock")
-        def inspect(identity):
-            return probe.docker_get(docker_socket, "/containers/" + identity + "/json")
-        job, controller = inspect(request["job_id"]), inspect(own_id)
-        facts["service_options_observed"] = {key: controller.get("HostConfig", {}).get(key) for key in ("Privileged", "PidMode")}
+        diagnostic.run("job-plan-admission", "mailbox", probe.admission, request.get("plan"), admission_environment, expected["head"], 1001)
+        diagnostic.run("job-container-handle", "mailbox",
+                       lambda: require(HEX64.fullmatch(request.get("job_id", "")), "invalid-job-container-id"))
+        try:
+            host_source = Path("/proc/1/root") / workspace.lstrip("/")
+            source_stat = diagnostic.run("source-bind-identity", "source-bind", Path("/source").stat)
+            host_stat = diagnostic.run("host-source-bind-identity", "host-source-bind", host_source.stat)
+            diagnostic.run("source-bind-equality", "host-source-bind",
+                           lambda: require(os.path.samestat(source_stat, host_stat), "host-source-bind-not-equal"))
+            writable = diagnostic.run("evidence-mailbox-open", "host-mailbox", Mailbox, host_source / channel_name(expected), 1001)
+            if writable.identity != box.identity:
+                writable.close()
+                diagnostic.run("evidence-mailbox-identity", "host-mailbox",
+                               lambda: require(False, "host-mailbox-not-equal"))
+            box.close()
+            box, channel_path = writable, "host-mailbox"
+            facts["evidence_channel"] = {"available": True}
+        except Exception as error:
+            facts["evidence_channel"] = {"available": False, "failure": diagnostic.describe(error)}
+        docker_socket, own_before = read_only_preflight(diagnostic, facts, facts["controller_self"])
+        own_id = controller_identity(diagnostic)
+        def inspect(identity, stage):
+            return diagnostic.run(stage, "docker-socket", probe.docker_get, docker_socket, "/containers/" + identity + "/json")
+        controller = inspect(own_id, "docker-controller-inspect")
+        observed_options = {key: controller.get("HostConfig", {}).get(key) for key in ("Privileged", "PidMode")}
+        facts["service_options_observed"] = {"sha256": probe.hashed(observed_options),
+                                             "privileged_enabled": observed_options["Privileged"] is True,
+                                             "pid_mode_is_host": observed_options["PidMode"] == "host"}
         controller_networks = controller.get("NetworkSettings", {}).get("Networks", {})
-        require(len(controller_networks) == 1, "controller-network-ambiguous")
+        diagnostic.run("docker-controller-network", "docker-socket",
+                       lambda: require(len(controller_networks) == 1, "controller-network-ambiguous"))
         network_id = next(iter(controller_networks.values())).get("NetworkID", "")
-        require(HEX64.fullmatch(network_id), "invalid-controller-network")
-        network = probe.docker_get(docker_socket, "/networks/" + network_id)
-        scope = topology(job, controller, network, workspace)
-        host_source = Path("/proc/1/root") / workspace.lstrip("/")
-        require(os.path.samestat(Path("/source").stat(), host_source.stat()), "host-source-bind-not-equal")
-        writable = Mailbox(host_source / channel_name(expected), 1001)
-        require(writable.identity == box.identity, "host-mailbox-not-equal")
-        box.close()
-        box = writable
+        diagnostic.run("docker-network-handle", "docker-socket",
+                       lambda: require(HEX64.fullmatch(network_id), "invalid-controller-network"))
+        job = inspect(request["job_id"], "docker-job-inspect")
+        network = diagnostic.run("docker-network-inspect", "docker-socket", probe.docker_get, docker_socket, "/networks/" + network_id)
+        scope = diagnostic.run("docker-job-topology", "docker-socket", topology, job, controller, network, workspace)
         local = request.get("local", {})
-        require(local.get("namespace") == namespace(scope["job_pid"])
-                and local.get("ipv4") == scope["job_addresses"][4]
-                and local.get("namespace") != namespace(1), "job-host-network-not-distinct")
-        own_before = namespace("self")
-        facts["network_namespaces"] = {"controller_before": own_before, "host": namespace(1), "job": local["namespace"]}
-        require(own_before != namespace(1) and own_before != local["namespace"], "controller-network-not-distinct")
-        with open("/proc/1/ns/net", "rb") as descriptor:
-            libc = ctypes.CDLL(None, use_errno=True)
-            require(libc.setns(ctypes.c_int(descriptor.fileno()), ctypes.c_int(0x40000000)) == 0, "host-network-entry-refused")
-        require(namespace("self") == namespace(1), "controller-host-network-not-equal")
-        baseline_runner = runner_identity()
-        job_process = process_identity(scope["job_pid"])
-        links = json.loads(host(["/usr/sbin/ip", "-j", "-d", "link", "show"]))
+        actual_job_namespace = diagnostic.run("job-network-namespace", "job-process", namespace, scope["job_pid"])
+        diagnostic.run("job-network-identity", "job-process",
+                       lambda: require(local.get("namespace") == actual_job_namespace
+                           and local.get("ipv4") == scope["job_addresses"][4]
+                           and actual_job_namespace != namespace(1)
+                           and own_before != actual_job_namespace, "job-network-not-distinct"))
+        facts["job_host_netns_distinct"] = True
+        facts["network_namespaces"]["job_sha256"] = probe.hashed(actual_job_namespace)
+        job_process = diagnostic.run("job-process-identity", "job-process", process_identity, scope["job_pid"])
+        links = json.loads(diagnostic.run("host-link-read", "host-ip", host, ["/usr/sbin/ip", "-j", "-d", "link", "show"]))
         peers = [row for row in links if row.get("ifindex") == local.get("iflink")]
-        require(len(peers) == 1 and peers[0].get("link_index") == local.get("index")
-                and peers[0].get("master") == scope["bridge"]
-                and peers[0].get("linkinfo", {}).get("info_kind") == "veth", "job-veth-identity-unavailable")
+        diagnostic.run("job-veth-identity", "host-ip",
+                       lambda: require(len(peers) == 1 and peers[0].get("link_index") == local.get("index")
+                           and peers[0].get("master") == scope["bridge"]
+                           and peers[0].get("linkinfo", {}).get("info_kind") == "veth", "job-veth-identity-unavailable"))
         scope["veth"] = peers[0]["ifname"]
-        require(INTERFACE.fullmatch(scope["veth"]), "invalid-job-veth")
-        job_addresses = json.loads(host(["/usr/sbin/ip", "-j", "address", "show"], netpid=scope["job_pid"]))
+        diagnostic.run("job-veth-name", "host-ip",
+                       lambda: require(INTERFACE.fullmatch(scope["veth"]), "invalid-job-veth"))
+        job_addresses = json.loads(diagnostic.run("job-address-read", "host-ip", host,
+                                  ["/usr/sbin/ip", "-j", "address", "show"], netpid=scope["job_pid"]))
         job_interfaces = [row for row in job_addresses if row.get("ifname") != "lo"]
-        require(len(job_interfaces) == 1 and job_interfaces[0].get("ifindex") == local.get("index")
-                and {row["local"] for row in job_interfaces[0].get("addr_info", []) if row.get("family") == "inet"}
-                == {scope["job_addresses"][4]}, "job-kernel-address-mismatch")
+        diagnostic.run("job-ipv4-identity", "host-ip",
+                       lambda: require(len(job_interfaces) == 1 and job_interfaces[0].get("ifindex") == local.get("index")
+                           and {row["local"] for row in job_interfaces[0].get("addr_info", []) if row.get("family") == "inet"}
+                           == {scope["job_addresses"][4]}, "job-kernel-address-mismatch"))
         kernel_ipv6 = {str(ipaddress.IPv6Address(row["local"])) for row in job_interfaces[0].get("addr_info", [])
                        if row.get("family") == "inet6"}
-        require(kernel_ipv6 == set(local.get("ipv6", [])) and (scope["job_addresses"][6] is None
-                or scope["job_addresses"][6] in kernel_ipv6), "job-kernel-ipv6-mismatch")
-        routing = {}
-        for family in (4, 6):
-            routes = json.loads(host(["/usr/sbin/ip", "-j", "-" + str(family), "route", "show"], netpid=scope["job_pid"]))
-            routing[family] = {"default_route": any(row.get("dst") == "default" for row in routes),
-                               "routes": [{key: row.get(key) for key in ("dst", "gateway", "dev", "type")} for row in routes]}
+        diagnostic.run("job-ipv6-identity", "host-ip",
+                       lambda: require(kernel_ipv6 == set(local.get("ipv6", [])) and (scope["job_addresses"][6] is None
+                           or scope["job_addresses"][6] in kernel_ipv6), "job-kernel-ipv6-mismatch"))
+        facts["job_routing"] = {}
         bridge_sysctls = {}
         for family, name in ((4, "bridge-nf-call-iptables"), (6, "bridge-nf-call-ip6tables")):
-            value = (Path("/proc/1/root/proc/sys/net/bridge") / name).read_text().strip()
-            require(value == "1", "bridge-filtering-unavailable-ipv" + str(family))
-            bridge_sysctls[family] = int(value)
-            host(["/usr/sbin/iptables" if family == 4 else "/usr/sbin/ip6tables", "--version"])
+            routes = json.loads(diagnostic.run("job-routing-ipv" + str(family), "host-ip", host,
+                                ["/usr/sbin/ip", "-j", "-" + str(family), "route", "show"], netpid=scope["job_pid"]))
+            facts["job_routing"][family] = {"default_route": any(row.get("dst") == "default" for row in routes),
+                                            "routes_sha256": probe.hashed(routes)}
+            value = diagnostic.run("bridge-filter-read-ipv" + str(family), "bridge" + str(family),
+                                   (Path("/proc/1/root/proc/sys/net/bridge") / name).read_text).strip()
+            bridge_sysctls[family] = {"enabled": value == "1", "value_sha256": probe.hashed(value)}
+            diagnostic.run("bridge-filter-prerequisite-ipv" + str(family), "bridge" + str(family),
+                           lambda: require(value == "1", "bridge-filtering-unavailable"))
         def revalidate():
-            require(namespace("self") == namespace(1) and namespace(scope["job_pid"]) == local["namespace"]
-                    and process_identity(scope["job_pid"]) == job_process, "namespace-or-job-identity-changed")
-            current_network = probe.docker_get(docker_socket, "/networks/" + network_id)
-            current = topology(inspect(scope["job_id"]), inspect(own_id), current_network, workspace)
-            require(all(current[key] == scope[key] for key in current), "docker-identity-changed")
-            current_link = json.loads(host(["/usr/sbin/ip", "-j", "-d", "link", "show", "dev", scope["veth"]]))
-            require(current_link == peers and runner_identity() == baseline_runner, "veth-or-runner-identity-changed")
+            diagnostic.run("revalidate-job-process", "job-process",
+                           lambda: require(namespace("self") == namespace(1) and namespace(scope["job_pid"]) == local["namespace"]
+                               and process_identity(scope["job_pid"]) == job_process, "namespace-or-job-identity-changed"))
+            current_network = diagnostic.run("revalidate-docker-network", "docker-socket", probe.docker_get, docker_socket, "/networks/" + network_id)
+            current = diagnostic.run("revalidate-docker-topology", "docker-socket", topology,
+                                     inspect(scope["job_id"], "revalidate-docker-job"),
+                                     inspect(own_id, "revalidate-docker-controller"), current_network, workspace)
+            diagnostic.run("revalidate-docker-equality", "docker-socket",
+                           lambda: require(all(current[key] == scope[key] for key in current), "docker-identity-changed"))
+            current_link = json.loads(diagnostic.run("revalidate-job-veth", "host-ip", host,
+                                      ["/usr/sbin/ip", "-j", "-d", "link", "show", "dev", scope["veth"]]))
+            diagnostic.run("revalidate-veth-equality", "host-ip",
+                           lambda: require(current_link == peers, "veth-identity-changed"))
+            current_runner = diagnostic.run("revalidate-runner", "runner-process", runner_identity)
+            diagnostic.run("revalidate-runner-equality", "runner-process",
+                           lambda: require(current_runner == baseline_runner, "runner-identity-changed"))
         verify_identity = revalidate
         revalidate()
-        tag = probe.hashed(binding)
-        owned = OwnedRules(rule_spec(scope, tag))
-        facts.update(binding)
-        facts.update({"accepted_options": {"privileged": True, "pid_mode": "host", "requested": "--privileged --pid=host"},
-                      "controller_host_netns_equal": True, "job_host_netns_distinct": True,
-                      "network_namespaces": {"controller_before": own_before, "controller_during": namespace("self"),
-                                             "host": namespace(1), "job": local["namespace"]},
-                      "job_routing": routing,
-                      "runner": baseline_runner, "scope": {key: value for key, value in scope.items()
-                          if key not in ("job_id", "service_id", "network_id")},
+        actions = {"-N": "create", "-A": "append", "-I": "attach", "-C": "check", "-S": "read",
+                   "-L": "counters", "-D": "detach", "-F": "flush", "-X": "remove"}
+        def execute(family, arguments, check=True):
+            return diagnostic.run("owned-rule-" + actions[arguments[0]] + "-ipv" + str(family),
+                                  "forward" + str(family), firewall, family, arguments, check=check)
+        owned = OwnedRules(rule_spec(scope, probe.hashed(binding)), execute)
+        facts.update({"accepted_options_verified": True, "scope_sha256": probe.hashed(scope),
                       "job_container_sha256": probe.hashed(scope["job_id"]),
                       "controller_container_sha256": probe.hashed(own_id), "network_sha256": probe.hashed(network_id),
-                      "bridge_filtering": bridge_sysctls,
-                      "job_kernel_addresses": [{key: row.get(key) for key in ("family", "local", "prefixlen", "scope")}
-                                               for row in job_interfaces[0]["addr_info"]],
-                      "host_output_touched": False})
-        require(box.read("stop.json") is None and time.monotonic() < deadline - 35 and not STOPPED, "stopped-before-install")
-        owned.install()
-        facts["ipv6_enforced_by_job_veth"] = True
+                      "bridge_filtering": bridge_sysctls, "job_kernel_addresses_sha256": probe.hashed(job_interfaces[0]["addr_info"]),
+                      "job_address_present": {family: address is not None for family, address in scope["job_addresses"].items()},
+                      "job_addresses_sha256": probe.hashed(scope["job_addresses"]), "ipv6_enabled": scope["ipv6_enabled"]})
+        diagnostic.run("rule-installation-admission", channel_path,
+                       lambda: require(box.read("stop.json") is None and time.monotonic() < deadline - 35 and not STOPPED, "stopped-before-install"))
+        diagnostic.run("rule-installation", "forward-both", owned.install)
+        facts.update(rule_state(owned))
+        facts["ipv6_enforced_by_job_veth"] = 6 in owned.attached
         active_deadline = min(deadline - 5, time.monotonic() + 30)
-        box.write("active.json", {**binding, "active": True, **facts, "rules": owned.snapshot()})
+        snapshot = diagnostic.run("active-rule-observation", "forward-both", owned.snapshot)
+        diagnostic.run("signal-active", channel_path, box.write, "active.json", {**facts, **binding, "active": True, "rules": public_rules(snapshot)})
         sampled = False
         while time.monotonic() < active_deadline and not STOPPED:
-            stop = box.read("stop.json")
+            stop = diagnostic.run("signal-stop-read", channel_path, box.read, "stop.json")
             if stop is not None:
-                check_binding(stop, binding)
+                diagnostic.run("signal-stop-binding", channel_path, check_binding, stop, binding)
                 break
-            sample = box.read("sample.json")
+            sample = diagnostic.run("signal-sample-read", channel_path, box.read, "sample.json")
             if sample is not None and not sampled:
-                check_binding(sample, binding)
+                diagnostic.run("signal-sample-binding", channel_path, check_binding, sample, binding)
                 revalidate()
-                box.write("sampled.json", {**binding, "rules": owned.snapshot()})
+                snapshot = diagnostic.run("sample-rule-observation", "forward-both", owned.snapshot)
+                diagnostic.run("signal-sampled", channel_path, box.write, "sampled.json",
+                               {**binding, **rule_state(owned), "rules": public_rules(snapshot)})
                 sampled = True
             time.sleep(0.05)
         else:
-            raise Refusal("controller-active-deadline-or-signal")
-        require(sampled, "missing-during-observation")
+            diagnostic.run("active-window-deadline", channel_path,
+                           lambda: require(False, "controller-active-deadline-or-signal"))
+        diagnostic.run("sample-completion", channel_path, lambda: require(sampled, "missing-during-observation"))
     except Exception as error:
-        facts["failure"] = str(error) if isinstance(error, Refusal) else type(error).__name__
+        facts["failure"] = diagnostic.describe(error)
     finally:
+        facts.update(rule_state(owned))
         try:
             if owned is not None and owned.created:
                 verify_identity()
-                facts["final_rules"] = owned.snapshot()
-                owned.remove()
-                facts["cleanup_complete"] = not owned.created and not owned.attached
-            if verify_identity is not None:
-                verify_identity()
-                facts["runner_unchanged"] = True
+                facts["final_rules"] = public_rules(diagnostic.run("cleanup-rule-observation", "forward-both", owned.snapshot))
+                diagnostic.run("owned-rule-cleanup", "forward-both", owned.remove)
+                removed = not owned.created and not owned.attached and not owned.attachment_pending
         except Exception as error:
-            facts["cleanup_failure"] = str(error) if isinstance(error, Refusal) else type(error).__name__
-        try:
-            if binding is not None:
-                box.write("done.json", {**facts, **binding})
-        except Exception as error:
-            facts["report_delivery_failure"] = str(error) if isinstance(error, Refusal) else type(error).__name__
-        finally:
-            box.close()
+            facts["cleanup_failure"] = diagnostic.describe(error)
+        if facts.get("pid1_network_entered") is True:
+            try:
+                facts["forward_after"] = forward_observation(diagnostic, "after")
+                facts["forward_configuration_unchanged"] = same_forward_configuration(facts.get("forward_before", {}), facts["forward_after"])
+            except Exception as error:
+                facts["forward_after_failure"] = diagnostic.describe(error)
+        if baseline_runner is not None:
+            try:
+                current_runner = diagnostic.run("runner-after", "runner-process", runner_identity)
+                facts["runner_after_sha256"] = probe.hashed(current_runner)
+                facts["runner_unchanged"] = current_runner == baseline_runner
+            except Exception as error:
+                facts["runner_after_failure"] = diagnostic.describe(error)
+        facts["cleanup_complete"] = bool(removed and facts.get("forward_configuration_unchanged") is True)
+        facts["restoration_verified"] = facts["cleanup_complete"]
+        facts["stages"] = dict(diagnostic.stages)
+        if box is not None:
+            try:
+                if binding is not None:
+                    diagnostic.run("signal-done", channel_path, box.write, "done.json", {**facts, **binding})
+            except Exception as error:
+                facts["report_delivery_failure"] = diagnostic.describe(error)
+            finally:
+                try:
+                    diagnostic.run("signal-mailbox-close", channel_path, box.close)
+                except Exception as error:
+                    facts["mailbox_close_failure"] = diagnostic.describe(error)
+        facts["stages"] = dict(diagnostic.stages)
         print(json.dumps({"kind": "browser-controller-tiny-lifecycle", **facts}), flush=True)
     return int(facts["failure"] is not None or not facts["cleanup_complete"])
 
@@ -632,8 +906,11 @@ def main():
         else:
             later(arguments.plan, arguments.out)
     except Exception as error:
-        reason = str(error) if isinstance(error, Refusal) else type(error).__name__
-        print("browser-controller-tiny: refused: " + reason, file=sys.stderr)
+        diagnostic = Diagnostics()
+        diagnostic.stage = "client-" + arguments.mode
+        diagnostic.path = SOURCE_PATHS["mailbox"]
+        print(json.dumps({"kind": "browser-controller-tiny-refusal", "rules_installed": None,
+                          "cleanup_complete": False, **diagnostic.describe(error)}), file=sys.stderr)
         return 1
     return 0
 
