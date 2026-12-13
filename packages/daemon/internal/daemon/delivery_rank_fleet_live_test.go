@@ -179,7 +179,7 @@ func (p *deliveryRankProof) earlierServer() (string, []string) {
 // proof writes into its own archive of the earlier release and builds there, never a switch of a
 // release.
 const (
-	rankWindowHoldAnchor = "\tevaluation := w.evaluate(answers)\n\tverdicts := evaluation.Heads\n"
+	rankWindowHoldAnchor = "\tverdicts := evaluation.Heads\n"
 	rankWindowHoldCall   = rankWindowHoldAnchor + "\tdeliveryRankWindowHold(verdicts)\n"
 	rankWindowHoldFunc   = `
 // deliveryRankWindowHold is the delivery-rank proof's hold of one pass (delivery_rank_fleet_live_test.go).
