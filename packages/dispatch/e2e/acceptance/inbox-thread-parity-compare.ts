@@ -1,5 +1,6 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { deflateSync, inflateSync } from "node:zlib";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export const FROZEN_THREAD_BASE = "d74020d5b382d8832dd4d0c84ea2475bffa7722f";
@@ -146,11 +147,37 @@ export interface StaleConversationResponse {
   actualParent: string;
   observations: ConversationObservation[];
 }
+export interface PaintedApplication {
+  releasedAt: number;
+  releaseFrame: number;
+  deliveredAt: number;
+  deliveryFrame: number;
+  contentAt: number | null;
+  paintedAt: number | null;
+  paintedFrame: number | null;
+  framePeriodMs: number;
+  focusVisible: boolean;
+}
+export interface RegistryDeliveryRead {
+  path: string;
+  requestedAt: number;
+  arrivedAt: number;
+  hasTitle: boolean;
+  held: boolean;
+  deliveredAt: number;
+}
+export interface RegistrySideDelivery {
+  pollIntervalBeforeMs: number | null;
+  pollIntervalAfterMs: number | null;
+  reads: RegistryDeliveryRead[];
+}
 export interface RelativeConversationUpdate {
   kind: "refresh" | "withdrawal" | "registry-rename";
   reader: string;
-  selected: { startedAt: number; contentAt?: number; appliedAt: number };
-  control: { startedAt: number; contentAt?: number; appliedAt: number };
+  mutatedAt?: number;
+  releasedAt: number;
+  selected: PaintedApplication;
+  control: PaintedApplication;
   selectedContent: ConversationStage["authoritative"];
   controlContent: ConversationStage["authoritative"];
   selectedEvents: string[];
@@ -158,6 +185,54 @@ export interface RelativeConversationUpdate {
   selectedResponsePolicy: "unheld" | "held";
   controlResponsePolicy: "unheld" | "held";
   titles?: { expected: string; selected: string; control: string };
+  registryDelivery?: {
+    selected: RegistrySideDelivery;
+    control: RegistrySideDelivery;
+  };
+  nativePaint?: {
+    selected: NativePaintEvidence;
+    control: NativePaintEvidence;
+  };
+}
+export interface NativePaintFrame {
+  index: number;
+  frameTimeTicks: number;
+  commandedAt: number;
+  completedAt: number;
+  chromiumPostCompletionTimestamp: number;
+  hasDamage: boolean;
+  witness: boolean;
+  pngSHA256: string;
+}
+export interface NativePaintEvidence {
+  baselineWitness: boolean;
+  frames: NativePaintFrame[];
+  crop: { before: string; after: string; changedPixels: boolean } | null;
+}
+
+export interface CalibrationPair {
+  fixture: number;
+  kind: "refresh" | "withdrawal" | "registry-rename";
+  complete: boolean;
+  bothRootsInWindow: boolean;
+  update: RelativeConversationUpdate | null;
+  instrumentFailures: string[];
+  error: string | null;
+  reads?: ConversationReadScope[];
+}
+export interface CalibrationKindSummary {
+  declared: number;
+  completed: number;
+  incomplete: number;
+  rejected: number;
+  deltasFrames: number[];
+  minFrames: number | null;
+  medianFrames: number | null;
+  maxFrames: number | null;
+}
+export interface CalibrationSummary {
+  comparativeProofAvailable: boolean;
+  byKind: Record<"refresh" | "withdrawal" | "registry-rename", CalibrationKindSummary>;
 }
 export interface SelectedConversationProof {
   kind: "retention" | "stale-selected" | "stale-list";
@@ -175,6 +250,11 @@ export interface ParityRecord {
   legacy?: { source: string; members: string[] };
   correction?: SelectedAgentCorrection;
   selectedProof?: SelectedConversationProof;
+  calibration?: {
+    fixture: number;
+    build: string;
+    pairs: CalibrationPair[];
+  };
 }
 export interface ParitySnapshot {
   schema: 1;
@@ -405,6 +485,322 @@ export function conversationStageDifferences(
   return out;
 }
 
+export function firstWitnessFrame(
+  frames: readonly NativePaintFrame[],
+  deliveryFrame: number
+): NativePaintFrame | undefined {
+  return frames.find((frame) => frame.index >= deliveryFrame && frame.witness);
+}
+
+export interface RegistryGateRead {
+  side: string;
+  path: string;
+  requestedAt: number;
+  hasTitle: boolean;
+  deliver: () => void | Promise<void>;
+}
+
+export function createRegistryDeliveryGate(
+  expectedTitle: string,
+  sides: readonly string[],
+  now: () => number = Date.now
+): {
+  receive: (read: RegistryGateRead) => Promise<RegistryDeliveryRead>;
+  ready: () => boolean;
+  releaseTogether: (releasedAt?: number) => Promise<number>;
+  readsOf: (side: string) => RegistryDeliveryRead[];
+} {
+  const bySide = new Map<string, RegistryDeliveryRead[]>();
+  const held = new Map<
+    string,
+    { record: RegistryDeliveryRead; deliver: () => void | Promise<void> }[]
+  >();
+  for (const side of sides) {
+    bySide.set(side, []);
+    held.set(side, []);
+  }
+  let released = false;
+  return {
+    receive: async (read) => {
+      const arrivedAt = now();
+      const list = bySide.get(read.side);
+      const queue = held.get(read.side);
+      if (list === undefined || queue === undefined)
+        throw new Error(`unknown registry delivery side ${read.side}`);
+      if (read.hasTitle && !released && expectedTitle !== "") {
+        const record: RegistryDeliveryRead = {
+          path: read.path,
+          requestedAt: read.requestedAt,
+          arrivedAt,
+          hasTitle: true,
+          held: true,
+          deliveredAt: 0,
+        };
+        list.push(record);
+        queue.push({ record, deliver: read.deliver });
+        return record;
+      }
+      await read.deliver();
+      const record: RegistryDeliveryRead = {
+        path: read.path,
+        requestedAt: read.requestedAt,
+        arrivedAt,
+        hasTitle: read.hasTitle,
+        held: false,
+        deliveredAt: now(),
+      };
+      list.push(record);
+      return record;
+    },
+    ready: () => sides.every((side) => (held.get(side)?.length ?? 0) > 0),
+    releaseTogether: async (commonReleaseAt) => {
+      if (!sides.every((side) => (held.get(side)?.length ?? 0) > 0))
+        throw new Error("cannot release registry responses before every side holds one");
+      released = true;
+      const releasedAt = commonReleaseAt ?? now();
+      const pending = sides.flatMap((side) => held.get(side)?.splice(0) ?? []);
+      await Promise.all(
+        pending.map(async ({ record, deliver }) => {
+          await deliver();
+          record.deliveredAt = now();
+        })
+      );
+      return releasedAt;
+    },
+    readsOf: (side) => structuredClone(bySide.get(side) ?? []),
+  };
+}
+
+function registrySideDifferences(
+  side: RegistrySideDelivery,
+  app: PaintedApplication,
+  releasedAt: number,
+  path: string,
+  out: string[]
+): void {
+  if (
+    side.pollIntervalBeforeMs !== null &&
+    side.pollIntervalAfterMs !== null &&
+    side.pollIntervalBeforeMs !== side.pollIntervalAfterMs
+  )
+    out.push(
+      `${path}: registry poll cadence changed (${side.pollIntervalBeforeMs} -> ${side.pollIntervalAfterMs})`
+    );
+  const titled = side.reads.filter((read) => read.hasTitle);
+  if (titled.length === 0) {
+    out.push(`${path}: registry delivery captured no title-bearing response`);
+    return;
+  }
+  const first = titled[0];
+  if (!first.held) out.push(`${path}: first title-bearing registry response was not held`);
+  if (first.arrivedAt > releasedAt)
+    out.push(`${path}: held registry response arrived after common release`);
+  if (first.deliveredAt < releasedAt || first.deliveredAt < app.releasedAt)
+    out.push(`${path}: held registry response delivered before common release`);
+  for (const read of titled.slice(1)) {
+    if (!read.held && read.arrivedAt < releasedAt)
+      out.push(`${path}: unheld title-bearing registry response arrived before common release`);
+  }
+}
+
+export function relativeUpdateDeliveryDifferences(
+  update: RelativeConversationUpdate,
+  at: string
+): string[] {
+  const out: string[] = [];
+  differences(update.selectedEvents, update.controlEvents, `${at}.delivery.events`, out);
+  if (update.kind !== "registry-rename" && update.selectedEvents.length === 0)
+    out.push(`${at}: missing equal live-event delivery`);
+  const expectedPolicy = update.kind === "registry-rename" ? "held" : "unheld";
+  differences(expectedPolicy, update.selectedResponsePolicy, `${at}.delivery.selected`, out);
+  differences(expectedPolicy, update.controlResponsePolicy, `${at}.delivery.control`, out);
+  if (
+    !Number.isFinite(update.releasedAt) ||
+    update.selected.releasedAt !== update.releasedAt ||
+    update.control.releasedAt !== update.releasedAt
+  )
+    out.push(`${at}.delivery.release: selected and control do not share a common release instant`);
+  for (const [label, app] of [
+    ["selected", update.selected],
+    ["control", update.control],
+  ] as const) {
+    if (!Number.isFinite(app.framePeriodMs) || app.framePeriodMs <= 0)
+      out.push(`${at}.${label}: missing frame period`);
+    if (!Number.isInteger(app.releaseFrame) || !Number.isInteger(app.deliveryFrame))
+      out.push(`${at}.${label}: missing delivery frame`);
+    else if (app.deliveryFrame < app.releaseFrame)
+      out.push(`${at}.${label}: delivered before common release frame`);
+    if (app.deliveredAt < app.releasedAt)
+      out.push(`${at}.${label}: delivered before common release instant`);
+  }
+  if (
+    Number.isFinite(update.selected.framePeriodMs) &&
+    Number.isFinite(update.control.framePeriodMs) &&
+    Math.abs(update.selected.framePeriodMs - update.control.framePeriodMs) > 0.5
+  )
+    out.push(`${at}: mismatched frame schedules between selected and control`);
+  if (update.kind === "registry-rename") {
+    if (update.registryDelivery === undefined)
+      out.push(`${at}: missing registry delivery control record`);
+    else {
+      registrySideDifferences(
+        update.registryDelivery.selected,
+        update.selected,
+        update.releasedAt,
+        `${at}.registry.selected`,
+        out
+      );
+      registrySideDifferences(
+        update.registryDelivery.control,
+        update.control,
+        update.releasedAt,
+        `${at}.registry.control`,
+        out
+      );
+    }
+  }
+  return out;
+}
+
+export function relativeUpdatePaintDifferences(
+  update: RelativeConversationUpdate,
+  at: string
+): string[] {
+  const out: string[] = [];
+  for (const [label, app] of [
+    ["selected", update.selected],
+    ["control", update.control],
+  ] as const) {
+    if (
+      app.paintedFrame === null ||
+      app.paintedAt === null ||
+      !Number.isInteger(app.paintedFrame) ||
+      !Number.isFinite(app.paintedAt)
+    )
+      out.push(`${at}.${label}: missing visible paint frame`);
+    else if (app.paintedFrame < app.deliveryFrame)
+      out.push(`${at}.${label}: painted frame precedes delivery frame`);
+    if (!app.focusVisible) out.push(`${at}.${label}: changed update was not visible in the pane`);
+    const evidence = update.nativePaint?.[label];
+    if (evidence === undefined) {
+      out.push(`${at}.${label}: comparative proof unavailable: missing native paint evidence`);
+      continue;
+    }
+    if (evidence.baselineWitness) out.push(`${at}.${label}: update painted before common delivery`);
+    const first = firstWitnessFrame(evidence.frames, app.deliveryFrame);
+    if (first === undefined) out.push(`${at}.${label}: no PNG witness proves visible paint`);
+    else {
+      differences(first.index, app.paintedFrame, `${at}.${label}.painted-frame`, out);
+      differences(first.completedAt, app.paintedAt, `${at}.${label}.painted-at`, out);
+    }
+    for (const [index, frame] of evidence.frames.entries()) {
+      if (
+        !Number.isInteger(frame.index) ||
+        !Number.isFinite(frame.frameTimeTicks) ||
+        !Number.isFinite(frame.chromiumPostCompletionTimestamp) ||
+        frame.completedAt < frame.commandedAt ||
+        !/^[a-f0-9]{64}$/.test(frame.pngSHA256) ||
+        (index > 0 && frame.index !== evidence.frames[index - 1].index + 1)
+      )
+        out.push(`${at}.${label}.frame[${index}]: invalid native paint record`);
+    }
+    if (evidence.crop === null || !evidence.crop.changedPixels)
+      out.push(`${at}.${label}: witness frame has no changed-element paint crop`);
+  }
+  const selectedFrames = update.nativePaint?.selected.frames ?? [];
+  const controlFrames = update.nativePaint?.control.frames ?? [];
+  differences(
+    selectedFrames.map((frame) => [frame.index, frame.frameTimeTicks]),
+    controlFrames.map((frame) => [frame.index, frame.frameTimeTicks]),
+    `${at}.paint-schedule`,
+    out
+  );
+  if (
+    update.selected.paintedFrame !== null &&
+    update.control.paintedFrame !== null &&
+    Number.isInteger(update.selected.paintedFrame) &&
+    Number.isInteger(update.control.paintedFrame) &&
+    Number.isInteger(update.selected.releaseFrame) &&
+    Number.isInteger(update.control.releaseFrame)
+  ) {
+    const selectedFrames = update.selected.paintedFrame - update.selected.releaseFrame;
+    const controlFrames = update.control.paintedFrame - update.control.releaseFrame;
+    if (selectedFrames < 0 || controlFrames < 0)
+      out.push(`${at}: painted frame precedes common release frame`);
+    else if (selectedFrames > controlFrames)
+      out.push(
+        `${at}: selected update is slower than the nonempty base control (${selectedFrames} vs ${controlFrames} frames)`
+      );
+  }
+  return out;
+}
+
+export function summarizeCalibration(pairs: readonly CalibrationPair[]): CalibrationSummary {
+  const kinds = ["refresh", "withdrawal", "registry-rename"] as const;
+  const byKind = {} as CalibrationSummary["byKind"];
+  let available = true;
+  for (const kind of kinds) {
+    const matching = pairs.filter((pair) => pair.kind === kind);
+    const deltas: number[] = [];
+    let completed = 0;
+    let incomplete = 0;
+    let rejected = 0;
+    for (const pair of matching) {
+      const update = pair.update;
+      const delivery =
+        update === null ? ["missing update"] : relativeUpdateDeliveryDifferences(update, kind);
+      const painted =
+        update !== null &&
+        relativeUpdatePaintDifferences(update, kind).every((failure) =>
+          failure.includes("slower than")
+        );
+      if (
+        !pair.complete ||
+        !pair.bothRootsInWindow ||
+        pair.error !== null ||
+        pair.instrumentFailures.length > 0 ||
+        delivery.length > 0 ||
+        !painted ||
+        update === null ||
+        update.selected.paintedFrame === null ||
+        update.control.paintedFrame === null
+      ) {
+        incomplete += 1;
+        available = false;
+        continue;
+      }
+      completed += 1;
+      const selectedFrames = update.selected.paintedFrame - update.selected.releaseFrame;
+      const controlFrames = update.control.paintedFrame - update.control.releaseFrame;
+      const delta = selectedFrames - controlFrames;
+      deltas.push(delta);
+      if (delta > 0) {
+        rejected += 1;
+        available = false;
+      }
+    }
+    const sorted = [...deltas].sort((left, right) => left - right);
+    const mid = Math.floor(sorted.length / 2);
+    const median =
+      sorted.length === 0
+        ? null
+        : sorted.length % 2 === 1
+          ? sorted[mid]
+          : (sorted[mid - 1] + sorted[mid]) / 2;
+    byKind[kind] = {
+      declared: matching.length,
+      completed,
+      incomplete,
+      rejected,
+      deltasFrames: deltas,
+      minFrames: sorted.length === 0 ? null : sorted[0],
+      medianFrames: median,
+      maxFrames: sorted.length === 0 ? null : sorted[sorted.length - 1],
+    };
+  }
+  return { comparativeProofAvailable: available, byKind };
+}
+
 function frozenOracleDifferences(
   read: ConversationStage["authoritative"],
   path: string,
@@ -518,23 +914,8 @@ function selectedProofChecks(proofs: SelectedConversationProof[], complete: bool
           `${at}.control-content`,
           out
         );
-        differences(update.selectedEvents, update.controlEvents, `${at}.delivery.events`, out);
-        if (update.kind !== "registry-rename" && update.selectedEvents.length === 0)
-          out.push(`${at}: missing equal live-event delivery`);
-        differences("unheld", update.selectedResponsePolicy, `${at}.delivery.selected`, out);
-        differences("unheld", update.controlResponsePolicy, `${at}.delivery.control`, out);
-        differences(
-          update.selected.startedAt,
-          update.control.startedAt,
-          `${at}.delivery.start`,
-          out
-        );
-        const selected = update.selected.appliedAt - update.selected.startedAt;
-        const control = update.control.appliedAt - update.control.startedAt;
-        if (!Number.isFinite(selected) || !Number.isFinite(control) || selected < 0 || control < 0)
-          out.push(`${at}: missing update application`);
-        else if (selected > control)
-          out.push(`${at}: selected update is slower than the nonempty base control`);
+        out.push(...relativeUpdateDeliveryDifferences(update, at));
+        out.push(...relativeUpdatePaintDifferences(update, at));
         if (update.controlContent.turns.length === 0) out.push(`${at}: empty base control`);
         if (update.kind === "registry-rename") {
           if (update.titles === undefined || update.titles.expected === "")
@@ -860,7 +1241,7 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
         retention.updates?.find((entry) => entry.kind === kind),
         kind
       );
-      update.selected.appliedAt = update.control.appliedAt + 1;
+      update.selected.paintedFrame = (update.selected.paintedFrame ?? 0) + 1;
     }
     return copy;
   }
@@ -1036,4 +1417,122 @@ if (import.meta.main) {
     console.error(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;
   }
+}
+
+export interface PaintImage {
+  width: number;
+  height: number;
+  channels: number;
+  pixels: Buffer;
+}
+
+export function decodePaintPNG(png: Uint8Array): PaintImage {
+  const bytes = Buffer.from(png.buffer, png.byteOffset, png.byteLength);
+  if (bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a")
+    throw new Error("native paint evidence is not PNG");
+  let width = 0;
+  let height = 0;
+  let channels = 0;
+  const compressed: Buffer[] = [];
+  for (let at = 8; at + 12 <= bytes.length; ) {
+    const length = bytes.readUInt32BE(at);
+    if (at + length + 12 > bytes.length) throw new Error("truncated native paint PNG");
+    const kind = bytes.toString("ascii", at + 4, at + 8);
+    const data = bytes.subarray(at + 8, at + 8 + length);
+    if (kind === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      channels = data[9] === 6 ? 4 : data[9] === 2 ? 3 : 0;
+      if (data[8] !== 8 || data[12] !== 0 || channels === 0)
+        throw new Error("native paint PNG requires non-interlaced 8-bit RGB or RGBA");
+    } else if (kind === "IDAT") compressed.push(data);
+    at += length + 12;
+  }
+  if (width < 1 || height < 1 || channels === 0 || width * height > 16_000_000)
+    throw new Error("native paint PNG has invalid dimensions");
+  const raw = inflateSync(Buffer.concat(compressed));
+  const stride = width * channels;
+  if (raw.length !== (stride + 1) * height) throw new Error("invalid native paint PNG scanlines");
+  const pixels = Buffer.allocUnsafe(stride * height);
+  const paeth = (left: number, up: number, corner: number) => {
+    const prediction = left + up - corner;
+    const a = Math.abs(prediction - left);
+    const b = Math.abs(prediction - up);
+    const c = Math.abs(prediction - corner);
+    return a <= b && a <= c ? left : b <= c ? up : corner;
+  };
+  for (let y = 0; y < height; y += 1) {
+    const offset = y * (stride + 1);
+    const filter = raw[offset];
+    if (filter > 4) throw new Error(`unknown native paint PNG filter ${filter}`);
+    for (let x = 0; x < stride; x += 1) {
+      const target = y * stride + x;
+      const left = x >= channels ? pixels[target - channels] : 0;
+      const up = y > 0 ? pixels[target - stride] : 0;
+      const corner = y > 0 && x >= channels ? pixels[target - stride - channels] : 0;
+      const add =
+        filter === 0
+          ? 0
+          : filter === 1
+            ? left
+            : filter === 2
+              ? up
+              : filter === 3
+                ? Math.floor((left + up) / 2)
+                : paeth(left, up, corner);
+      pixels[target] = (raw[offset + 1 + x] + add) & 255;
+    }
+  }
+  return { width, height, channels, pixels };
+}
+
+export function paintWitnessGreen(image: PaintImage): boolean {
+  if (image.width < 3 || image.height < 3)
+    throw new Error("native paint image has no witness pixel");
+  const at = (2 * image.width + 2) * image.channels;
+  return image.pixels[at] === 0 && image.pixels[at + 1] === 255 && image.pixels[at + 2] === 0;
+}
+
+export function cropPaintPNG(
+  image: PaintImage,
+  rect: { x: number; y: number; width: number; height: number }
+): Buffer {
+  const x = Math.max(0, Math.floor(rect.x));
+  const y = Math.max(0, Math.floor(rect.y));
+  const width = Math.min(image.width - x, Math.ceil(rect.width));
+  const height = Math.min(image.height - y, Math.ceil(rect.height));
+  if (width < 1 || height < 1) throw new Error("changed element has no visible native paint crop");
+  const rows = Buffer.alloc((width * image.channels + 1) * height);
+  for (let row = 0; row < height; row += 1)
+    image.pixels.copy(
+      rows,
+      row * (width * image.channels + 1) + 1,
+      ((y + row) * image.width + x) * image.channels,
+      ((y + row) * image.width + x + width) * image.channels
+    );
+  const chunk = (name: string, data: Buffer) => {
+    const label = Buffer.from(name, "ascii");
+    const out = Buffer.alloc(data.length + 12);
+    out.writeUInt32BE(data.length, 0);
+    label.copy(out, 4);
+    data.copy(out, 8);
+    let crc = 0xffffffff;
+    for (const byte of Buffer.concat([label, data])) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    out.writeUInt32BE((crc ^ 0xffffffff) >>> 0, data.length + 8);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = image.channels === 4 ? 6 : 2;
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
 }

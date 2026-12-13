@@ -27,6 +27,20 @@ import {
 } from "../acceptance/inbox-thread-parity-compare";
 
 const turn = (id: string, text: string) => ({ id, text, unread: false });
+const nativePaintFixture = (paintedFrame = 2) => ({
+  baselineWitness: false,
+  frames: Array.from({ length: 5 }, (_, offset) => ({
+    index: offset + 1,
+    frameTimeTicks: 1_000 + (offset + 1) * 16.6667,
+    commandedAt: 100,
+    completedAt: 100 + Math.round((offset + 1) * 16.6667),
+    chromiumPostCompletionTimestamp: 1_000 + (offset + 1) * 16.6667,
+    hasDamage: true,
+    witness: offset + 1 >= paintedFrame,
+    pngSHA256: "a".repeat(64),
+  })),
+  crop: { before: "before.png", after: "paint.png", changedPixels: true },
+});
 const base: ParitySnapshot = {
   schema: 1,
   fixture: "inbox-thread-parity-1",
@@ -681,16 +695,71 @@ function frozenProofs(): SelectedConversationProof[] {
   const updates = (["refresh", "withdrawal", "registry-rename"] as const).map((kind) => ({
     kind,
     reader: "alice",
-    selected: { startedAt: 100, appliedAt: 110 },
-    control: { startedAt: 100, appliedAt: 112 },
+    mutatedAt: 50,
+    releasedAt: 100,
+    selected: {
+      releasedAt: 100,
+      releaseFrame: 0,
+      deliveredAt: 100,
+      deliveryFrame: 0,
+      contentAt: 112,
+      paintedAt: 133,
+      paintedFrame: 2,
+      framePeriodMs: 16.6667,
+      focusVisible: true,
+    },
+    control: {
+      releasedAt: 100,
+      releaseFrame: 0,
+      deliveredAt: 100,
+      deliveryFrame: 0,
+      contentAt: 115,
+      paintedAt: 133,
+      paintedFrame: 2,
+      framePeriodMs: 16.6667,
+      focusVisible: true,
+    },
+    nativePaint: { selected: nativePaintFixture(), control: nativePaintFixture() },
     selectedContent: structuredClone(stage.authoritative),
     controlContent: structuredClone(stage.authoritative),
-    selectedEvents: ["event-1"],
-    controlEvents: ["event-1"],
-    selectedResponsePolicy: "unheld" as const,
-    controlResponsePolicy: "unheld" as const,
+    selectedEvents: kind === "registry-rename" ? [] : ["event-1"],
+    controlEvents: kind === "registry-rename" ? [] : ["event-1"],
+    selectedResponsePolicy: kind === "registry-rename" ? ("held" as const) : ("unheld" as const),
+    controlResponsePolicy: kind === "registry-rename" ? ("held" as const) : ("unheld" as const),
     ...(kind === "registry-rename"
-      ? { titles: { expected: "Renamed", selected: "Renamed", control: "Renamed" } }
+      ? {
+          titles: { expected: "Renamed", selected: "Renamed", control: "Renamed" },
+          registryDelivery: {
+            selected: {
+              pollIntervalBeforeMs: 1_000,
+              pollIntervalAfterMs: 1_000,
+              reads: [
+                {
+                  path: "/api/v1/agents/states?id=session",
+                  requestedAt: 60,
+                  arrivedAt: 70,
+                  hasTitle: true,
+                  held: true,
+                  deliveredAt: 100,
+                },
+              ],
+            },
+            control: {
+              pollIntervalBeforeMs: 1_000,
+              pollIntervalAfterMs: 1_000,
+              reads: [
+                {
+                  path: "/api/v1/agents",
+                  requestedAt: 65,
+                  arrivedAt: 75,
+                  hasTitle: true,
+                  held: true,
+                  deliveredAt: 100,
+                },
+              ],
+            },
+          },
+        }
       : {}),
   }));
   const common = { reader: "alice", root: "agent/root", scope };
@@ -801,11 +870,11 @@ describe("the frozen selected-conversation proof", () => {
   });
 
   for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
-    test(`rejects a slower-than-control ${kind}`, () => {
+    test(`rejects a ${kind} that first paints one frame later than the base control`, () => {
       const proofs = frozenProofs();
       const update = proofs[0].updates?.find((entry) => entry.kind === kind);
       if (update === undefined) throw new Error("missing update fixture");
-      update.selected.appliedAt = update.control.appliedAt + 1;
+      update.selected.paintedFrame = (update.selected.paintedFrame ?? 0) + 1;
       expect(selectedProofDifferences(proofs).some((failure) => failure.includes("slower"))).toBe(
         true
       );
@@ -1033,5 +1102,216 @@ describe("browser request timing evidence", () => {
         responseEnd: -1,
       })
     ).toEqual({ startedAt: null, sentAt: null, responseAt: null, finishedAt: null });
+  });
+});
+
+describe("controlled-frame visible-paint comparator and registry delivery control", () => {
+  test("passes equal paint frames, rejects one frame later, and does not count a commit without paint", () => {
+    const proofs = frozenProofs();
+    const update = proofs[0].updates?.find((entry) => entry.kind === "refresh");
+    if (update === undefined) throw new Error("missing refresh update");
+    update.selected.contentAt = 120;
+    update.control.contentAt = 110;
+    expect(selectedProofDifferences(proofs)).toEqual([]);
+
+    const later = frozenProofs();
+    const laterUpdate = later[0].updates?.find((entry) => entry.kind === "refresh");
+    if (laterUpdate === undefined) throw new Error("missing refresh update");
+    laterUpdate.selected.paintedFrame = 3;
+    laterUpdate.selected.paintedAt = 150;
+    laterUpdate.nativePaint = { selected: nativePaintFixture(3), control: nativePaintFixture() };
+    expect(selectedProofDifferences(later).some((failure) => failure.includes("slower"))).toBe(
+      true
+    );
+
+    const commitOnly = frozenProofs();
+    const commitUpdate = commitOnly[0].updates?.find((entry) => entry.kind === "refresh");
+    if (commitUpdate === undefined) throw new Error("missing refresh update");
+    commitUpdate.selected.paintedFrame = null;
+    commitUpdate.selected.paintedAt = null;
+    expect(selectedProofDifferences(commitOnly).some((failure) => failure.includes("paint"))).toBe(
+      true
+    );
+
+    const offscreen = frozenProofs();
+    const offscreenUpdate = offscreen[0].updates?.find((entry) => entry.kind === "refresh");
+    if (offscreenUpdate === undefined) throw new Error("missing refresh update");
+    offscreenUpdate.selected.focusVisible = false;
+    expect(selectedProofDifferences(offscreen).some((failure) => failure.includes("visible"))).toBe(
+      true
+    );
+  });
+
+  test("requires a PNG witness, not a DOM commit or an animation-frame callback", () => {
+    const frames = nativePaintFixture(3).frames;
+    expect(parityCompare.firstWitnessFrame(frames.slice(0, 2), 0)).toBeUndefined();
+    expect(parityCompare.firstWitnessFrame(frames, 0)?.index).toBe(3);
+    const proofs = frozenProofs();
+    const update = proofs[0].updates?.[0];
+    if (update?.nativePaint === undefined) throw new Error("missing native paint");
+    update.nativePaint.selected.frames.forEach((frame) => {
+      frame.witness = false;
+    });
+    expect(
+      selectedProofDifferences(proofs).some((failure) => failure.includes("PNG witness"))
+    ).toBe(true);
+  });
+
+  test("reads the witness from decoded native PNG pixels and preserves the changed crop", () => {
+    const image: parityCompare.PaintImage = {
+      width: 6,
+      height: 6,
+      channels: 3,
+      pixels: Buffer.alloc(6 * 6 * 3),
+    };
+    const rect = { x: 0, y: 0, width: 6, height: 6 };
+    const before = parityCompare.cropPaintPNG(image, rect);
+    expect(parityCompare.paintWitnessGreen(parityCompare.decodePaintPNG(before))).toBe(false);
+    image.pixels[(2 * 6 + 2) * 3 + 1] = 255;
+    const after = parityCompare.cropPaintPNG(image, rect);
+    expect(after.equals(before)).toBe(false);
+    expect(parityCompare.paintWitnessGreen(parityCompare.decodePaintPNG(after))).toBe(true);
+    expect(() => parityCompare.decodePaintPNG(Buffer.from("not a PNG"))).toThrow();
+  });
+
+  test("registry hold releases both title-bearing responses together and judges a delayed release slower", async () => {
+    let now = 50;
+    const delivered: string[] = [];
+    const gate = parityCompare.createRegistryDeliveryGate?.(
+      "Renamed",
+      ["selected", "control"],
+      () => now
+    );
+    if (gate === undefined) throw new Error("missing createRegistryDeliveryGate");
+    now = 55;
+    const stale = await gate.receive({
+      side: "selected",
+      path: "/api/v1/agents/states?id=session",
+      requestedAt: 52,
+      hasTitle: false,
+      deliver: () => {
+        delivered.push("selected-stale");
+      },
+    });
+    expect(stale.held).toBe(false);
+    expect(delivered).toEqual(["selected-stale"]);
+
+    now = 70;
+    const first = await gate.receive({
+      side: "selected",
+      path: "/api/v1/agents/states?id=session",
+      requestedAt: 60,
+      hasTitle: true,
+      deliver: () => {
+        delivered.push("selected-title");
+      },
+    });
+    expect(first.held).toBe(true);
+    expect(gate.ready()).toBe(false);
+    expect(delivered).toEqual(["selected-stale"]);
+
+    now = 85;
+    const second = await gate.receive({
+      side: "control",
+      path: "/api/v1/agents",
+      requestedAt: 65,
+      hasTitle: true,
+      deliver: () => {
+        delivered.push("control-title");
+      },
+    });
+    expect(second.held).toBe(true);
+    expect(gate.ready()).toBe(true);
+    expect(delivered).toEqual(["selected-stale"]);
+
+    now = 100;
+    const releasedAt = await gate.releaseTogether();
+    expect(releasedAt).toBe(100);
+    expect(delivered).toEqual(["selected-stale", "selected-title", "control-title"]);
+
+    const delayed = frozenProofs();
+    const rename = delayed[0].updates?.find((entry) => entry.kind === "registry-rename");
+    if (rename === undefined || rename.registryDelivery === undefined)
+      throw new Error("missing rename update");
+    rename.selected.deliveryFrame = 3;
+    rename.selected.deliveredAt = 150;
+    rename.selected.paintedFrame = 5;
+    rename.selected.paintedAt = 183;
+    rename.registryDelivery.selected.reads[0].deliveredAt = 150;
+    rename.nativePaint = { selected: nativePaintFixture(5), control: nativePaintFixture() };
+    const failures = selectedProofDifferences(delayed);
+    expect(failures.some((failure) => failure.includes("slower"))).toBe(true);
+
+    const unheld = frozenProofs();
+    const unheldRename = unheld[0].updates?.find((entry) => entry.kind === "registry-rename");
+    if (unheldRename?.registryDelivery === undefined) throw new Error("missing rename delivery");
+    unheldRename.registryDelivery.selected.reads[0].held = false;
+    unheldRename.registryDelivery.selected.reads[0].deliveredAt = 70;
+    expect(selectedProofDifferences(unheld).some((failure) => failure.includes("registry"))).toBe(
+      true
+    );
+
+    const changedCadence = frozenProofs();
+    const cadenceRename = changedCadence[0].updates?.find(
+      (entry) => entry.kind === "registry-rename"
+    );
+    if (cadenceRename?.registryDelivery === undefined) throw new Error("missing rename delivery");
+    cadenceRename.registryDelivery.selected.pollIntervalAfterMs = 250;
+    expect(
+      selectedProofDifferences(changedCadence).some((failure) => failure.includes("cadence"))
+    ).toBe(true);
+  });
+
+  test("summarizes predeclared identical-build calibration pairs and marks any later pair unavailable", () => {
+    const baseUpdate = frozenProofs()[0].updates?.[0];
+    if (baseUpdate === undefined) throw new Error("missing update fixture");
+    const pair = (fixture: number, deltaFrames: number) => {
+      const update = structuredClone(baseUpdate);
+      update.selected.paintedFrame = update.selected.releaseFrame + 2 + deltaFrames;
+      update.control.paintedFrame = update.control.releaseFrame + 2;
+      update.selected.paintedAt = 100 + Math.round((2 + deltaFrames) * 16.6667);
+      update.nativePaint = {
+        selected: nativePaintFixture(2 + deltaFrames),
+        control: nativePaintFixture(),
+      };
+      return {
+        fixture,
+        kind: "refresh" as const,
+        complete: true,
+        bothRootsInWindow: true,
+        update,
+        instrumentFailures: [],
+        error: null,
+      };
+    };
+    const clean = parityCompare.summarizeCalibration?.([pair(1, 0), pair(2, -1), pair(3, 0)]);
+    expect(clean?.comparativeProofAvailable).toBe(true);
+    expect(clean?.byKind.refresh).toEqual({
+      declared: 3,
+      completed: 3,
+      incomplete: 0,
+      rejected: 0,
+      deltasFrames: [0, -1, 0],
+      minFrames: -1,
+      medianFrames: 0,
+      maxFrames: 0,
+    });
+
+    const noisy = parityCompare.summarizeCalibration?.([
+      pair(1, 0),
+      pair(2, 1),
+      {
+        fixture: 3,
+        kind: "refresh",
+        complete: false,
+        bothRootsInWindow: true,
+        update: null,
+        instrumentFailures: ["incomplete"],
+        error: "timeout",
+      },
+    ]);
+    expect(noisy?.comparativeProofAvailable).toBe(false);
+    expect(noisy?.byKind.refresh.rejected).toBe(1);
+    expect(noisy?.byKind.refresh.incomplete).toBe(1);
   });
 });

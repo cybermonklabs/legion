@@ -8,18 +8,24 @@ import {
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts/dispatch-api-constants";
 import type { Browser, BrowserContext, Page, Request, Response, TestInfo } from "@playwright/test";
+import { chromium } from "@playwright/test";
 import {
+  type CalibrationPair,
   type ConversationObservation,
   type ConversationStage,
+  conversationNameSelector,
   conversationStageDifferences,
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
   type Json,
   type RelativeConversationUpdate,
   type ReversePinStage,
+  relativeUpdateDeliveryDifferences,
+  relativeUpdatePaintDifferences,
   reversePinDifferences,
   type SelectedConversationProof,
   selectedProofPartDifferences,
+  summarizeCalibration,
 } from "./acceptance/inbox-thread-parity-compare";
 import { pollAgentListEvery, setLiveSessions } from "./agents";
 import { baseUrl, replyToMessageDelivery, rotateLiveSockets } from "./api";
@@ -36,6 +42,8 @@ import {
 } from "./inbox-thread-parity-seed";
 import {
   type ComputedConversationRead,
+  type ControlledPaintPair,
+  controlledPaintPair,
   conversationInteraction,
   conversationMembership,
   conversationObservation,
@@ -46,11 +54,16 @@ import {
   holdAgentReadMark,
   holdComputedConversationRead,
   holdConversationEvents,
+  measureNativePaint,
   normalizedJson,
   openParityThread,
+  PAINT_BROWSER_FLAGS,
+  PAINT_FRAME_INTERVAL_MS,
+  preparePaintWitness,
   readAuthoritativeConversation,
   recordConversationStage,
   recordReversePinStage,
+  registryResponsePair,
   returnedConversation,
   showReplyBox,
   waitForRegistryTitle,
@@ -571,6 +584,7 @@ interface SelectedFixture {
   seed: ParitySeed;
   newer: string[];
   control: { context: BrowserContext; page: Page; thread: ParityThread } | null;
+  paint: ControlledPaintPair | null;
   contexts: BrowserContext[];
 }
 
@@ -585,10 +599,13 @@ async function withSelectedFixture(
   const contexts: BrowserContext[] = [];
   let failure: unknown;
   let failed = false;
-  let cleanupErrors: string[] = [];
+  const cleanupErrors: string[] = [];
+  let paintBrowser: Browser | null = null;
+  let paint: ControlledPaintPair | null = null;
   try {
+    if (withControl) paintBrowser = await chromium.launch({ args: [...PAINT_BROWSER_FLAGS] });
     const makeContext = async (pageBuild: "a" | "b", apiBuild: "a" | "b") => {
-      const context = await browser.newContext();
+      const context = await (paintBrowser ?? browser).newContext({ baseURL: baseUrl });
       contexts.push(context);
       await context.addCookies([
         { name: pagePinCookie, url: baseUrl, value: pageBuild },
@@ -605,20 +622,40 @@ async function withSelectedFixture(
     const newer = await evictAgentRoot();
     const controlContext = withControl ? await makeContext("b", "b") : null;
     const controlThread = withControl ? await seedConversationControl(thread, seed.aliases) : null;
-    const page = await context.newPage();
+    if (controlContext !== null)
+      paint = await controlledPaintPair(paintBrowser ?? browser, [context, controlContext]);
+    const page = paint?.pages[0] ?? (await context.newPage());
     const control =
       controlContext === null || controlThread === null
         ? null
-        : { context: controlContext, page: await controlContext.newPage(), thread: controlThread };
-    await run({ context, writer, page, thread, seed, newer, control, contexts });
+        : {
+            context: controlContext,
+            page: paint?.pages[1] ?? (await controlContext.newPage()),
+            thread: controlThread,
+          };
+    await run({ context, writer, page, thread, seed, newer, control, contexts, paint });
   } catch (error) {
     failure = error;
     failed = true;
   } finally {
+    if (paint !== null) {
+      try {
+        await paint.stop();
+      } catch (error) {
+        cleanupErrors.push(String(error));
+      }
+    }
     const closed = await Promise.allSettled(contexts.map((context) => context.close()));
-    cleanupErrors = closed.flatMap((result) =>
-      result.status === "rejected" ? [String(result.reason)] : []
+    cleanupErrors.push(
+      ...closed.flatMap((result) => (result.status === "rejected" ? [String(result.reason)] : []))
     );
+    if (paintBrowser !== null) {
+      try {
+        await paintBrowser.close();
+      } catch (error) {
+        cleanupErrors.push(String(error));
+      }
+    }
     if (cleanupErrors.length > 0) {
       await info.attach("selected-proof-cleanup-errors", {
         body: JSON.stringify(cleanupErrors),
@@ -818,9 +855,9 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
 }, info) => {
   test.skip(binaryB === undefined, "the selected proof runs with the frozen B server and page");
   await withSelectedFixture(browser, info, true, async (fixture) => {
-    const { page, context, thread, seed, writer, control } = fixture;
-    if (control === null)
-      throw new Error("the relative update proof needs its nonempty base control");
+    const { page, context, thread, seed, writer, control, paint } = fixture;
+    if (control === null || paint === null)
+      throw new Error("the relative update proof needs its native-paint base control");
     const capture = watchConversationReads(page, thread, seed.aliases);
     const controlCapture = watchConversationReads(control.page, control.thread, seed.aliases);
     const windows = [await frozenConversationWindow(context, seed.aliases)];
@@ -887,25 +924,33 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         if (frame === tab.mainFrame()) reloads += 1;
       });
     const updates: RelativeConversationUpdate[] = [];
-    let renameVisibleAt: number | null = null;
+    const paintRuntime = {
+      version: paint.version,
+      browserVersion: paint.browserVersion,
+      flags: [...PAINT_BROWSER_FLAGS],
+      frameIntervalMs: PAINT_FRAME_INTERVAL_MS,
+    };
     for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
       let selectedKeys: string[] = [];
       let controlKeys: string[] = [];
-      let startedAt: number;
+      let mutatedAt: number;
+      let rename: Awaited<ReturnType<typeof registryResponsePair>> | undefined;
       let title: string | undefined;
       expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
       expect(await control.page.evaluate(() => document.visibilityState)).toBe("visible");
       if (kind === "registry-rename") {
         title = "Release bot after independent registry update";
-        startedAt = Date.now();
+        rename = await registryResponsePair([page, control.page], title);
+        mutatedAt = Date.now();
         await setLiveSessions([{ ...THREAD_SESSION, title }]);
         await expect
           .poll(() => frozenRegistryTitle(context, THREAD_SESSION.session_id))
           .toBe(title);
-        renameVisibleAt = Date.now();
+        await expect.poll(() => rename?.ready()).toBe(true);
       } else {
         selectedEvents.hold();
         controlEvents.hold();
+        mutatedAt = Date.now();
         let eventType: string;
         let selectedMessage: string;
         let controlMessage: string;
@@ -957,9 +1002,6 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
           .filter((event) => event.type === eventType && event.message === controlMessage)
           .map((event) => `${event.type}:corresponding-message`);
         windows.push(await frozenConversationWindow(context, seed.aliases));
-        startedAt = Date.now();
-        selectedEvents.release();
-        controlEvents.release();
       }
       const expected = await readAuthoritativeConversation(
         context,
@@ -975,53 +1017,29 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         seed.aliases,
         BASE
       );
-      const [selected, appliedControl] = await Promise.all([
-        applyWithoutInteraction(
-          info,
-          `retention/${kind}/selected`,
-          page,
-          thread,
-          seed.aliases,
-          expected,
-          startedAt,
-          title
-        ),
-        applyWithoutInteraction(
-          info,
-          `retention/${kind}/base-control`,
-          control.page,
-          control.thread,
-          seed.aliases,
-          baseControl,
-          startedAt,
-          title
-        ),
-      ]);
-      updates.push({
+      const update = await measureConversationUpdate(
+        info,
+        `retention-${kind}`,
+        paint,
         kind,
-        reader: "alice",
-        selected: { startedAt, contentAt: selected.contentAt, appliedAt: selected.at },
-        control: {
-          startedAt,
-          contentAt: appliedControl.contentAt,
-          appliedAt: appliedControl.at,
+        [thread, control.thread],
+        seed.aliases,
+        [expected, baseControl],
+        mutatedAt,
+        (releasedAt) => {
+          if (rename !== undefined) return rename.release(releasedAt);
+          selectedEvents.release();
+          controlEvents.release();
         },
-        selectedContent: expected,
-        controlContent: baseControl,
-        selectedEvents: selectedKeys,
-        controlEvents: controlKeys,
-        selectedResponsePolicy: "unheld",
-        controlResponsePolicy: "unheld",
-        ...(title === undefined
-          ? {}
-          : {
-              titles: {
-                expected: title,
-                selected: selected.title ?? "",
-                control: appliedControl.title ?? "",
-              },
-            }),
-      });
+        selectedKeys,
+        controlKeys,
+        title
+      );
+      if (rename !== undefined) {
+        await rename.stop();
+        update.registryDelivery = rename.sides();
+      }
+      updates.push(update);
       stages.push(
         await currentStage(
           kind === "withdrawal"
@@ -1081,7 +1099,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
           marks: normalizedJson(selectedPayload, seed.aliases),
           controlReads: normalizedJson(controlScope, seed.aliases),
           reloads,
-          renameVisibleAt,
+          paintRuntime: normalizedJson(paintRuntime, seed.aliases),
         },
       },
     ]);
@@ -1306,3 +1324,281 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
     });
   });
 }
+
+async function measureConversationUpdate(
+  info: TestInfo,
+  key: string,
+  paint: ControlledPaintPair,
+  kind: RelativeConversationUpdate["kind"],
+  threads: readonly [ParityThread, ParityThread],
+  aliases: Record<string, string>,
+  expected: readonly [ConversationStage["authoritative"], ConversationStage["authoritative"]],
+  mutatedAt: number,
+  release: (releasedAt: number) => unknown,
+  selectedEvents: string[],
+  controlEvents: string[],
+  title?: string
+): Promise<RelativeConversationUpdate> {
+  for (const side of [0, 1] as const) {
+    const turn = kind === "withdrawal" ? threads[side].members[7] : threads[side].members[6];
+    const target =
+      title === undefined
+        ? inboxPane(paint.pages[side]).locator(`[data-inbox-thread-turn="${turn}"]`)
+        : inboxPane(paint.pages[side])
+            .locator(conversationNameSelector(THREAD_SESSION.session_id))
+            .first();
+    await target.scrollIntoViewIfNeeded();
+    await preparePaintWitness(
+      paint.pages[side],
+      expected[side],
+      aliases,
+      { turn, title: title !== undefined },
+      title
+    );
+  }
+  const measured = await measureNativePaint(paint, release, info, key);
+  return {
+    kind,
+    reader: "alice",
+    mutatedAt,
+    releasedAt: measured.releasedAt,
+    selected: measured.applications[0],
+    control: measured.applications[1],
+    selectedContent: expected[0],
+    controlContent: expected[1],
+    selectedEvents,
+    controlEvents,
+    selectedResponsePolicy: kind === "registry-rename" ? "held" : "unheld",
+    controlResponsePolicy: kind === "registry-rename" ? "held" : "unheld",
+    nativePaint: { selected: measured.evidence[0], control: measured.evidence[1] },
+    ...(title === undefined
+      ? {}
+      : {
+          titles: {
+            expected: title,
+            selected: measured.states[0].observation.title ?? "",
+            control: measured.states[1].observation.title ?? "",
+          },
+        }),
+  };
+}
+
+// SLOW(>=2s): five independent same-reader pairs use the frozen browser and server to test the native-paint instrument without changing the product comparator.
+test("selected conversation: identical-build native-paint calibration", async ({
+  browser,
+}, info) => {
+  test.skip(
+    process.env.DISPATCH_E2E_THREAD_PAINT_CALIBRATION !== "1",
+    "opt-in instrument diagnostic"
+  );
+  test.setTimeout(600_000);
+  if (binaryB === undefined) throw new Error("calibration requires the frozen B build");
+  expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+  const native = await chromium.launch({ args: [...PAINT_BROWSER_FLAGS] });
+  const writer = await browser.newContext({ baseURL: baseUrl });
+  const pairs: CalibrationPair[] = [];
+  const runtimes: unknown[] = [];
+  try {
+    await writer.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "a" },
+      { name: apiPinCookie, url: baseUrl, value: "a" },
+    ]);
+    await signIn(writer, "alice");
+    const seed = await seedThreadParity(writer, baseUrl);
+    for (let fixture = 1; fixture <= 5; fixture += 1) {
+      const contexts: BrowserContext[] = [];
+      let paint: ControlledPaintPair | null = null;
+      try {
+        const aliases = { ...seed.aliases };
+        const threads = [
+          await seedConversationControl(seed.threads.agent, aliases),
+          await seedConversationControl(seed.threads.agent, aliases),
+        ] as const;
+        for (const side of [0, 1] as const) {
+          for (const id of threads[side].members)
+            aliases[id] = `calibration/${fixture}/${side}/${aliases[id] ?? id}`;
+          await sql(`insert into user_agent_reply_read (login, session_id, reply_id)
+            select 'alice', ${sqlLiteral(THREAD_SESSION.session_id)}::uuid, id from messages
+            where id in (${threads[side].members.map(sqlLiteral).join(",")}) on conflict do nothing`);
+          const context = await native.newContext({ baseURL: baseUrl });
+          contexts.push(context);
+          await context.addCookies([
+            { name: pagePinCookie, url: baseUrl, value: "b" },
+            { name: apiPinCookie, url: baseUrl, value: "b" },
+          ]);
+          await signIn(context, "alice");
+          await pollAgentListEvery(context, 1_000);
+        }
+        paint = await controlledPaintPair(native, [contexts[0], contexts[1]]);
+        runtimes.push({ fixture, version: paint.version, browserVersion: paint.browserVersion });
+        const holds = await Promise.all(paint.pages.map((page) => holdConversationEvents(page)));
+        for (const side of [0, 1] as const) {
+          await paint.pages[side].goto("/?assignee=everyone");
+          await watchConversation(paint.pages[side], threads[side], aliases);
+          await openParityThread(paint.pages[side], seed, threads[side]);
+          await expandThread(paint.pages[side]);
+        }
+        for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
+          let rename: Awaited<ReturnType<typeof registryResponsePair>> | undefined;
+          let update: RelativeConversationUpdate | null = null;
+          const captures = paint.pages.map((page, side) =>
+            watchConversationReads(page, threads[side], aliases)
+          );
+          try {
+            const roots = threads.map((thread) => aliases[thread.id]);
+            const window = await frozenConversationWindow(contexts[0], aliases);
+            const bothRootsInWindow = roots.every((root) => window.includes(root));
+            const keys: [string[], string[]] = [[], []];
+            let title: string | undefined;
+            let mutatedAt: number;
+            if (kind === "registry-rename") {
+              title = `Calibration release bot ${fixture}`;
+              rename = await registryResponsePair(paint.pages, title);
+              mutatedAt = Date.now();
+              await setLiveSessions([{ ...THREAD_SESSION, title }]);
+              await expect.poll(() => rename?.ready()).toBe(true);
+            } else {
+              for (const hold of holds) hold.hold();
+              mutatedAt = Date.now();
+              let eventType: string;
+              let messages: readonly string[];
+              if (kind === "refresh") {
+                await sql(`update messages set body = 'The corresponding reply refreshed.', edited_at = now()
+                  where id in (${threads.map((thread) => sqlLiteral(thread.members[6])).join(",")})`);
+                const trigger = await writeUnrelated(writer, `Calibration event ${fixture}`);
+                eventType = "message.created";
+                messages = [trigger, trigger];
+              } else {
+                await sql(`update messages set body = '', deleted_at = now(), deleted_by = author
+                  where id in (${threads.map((thread) => sqlLiteral(thread.members[7])).join(",")})`);
+                await interruptThreads(
+                  writer,
+                  threads.map((thread) => thread.id),
+                  `paint-calibration-${fixture}`,
+                  info,
+                  aliases
+                );
+                eventType = "message.withdrawn";
+                messages = threads.map((thread) => thread.id);
+              }
+              for (const side of [0, 1] as const) {
+                await expect
+                  .poll(() =>
+                    holds[side]
+                      .events()
+                      .some((event) => event.type === eventType && event.message === messages[side])
+                  )
+                  .toBe(true);
+                keys[side] = holds[side]
+                  .events()
+                  .filter((event) => event.type === eventType && event.message === messages[side])
+                  .map((event) => `${event.type}:corresponding-message`);
+              }
+            }
+            const expected = await Promise.all(
+              ([0, 1] as const).map((side) =>
+                readAuthoritativeConversation(contexts[side], "alice", threads[side], aliases, BASE)
+              )
+            );
+            update = await measureConversationUpdate(
+              info,
+              `calibration-${fixture}-${kind}`,
+              paint,
+              kind,
+              threads,
+              aliases,
+              [expected[0], expected[1]],
+              mutatedAt,
+              (releasedAt) => {
+                if (rename !== undefined) return rename.release(releasedAt);
+                for (const hold of holds) hold.release();
+              },
+              keys[0],
+              keys[1],
+              title
+            );
+            if (rename !== undefined) {
+              await rename.stop();
+              update.registryDelivery = rename.sides();
+              rename = undefined;
+            }
+            const afterWindow = await frozenConversationWindow(contexts[0], aliases);
+            pairs.push({
+              fixture,
+              kind,
+              update,
+              complete:
+                update.selected.paintedFrame !== null && update.control.paintedFrame !== null,
+              bothRootsInWindow:
+                bothRootsInWindow && roots.every((root) => afterWindow.includes(root)),
+              instrumentFailures: relativeUpdateDeliveryDifferences(update, kind).concat(
+                relativeUpdatePaintDifferences(update, kind).filter(
+                  (failure) => !failure.includes("slower than")
+                )
+              ),
+              error: null,
+            });
+          } catch (error) {
+            pairs.push({
+              fixture,
+              kind,
+              update,
+              complete: false,
+              bothRootsInWindow: false,
+              instrumentFailures: [],
+              error: String(error),
+            });
+          } finally {
+            if (rename !== undefined) {
+              await rename.release().catch(() => undefined);
+              await rename.stop();
+            }
+            const record = pairs.find((pair) => pair.fixture === fixture && pair.kind === kind);
+            if (record !== undefined)
+              record.reads = await Promise.all(
+                captures.map((capture, side) =>
+                  capture.finish(
+                    threads[side].members.map((id) => aliases[id] ?? id),
+                    []
+                  )
+                )
+              );
+          }
+        }
+      } catch (error) {
+        for (const kind of ["refresh", "withdrawal", "registry-rename"] as const)
+          if (!pairs.some((pair) => pair.fixture === fixture && pair.kind === kind))
+            pairs.push({
+              fixture,
+              kind,
+              update: null,
+              complete: false,
+              bothRootsInWindow: false,
+              instrumentFailures: [],
+              error: String(error),
+            });
+      } finally {
+        if (paint !== null) await paint.stop().catch(() => undefined);
+        await Promise.all(contexts.map((context) => context.close()));
+      }
+    }
+  } finally {
+    await writer.close();
+    await native.close();
+  }
+  const report = {
+    mode: "identical-build-instrument-diagnostic",
+    base: BASE,
+    declaredFixtures: 5,
+    declaredPairKinds: 15,
+    flags: [...PAINT_BROWSER_FLAGS],
+    frameIntervalMs: PAINT_FRAME_INTERVAL_MS,
+    runtimes,
+    pairs,
+    summary: summarizeCalibration(pairs),
+  };
+  const path = info.outputPath("paint-calibration.json");
+  await writeFile(path, JSON.stringify(report, null, 2));
+  await info.attach("paint-calibration", { path, contentType: "application/json" });
+  expect(pairs).toHaveLength(15);
+});

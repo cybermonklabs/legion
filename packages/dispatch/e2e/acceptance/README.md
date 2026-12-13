@@ -551,8 +551,9 @@ withdrawal and rename. The selected result must match B's ordered bodies and del
 edited, withdrawn and unread state. A separate Bob context checks reader-specific admission
 and shaping. Preserve current refusal/unavailable controls and compare with a nonempty
 same-reader base-page conversation for relative update application. Both contexts receive
-corresponding live events together, with unheld HTTP responses; slower application fails
-without adding a numerical update deadline or a reselect/reload step.
+corresponding live events together, with unheld HTTP responses. A registry rename instead
+holds the actual responses carrying the new title and releases both together, without
+changing either page's poll cadence or manufacturing an event.
 Body snapshots put spaces at semantic block boundaries and preserve inline text joins.
 After that normalization, the comparison is exact: joining or splitting words fails.
 An update wait names its stage and reports the last content differences. On failure it
@@ -565,9 +566,42 @@ The conversation read records include browser-clock `timing.startedAt`, `sentAt`
 `responseAt` and `finishedAt`, plus the answering process. Unavailable network phases
 are null. `scope.registryRequests` and `evidence.controlReads.registryRequests` record
 each page's registry requests and the selected session's title in each answer. Compare
-those requests with the update's common start, `contentAt` (first matching DOM state)
-and `appliedAt` (first matching frame) to separate poll wait, network and drawing time.
-These are diagnostic records; they do not change the strict relative comparison.
+those requests with `releasedAt` (common delivery), `contentAt` (matching DOM state), and
+`paintedAt` / `paintedFrame` (the first native frame whose PNG contains the matching-state
+witness). A DOM commit or requestAnimationFrame callback alone is not paint.
+
+The retention row launches Chromium headless shell with
+`--run-all-compositor-stages-before-draw`.
+It creates both targets with `Target.createTarget(enableBeginFrameControl: true)` and
+commands identical `HeadlessExperimental.beginFrame` ticks on both. The interval reported
+to each compositor is 1,000/60 ms. Each pair starts counting at its common delivery, not
+at independently phased page clocks. Frame commands wait for both native completions;
+records retain each command time, completion time, renderer `Performance.Timestamp`
+sample taken after completion, PNG hash and witness pixel. Slow capture/completion is
+therefore visible in the evidence; the tick count is not a wall-clock deadline.
+The same MutationObserver code on both pages changes a red witness to green in the
+microtask that first sees the complete expected state and a visible changed element.
+Every measured update attaches before/paint PNG crops of that element and requires
+changed pixels in the witness frame. Unsupported control or missing PNGs fails with
+`comparative proof unavailable`; there is no DOM/rAF fallback.
+
+The protocol contract is in Playwright's
+`playwright-core/types/protocol.d.ts`, `HeadlessExperimental.beginFrame` and
+`Target.createTarget`: beginFrame returns after completion and captures the resulting
+frame; target control requires headless shell. See also
+<https://chromedevtools.github.io/devtools-protocol/tot/HeadlessExperimental/#method-beginFrame>.
+The installed `playwright-core/browsers.json` names the pinned Chromium version; the
+snapshot records the actual `Browser.getVersion` result and launch flags.
+
+A candidate painting in any later commanded frame than its base control fails. Equal
+frames pass; there is no one-frame allowance, averaging or majority rule. The separate
+opt-in calibration below applies this same comparator to five independent paired
+fixtures on frozen B/B, same reader Alice, separate conversations kept in B's list window.
+Each fixture exercises refresh, withdrawal and rename once (15 pair-kind records).
+`paint-calibration.json` preserves every pair, including incomplete observations, signed
+frame deltas, rejection counts and min/median/max per kind. Any later or incomplete pair
+sets `summary.comparativeProofAvailable=false`: this is an instrument diagnostic, not a
+product pass or failure. It has no retries and does not change the final comparator.
 
 The stale-response rows fetch and buffer the real old answer before changing state, then
 fulfill it after the newer selected result. The old list must contain the selected root,
@@ -673,6 +707,21 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 --output /work/out/old-client
 ```
+To run only the native-paint rows, add
+`--grep 'frozen oracle, scoped reads and equal-delivery updates'` to the command above.
+For the predeclared identical-build calibration, use the same frozen B inputs and replace
+the final command with:
+
+```bash
+DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 \
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
+  DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
+  DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
+  bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
+    --project=chromium --workers=1 --retries=0 \
+    --grep 'identical-build native-paint calibration' --output /work/out/calibration
+```
+
 
 For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base,
 and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate. The spec checks

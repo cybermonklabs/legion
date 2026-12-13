@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import type {
   APIResponse,
+  Browser,
   BrowserContext,
+  CDPSession,
   Locator,
   Page,
   Request,
@@ -18,8 +21,11 @@ import type {
   ConversationStage,
   ConversationTurn,
   Json,
+  NativePaintFrame,
+  PaintedApplication,
   ParityRecord,
   ParitySnapshot,
+  RegistrySideDelivery,
   ReversePinStage,
   Surface,
 } from "./acceptance/inbox-thread-parity-compare";
@@ -30,8 +36,12 @@ import {
   conversationNameSelector,
   conversationStageDifferences,
   conversationTreeText,
+  createRegistryDeliveryGate,
+  cropPaintPNG,
+  decodePaintPNG,
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
+  paintWitnessGreen,
   reversePinDifferences,
   threadRegistryHasTitle,
 } from "./acceptance/inbox-thread-parity-compare";
@@ -1064,4 +1074,442 @@ export async function frozenRegistryTitle(
   const title = text(field(row, "title"));
   if (title === null) throw new Error("the frozen registry did not name the selected session");
   return title;
+}
+
+export const PAINT_FRAME_INTERVAL_MS = 1_000 / 60;
+export const PAINT_BROWSER_FLAGS = ["--run-all-compositor-stages-before-draw"] as const;
+
+interface WitnessWindow extends Window {
+  __paintWitness?: {
+    read: () => {
+      matches: boolean;
+      contentAt: number | null;
+      observation: ConversationObservation;
+      rect: { x: number; y: number; width: number; height: number } | null;
+    };
+    stop: () => void;
+  };
+}
+
+export type { NativePaintFrame } from "./acceptance/inbox-thread-parity-compare";
+export interface NativePaintResult {
+  frame: NativePaintFrame;
+  png: Buffer;
+  image: ReturnType<typeof decodePaintPNG>;
+  state: ReturnType<NonNullable<WitnessWindow["__paintWitness"]>["read"]>;
+}
+export interface ControlledPaintPair {
+  pages: readonly [Page, Page];
+  version: string;
+  browserVersion: unknown;
+  pause: () => Promise<void>;
+  resume: () => void;
+  frame: () => Promise<[NativePaintResult, NativePaintResult]>;
+  index: () => number;
+  stop: () => Promise<void>;
+}
+
+export async function controlledPaintPair(
+  browser: Browser,
+  contexts: readonly [BrowserContext, BrowserContext]
+): Promise<ControlledPaintPair> {
+  const root = await browser.newBrowserCDPSession();
+  const browserVersion: unknown = await root.send("Browser.getVersion");
+  const createPage = async (context: BrowserContext): Promise<{ page: Page; cdp: CDPSession }> => {
+    const temporary = await context.newPage();
+    const tempSession = await context.newCDPSession(temporary);
+    const info: unknown = await tempSession.send("Target.getTargetInfo");
+    const browserContextId = text(field(field(info, "targetInfo"), "browserContextId"));
+    if (browserContextId === null)
+      throw new Error(
+        "comparative proof unavailable: Chromium did not identify the browser context"
+      );
+    const opened = context.waitForEvent("page", { timeout: 15_000 });
+    await root.send("Target.createTarget", {
+      url: "about:blank",
+      browserContextId,
+      enableBeginFrameControl: true,
+      width: 1280,
+      height: 720,
+    });
+    const page = await opened;
+    await temporary.close();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("HeadlessExperimental.enable");
+    await cdp.send("Performance.enable");
+    return { page, cdp };
+  };
+  let targets: [{ page: Page; cdp: CDPSession }, { page: Page; cdp: CDPSession }];
+  try {
+    targets = await Promise.all([createPage(contexts[0]), createPage(contexts[1])]);
+  } catch (error) {
+    await root.detach();
+    throw new Error(`comparative proof unavailable: native begin-frame control: ${String(error)}`, {
+      cause: error,
+    });
+  }
+  const timestamp = async (cdp: CDPSession): Promise<number> => {
+    const value: unknown = await cdp.send("Performance.getMetrics");
+    const metrics = field(value, "metrics");
+    const item = Array.isArray(metrics)
+      ? metrics.find((metric) => field(metric, "name") === "Timestamp")
+      : undefined;
+    const time = field(item, "value");
+    if (typeof time !== "number")
+      throw new Error("comparative proof unavailable: Chromium supplied no monotonic timestamp");
+    return time * 1_000;
+  };
+  const startTicks = Math.max(...(await Promise.all(targets.map(({ cdp }) => timestamp(cdp)))));
+  let frameIndex = 0;
+  let stopped = false;
+  let paused = false;
+  let failure: unknown;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: Promise<void> = Promise.resolve();
+  const command = async (capture: boolean): Promise<NativePaintResult[] | undefined> => {
+    if (failure !== undefined) throw failure;
+    frameIndex += 1;
+    const index = frameIndex;
+    const frameTimeTicks = startTicks + index * PAINT_FRAME_INTERVAL_MS;
+    const values = await Promise.all(
+      targets.map(async ({ page, cdp }) => {
+        const commandedAt = Date.now();
+        const answer: unknown = await cdp.send("HeadlessExperimental.beginFrame", {
+          frameTimeTicks,
+          interval: PAINT_FRAME_INTERVAL_MS,
+          noDisplayUpdates: false,
+          ...(capture ? { screenshot: { format: "png", optimizeForSpeed: true } } : {}),
+        });
+        const completedAt = Date.now();
+        if (!capture) return undefined;
+        const encoded = text(field(answer, "screenshotData"));
+        if (encoded === null)
+          throw new Error("comparative proof unavailable: a completed native frame has no PNG");
+        const png = Buffer.from(encoded, "base64");
+        const image = decodePaintPNG(png);
+        const state = await page.evaluate(() => {
+          const witness = (window as WitnessWindow).__paintWitness;
+          if (witness === undefined) throw new Error("native paint witness is not installed");
+          return witness.read();
+        });
+        return {
+          frame: {
+            index,
+            frameTimeTicks,
+            commandedAt,
+            completedAt,
+            chromiumPostCompletionTimestamp: await timestamp(cdp),
+            hasDamage: field(answer, "hasDamage") === true,
+            witness: paintWitnessGreen(image),
+            pngSHA256: createHash("sha256").update(png).digest("hex"),
+          },
+          png,
+          image,
+          state,
+        };
+      })
+    );
+    return capture ? (values as NativePaintResult[]) : undefined;
+  };
+  const pump = () => {
+    if (paused || stopped || failure !== undefined) return;
+    const startedAt = Date.now();
+    pending = command(false)
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        failure = error;
+      })
+      .finally(() => {
+        if (!paused && !stopped && failure === undefined)
+          timer = setTimeout(pump, Math.max(0, PAINT_FRAME_INTERVAL_MS - (Date.now() - startedAt)));
+      });
+  };
+  pump();
+  return {
+    pages: [targets[0].page, targets[1].page],
+    version: browser.version(),
+    browserVersion,
+    pause: async () => {
+      paused = true;
+      clearTimeout(timer);
+      await pending;
+      if (failure !== undefined) throw failure;
+    },
+    resume: () => {
+      if (stopped) return;
+      paused = false;
+      pump();
+    },
+    frame: async () => {
+      if (!paused) throw new Error("native measurement requires the setup frame pump to be paused");
+      return (await command(true)) as [NativePaintResult, NativePaintResult];
+    },
+    index: () => frameIndex,
+    stop: async () => {
+      stopped = true;
+      paused = true;
+      clearTimeout(timer);
+      await pending;
+      await root.detach();
+      if (failure !== undefined) throw failure;
+    },
+  };
+}
+
+export async function preparePaintWitness(
+  page: Page,
+  authoritative: ConversationStage["authoritative"],
+  aliases: Record<string, string>,
+  focus: { turn: string; title: boolean },
+  expectedTitle?: string
+): Promise<void> {
+  await page.evaluate(
+    ({ expected, aliases, focus, expectedTitle, nameSelector }) => {
+      const host = window as WitnessWindow & ConversationWindow;
+      host.__paintWitness?.stop();
+      const marker = document.createElement("div");
+      marker.setAttribute("aria-hidden", "true");
+      marker.style.cssText =
+        "position:fixed;left:0;top:0;width:6px;height:6px;background:#ff0000;z-index:2147483647;pointer-events:none";
+      document.body.append(marker);
+      let matches = false;
+      let contentAt: number | null = null;
+      let observation: ConversationObservation;
+      let rect: { x: number; y: number; width: number; height: number } | null = null;
+      const tuple = (turn: ConversationTurn) => [
+        aliases[turn.id] ?? turn.id,
+        turn.body,
+        turn.deleted,
+        turn.edited,
+        turn.withdrawn,
+        turn.unread,
+      ];
+      const expectedTurns = JSON.stringify(expected.turns.map(tuple));
+      const update = () => {
+        const reader = host.__selectedConversation;
+        if (reader === undefined) throw new Error("native paint has no independent DOM reader");
+        observation = reader.read();
+        const drawn = observation.drawn;
+        const pane = document.querySelector('[data-testid="inbox-pane"]');
+        const turn = pane?.querySelector(`[data-inbox-thread-turn="${focus.turn}"]`);
+        const changed = focus.title ? pane?.querySelector(nameSelector) : turn;
+        const scroller = pane?.querySelector("[data-inbox-pane-scroller]");
+        const bound = scroller?.getBoundingClientRect();
+        const box = changed?.getBoundingClientRect();
+        const visible =
+          document.visibilityState === "visible" &&
+          bound !== undefined &&
+          box !== undefined &&
+          box.width > 0 &&
+          box.height > 0 &&
+          box.top >= Math.max(0, bound.top) &&
+          box.bottom <= Math.min(innerHeight, bound.bottom) &&
+          box.left >= Math.max(0, bound.left) &&
+          box.right <= Math.min(innerWidth, bound.right);
+        rect =
+          box === undefined ? null : { x: box.x, y: box.y, width: box.width, height: box.height };
+        matches =
+          drawn.reader === expected.reader &&
+          drawn.selected &&
+          !drawn.pending &&
+          !drawn.unavailable &&
+          drawn.expanded &&
+          (drawn.root === null ? null : (aliases[drawn.root] ?? drawn.root)) === expected.root &&
+          JSON.stringify(drawn.turns.map(tuple)) === expectedTurns &&
+          visible &&
+          (expectedTitle === undefined || changed?.textContent?.trim() === expectedTitle);
+        if (matches && contentAt === null) contentAt = Date.now();
+        const color = matches ? "rgb(0, 255, 0)" : "rgb(255, 0, 0)";
+        if (marker.style.backgroundColor !== color) marker.style.backgroundColor = color;
+      };
+      const observer = new MutationObserver(update);
+      observer.observe(document, {
+        attributes: true,
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+      update();
+      host.__paintWitness = {
+        read: () => ({ matches, contentAt, observation, rect }),
+        stop: () => {
+          observer.disconnect();
+          marker.remove();
+        },
+      };
+    },
+    {
+      expected: authoritative,
+      aliases,
+      focus,
+      expectedTitle,
+      nameSelector: conversationNameSelector(THREAD_SESSION.session_id),
+    }
+  );
+}
+
+export async function registryResponsePair(
+  pages: readonly [Page, Page],
+  title: string
+): Promise<{
+  ready: () => boolean;
+  release: (releasedAt?: number) => Promise<number>;
+  sides: () => { selected: RegistrySideDelivery; control: RegistrySideDelivery };
+  stop: () => Promise<void>;
+}> {
+  const gate = createRegistryDeliveryGate(title, ["selected", "control"]);
+  const before = await Promise.all(
+    pages.map((page) =>
+      page.evaluate(() => {
+        const value: unknown = Reflect.get(window, "__dispatchAgentRegistryPollMs");
+        return typeof value === "number" ? value : null;
+      })
+    )
+  );
+  const sides = ["selected", "control"] as const;
+  const handlers = pages.map((page, index) => {
+    const matches = (url: URL) => isThreadRegistryRead(url, THREAD_SESSION.session_id);
+    const handler = async (route: Route) => {
+      const requestedAt = Date.now();
+      const response = await route.fetch();
+      const value: unknown = await response.json();
+      await gate.receive({
+        side: sides[index],
+        path: new URL(route.request().url()).pathname + new URL(route.request().url()).search,
+        requestedAt,
+        hasTitle: threadRegistryHasTitle(value, THREAD_SESSION.session_id, title),
+        deliver: async () => {
+          await route.fulfill({ response });
+        },
+      });
+    };
+    return { page, matches, handler };
+  });
+  await Promise.all(handlers.map(({ page, matches, handler }) => page.route(matches, handler)));
+  const after = [...before];
+  return {
+    ready: gate.ready,
+    release: (releasedAt) => gate.releaseTogether(releasedAt),
+    sides: () => ({
+      selected: {
+        pollIntervalBeforeMs: before[0],
+        pollIntervalAfterMs: after[0],
+        reads: gate.readsOf("selected"),
+      },
+      control: {
+        pollIntervalBeforeMs: before[1],
+        pollIntervalAfterMs: after[1],
+        reads: gate.readsOf("control"),
+      },
+    }),
+    stop: async () => {
+      await Promise.all(
+        handlers.map(async ({ page, matches, handler }, index) => {
+          await page.unroute(matches, handler);
+          after[index] = await page.evaluate(() => {
+            const value: unknown = Reflect.get(window, "__dispatchAgentRegistryPollMs");
+            return typeof value === "number" ? value : null;
+          });
+        })
+      );
+    },
+  };
+}
+
+export async function savePaintCrop(
+  info: TestInfo,
+  key: string,
+  before: NativePaintResult,
+  after: NativePaintResult
+): Promise<{ before: string; after: string; changedPixels: boolean }> {
+  const rect = after.state.rect;
+  if (rect === null) throw new Error("native paint witness has no changed-element crop");
+  const oldPNG = cropPaintPNG(before.image, rect);
+  const newPNG = cropPaintPNG(after.image, rect);
+  const beforePath = info.outputPath(`${key}-before.png`);
+  const afterPath = info.outputPath(`${key}-paint.png`);
+  await writeFile(beforePath, oldPNG);
+  await writeFile(afterPath, newPNG);
+  await info.attach(`${key}-before`, { path: beforePath, contentType: "image/png" });
+  await info.attach(`${key}-paint`, { path: afterPath, contentType: "image/png" });
+  return { before: beforePath, after: afterPath, changedPixels: !oldPNG.equals(newPNG) };
+}
+
+export async function measureNativePaint(
+  pair: ControlledPaintPair,
+  release: (releasedAt: number) => unknown,
+  info: TestInfo,
+  key: string
+): Promise<{
+  releasedAt: number;
+  applications: [PaintedApplication, PaintedApplication];
+  evidence: [
+    {
+      baselineWitness: boolean;
+      frames: NativePaintFrame[];
+      crop: Awaited<ReturnType<typeof savePaintCrop>> | null;
+    },
+    {
+      baselineWitness: boolean;
+      frames: NativePaintFrame[];
+      crop: Awaited<ReturnType<typeof savePaintCrop>> | null;
+    },
+  ];
+  states: [NativePaintResult["state"], NativePaintResult["state"]];
+}> {
+  await pair.pause();
+  try {
+    const baseline = await pair.frame();
+    const releaseFrame = pair.index();
+    const releasedAt = Date.now();
+    const released = Promise.resolve(release(releasedAt));
+    const frames: [NativePaintFrame[], NativePaintFrame[]] = [[], []];
+    const first: [NativePaintResult | null, NativePaintResult | null] = [null, null];
+    let latest = baseline;
+    const deadline = releasedAt + 15_000;
+    while (Date.now() < deadline && first.some((value) => value === null)) {
+      const wait =
+        releasedAt + (pair.index() - releaseFrame + 1) * PAINT_FRAME_INTERVAL_MS - Date.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      latest = await pair.frame();
+      for (const side of [0, 1] as const) {
+        const result = latest[side];
+        result.frame.index -= releaseFrame;
+        frames[side].push(result.frame);
+        if (result.frame.witness && first[side] === null) first[side] = result;
+      }
+    }
+    await released;
+    const applications = [0, 1].map(
+      (side): PaintedApplication => ({
+        releasedAt,
+        releaseFrame: 0,
+        deliveredAt: releasedAt,
+        deliveryFrame: 0,
+        contentAt: latest[side].state.contentAt,
+        paintedAt: first[side]?.frame.completedAt ?? null,
+        paintedFrame: first[side]?.frame.index ?? null,
+        framePeriodMs: PAINT_FRAME_INTERVAL_MS,
+        focusVisible: first[side]?.state.rect !== null && first[side] !== null,
+      })
+    ) as [PaintedApplication, PaintedApplication];
+    const evidence = await Promise.all(
+      ([0, 1] as const).map(async (side) => ({
+        baselineWitness: baseline[side].frame.witness,
+        frames: frames[side],
+        crop:
+          first[side] === null
+            ? null
+            : await savePaintCrop(info, `${key}-${side}`, baseline[side], first[side]),
+      }))
+    );
+    return {
+      releasedAt,
+      applications,
+      evidence: evidence as [(typeof evidence)[number], (typeof evidence)[number]],
+      states: [latest[0].state, latest[1].state],
+    };
+  } finally {
+    pair.resume();
+  }
 }
