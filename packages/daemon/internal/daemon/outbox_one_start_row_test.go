@@ -111,10 +111,10 @@ func newOneStartRig(t *testing.T) oneStartRig {
 	provisioned := 0
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			provisioned++
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	return oneStartRig{pool: pool, issue: issue, engine: engine, runner: runner, sup: sup, rt: rt, token: token, provisioned: &provisioned}
 }

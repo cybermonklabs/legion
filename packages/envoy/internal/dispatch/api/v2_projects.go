@@ -67,9 +67,10 @@ const projectDefaultRepositoryText = "the repository, owner/name, an issue of th
 
 // projectProvenSessionsText is what the routes that read or write a project's proven-sessions
 // setting say of it.
-const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which an " +
-	"architect's write of an issue's spec or Verification document, and a role-holder publication, pass only on a " +
-	"credential that proves the writer's session"
+const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which a " +
+	"role-holder publication, the role a recorded result stores, and a parent's architect's filing of a child " +
+	"with no priority under a P0 issue without the p0 scope each count the writer's session only on a " +
+	"credential that proves it"
 
 // projectListV2Query is GET /api/v2/projects's query.
 type projectListV2Query struct {
