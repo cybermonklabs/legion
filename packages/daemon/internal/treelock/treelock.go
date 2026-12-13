@@ -159,11 +159,13 @@ func ForOwnIssueIfRecorded(issue string) Scope {
 	return Scope{Kind: KindTrees, OptionalIssues: []string{issue}, OwnProjectOnly: true}
 }
 
-// MergedRef names the merge of pull request Number of Repo into Base, as the merge's fact names it.
+// MergedRef names the merge of pull request Number of Repo into Base, as the merge's fact names it,
+// and the pull request's Branch where the fact names it (a link read's).
 type MergedRef struct {
 	Repo   string
 	Number int
 	Base   string
+	Branch string
 }
 
 // ForMergedPullRequest is the scope of the merge of pull request number of repo into base (workflow's
@@ -636,41 +638,49 @@ func withNewsTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 	return scope, nil
 }
 
-// mergedTrees is, for pull request $2 of repository $1 (compared without case), its repository as
-// the record holds it, its branch, and the trees of the pull requests a merge of it reads
+// mergedRow is pull request $2 of repository $1 (compared without case) as the record holds it:
+// its repository, branch and base.
+const mergedRow = `select repo, branch, base from pull_requests where lower(repo) = lower($1) and number = $2`
+
+// mergedTrees is the trees of the pull requests a merge of branch $2 of repository $1 reads
 // (workflow's merged): the open ones based on its branch (tellBaseMerged's OpenPullRequestsOnBase,
-// by the record's repository exactly), the ones whose stacked check waits on its branch
-// (openStackedChecks' StackedCheckWaits), and the ones whose branch is its recorded base or the
-// base $3 the merge names (stackedMergePath's rows of the base). No row is a pull request the
-// record does not hold.
-const mergedTrees = `select m.repo, m.branch, coalesce((select array_agg(distinct i.tree order by i.tree)
+// by the repository exactly), the ones whose stacked check waits on its branch (openStackedChecks'
+// StackedCheckWaits), and the ones whose branch is its base, $3 the recorded one and $4 the one the
+// fact names (stackedMergePath's rows of the base). No row is a pull request the record does not
+// hold.
+const mergedTrees = `select coalesce(array_agg(distinct i.tree order by i.tree), '{}')
 	from pull_requests p join issues i on i.key = p.issue
-	where (p.repo = m.repo and p.base = m.branch and p.state = 'open')
-	   or (lower(p.repo) = lower(m.repo) and p.stacked_check_base = m.branch and p.stacked_check_base <> '')
-	   or (lower(p.repo) = lower(m.repo) and p.branch <> '' and p.branch in (m.base, $3))), '{}')
-	from pull_requests m where lower(m.repo) = lower($1) and m.number = $2`
+	where (p.repo = $1 and p.base = $2 and p.state = 'open')
+	   or (lower(p.repo) = lower($1) and p.stacked_check_base = $2 and p.stacked_check_base <> '')
+	   or (lower(p.repo) = lower($1) and p.branch <> '' and p.branch in ($3, $4))`
 
 // withMergedTrees is scope holding, beside the merged pull request's tree, the trees of the pull
 // requests its merge reads (mergedTrees), read before the take, with the merged pull request's
-// branch as its base, which those reads read across trees (ProjectReadOfBase). A merged pull
-// request the record does not hold leaves scope as it is, and the take raises LGT03. A pull request
-// that joins the read's rows between this read and the take is of a tree the take does not hold:
-// a merge's write to it trips the write fence, and the merge runs again exclusive.
+// branch as its base, which those reads read across trees (ProjectReadOfBase). The branch is the
+// record's, or, where the record holds no row, the one the fact names (MergedRef.Branch, a link
+// read's); with neither, scope is left as it is (a merge's own pull request then raises LGT03 at
+// the take). A pull request that joins the read's rows between this read and the take is of a tree
+// the take does not hold: a merge's write to it trips the write fence, and the merge runs again
+// exclusive.
 func withMergedTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 	merged := scope.Merged
-	var repo, branch string
-	var trees []string
-	err := tx.QueryRow(ctx, mergedTrees, merged.Repo, merged.Number, merged.Base).Scan(&repo, &branch, &trees)
+	repo, branch, base := merged.Repo, merged.Branch, ""
+	err := tx.QueryRow(ctx, mergedRow, merged.Repo, merged.Number).Scan(&repo, &branch, &base)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return scope, nil
+		repo, branch, err = merged.Repo, merged.Branch, nil
 	}
 	if err != nil {
+		return scope, fmt.Errorf("read the merge of %s#%d: %w", merged.Repo, merged.Number, err)
+	}
+	if branch == "" {
+		return scope, nil
+	}
+	var trees []string
+	if err := tx.QueryRow(ctx, mergedTrees, repo, branch, base, merged.Base).Scan(&trees); err != nil {
 		return scope, fmt.Errorf("read the trees a merge of %s#%d reads: %w", merged.Repo, merged.Number, err)
 	}
 	scope.Trees = append(slices.Clone(scope.Trees), trees...)
-	if branch != "" {
-		scope.Base = &BaseRef{Repo: repo, Branch: branch}
-	}
+	scope.Base = &BaseRef{Repo: repo, Branch: branch}
 	return scope, nil
 }
 
