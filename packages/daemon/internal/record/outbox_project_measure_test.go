@@ -604,7 +604,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	}
 	for i, tc := range cases {
 		dsn, options := fixtureDSN, []pgplan.Option{openWrite}
-		if tc.name == "HeldTodoWake" { // the one read-only case that uses the copy holding its todos
+		if tc.name == "HeldTodoWake" { // the one case that reads its own seeded copy, which holds its todos
 			dsn, options = heldTemplate, nil
 		}
 		meter := pgplan.New(t, "outbox", options...)
