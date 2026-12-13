@@ -535,6 +535,95 @@ func TestFixtureAskImportImportsApprovalRequestsAndStanding(t *testing.T) {
 	}
 }
 
+// Control: omit CarriesVersion in validateFixtureAskApproval; a carried snapshot becomes null.
+// Both import routes preserve the source snapshot without a matching destination review.
+func TestFixtureAskImportPreservesPriorApprovedCarriesVersion(t *testing.T) {
+	t.Parallel()
+	for _, path := range fixtureAskPaths {
+		for _, carried := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/carried=%t", path, carried), func(t *testing.T) {
+				t.Parallel()
+				handler, database, _ := fixtureImportServer(t)
+				issue := createInteractionIssue(t, handler, "COPY", "Prior approval provenance", "Spec v1\n")
+				reviseDocument(t, handler, issue.PrimaryArtifactID, "Spec v1", "Spec v2", 2)
+				reviseDocument(t, handler, issue.PrimaryArtifactID, "Spec v2", "Spec v3", 3)
+				versionsBefore := documentVersions(t, handler, issue.PrimaryArtifactID)
+
+				approved := model.AskApprovalApproved{
+					Version: 2, At: timestampValue(importTime(3, 0)), By: fixtureBob,
+				}
+				wantCarry := "null"
+				if carried {
+					approved.CarriesVersion = new(1)
+					wantCarry = "1"
+				}
+				input := fixtureAskBody(issue.Key, "Approve spec.md v3?")
+				input.Ask.Kind = "approval"
+				input.Ask.Approval = &fixtureAskApproval{
+					Documents: []model.AskApprovalDocument{
+						{ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 3, RequestedVersion: 3},
+					},
+					Approved: &approved,
+				}
+				requireSnapshot := func(where string, raw json.RawMessage) {
+					t.Helper()
+					var members map[string]json.RawMessage
+					if err := json.Unmarshal(raw, &members); err != nil {
+						t.Fatalf("%s: decode prior-approved snapshot: %v", where, err)
+					}
+					if got := carriesVersionOf(t, where, members); got != wantCarry {
+						t.Fatalf("%s holds carries_version %s, want %s", where, got, wantCarry)
+					}
+					var got model.AskApprovalApproved
+					if err := json.Unmarshal(raw, &got); err != nil {
+						t.Fatalf("%s: decode prior-approved provenance: %v", where, err)
+					}
+					if !reflect.DeepEqual(got, approved) {
+						t.Fatalf("%s prior-approved snapshot = %+v, want %+v", where, got, approved)
+					}
+				}
+				type approvalRead struct {
+					Approval struct {
+						Approved json.RawMessage `json:"approved"`
+					} `json:"approval"`
+				}
+				receipt := requireFixtureItem[struct {
+					Ask approvalRead `json:"ask"`
+				}](t, handler, path, input)
+				requireSnapshot("import receipt", receipt.Ask.Approval.Approved)
+
+				var stored []byte
+				if err := database.Pool.QueryRow(t.Context(), `
+					select approval -> 'approved' from asks where id = $1::uuid
+				`, input.Ask.ID).Scan(&stored); err != nil {
+					t.Fatalf("read stored prior-approved snapshot: %v", err)
+				}
+				requireSnapshot("stored ask", stored)
+
+				for _, prefix := range []string{"/api/v1", "/api/v2"} {
+					route := prefix + "/asks/" + input.Ask.ID
+					read := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
+					if read.Code != http.StatusOK {
+						t.Fatalf("GET %s: status=%d body=%s", route, read.Code, read.Body.String())
+					}
+					var snapshot json.RawMessage
+					if prefix == "/api/v1" {
+						snapshot = decodeBody[struct {
+							Ask approvalRead `json:"ask"`
+						}](t, read).Ask.Approval.Approved
+					} else {
+						snapshot = decodeBody[approvalRead](t, read).Approval.Approved
+					}
+					requireSnapshot("GET "+route, snapshot)
+				}
+				if after := documentVersions(t, handler, issue.PrimaryArtifactID); !reflect.DeepEqual(after, versionsBefore) {
+					t.Fatalf("approval snapshot import changed document versions: before %+v, after %+v", versionsBefore, after)
+				}
+			})
+		}
+	}
+}
+
 func TestFixtureAskImportRefusalsWriteNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := fixtureImportServer(t)

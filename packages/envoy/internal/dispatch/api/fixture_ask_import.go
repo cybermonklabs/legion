@@ -439,9 +439,10 @@ func validateFixtureAskApproval(
 			return nil, nil, nil, err
 		}
 		approved = &model.AskApprovalApproved{
-			Version: raw.Approved.Version,
-			At:      raw.Approved.At,
-			By:      by,
+			Version:        raw.Approved.Version,
+			CarriesVersion: raw.Approved.CarriesVersion,
+			At:             raw.Approved.At,
+			By:             by,
 		}
 	}
 
