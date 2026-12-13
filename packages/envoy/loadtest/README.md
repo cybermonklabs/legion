@@ -1015,8 +1015,15 @@ The adapter's own named CPU- and heap-limit tests supply the corresponding evide
 For each size of `-route-sizes` (default 25,600 and 1,048,576 bytes) it creates an issue whose spec is a generated document of that size.
 It writes 20 comments on that issue, each holding a code span, a link, a reference and a fenced block.
 A session then asks a question there, and a person answers it.
-It then drives the read routes production's busiest hour sends most (`scripts/e2e/c-engine-limits-busiest-hour.py`), and the writes beside them.
-These are the question map of the spec and of a comment, with and without the tag of its last answer, the session's answer poll, the issue's comments, summary, events and read, the ask, the spec's references, one comment, `whoami`, the spec's text, a Markdown round trip and a new comment.
+The session uploads a verification document of one check to the issue and records a pass of it, and writes a handoff of a generated document of the same size, cut to the handoff limit of 262,144 bytes.
+It uploads a project document of the generated text, and a person creates a priority whose description is that text.
+One agent edit and a version snapshot give the spec a second version.
+It then drives every read of production's busiest hour that the engine-call census saw call the engine, then a Markdown round trip and a new comment, and then every other write of that hour.
+The reads are the question map of the spec and of a comment, with and without the tag of its last answer, the session's answer poll, the issue's comments, summary, events, read, coverage, results, decisions, asks, messages, one message and its latest handoff, the ask, the spec's references, one comment, `whoami`, the spec's text by id and by slug, its first version by id and its second by slug, its blocks and its changes from the first version to the second, the priority list, both searches for `engine`, the handoff, the person's replies and Inbox, one direct message and the session's messages, the project document's blocks and text, and the block schema.
+The answer poll, summary, references and `whoami` read no Markdown in the census, and stay in the drive as the reads production sends most.
+The other writes are each other write of that hour, of the issue, the spec, the asks, the comment, the direct message, the claim, the person's marks, the step, plan and design records, the results, the deploys and the project, each sent `-route-write-samples` times (default 10) after its first request.
+A write that takes a fresh object, such as an answer or a decline, takes one the drive made before the batch.
+A write of the generated document (an upload, a new issue, a project document, a file round trip) sends the whole document each time, and ten such writes of 1 MiB already take minutes.
 The person routes send `Dispatch-Trees: 1`, as the web app does.
 Each route's first request is measured alone, as the rows above are.
 Then `N` requests go one after another, and the CPU from quiet before the first to quiet after the last is divided by `N`.
