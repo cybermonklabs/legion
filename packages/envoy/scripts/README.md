@@ -72,10 +72,8 @@ CI runs it as the `envoy-e2e-local` job of `.github/workflows/ci.yaml` on every 
 
 ## scrub-github-fixture
 
-Scrubs one recorded GitHub webhook body (JSON) for the load corpus
-(`fixtures/github/recorded/`), so the body holds no real host, login, email or id. It reads the body
-from a path, or from standard input with none or `-`, and writes the scrubbed body to standard
-output in jq's own form (two spaces of indentation, the keys in their input order).
+Scrubs one recorded GitHub webhook body (JSON) for the load corpus (`fixtures/github/recorded/`), so the body holds no real host, login, email or id.
+It reads the body from a path, or from standard input with none or `-`, and writes the scrubbed body to standard output in jq's own form (two spaces of indentation, the keys in their input order).
 
 ```bash
 packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
@@ -90,15 +88,11 @@ git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digit
 Each email becomes `<scrubbed login>@example.invalid`.
 A GitHub noreply email, including `<digits>+<login>[bot]@users.noreply.github.com`, reuses the
 login's number without its numeric prefix or `[bot]` suffix.
-Each number under an `id` or `*_id` key becomes `1000000 + <n>`, and each string under a `node_id` or
-`*_node_id` key becomes `SCRUBBED_NODE_ID_<n>`. The same input value takes the same output value
-everywhere in one body. An id value also maps as a whole numeric token in a string, including URL
-paths and queries, `org-<digits>@` users and noreply address users; known id forms without a field get a
-new fixed value, and a whole string equal to a node id takes that node id's value. Issue, pull
-request, milestone and attempt URL numbers, avatar versions, ports, diff hunk headers and the SPDX
-slug's version in a repository's `license.url` (`/licenses/gpl-3.0`) stay; in other text, every number
-equal to no id stays too. SHA letter-and-digit runs and the hex references in a
-`compare/<hex>...<hex>` URL keep their bytes, even an all-digit SHA reference.
+Each number under an `id` or `*_id` key becomes `1000000 + <n>`, and each string under a `node_id` or `*_node_id` key becomes `SCRUBBED_NODE_ID_<n>`.
+The same input value takes the same output value everywhere in one body.
+An id value also maps as a whole numeric token in a string, including URL paths and queries, `org-<digits>@` users and noreply address users; known id forms without a field get a new fixed value, and a whole string equal to a node id takes that node id's value.
+Issue, pull request, milestone and attempt URL numbers, avatar versions, ports, diff hunk headers and the SPDX slug's version in a repository's `license.url` (`/licenses/gpl-3.0`) stay; in other text, every number equal to no id stays too.
+SHA letter-and-digit runs and the hex references in a `compare/<hex>...<hex>` URL keep their bytes, even an all-digit SHA reference.
 A workflow job's whole `GitHub Actions <n>` runner name is also an id form when <n> equals that
 job's `runner_id`; its number takes the runner id's fixed value.
 The id rewrite reads the text as it came in, as the id checks do.
@@ -121,10 +115,9 @@ The scrub rewrites a host only where it stands as a URL's authority, an email's 
 A name that equals a file-name token of the scan's exemption list, whole and as written (`README.md`), is no host, and a file name that a recorded body needs, in a URL's path as in any other text, passes only as such a token; the rule and the list live in `loadtest/cmd/webhook-corpus/scan.go`, so one rule refuses a host in the scrub and in the generator.
 A scan that cannot run (no Go, a build error, a scan that exits 2) refuses the body too, writing nothing: `could not run the generator's scan`, with the first line of its error.
 It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no email: the scrub cannot tell such a word from a number.
-Field paths match case-insensitively for
-ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
-rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
-a usage error exits 2. It needs jq 1.7 or later.
+Field paths match case-insensitively for ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses rather than change their nonidentity values.
+An input that is not one JSON object also exits 1, and a usage error exits 2.
+It needs jq 1.7 or later.
 It also needs the generator's scan: the built generator binary that `WEBHOOK_CORPUS` names when it is set, or else Go, to `go run ./loadtest/cmd/webhook-corpus scan` from `packages/envoy`.
 
 A URL's userinfo runs to the last `@` before its path, query or fragment, as URL parsers read it, so a URL whose user is an email or whose password holds an `@` is refused whole, and no refusal prints a part of either.
