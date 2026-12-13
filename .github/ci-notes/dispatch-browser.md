@@ -1418,19 +1418,20 @@ Each reading is the browser step of `dispatch-browser / layout` on `ubuntu-24.04
   49061227136  150915361249  a6899154  369 s                           347.7 s, 45 passed   completed
   49072159653  150950283885  8522a02d  405 s                           389.1 s, 46 passed   completed
   49080214116  150974354769  f449d00e  420 s                           395.5 s, 46 passed   completed
+  49082269482  150981866849  1bce9cc7  500 s                           480.6 s, 46 passed   completed
 
 Readings 49032894800 and 49036906227 run the expanded target: the six deep-heading rows, the second ask row and the margin regression took it from 31 to 39 rows.
 The 45-row target adds the shape, caret, boxless, task-line and load controls, and opens each shallow document at each window; the 46-row target adds the drawn-visibility control.
 The cut attempt is a lower bound only.
 Readings 49053790462 and 49057308741 ended with a failed caret-control assertion, not a timeout, and ran every row; their durations include the Bazel action and evidence writing, not only Playwright.
-The longest completed action is 420 s: 420 × 1.15 = 483 s, rounded up to 9 minutes, so both browser steps carry that bound.
-Reading 49080214116 used the catalogued browser image `06d9a460...`; earlier readings used `07fa0af1...`.
+The longest completed action used for this bound is 500 s: 500 × 1.15 = 575 s, rounded up to 10 minutes, so both browser steps carry that bound.
+Readings 49080214116 and 49082269482 used the catalogued browser image `06d9a460...`; earlier readings used `07fa0af1...`.
 
 For the shared steps the sum retains the alone job's cold maxima, including its 355 s image pull, rather than replacing them with these warm readings ([the alone job's budget](#alone-budget)).
 Where a reading above passed one of those maxima, the sum takes the reading: checkout 25 s against 9 s, the binaries' mode 1 s against 0 s, the install 16 s against 9 s and the traces' upload 76 s against 1 s, so the unbudgeted remainder is 408 + 16 + 1 + 7 + 75 = 507 s.
 Bazel's set-up took 8 s, 9 s, 7 s, 22 s, 23 s and 25 s in earlier runs, then 27 s in job 150879840317 of run 49050104436 at `8e5ed320`; the sum uses 27 s and the larger cold data-build maximum of 62 s.
 The four download attempts retain their two-minute bounds and the remote cache's drain retains its 60 s bound.
-The sum is 540 + 4 × 120 + 507 + 27 + 62 + 60 = 1,676 s, 27 min 56 s, so the job's ceiling is 28 minutes.
+The sum is 600 + 4 × 120 + 507 + 27 + 62 + 60 = 1,736 s, 28 min 56 s, so the job's ceiling is 29 minutes.
 The other jobs' ceilings and the shard browser guard do not change.
 
 ## Multiprocess rows
