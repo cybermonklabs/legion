@@ -158,7 +158,10 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 // (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
 // its settlement has returned), and a caller that waits at a pace of its own asks again, as
 // package api's awaitQuietDatabase does. An armed timer counts only while it is due before ctx's
-// deadline (settlesBeforeForTest): one armed an hour out is no work a test with a deadline meets.
+// deadline (settlesBeforeForTest): one due past that deadline is no work a test meets. Under a
+// -timeout over an hour, one armed an hour out can be due before that deadline, so a test whose
+// settlement must stay out of the wait arms it a day out (package api's pastTheRun), past every
+// -timeout this repository gives.
 // It answers ctx's error if ctx ends first.
 func (s *Service) IdleForTest(ctx context.Context) error {
 	for {
