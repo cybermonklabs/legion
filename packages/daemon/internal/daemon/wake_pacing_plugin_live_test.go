@@ -328,7 +328,11 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	} else {
 		r.cfg.ControllerLaunch = config.ControllerLaunchOperator
 	}
-	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
+	noKey := wakePluginConfig(r, "cutover-no-key-config.json", "")
+	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = noKey.WorkerWakesPerMinute, noKey.WorkerWakeBurst
+	if v.register {
+		r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
+	}
 	// With no relaunch source the production degraded mode accepts the old
 	// registration unchanged. This is fixture bootstrap, not an older daemon.
 	r.cfg.Runtime.Kubernetes.Plugins = nil
