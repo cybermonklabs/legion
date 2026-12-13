@@ -259,6 +259,67 @@ go_deps.module_override(path = "github.com/a/b/v2", patches = ["//patches:p.patc
 	wantCounts(t, root, 2, 1)
 }
 
+func TestGoModuleOverrideUsesGazellesRepositoryName(t *testing.T) {
+	for _, tc := range []struct {
+		name, override, want, wrong string
+	}{
+		{
+			name:     "consecutive punctuation",
+			override: `go_deps.module_override(path = "github.com/a/b--c", patches = ["//patches:p.patch"])`,
+			want:     "com_github_a_b__c",
+			wrong:    "com_github_a_b_c",
+		},
+		{
+			name:     "explicit repo_name",
+			override: `go_deps.module_override(path = "github.com/a/b--c", repo_name = "chosen", patches = ["//patches:p.patch"])`,
+			want:     "chosen",
+			wrong:    "com_github_a_b__c",
+		},
+		{
+			name:     "empty repo_name",
+			override: `go_deps.module_override(path = "github.com/a/b--c", repo_name = "", patches = ["//patches:p.patch"])`,
+			want:     "com_github_a_b__c",
+			wrong:    "com_github_a_b_c",
+		},
+		{
+			name:     "assigned repo_name",
+			override: "chosen_name = \"Custom_Name\"\ngo_deps.module_override(path = \"github.com/a/b--c\", repo_name = chosen_name, patches = [\"//patches:p.patch\"])",
+			want:     "Custom_Name",
+			wrong:    "com_github_a_b__c",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			module := `r = use_repo_rule("//bazel:rule.bzl", "r")
+r(name = "r")
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+` + tc.override + "\n"
+
+			t.Run("ReadModule", func(t *testing.T) {
+				root := fixture(t, "", "", `[]`)
+				put(t, root, "MODULE.bazel", module)
+				got, err := ReadModule(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				patches := got.Overrides[tc.want]
+				if len(got.Overrides) != 1 || len(patches) != 1 || patches[0] != "//patches:p.patch" {
+					t.Fatalf("ReadModule overrides = %v, want %s: [//patches:p.patch]", got.Overrides, tc.want)
+				}
+			})
+
+			t.Run("Check", func(t *testing.T) {
+				root := fixture(t, "", "", `[]`)
+				put(t, root, "MODULE.bazel", module)
+				wantError(t, root, tc.want, "//patches:p.patch")
+				put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"r":[],"`+tc.wrong+`":["//patches:p.patch"]}`)
+				wantError(t, root, tc.want, tc.wrong)
+				put(t, root, "bazel/repository_inputs.bzl", `REPOSITORY_INPUTS={"r":[],"`+tc.want+`":["//patches:p.patch"]}`)
+				wantCounts(t, root, 2, 1)
+			})
+		})
+	}
+}
+
 func TestAGlobalWorkspaceLabelNeedsNoMapping(t *testing.T) {
 	root := fixture(t, "", "", `[]`)
 	put(t, root, "MODULE.bazel", `r = use_repo_rule("//bazel:rule.bzl", "r")
@@ -497,13 +558,16 @@ other.tag(values = VALUES, enabled = True)
 }
 
 func TestGoRepositoryNameIsGazelles(t *testing.T) {
-	for _, tc := range []struct{ path, want string }{
-		{"github.com/pganalyze/pg_query_go/v6", "com_github_pganalyze_pg_query_go_v6"},
-		{"golang.org/x/sync", "org_golang_x_sync"},
+	for _, tc := range []struct{ path, repoName, want string }{
+		{"github.com/pganalyze/pg_query_go/v6", "", "com_github_pganalyze_pg_query_go_v6"},
+		{"golang.org/x/sync", "", "org_golang_x_sync"},
+		{"github.com/a/b--c", "", "com_github_a_b__c"},
+		{"GitHub.COM/A/b_-C", "", "com_github_a_b__c"},
+		{"github.com/a/b--c", "Custom_Name", "Custom_Name"},
 	} {
-		t.Run(tc.path, func(t *testing.T) {
-			if got := goRepositoryName(tc.path); got != tc.want {
-				t.Fatalf("goRepositoryName(%q) = %q, want %q", tc.path, got, tc.want)
+		t.Run(tc.path+"/"+tc.repoName, func(t *testing.T) {
+			if got := goRepositoryName(tc.path, tc.repoName); got != tc.want {
+				t.Fatalf("goRepositoryName(%q, %q) = %q, want %q", tc.path, tc.repoName, got, tc.want)
 			}
 		})
 	}

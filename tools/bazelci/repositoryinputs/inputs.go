@@ -6,7 +6,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -31,13 +30,23 @@ type Module struct {
 	Overrides map[string][]string
 }
 
-var nonWord = regexp.MustCompile(`\W+`)
-
-func goRepositoryName(importpath string) string {
-	components := strings.Split(strings.ToLower(importpath), "/")
+func goRepositoryName(importpath, repoName string) string {
+	if repoName != "" {
+		return repoName
+	}
+	components := strings.Split(importpath, "/")
 	domain := strings.Split(components[0], ".")
 	slices.Reverse(domain)
-	return nonWord.ReplaceAllString(strings.Join(append(domain, components[1:]...), "."), "_")
+	return strings.Map(func(c rune) rune {
+		switch {
+		case c >= 'A' && c <= 'Z':
+			return c + ('a' - 'A')
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			return c
+		default:
+			return '_'
+		}
+	}, strings.Join(append(domain, components[1:]...), "_"))
 }
 
 func parse(root, name string) (*build.File, error) {
@@ -509,6 +518,14 @@ func ReadModule(root string) (Module, error) {
 				if !ok || p == "" {
 					return result, fmt.Errorf("%s: missing module path", name)
 				}
+				repoNameValue, err := literal(args["repo_name"], values, nil)
+				if err != nil {
+					return result, fmt.Errorf("%s: %w", name, err)
+				}
+				repoName, ok := repoNameValue.(string)
+				if !ok && repoNameValue != nil {
+					return result, fmt.Errorf("%s: repo_name is not a string", name)
+				}
 				patches, err := literal(value, values, nil)
 				if err != nil {
 					return result, fmt.Errorf("%s: %w", name, err)
@@ -517,7 +534,7 @@ func ReadModule(root string) (Module, error) {
 				if err != nil {
 					return result, fmt.Errorf("%s: %w", name, err)
 				}
-				repo := goRepositoryName(p)
+				repo := goRepositoryName(p, repoName)
 				for _, item := range items {
 					if text, ok := item.(string); ok && unsupportedRelativeLabel(text) {
 						return result, fmt.Errorf("%s: unsupported relative workspace label %s", name, text)
