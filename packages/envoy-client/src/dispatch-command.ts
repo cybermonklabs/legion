@@ -13,10 +13,10 @@ import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 
 /**
- * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field, all
- * derived from each spec's JSON schema, so a new field or tool needs no edit here. A command's name
- * is one word, or the words `MULTI_WORD_COMMANDS` gives it. The commands
- * that no spec defines, `dispatch proxy` and `dispatch login`, are `COMMANDS_OUTSIDE_THE_SPECS`:
+ * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field,
+ * derived from each spec's JSON schema. A new field or one-word command needs no edit here.
+ * A command whose name has more than one word takes its words from `MULTI_WORD_COMMANDS`.
+ * The commands that no spec defines, `dispatch proxy` and `dispatch login`, are `COMMANDS_OUTSIDE_THE_SPECS`:
  * each one's help is its own module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`),
  * and `commandsHelp`, the refusal of an unknown command and the docs generator read them here.
  *
