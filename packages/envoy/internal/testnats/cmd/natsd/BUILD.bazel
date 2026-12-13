@@ -33,6 +33,7 @@ go_test(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/testnatsstream",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
