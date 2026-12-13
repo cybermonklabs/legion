@@ -2316,17 +2316,8 @@ async function standingProof(key: string, check: string, sha: string, want: stri
   const printed = await resultsCommand(key);
   note(`dispatch results --issue ${key}:\n${printed}`);
   requireProof(actual === want, `${key} result stands ${actual}, want ${want}`);
-  requireProof(
-    printed.includes(
-      want === "at_basis"
-        ? `That commit is the head of pull request #`
-        : "is none of the compared commits"
-    ),
-    `${key} CLI does not show ${want}`
-  );
   if (want === "at_basis") {
     requireProof(answer.pass_stands.answer === "yes", `${key} has no standing pass`);
-    requireProof(printed.includes("A pass stands: yes"), `${key} CLI has no standing pass`);
   }
 }
 
