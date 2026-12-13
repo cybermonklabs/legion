@@ -89,16 +89,15 @@ func TestASettlementThatEndsARunJudgesThePassReadRefreshedByKey(t *testing.T) {
 	// The close's own pass reads the project twice: its first read and the re-read after
 	// childrenWaits takes the parent back, then the parent it gave a row back read again by key
 	// (refreshWritten). Its settlement, which ends the child's run, reads it no more, and its
-	// judgement is that of a fresh read of the transaction. main's pass for the same steps reads it
-	// twice at those two steps, and main's settlement of the close reads nothing, since the close
-	// owes no slot.
+	// judgement is that of a fresh read of the transaction: the settlement refreshes the issues
+	// its writes named by key (finalJudgementSince).
 	reads := countReads(admission)
 	factToTheFinalJudgement(t, pool, admission, reads, intake.DispatchIssue{
 		Key: spChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
 		Title: spChild, Parent: spParent, Rank: "z",
 	}, nil)
 	if reads.live != 2 {
-		t.Fatalf("the child's close read the project %d times, want 2 (main's pass for the same steps: 2)", reads.live)
+		t.Fatalf("the child's close read the project %d times, want 2: its settlement refreshes the pass's read by key", reads.live)
 	}
 	if open := openStepRuns(t, pool, spChild); open != 0 {
 		t.Fatalf("%s holds %d open runs after its close, want its run ended by the close's settlement", spChild, open)
@@ -128,7 +127,7 @@ func TestASettlementWithNoOperationThatOwesNoSlotReadsNoProject(t *testing.T) {
 		return admission.store.DeleteHandoverAt(ctx, tx, member, root, 1)
 	})
 	if reads.live != 0 {
-		t.Fatalf("the fence drop's settlement read the project %d times, want 0 (main's settlement where no slot is owed: 0)", reads.live)
+		t.Fatalf("the fence drop's settlement read the project %d times, want 0: it owes no slot and ran no admission operation", reads.live)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		if fence, err := record.NewStore().Handover(t.Context(), tx, member); err != nil || fence != nil {
@@ -181,10 +180,67 @@ func TestASettlementWithNoOperationGivesTheRetroItStartsItsRow(t *testing.T) {
 		return admission.store.DeleteHandoverAt(ctx, tx, child, parent, 1)
 	})
 	if reads.live != 1 {
-		t.Fatalf("the settlement that gave the retro its row read the project %d times, want 1 (main's settlement where a slot is owed: 1)", reads.live)
+		t.Fatalf("the settlement that gave the retro its row read the project %d times, want 1: it owes a slot and refreshes the restored parent by key", reads.live)
 	}
 	assertRetroStarted(t, pool, parent, "when the write's settlement released it")
 	keptAdmittedNow(t, pool, parent)
 	assertRowHolders(t, pool, parent)
 	onItsSlot(t, pool, parent, claim.RoleImplementer, "the row is back in the commit that starts the retro")
+}
+
+// A root of a tree of its own whose spec step rests on a parent's approval stands two levels below
+// that parent in Dispatch, under a done child of the parent, so the parent passed its last step
+// held before its retro for that root alone. The root's close ends no recorded run's wait: the
+// keys it wrote and mirrored are the root's own, the copy names the done child above it, and the
+// held parent is neither (record.Store.WaitsEndedBy). So the close owes its pass and runs none. Its
+// leave ends the rest on the parent (workflow's restEnded), and its settlement starts the parent's
+// retro, a start whose phase keeps a slot (workflow.SlotOwedInFact). The settlement gives the
+// parent's permit its row back in the close's own commit (restoreContinuations), so the retro's
+// start is claimable then, and it reads the project once to do it.
+func TestASettlementOfAFactThatRanNoPassGivesTheRetroItStartsItsRow(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := pwAdmission(t, 2)
+	const parent, between, resting = "LEGION-620", "LEGION-621", "LEGION-622"
+	reviewedRoot(t, pool, parent, 0)
+	seedKeptSlotPlan(t, pool, parent, 2, "implementer", "reviewer")
+	seedMirrorChild(t, pool, between, "done", parent)
+	above := between
+	seedSlottedInPhase(t, pool, testProject, resting, "C", phase.Implementing, func(root *record.Issue) {
+		root.Parent, root.DispatchStatus, root.LastDispatchSeq = &above, "in_progress", 1
+	})
+	seedMirrorChild(t, pool, resting, "in_progress", between)
+	seedGate(t, pool, record.OpenOnBasis(record.DesignGate{Issue: resting, ArtifactID: "artifact-" + resting, LatestVersion: 2},
+		record.GateBasis{Issue: parent, ArtifactID: "spec-" + parent, Version: 1, Approval: record.EventMark{Seq: 40, At: fixedNow},
+			Approver: "user:alice", Serves: []string{"dispatch://" + parent + "/spec#b-p1@v1"}, RegisteredAt: fixedNow}))
+	pwApplied(t, pool, admission, "github", "approval-of-parent", pwReview("APPROVED", "the change is right"))
+	assertHeldForChildren(t, pool, parent, "after the approving fact")
+	if !record.Continues(issue(t, pool, parent)) || holdsSlot(t, pool, parent) {
+		t.Fatalf("%s = permit %+v, holding a row %t; want a permitted run held before its retro with no row",
+			parent, issue(t, pool, parent).RunPermit, holdsSlot(t, pool, parent))
+	}
+
+	owed, paid := owedCounts(admission)
+	reads := countReads(admission)
+	const closed = "resting-root-closes"
+	if result, err := intake.ApplyFact(t.Context(), pool, "dispatch", closed, intake.DispatchIssue{Key: resting, ResolvedRepo: "acme/widgets",
+		Seq: 2, Type: "issue.closed", Status: "done", Title: resting, Parent: between, Rank: "C", HandedOver: true},
+		Handlers(record.NewStore(), testProject, admission.engine, admission)...); err != nil || result.Refusal != nil {
+		t.Fatalf("close %s = %+v, %v", resting, result.Refusal, err)
+	}
+	if gotOwed, gotPaid := owedCounts(admission); gotOwed != owed+1 || gotPaid != paid {
+		t.Fatalf("the close left owed %d and paid %d, want owed %d and paid %d: it ends no recorded run's wait, so it owes its pass and runs none",
+			gotOwed, gotPaid, owed+1, paid)
+	}
+	assertRetroStarted(t, pool, parent, "when the close's settlement released it")
+	if !holdsSlot(t, pool, parent) {
+		t.Fatalf("slots after the close = %+v, want %s holding a row: the settlement that starts its retro gives its permit the row",
+			slots(t, pool), parent)
+	}
+	returnedInFact(t, pool, parent, closed)
+	onItsSlot(t, pool, parent, claim.RoleImplementer, "the row is back in the commit that starts the retro")
+	if reads.live != 1 {
+		t.Fatalf("the close read the project %d times, want 1: its settlement reads it once for the slot the retro's start owes, "+
+			"and its own operation ran no pass", reads.live)
+	}
 }

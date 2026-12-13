@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
@@ -227,23 +229,25 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 }
 
 // WaitsEndedBy is each recorded run of project whose wait one of keys can have ended, ordered by
-// key, where keys are the issues one fact wrote or mirrored (IssuesWritten, IssuesMirrored). It is
-// the one statement of when a wait ends: the pass rule runs the fact's pass in its own transaction
-// where this finds a run, so the run takes its row back in the transaction that ended its wait,
-// and every other fact owes its pass (admit's Admission.Apply). It finds two kinds:
+// key, where keys are the issues one fact wrote or mirrored (IssuesWritten, IssuesMirrored), and
+// keepsSlotIn the phases where the pass's rule keeps a slot (SlotRule.KeepsSlotIn of the rule the
+// pass runs). It is the one statement of when a wait ends: the pass rule runs the fact's pass in
+// its own transaction where this finds a run, so the run takes its row back in the transaction
+// that ended its wait, and every other fact owes its pass (admit's Admission.Apply). It finds two
+// kinds:
 //
 //   - a run the pass gives its row back to (admit's restoreContinuations, after childrenWaits has
 //     taken a parent back): an issue of project with permission for its current generation
-//     (Continues) that holds no row and either stands where the daemon's own rule keeps a slot
-//     (MainRule's phases, read at StandsAt, so a parent held before its retro stands at the retro
-//     it goes back to) or waits in awaiting_children for the step it goes back to; whose blocked-by
-//     links, as its row of the copy holds them, are all done (blockers.Unfinished), save in
-//     accepting, retro and merging, where a link is no wait (PastReviewSlotPhase); and none of
-//     whose children by the copy is open, each judged by the daemon's record of it as the pass
-//     judges it (closedByRecord, then ChildOpen). A key of keys is the run itself, a child of it by
-//     the copy or a link of it the copy shows done: the close of its last unfinished link, the
-//     removal of that link from its own row, the close or the merge (verifying) of its last open
-//     child. A key whose close leaves another link or child of the run open ends no wait;
+//     (Continues) that holds no row and either stands in a phase of keepsSlotIn (read at StandsAt,
+//     so a parent held before its retro stands at the retro it goes back to) or waits in
+//     awaiting_children for the step it goes back to; whose blocked-by links, as its row of the
+//     copy holds them, are all done (blockers.Unfinished), save in accepting, retro and merging,
+//     where a link is no wait (PastReviewSlotPhase); and none of whose children by the copy is
+//     open, each judged by the daemon's record of it as the pass judges it (closedByRecord, then
+//     ChildOpen). A key of keys is the run itself, a child of it by the copy or a link of it the
+//     copy shows done: the close of its last unfinished link, the removal of that link from its
+//     own row, the close or the merge (verifying) of its last open child. A key whose close leaves
+//     another link or child of the run open ends no wait;
 //   - a key of keys that waits on a person (awaiting_person) with its wait answered, as
 //     Issue.Answered reads it: a person's answer of the ask it waits on, their approval of the
 //     design document its gate waits on, or any other act that answers the wait, which the fact
@@ -262,7 +266,7 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 // It can miss a child held under an accepted ancestor (withoutHeldUnderAccepted), an open child
 // of a run at retro or merging that is not held, or an admitted run whose design gate is closed.
 // Such a run takes its row back without a free slot at the next owed pass, one rest later.
-func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]string, error) {
+func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string, keepsSlotIn []phase.Phase) ([]string, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -302,7 +306,7 @@ func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, 
 		select answered.key from issues answered
 		where answered.key = any($2) and answered.project = $1 and answered.run_permit_generation = answered.generation
 			and answered.phase = 'awaiting_person' and answered.awaiting_answered_at is not null and answered.status <> all($3)
-		order by 1`, project, keys, OutOfWorkflowStatuses, string(HoldForChildren), MainRule.KeepsSlotIn, pastReviewSlotPhases[:])
+		order by 1`, project, keys, OutOfWorkflowStatuses, string(HoldForChildren), keepsSlotIn, pastReviewSlotPhases[:])
 	if err != nil {
 		return nil, fmt.Errorf("read the runs of %s whose wait %v ended: %w", project, keys, err)
 	}

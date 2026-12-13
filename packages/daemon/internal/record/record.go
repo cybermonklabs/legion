@@ -3857,7 +3857,7 @@ type Store interface {
 	// or mirrored (IssuesWritten, IssuesMirrored), can have ended, in one statement that reads no
 	// live records of the project (LiveIssues); Postgres.WaitsEndedBy states when a wait ends. The
 	// pass rule reads it (admit's Admission.Apply). No keys read nothing.
-	WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]string, error)
+	WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string, keepsSlotIn []phase.Phase) ([]string, error)
 	// DispatchClaim is who the claims mirror shows holding key's claim (`<kind>:<id>`, "" for
 	// nobody), "" when it holds no claim of key. It reads the claim alone (PutDispatchClaim), with
 	// or without a mirrored row of the issue: a claim event applied before the issue's first row is

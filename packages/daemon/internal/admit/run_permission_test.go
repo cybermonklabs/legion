@@ -107,9 +107,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		}
 		// No seedFixtureRank: the old rank is no permission to delay this continuation.
 		// The close's own pass reads the project once: its first read, then the waiter it gave a
-		// row back read again by key (refreshWritten). main's pass over the same close, which
-		// gives the held waiter its row in the promotion, reads it twice: its first read and the
-		// re-read after that return.
+		// row back read again by key (refreshWritten), so its restore needs no second project read.
 		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "blocker-finishes", intake.DispatchIssue{
 			Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2,
@@ -119,14 +117,10 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 			t.Fatalf("finish the prerequisite = %+v, %v", result.Refusal, err)
 		}
 		if reads.live != 1 {
-			t.Fatalf("the prerequisite's close read the project %d times, want 1 (main's pass for the same steps: 2)", reads.live)
+			t.Fatalf("the prerequisite's close read the project %d times, want 1: the restore refreshes the waiter by key", reads.live)
 		}
-		if got := slots(t, pool); len(got) != 2 || !holdsSlot(t, pool, waiter) ||
-			!slices.ContainsFunc(got, func(s record.Slot) bool {
-				return s.Issue == fresh && s.Index == before[0].Index && s.AdmittedAt.Equal(before[0].AdmittedAt)
-			}) {
-			t.Fatalf("completion committed with slots %+v, want the continuation above the ceiling and the other run's unchanged row", got)
-		}
+		assertRowHolders(t, pool, waiter, fresh)
+		assertRowKept(t, pool, before[0], "the prerequisite return")
 		if got := issue(t, pool, waiter).RunPermit; got == nil || *got != *permit {
 			t.Fatalf("continuation replaced its permit: got %+v, want %+v", got, permit)
 		}
@@ -145,8 +139,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		held := slots(t, pool)[0]
 		// The completion's own pass reads the project twice: its first read and the re-read after
 		// childrenWaits takes the parent back, then the parent it gave a row back read again by key
-		// (refreshWritten). main's pass over the same completion reads it twice at those two
-		// steps, and gives the parent its row in a later rank answer's pass.
+		// (refreshWritten), so the restore needs no third project read.
 		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-done", intake.DispatchIssue{
 			Key: spChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
@@ -156,7 +149,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 			t.Fatalf("finish the child = %+v, %v", result.Refusal, err)
 		}
 		if reads.live != 2 {
-			t.Fatalf("the child's completion read the project %d times, want 2 (main's pass for the same steps: 2)", reads.live)
+			t.Fatalf("the child's completion read the project %d times, want 2: the first read and the read after the parent's return", reads.live)
 		}
 		assertRowHolders(t, pool, spParent, spFiller)
 		if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil ||
@@ -182,9 +175,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		}},
 		{name: "a person's answer returns its run above a full ceiling", answer: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			// The answer's own pass reads the project once: its first read, then the root it resumed
-			// on its permit read again by key (refreshWritten). main's pass over the same answer
-			// reads it once, its first read, and resumes the root, on the row it kept through the
-			// wait, in a later rank answer's pass, which reads it once as well.
+			// on its permit read again by key (refreshWritten), so the resume needs no second project read.
 			reads := countReads(admission)
 			result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "person-answers", intake.DispatchAskClosed{Key: "LEGION-208",
 				Ask: "ask-q", Kind: "question", State: "answered", Actor: alice, Mark: seqMark(6)},
@@ -198,7 +189,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 			settleOwedPasses(t, pool, admission)
 			returnedInFact(t, pool, "LEGION-208", "person-answers")
 			if answerReads != 1 {
-				t.Fatalf("the person's answer read the project %d times, want 1 (main's pass for the same steps: 1)", answerReads)
+				t.Fatalf("the person's answer read the project %d times, want 1: the resume refreshes the root by key", answerReads)
 			}
 		}},
 	} {
@@ -316,8 +307,8 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		if beforeRank.Decision == nil {
 			t.Fatal("the blocked run has no accepted rank decision before its prerequisite closes")
 		}
-		// The close reads the project once, as the prerequisite's close above does; main's pass
-		// for the same steps reads it twice.
+		// The close reads the project once, then refreshes the returning run by key after restoring
+		// its row (refreshWritten), so the restore needs no second project read.
 		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "prerequisite-after-send-back-finishes", intake.DispatchIssue{
 			Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: blocker, Rank: "z",
@@ -326,7 +317,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 			t.Fatalf("finish the prerequisite after the send-back = %+v, %v", result.Refusal, err)
 		}
 		if reads.live != 1 {
-			t.Fatalf("the prerequisite's close read the project %d times, want 1 (main's pass for the same steps: 2)", reads.live)
+			t.Fatalf("the prerequisite's close read the project %d times, want 1: the restore refreshes the returning run by key", reads.live)
 		}
 
 		returned := issue(t, pool, back)
@@ -338,11 +329,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		if len(afterSlots) != 2 || !holdsSlot(t, pool, back) {
 			t.Fatalf("slots after the prerequisite close = %+v, want the continuation above the full ceiling", afterSlots)
 		}
-		if !slices.ContainsFunc(afterSlots, func(slot record.Slot) bool {
-			return slot.Issue == holderSlot.Issue && slot.Index == holderSlot.Index && slot.AdmittedAt.Equal(holderSlot.AdmittedAt)
-		}) {
-			t.Fatalf("slots after the prerequisite close = %+v, want the other run's unchanged row %+v", afterSlots, holderSlot)
-		}
+		assertRowKept(t, pool, holderSlot, "the prerequisite close")
 		resumedStart := theOneStart(t, pool, back)
 		if resumedStart.role != claim.RoleImplementer || resumedStart.task == "" || !resumedStart.claimable || !resumedStart.needsSlot {
 			t.Fatalf("the resumed implementer start = %+v, want its original task claimable on its slot", resumedStart)
@@ -367,10 +354,8 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		held := slots(t, pool)[0]
 		// The approval's own pass reads the project once: its first read, then the root read again
 		// by key after its resume and again after the start of its own first phase, which the
-		// approval's open gate lets the same pass run (refreshWritten). main's pass over the same
-		// approval reads it once, its first read, and resumes the root, on the row it kept through
-		// the wait, in a later rank answer's pass, which reads it twice: its first read and the
-		// re-read after the resume, for the first phase.
+		// approval's open gate lets the same pass run (refreshWritten). Neither refresh needs a
+		// second project read.
 		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "design-approved", intake.DispatchArtifact{Key: "LEGION-100",
 			ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice},
@@ -384,7 +369,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		settleOwedPasses(t, pool, admission)
 		returnedInFact(t, pool, "LEGION-100", "design-approved")
 		if approvalReads != 1 {
-			t.Fatalf("the design approval read the project %d times, want 1 (main's pass for the same steps: 1)", approvalReads)
+			t.Fatalf("the design approval read the project %d times, want 1: the resume and first-phase start refresh the root by key", approvalReads)
 		}
 		assertRowHolders(t, pool, "LEGION-100", "LEGION-755")
 		if got := issue(t, pool, "LEGION-100"); got.Awaiting != nil || got.Phase != phase.Planning || got.RunPermit == nil || *got.RunPermit != *permit {
@@ -431,8 +416,7 @@ func TestTheCeilingCountsRunnableRunsOnce(t *testing.T) {
 		// The completion's own pass reads the project three times: its first read, the re-read
 		// after childrenWaits takes the parent back and the re-read after the fence repair ends a
 		// start of the closed child (finishFencedStarts), then the parent it gave a row back read
-		// again by key (refreshWritten). main's pass over the same completion reads it three times
-		// at those steps, and gives the parent its row in a later rank answer's pass.
+		// again by key (refreshWritten), so the restore needs no fourth project read.
 		reads := countReads(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-finishes", intake.DispatchIssue{
 			Key: spChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "done", Title: spChild,
@@ -442,7 +426,7 @@ func TestTheCeilingCountsRunnableRunsOnce(t *testing.T) {
 			t.Fatalf("finish child = %+v, %v", result.Refusal, err)
 		}
 		if reads.live != 3 {
-			t.Fatalf("the child's completion read the project %d times, want 3 (main's pass for the same steps: 3)", reads.live)
+			t.Fatalf("the child's completion read the project %d times, want 3: the first read and the reads after the parent's return and fence repair", reads.live)
 		}
 		assertRowHolders(t, pool, spParent)
 		onItsSlot(t, pool, spParent, claim.RoleImplementer, "the parent resumes at count one when its child ends")
@@ -464,11 +448,7 @@ func TestTheCeilingCountsRunnableRunsOnce(t *testing.T) {
 			t.Fatalf("answer = %+v, %v", result.Refusal, err)
 		}
 		assertRowHolders(t, pool, "LEGION-208", "LEGION-300")
-		if !slices.ContainsFunc(slots(t, pool), func(s record.Slot) bool {
-			return s.Issue == other.Issue && s.Index == other.Index && s.AdmittedAt.Equal(other.AdmittedAt)
-		}) {
-			t.Fatal("the answer evicted the run using the freed capacity")
-		}
+		assertRowKept(t, pool, other, "the person's answer")
 		const next = "LEGION-806"
 		seedWaiting(t, pool, next, "Z")
 		tick(t, pool, admission, "two-is-above-one")

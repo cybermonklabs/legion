@@ -264,7 +264,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		// what its promotions and restores wrote again by key, from that read and the
 		// transaction's own writes (refreshWritten), so a pass that writes nothing before them
 		// reads once. A pass whose childrenWaits takes a parent back from awaiting_children reads
-		// the project again after that write, as main's pass does at the same step.
+		// the project again after that write to judge the parent at the phase it returned to.
 		reads int
 		// kind is the fact kind the row applies, where the row's name is a case of that kind rather
 		// than the kind itself.
@@ -316,7 +316,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		}},
 		// The release reads the project's live records itself, to judge each held root's tree
 		// before it applies the held summaries (release), and its pass reads them again after those
-		// writes, as main's release and pass do at the same steps.
+		// writes to judge the records the release left.
 		"DispatchConsumerPosition": {rule: runsItsPass, reads: 2, root: "LEGION-102", arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			putIssue(t, pool, record.Issue{Key: "LEGION-102", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

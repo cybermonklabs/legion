@@ -582,15 +582,15 @@ func (a *Admission) operationIn(ctx context.Context, fact factRun) *operation {
 // that settlement made runnable its row back (restoreContinuations): releaseHeldParents can start
 // a retro after the fact's own pass, and that start must be claimable at this commit, not at the
 // next event. This restoration admits no new run and reads neither signals nor delivery order. It
-// goes on from the fact attempt's operation (operationIn). An operation that ran no pass judged
-// nothing and reads nothing here either: its fact owes its pass (the pass rule, Apply), and that
-// pass gives each such run its row back. One that judged goes on from its last read and
-// judgement: the read that stood before the settlement's writes (factAttempt.before), with the
-// issues those writes named read again by key (finalJudgementSince), so a settlement that wrote
-// nothing a judgement reads judges nothing again, and one that did reads the project no second
-// time. A settlement in which no operation ran, the outbox's of a dropped fence, owes no pass of
-// its own, and reads the project only where the engine's settlement owes a slot
-// (workflow.SlotOwedInFact): the start of a released held parent's retro.
+// goes on from the fact attempt's operation (operationIn). One that judged goes on from its last
+// read and judgement: the read that stood before the settlement's writes (factAttempt.before),
+// with the issues those writes named read again by key (finalJudgementSince), so a settlement that
+// wrote nothing a judgement reads judges nothing again, and one that did reads the project no
+// second time. An operation that ran no pass judged nothing, and a settlement in which no
+// operation ran, the outbox's of a dropped fence, has none: either reads the project only where
+// the engine's settlement owes a slot (workflow.SlotOwedInFact), the start of a released held
+// parent's retro, and then once. The fact of an operation that ran no pass still owes its pass
+// (the pass rule, Apply); the outbox's settlement owes none of its own.
 func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := a.engine.SettleFact(ctx, tx); err != nil {
 		return err
@@ -606,7 +606,7 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			return nil
 		}
 		op = a.operationIn(ctx, factRun{})
-	case op.last == nil:
+	case op.last == nil && !workflow.SlotOwedInFact(ctx):
 		return nil
 	}
 	if len(record.IssuesWritten(ctx)) == 0 {
@@ -620,22 +620,12 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	// The read after the restore is built from the judged read and the rows the restore gives
-	// back, not a second read of the project.
-	standing, err := op.standingLast(ctx, tx)
-	if err != nil {
-		return err
-	}
 	var moves passMoves
-	slots, err := a.restoreContinuations(ctx, tx, judged.issues, judged.slots, judged.judgedFacts, a.heldForPass(!attempt.caughtUp), &moves)
+	read, restored, err := op.restoreThenRefresh(ctx, tx, judged.issues, judged.slots, judged.judgedFacts, a.heldForPass(!attempt.caughtUp), &moves)
 	if err != nil {
 		return err
 	}
-	if restored := slots[len(judged.slots):]; len(restored) != 0 {
-		read, err := op.refreshWritten(ctx, tx, standing, holderKeys(restored))
-		if err != nil {
-			return err
-		}
+	if restored {
 		if judged, err = op.judge(ctx, tx, read); err != nil {
 			return err
 		}
@@ -652,6 +642,31 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	}
 	a.logPassMoves(ctx, &moves)
 	return op.queueAdmissionBlock(ctx, tx, func() (*passJudgement, error) { return op.finalJudgement(ctx, tx) })
+}
+
+// restoreThenRefresh gives each runnable permitted run of issues its row back
+// (restoreContinuations), judged from the slots and facts of its caller's last judgement, and
+// answers the read after the restore and whether the restore gave any row back. Where the read that
+// judgement was made over still stands before the restore (standingLast), the read after it is
+// that read with the restored issues, and every issue the restore's writes named, read again by
+// key (refreshWritten), rather than a second read of the project; otherwise it is the project's
+// full read. A restore that gave no row back needs no refresh.
+func (a *operation) restoreThenRefresh(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
+	facts record.LineFacts, heldKeys func(string) bool, moves *passMoves,
+) (passRead, bool, error) {
+	before, err := a.standingLast(ctx, tx)
+	if err != nil {
+		return passRead{}, false, err
+	}
+	restored, err := a.restoreContinuations(ctx, tx, issues, slots, facts, heldKeys, moves)
+	if err != nil || len(restored) == len(slots) {
+		return passRead{}, false, err
+	}
+	read, err := a.refreshWritten(ctx, tx, before, holderKeys(restored[len(slots):]))
+	if err != nil {
+		return passRead{}, false, err
+	}
+	return read, true, nil
 }
 
 // applyFact is Apply's work, and reports the issues whose slots it released and the refusal of a
@@ -888,17 +903,18 @@ func (a *operation) oweWritten(ctx context.Context) {
 // (oweWritten, factRun.wrote), asked once every handler of the fact has written: whether one of
 // the issues the fact wrote or mirrored (record.IssuesWritten, record.IssuesMirrored) ends a
 // recorded run's wait, which record.Store.WaitsEndedBy states and finds in one keyed read, with no
-// read of the project's live records. Where one does, Apply runs the pass in the fact's own
-// transaction and owes none, since nothing else in that fact gives the run its row back: the pass
-// resumes an answered root on its permit (promoteHolds), gives a run its row back
-// (restoreContinuations), takes a parent back from awaiting_children (childrenWaits) and releases
-// the closed issue's own row (releaseSlots). A fact that wrote or mirrored no issue makes no read.
+// read of the project's live records, under the phases where the pass's own rule keeps a slot
+// (workflow.Engine.SlotRule). Where one does, Apply runs the pass in the fact's own transaction
+// and owes none, since nothing else in that fact gives the run its row back: the pass resumes an
+// answered root on its permit (promoteHolds), gives a run its row back (restoreContinuations),
+// takes a parent back from awaiting_children (childrenWaits) and releases the closed issue's own
+// row (releaseSlots). A fact that wrote or mirrored no issue makes no read.
 func (a *operation) passForEndedWait(ctx context.Context, tx pgx.Tx) (bool, error) {
 	keys := append(record.IssuesWritten(ctx), record.IssuesMirrored(ctx)...)
 	if len(keys) == 0 {
 		return false, nil
 	}
-	runs, err := a.store.WaitsEndedBy(ctx, tx, a.project, keys)
+	runs, err := a.store.WaitsEndedBy(ctx, tx, a.project, keys, a.engine.SlotRule().OrMain().KeepsSlotIn)
 	return len(runs) != 0, err
 }
 
@@ -3442,22 +3458,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	decided := facts.RankCurrent
 	// Restore all runnable permitted rows before counting the ceiling for new runs. A legacy
 	// post-review issue may owe no start, so the line alone is not a complete holder inventory.
-	// Where the read the line was judged from still stands before the restore (standingLast), the
-	// read after it is that read with the restored issues, and every issue the restore's writes
-	// named, read again by key (refreshWritten), rather than a second read of the project;
-	// otherwise it is the project's full read.
-	beforeRestore, err := a.standingLast(ctx, tx)
+	refreshed, restored, err := a.restoreThenRefresh(ctx, tx, issues, slots, facts, heldKeys, &moves)
 	if err != nil {
 		return 0, released, err
 	}
-	restoredFrom := len(slots)
-	if slots, err = a.restoreContinuations(ctx, tx, issues, slots, facts, heldKeys, &moves); err != nil {
-		return 0, released, err
-	}
-	if len(slots) != restoredFrom {
-		if read, err = a.refreshWritten(ctx, tx, beforeRestore, holderKeys(slots[restoredFrom:])); err != nil {
-			return 0, released, err
-		}
+	if restored {
+		read = refreshed
 		issues, slots = read.issues, read.slots
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return 0, released, err

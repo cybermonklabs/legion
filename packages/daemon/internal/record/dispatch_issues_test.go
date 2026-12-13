@@ -626,7 +626,11 @@ func TestAReadingTheCopyTakesKeepsItsIssueAmongTheMirrored(t *testing.T) {
 // shows a newer todo of its done record, a person wait nobody has answered, and an answered wait
 // with no permission. A child only the daemon's record names is no child of the run's, nor is a
 // sibling that closed before the key. A run of another project is found only for that project.
-// Keys that closed nothing find nothing, and no keys read nothing.
+// The phases given as the pass's rule's slot phases decide which runs stand where a slot is kept:
+// a rule of implementing alone finds the runs a link released and not the held parent, a rule of
+// retro alone finds the held parent and not them, and every rule finds the parent in
+// awaiting_children and the answered root. Keys that closed nothing find nothing, and no keys
+// read nothing.
 func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
@@ -816,7 +820,7 @@ func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 		counting := &queryCountingTx{Tx: tx}
 		got, err := records.WaitsEndedBy(t.Context(), counting, "LEGION", []string{prerequisite, closedChild, mergedChild, busyChild, openChild,
 			unfinished, shownClosed, recordClosed, lastClosed, answered, approved, unanswered, answeredUnpermitted, delinked,
-			childThenLinkClosed, reopenClosed, lagging, echoClosed, movedClosed, todoClosed})
+			childThenLinkClosed, reopenClosed, lagging, echoClosed, movedClosed, todoClosed}, MainRule.KeepsSlotIn)
 		must(t, err)
 		if want := []string{released, unmarked, delinked, awaiting, held, recordSibling, bothClosed, answered, approved, laggingParent,
 			echoParent}; !slices.Equal(got, want) || counting.statements != 1 {
@@ -846,14 +850,28 @@ func TestWaitsEndedByFindsTheRunsWhoseWaitAKeyEnded(t *testing.T) {
 			{"LEGION", []string{unanswered, answeredUnpermitted}, nil},
 			{"OTHR", []string{answered, approved}, nil},
 		} {
-			got, err := records.WaitsEndedBy(t.Context(), tx, tc.project, tc.keys)
+			got, err := records.WaitsEndedBy(t.Context(), tx, tc.project, tc.keys, MainRule.KeepsSlotIn)
 			must(t, err)
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("the runs of %s whose wait %v ended = %v, want %v", tc.project, tc.keys, got, tc.want)
 			}
 		}
+		for _, tc := range []struct {
+			keepsSlotIn []phase.Phase
+			want        []string
+		}{
+			{[]phase.Phase{phase.Implementing}, []string{released, unmarked, awaiting, answered}},
+			{[]phase.Phase{phase.Retro}, []string{awaiting, held, answered}},
+			{[]phase.Phase{phase.Verifying}, []string{awaiting, answered}},
+		} {
+			got, err := records.WaitsEndedBy(t.Context(), tx, "LEGION", []string{prerequisite, mergedChild, closedChild, answered}, tc.keepsSlotIn)
+			must(t, err)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("the runs whose wait ended where phases %v keep a slot = %v, want %v", tc.keepsSlotIn, got, tc.want)
+			}
+		}
 		counting = &queryCountingTx{Tx: tx}
-		if got, err := records.WaitsEndedBy(t.Context(), counting, "LEGION", nil); err != nil || got != nil || counting.statements != 0 {
+		if got, err := records.WaitsEndedBy(t.Context(), counting, "LEGION", nil, MainRule.KeepsSlotIn); err != nil || got != nil || counting.statements != 0 {
 			t.Fatalf("WaitsEndedBy of no keys = %v, %v in %d statements, want nothing read", got, err, counting.statements)
 		}
 	})
