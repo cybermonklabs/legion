@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,8 +30,8 @@ import (
 // readPointAgent is who every measured write is made by, as the edits route's caller is, and
 // readPointAlice the person whose browser commits the rows make.
 var (
-	readPointAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	readPointAlice = model.Actor{Kind: "user", ID: "alice"}
+	readPointAgent = editCostActor
+	readPointAlice = editCostBrowser
 )
 
 // readPointProse is the document the read-point rows edit: paragraphs far enough apart that an
@@ -353,18 +352,7 @@ func readPointCommitOfOneParagraph(t *testing.T, service *Service, artifactID, p
 // is held to, made by the test out of the document the row's write met.
 func readPointAnswer(t *testing.T, markdown string, ops ...model.EditOp) (string, error) {
 	t.Helper()
-	tree, err := parseInput(markdown)
-	if err != nil {
-		t.Fatalf("parse the document the row edits: %v", err)
-	}
-	for index, op := range ops {
-		out, err := applyAlone(tree, op)
-		if err != nil {
-			return "", fmt.Errorf("operation %d: %w", index, err)
-		}
-		tree = out
-	}
-	return documentMarkdown(tree)
+	return editCostAnswer(t, markdown, ops...)
 }
 
 // readPointAnswerToken is the document token of the markdown this tree's own operations leave.
@@ -611,15 +599,8 @@ func readPointMarginRecords(t *testing.T, service *Service, artifactID string) s
 // which a render and a parse of it would not carry.
 func readPointAnswerOf(t *testing.T, service *Service, artifactID string, ops ...model.EditOp) (string, error) {
 	t.Helper()
-	tree := readPointTree(t, service, artifactID)
-	for index, op := range ops {
-		out, err := applyAlone(tree, op)
-		if err != nil {
-			return "", fmt.Errorf("operation %d: %w", index, err)
-		}
-		tree = out
-	}
-	return documentMarkdown(tree)
+	_, markdown, err := editCostAnswerOf(t, readPointTree(t, service, artifactID), ops...)
+	return markdown, err
 }
 
 // readPointAppendHold is how long a row holds a room's appends back (HoldRoomPersistence) so

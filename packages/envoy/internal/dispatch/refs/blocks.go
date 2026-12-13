@@ -702,19 +702,7 @@ func (n versionNodes) id(position int) string {
 func (b *BlockIndexing) indexedNodes(index BlockIndex, blocks []model.ArtifactBlock) versionNodes {
 	artifactID, version, refKey := b.artifactID, b.version, b.refKey
 	nodes := versionNodes{blocks: blocks, refKey: refKey, repeated: index.repeatedBlocks(blocks)}
-	long, longest, unaddressable := 0, 0, 0
-	for position, block := range blocks {
-		if !blockIDIndexable(block.ID) {
-			// Count over-bound ids for the warning; skip empty and unstorable ids silently.
-			if block.ID != "" && text.Storable(block.ID) {
-				long, longest = long+1, max(longest, len(block.ID))
-			}
-			continue
-		}
-		if nodes.node(position) && !nodes.fits(position) {
-			unaddressable++
-		}
-	}
+	long, longest, unaddressable := blockBoundCounts(nodes)
 	if long > 0 {
 		slog.Warn("dispatch: block ids past the bound are not graph nodes; a mention inside one of their blocks starts at the block holding it",
 			"artifact", artifactID, "version", version, "blocks", long, "longest_bytes", longest, "bound_bytes", text.MaxBlockIDBytes)
@@ -724,6 +712,21 @@ func (b *BlockIndexing) indexedNodes(index BlockIndex, blocks []model.ArtifactBl
 			"artifact", artifactID, "version", version, "blocks", unaddressable, "ref_key_bytes", len(refKey), "bound_bytes", MaxBlockNodeBytes)
 	}
 	return nodes
+}
+
+func blockBoundCounts(nodes versionNodes) (long, longest, unaddressable int) {
+	for position, block := range nodes.blocks {
+		if !blockIDIndexable(block.ID) {
+			if block.ID != "" && text.Storable(block.ID) {
+				long, longest = long+1, max(longest, len(block.ID))
+			}
+			continue
+		}
+		if nodes.node(position) && !nodes.fits(position) {
+			unaddressable++
+		}
+	}
+	return long, longest, unaddressable
 }
 
 // repeatedBlockIDs is, for each id more than one block of blocks holds, the position of the
@@ -1391,7 +1394,7 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	if err != nil {
 		return err
 	}
-	nodes, _, _ := uniqueBlocks(blocks)
+	nodes := uniqueBlocks(blocks)
 	// The state is read from document_block_versions inside the statement, which also clears the
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
@@ -2541,17 +2544,12 @@ func firstWrittenHolders(written []pmdoc.BlockOffset, holders map[string]int) {
 
 // uniqueBlocks keeps the first block of each id, in order, as the node GET …/blocks addresses by
 // that id: a rendered version can repeat an id (pmdoc/block_ids.go), and document_blocks holds one
-// row per id. It skips an id the index cannot key (blockIDIndexable), and reports how many blocks
-// it skipped for an id longer than text.MaxBlockIDBytes and the longest such id's bytes.
-func uniqueBlocks(blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, long, longest int) {
-	nodes = make([]model.ArtifactBlock, 0, len(blocks))
+// row per id. It skips an id the index cannot key (blockIDIndexable).
+func uniqueBlocks(blocks []model.ArtifactBlock) []model.ArtifactBlock {
+	nodes := make([]model.ArtifactBlock, 0, len(blocks))
 	seen := make(map[string]struct{}, len(blocks))
 	for _, block := range blocks {
 		if !blockIDIndexable(block.ID) {
-			// Count over-bound ids for the caller; skip empty and unstorable ids silently.
-			if block.ID != "" && text.Storable(block.ID) {
-				long, longest = long+1, max(longest, len(block.ID))
-			}
 			continue
 		}
 		if _, dup := seen[block.ID]; dup {
@@ -2560,7 +2558,7 @@ func uniqueBlocks(blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, lo
 		seen[block.ID] = struct{}{}
 		nodes = append(nodes, block)
 	}
-	return nodes, long, longest
+	return nodes
 }
 
 // innermostBlocks names, for each start (ascending), the position among the version's blocks of

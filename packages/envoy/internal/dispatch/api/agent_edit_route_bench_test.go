@@ -125,8 +125,9 @@ var agentEditRouteProseBytes = map[int]int{100 << 10: 101_112, 1 << 20: 1_048_36
 
 // agentEditRouteProse is the markdown every document of a size holds: whole sections of up to
 // size bytes, each a heading, a paragraph with inline marks, a list, a table and a code block.
-// It is docs' proseMarkdown, written here because a package reads none of another's test
-// helpers, and it fails the benchmark where it is not that fixture's length to the byte.
+// It stays a local copy of docs' proseMarkdown because the measurement Job copies only added
+// test/fixture files onto the base, not production support packages or modified files.
+// It fails the benchmark where it is not that fixture's length to the byte.
 func agentEditRouteProse(tb testing.TB, size int) string {
 	tb.Helper()
 	padding := " " + strings.Repeat("word ", 279) + "word"

@@ -187,7 +187,7 @@ func TestTheBlockIDCensusAnswersWhatTheWholeTreeAnswers(t *testing.T) {
 			}
 			// Each block's own ids are the ids that block holds, in document order.
 			for index, block := range row.whole.Children {
-				if got, want := fmt.Sprint(censusBlockIDs(row.census, index)), fmt.Sprint(storedIDsIn(block)); got != want {
+				if got, want := fmt.Sprint(censusBlockIDs(row.census, index)), fmt.Sprint(blockIDsOf(block)); got != want {
 					t.Errorf("the census holds %s for block %d; the block carries %s", got, index, want)
 				}
 			}
@@ -419,7 +419,7 @@ func TestTheSparseRepeatedBlockIDAnswersWhatTheWholeOneAnswers(t *testing.T) {
 	for _, row := range censusRows(t) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ids := storedIDsIn(row.whole)
+			ids := blockIDsOf(row.whole)
 			// The ids a write may name: none, the document's first and its last, which a block
 			// the edit did not read carries wherever the row fills another.
 			named := []*Node{document(paragraphOf(textOf("Written.")))}
@@ -439,7 +439,7 @@ func TestTheSparseRepeatedBlockIDAnswersWhatTheWholeOneAnswers(t *testing.T) {
 					got := RepeatedBlockIDSparse(sparse, sparseNext, fragment, row.census)
 					want := RepeatedBlockID(row.whole, wholeNext, fragment)
 					if diff := errorDiff(want, got); diff != "" {
-						t.Errorf("block %d filled, writing %v: %s", index, storedIDsIn(fragment), diff)
+						t.Errorf("block %d filled, writing %v: %s", index, blockIDsOf(fragment), diff)
 					}
 				}
 			}
@@ -469,18 +469,7 @@ func pickBlocks(blocks int) []int {
 
 // countStoredIDs is how many stored block ids tree carries.
 func countStoredIDs(tree *Node) int {
-	return len(storedIDsIn(tree))
-}
-
-// storedIDsIn is every stored block id of tree, in document order, as a stamp of the whole tree
-// reads them.
-func storedIDsIn(tree *Node) []string {
-	var ids []string
-	walkBlockIDs(tree, func(id string) bool {
-		ids = append(ids, id)
-		return true
-	})
-	return ids
+	return len(blockIDsOf(tree))
 }
 
 // stampedBlocksOf is the top-level index of each block EnsureBlockIDsCount writes an id into,
@@ -490,7 +479,7 @@ func stampedBlocksOf(tree *Node) []int {
 	EnsureBlockIDsCount(stamped)
 	var blocks []int
 	for index, block := range tree.Children {
-		if fmt.Sprint(storedIDsIn(block)) != fmt.Sprint(storedIDsIn(stamped.Children[index])) {
+		if fmt.Sprint(blockIDsOf(block)) != fmt.Sprint(blockIDsOf(stamped.Children[index])) {
 			blocks = append(blocks, index)
 		}
 	}

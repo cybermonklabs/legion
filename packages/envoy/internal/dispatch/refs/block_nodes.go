@@ -1065,7 +1065,7 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 // counts the parents a version moved with (graphcensus), so what the sizing counts and what the
 // writer appends cannot drift.
 func PlaceBlocks(refKey string, blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, placed, parents []int) {
-	nodes, _, _ = uniqueBlocks(blocks)
+	nodes = uniqueBlocks(blocks)
 	placed, parents = placeBlocks(versionNodes{blocks: nodes, refKey: refKey}, blockPlacements{all: true})
 	return nodes, placed, parents
 }

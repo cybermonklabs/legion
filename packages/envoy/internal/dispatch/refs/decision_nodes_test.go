@@ -299,7 +299,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		}
 		// The two branches' pairs: the typed pass's own, and the typed ones among the pairs the
 		// block index reconciles for every block (PlanBlocks).
-		nodes, _, _ := uniqueBlocks(second.blocks)
+		nodes := uniqueBlocks(second.blocks)
 		scope := facts.typedScope()
 		var full []blockPair
 		for _, pair := range facts.pairs(blockPairs(everyBlock(nodes), second.located, facts.withTies(second.pointers))) {

@@ -212,7 +212,7 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 	if !HoldsTypedBlocks(blocks) {
 		return TypedFacts{bare: true, unread: blocks, document: record}, nil
 	}
-	nodes, _, _ := uniqueBlocks(blocks)
+	nodes := uniqueBlocks(blocks)
 	facts := TypedFacts{
 		read: true, document: record, nodes: nodes,
 		supertags: map[string]string{}, askBlocks: map[string]string{},
@@ -508,7 +508,7 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 		authors, values := facts.typedValues(versionAt)
 		nodes, tuples = slices.Concat(nodes, unheld, authors), values
 	case facts.bare:
-		blocks, _, _ := uniqueBlocks(facts.unread)
+		blocks := uniqueBlocks(facts.unread)
 		unheld, err := unheldTypedNodes(ctx, q, artifactID, facts.document, versionAt, blocks, nil)
 		if err != nil {
 			return DecisionIndexing{}, err

@@ -193,6 +193,7 @@ func (r *Reader) CollectMentions(scan func(mentions.Resolver) ([]text.Located, b
 	return scan(r)
 }
 
+// issueCandidates collects bare issue keys while assuming they exist for CollectMentions' first scan.
 type issueCandidates struct {
 	*Reader
 	keys map[string]bool
