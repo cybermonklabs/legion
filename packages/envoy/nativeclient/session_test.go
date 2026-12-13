@@ -494,33 +494,42 @@ func TestSuspendReturnsOnlyOnceTheSessionsTeardownHasEnded(t *testing.T) {
 	}
 }
 
-// A session refuses a held role before it dials until the service serves its ordered role catch-up
-// endpoint. The shared codec alone does not make the mailbox readable.
-// Catches: a session that takes a held role, whose mailboxes then read without end while their
-// live frames fill the buffer.
-func TestStartRefusesAHeldRoleUntilTheRoleCatchupEndpointIsServed(t *testing.T) {
+// A session refuses, before it dials, a held role whose granted claim names another holder: another
+// session, or this session at another client instance than its presence names.
+// Catches: a session that reads role mailboxes under a lease another holder holds.
+func TestStartRefusesAHeldRoleOfAnotherHolder(t *testing.T) {
 	t.Parallel()
-	dialled := false
-	cfg := nativeclient.SessionConfig{
-		Session: session,
-		Token:   rigToken,
-		Host:    &fakeHost{calls: &recorded[hostCall]{}},
-		Roles:   []nativeclient.HeldRole{{Role: "triage", HolderGeneration: 1, HolderEpoch: 1, Projects: []nativeclient.RoleProject{{Project: "INFRA"}}}},
-	}
-	_, err := nativeclient.StartWith(testwait.Context(t), cfg, clocktest.New(t0), func(context.Context, string, func(), func(error)) (nativeclient.Link, error) {
-		dialled = true
-		return nil, errors.New("no connection")
-	})
-	if err == nil || !strings.Contains(err.Error(), "ordered role catch-up endpoint") || dialled {
-		t.Fatalf("a session with a held role started with %v, dialled %t; want it refused, naming the ordered role catch-up endpoint, before any dial", err, dialled)
+	for name, holder := range map[string]listenerwire.RoleClaimHolder{
+		"another session":         {Session: "s2"},
+		"another client instance": {Session: session, ClientInstanceID: "other-instance"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dialled := false
+			held := nativeclient.HeldRole{Role: "triage", Claim: listenerwire.RoleClaimAnswer{Protocol: 1, Holder: holder, HolderGeneration: 1, HolderEpoch: 1,
+				Projects: map[string]listenerwire.RoleClaimProject{"INFRA": {}}}}
+			cfg := nativeclient.SessionConfig{
+				Session: session,
+				Token:   rigToken,
+				Host:    &fakeHost{calls: &recorded[hostCall]{}},
+				Roles:   []nativeclient.HeldRole{held},
+			}
+			_, err := nativeclient.StartWith(testwait.Context(t), cfg, clocktest.New(t0), func(context.Context, string, func(), func(error)) (nativeclient.Link, error) {
+				dialled = true
+				return nil, errors.New("no connection")
+			})
+			if err == nil || !strings.Contains(err.Error(), "is held by session") || dialled {
+				t.Fatalf("a session with %s's role started with %v, dialled %t; want it refused, naming the holder, before any dial", name, err, dialled)
+			}
+		})
 	}
 }
 
-// A role receipt goes to the role service's receipt subject of the context, and a lease read to
-// its read subject, each as its native body; the answer is taken only on the request's token, of
-// its type and, for a receipt, naming its receipt_seq. A role read stays off the wire, untold and
-// uncounted, until a contract declares its request. Catches: a receipt or lease read on another
-// subject or body, an answer of another receipt taken, or a role read put on the wire.
+// A role receipt goes to the role service's receipt subject of the context, a lease read to its
+// read subject, and an ordered role read to the context's role catch-up subject, each as its
+// native body; the answer is taken only on the request's token, of its type and, for a receipt or
+// a role read, naming its receipt_seq or its request. Catches: a request on another subject or
+// body, or an answer of another request taken.
 func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
@@ -563,16 +572,31 @@ func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T)
 		t.Fatalf("the machine's second stale answer is %+v, want the lease read", c)
 	}
 
-	before, counted := len(r.published.all()), len(r.counts.all())
-	cursor := uint64(10)
-	if !nativeclient.Apply(r.s, nativeclient.SendRoleCatchup{Context: r.ctx, Project: "INFRA", Role: "triage", Request: listenerwire.CatchupCatchupRequest{RequestID: "00000000000000000000000000000abc", MailboxSeq: &cursor}}) {
+	role := native.RoleCatchupRequest{Request: "00000000000000000000000000000abc", Project: "INFRA", Role: "triage", Position: 10}
+	if !nativeclient.Apply(r.s, nativeclient.SendRoleCatchup{Context: r.ctx, Request: role}) {
 		t.Fatal("the session took no role read")
 	}
-	if after := len(r.published.all()); after != before {
-		t.Fatalf("the role read put %d messages on the wire", after-before)
+	roleSubject, err := native.RoleCatchupSubject(session, r.ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if after := len(r.counts.all()); after != counted {
-		t.Fatalf("the role read made %d counts: %+v", after-counted, r.counts.all()[counted:])
+	roleRead := r.publishedOn(roleSubject, 1)
+	if want, _ := native.EncodeRoleCatchupRequest(role); string(roleRead.msg.Data) != string(want) {
+		t.Fatalf("the role read's body is %s, want %s", roleRead.msg.Data, want)
+	}
+	other := role
+	other.Request = "00000000000000000000000000000abd"
+	answerOn(r, roleRead, native.RoleCatchupAnswer{Request: other.Request, MailboxStreamID: streamA, LastSeq: 10}, func(a native.RoleCatchupAnswer) ([]byte, error) {
+		return native.EncodeRoleCatchupAnswer(a, other)
+	})
+	if c := r.countOf(nativeclient.CountReplyRefused, 2); !strings.HasPrefix(c.Detail, native.RoleCatchupVerb+":") {
+		t.Fatalf("the second refused answer is %+v, want the role read's answer naming another request", c)
+	}
+	answerOn(r, roleRead, native.RoleCatchupAnswer{Request: role.Request, MailboxStreamID: streamA, LastSeq: 10}, func(a native.RoleCatchupAnswer) ([]byte, error) {
+		return native.EncodeRoleCatchupAnswer(a, role)
+	})
+	if c := r.countOf(nativeclient.CountStaleAnswer, 3); c.Detail != native.RoleCatchupVerb {
+		t.Fatalf("the machine's third stale answer is %+v, want the role read it holds none of", c)
 	}
 }
 

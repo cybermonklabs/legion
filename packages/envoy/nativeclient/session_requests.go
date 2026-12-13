@@ -11,18 +11,20 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// A Session's requests: the catch-up service's verbs on native.SessionServiceSubject, and the
-// role service's receipt and lease read on native.RoleSessionSubject. Each request goes out on a
-// reply subject of its own under the context's reply prefix, <prefix>.<token>, whose token is 128
-// random bits drawn for that one send. A reply is taken only on the token of a request in flight,
-// only when it decodes as the answer that request expects, and, for a catch-up answer, only when
-// it names the request's id (a receipt answer, its receipt_seq): anything else under the prefix is
-// dropped and counted. The machine then takes one answer per attempt, the first that names it.
+// A Session's requests: the catch-up service's verbs on native.SessionServiceSubject, the ordered
+// role read on native.RoleCatchupSubject, and the role service's receipt and lease read on
+// native.RoleSessionSubject. Each request goes out on a reply subject of its own under the
+// context's reply prefix, <prefix>.<token>, whose token is 128 random bits drawn for that one
+// send. A reply is taken only on the token of a request in flight, only when it decodes as the
+// answer that request expects, and, for a catch-up or role read answer, only when it names the
+// request's id (a receipt answer, its receipt_seq): anything else under the prefix is dropped and
+// counted. The machine then takes one answer per attempt, the first that names it.
 //
-// A context has at most one request of each kind in flight, and one receipt and one lease read for
-// each role mailbox, so each kind holds a slot: a new send in a slot ends the token of the request
-// before it, and a late answer there is dropped and counted as one that names no request. A lost
-// connection ends every token of its context: the machine asks again on the next one.
+// A context has at most one request of each kind in flight, and one role read, one receipt and
+// one lease read for each role mailbox, so each kind holds a slot: a new send in a slot ends the
+// token of the request before it, and a late answer there is dropped and counted as one that names
+// no request. A lost connection ends every token of its context: the machine asks again on the
+// next one.
 
 // requestKind is what a request in flight asks.
 type requestKind int
@@ -35,30 +37,35 @@ const (
 	requestRetire
 	requestFollow
 	requestUnfollow
+	requestRoleCatchup
 	requestReceipt
 	requestLease
 )
 
 // slot is the place of a request in flight among its context's: its kind, and the role mailbox
-// of a receipt or a lease read.
+// of a role read, a receipt or a lease read.
 type slot struct {
 	kind    requestKind
 	mailbox string
 }
 
 // pendingRequest is one request in flight: its slot, the catch-up verb and request id of a
-// catch-up request, and the attempt and request of a role request.
+// catch-up request or a role read, the role read's request, and the attempt and request of a role
+// service request.
 type pendingRequest struct {
 	slot      slot
 	verb      listenerwire.CatchupVerb
 	requestID string
+	roleRead  native.RoleCatchupRequest
 	attempt   uint64
 	receipt   native.RoleReceiptRequest
 }
 
-// what names the request in a count's detail: its catch-up verb, or "receipt" or "lease".
+// what names the request in a count's detail: its catch-up verb, "role", "receipt" or "lease".
 func (p *pendingRequest) what() string {
 	switch p.slot.kind {
+	case requestRoleCatchup:
+		return native.RoleCatchupVerb
 	case requestReceipt:
 		return "receipt"
 	case requestLease:
@@ -96,6 +103,16 @@ func (s *Session) request(c *contextLink, e Effect) {
 		catchup(requestFollow, listenerwire.CatchupVerbFollow, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendUnfollow:
 		catchup(requestUnfollow, listenerwire.CatchupVerbUnfollow, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
+	case SendRoleCatchup:
+		var mailbox string
+		mailbox, err = native.RoleMailboxSubject(e.Request.Project, e.Request.Role)
+		p = &pendingRequest{slot: slot{kind: requestRoleCatchup, mailbox: mailbox}, verb: listenerwire.CatchupVerbCatchup, requestID: e.Request.Request, roleRead: e.Request}
+		if err == nil {
+			subject, err = native.RoleCatchupSubject(s.sid, c.id)
+		}
+		if err == nil {
+			body, err = native.EncodeRoleCatchupRequest(e.Request)
+		}
 	case SendReceipt:
 		var mailbox string
 		mailbox, err = e.Request.MailboxSubject()
@@ -244,6 +261,9 @@ func (s *Session) answer(c *contextLink, p *pendingRequest, data []byte) (Input,
 			err = named(a.RequestID)
 		}
 		return UnfollowAnswer{Now: now, Context: c.id, Answer: a}, err
+	case requestRoleCatchup:
+		a, err := native.DecodeRoleCatchupAnswer(data, p.roleRead)
+		return RoleCatchupAnswer{Now: now, Context: c.id, Answer: a}, err
 	case requestReceipt:
 		a, err := native.DecodeRoleReceiptAnswer(data)
 		if err == nil && a.ReceiptSeq != p.receipt.ReceiptSeq {

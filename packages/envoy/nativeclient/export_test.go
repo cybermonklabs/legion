@@ -75,8 +75,10 @@ type RoleView struct {
 	// Committed is the project's committed role position, which only the lease moves: a claim
 	// answer or a receipt's success. Passed is how far the mailbox's stored order is passed, by
 	// handled copies, recorded gaps and recorded retention descriptors, at or above Committed.
-	Committed uint64
-	Passed    uint64
+	// ExpiryFloor is the claim's expiry floor, which moves neither.
+	Committed   uint64
+	Passed      uint64
+	ExpiryFloor uint64
 	// MailboxStreamID is the identity the traversal is bound to.
 	MailboxStreamID string
 	// Reading is an ordered role read in progress.
@@ -108,6 +110,7 @@ func (m *Machine) RoleView(ctx, project, role string) (RoleView, bool) {
 		Ended:            mb.role.ended,
 		Committed:        mb.committed,
 		Passed:           mb.reach(),
+		ExpiryFloor:      mb.floor,
 		MailboxStreamID:  mb.stream,
 		Reading:          mb.reading,
 	}

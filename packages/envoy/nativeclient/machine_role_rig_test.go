@@ -58,10 +58,10 @@ type roleRig struct {
 	epoch      uint64
 	// stream is the identity the role service reads its mailbox under and stamps on its frames.
 	stream string
-	// items is the role mailbox as the role service stores it, and readGap the gap its read
+	// items is the role mailbox as the role service stores it, and readGaps the gaps its read
 	// answers name.
-	items   []stored
-	readGap *native.CatchupGap
+	items    []stored
+	readGaps []native.FrameGap
 	// holdReads leaves each role read to the test, which serves it with serve.
 	holdReads bool
 	rec       *hostRecord
@@ -76,18 +76,15 @@ type hostRecord struct {
 	repeats []string
 }
 
-// newRoleRig is a role rig whose project INFRA's committed role position is position.
+// newRoleRig is a role rig whose project INFRA's handled position and expiry floor are position.
 func newRoleRig(t *testing.T, position uint64, opts ...func(*nativeclient.Config)) *roleRig {
 	t.Helper()
 	r := &roleRig{generation: 1, epoch: 7, stream: streamA, rec: &hostRecord{handled: map[string]bool{}, gaps: map[string]bool{}}}
 	r.rig = newRig(t, func(cc *nativeclient.ContextConfig) {
 		activatedAt(3)(cc)
-		cc.Roles = []nativeclient.HeldRole{{
-			Role:             roleName,
-			HolderGeneration: r.generation,
-			HolderEpoch:      r.epoch,
-			Projects:         []nativeclient.RoleProject{{Project: roleProject, Position: position}},
-		}}
+		cc.Roles = []nativeclient.HeldRole{heldRole(r.generation, r.epoch, map[string]listenerwire.RoleClaimProject{
+			roleProject: {HandledPosition: position, ExpiryFloor: position},
+		})}
 	}, opts...)
 	subject, err := native.RoleMailboxSubject(roleProject, roleName)
 	if err != nil {
@@ -168,26 +165,54 @@ func (r *roleRig) push(items ...stored) []nativeclient.Effect {
 }
 
 // serve answers role read read as the role service does: a catch-up frame of each stored item
-// after its cursor, each chained to the one before, then its answer with readGap.
+// after its requested position, each chained to the one before, then its answer with readGaps, as
+// the contracts' canonical codec writes and reads it.
 func (r *roleRig) serve(read nativeclient.SendRoleCatchup) []nativeclient.Effect {
 	r.t.Helper()
-	if read.Project != roleProject || read.Role != roleName || read.Request.MailboxSeq == nil || read.Request.ReadSeq != nil {
-		r.t.Fatalf("role read %+v, want an own-mailbox read of %s %s", read, roleProject, roleName)
+	if read.Request.Project != roleProject || read.Request.Role != roleName {
+		r.t.Fatalf("role read %+v, want a read of %s %s", read.Request, roleProject, roleName)
 	}
-	last := *read.Request.MailboxSeq
+	last := read.Request.Position
 	var out []nativeclient.Effect
 	for _, item := range r.items {
-		if item.seq <= *read.Request.MailboxSeq {
+		if item.seq <= read.Request.Position {
 			continue
 		}
-		f := r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: read.Request.RequestID, LastSequence: last}, item)
+		f := r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: read.Request.Request, LastSequence: last}, item)
 		out = append(out, r.live(f)...)
 		last = item.seq
 	}
-	return append(out, r.step(nativeclient.CatchupAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
-		RequestID: read.Request.RequestID,
-		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: r.stream, TailSeq: last, TailAt: r.now, LastFrameSeq: last, Gap: r.readGap},
-	}})...)
+	text, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.Request.Request, MailboxStreamID: r.stream, LastSeq: last, Gaps: r.readGaps}, read.Request)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	answer, err := native.DecodeRoleCatchupAnswer(text, read.Request)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return append(out, r.step(nativeclient.RoleCatchupAnswer{Now: r.now, Context: r.ctx, Answer: answer})...)
+}
+
+// scalarGap is a role read answer's gap of kind covering covered.
+func scalarGap(kind string, covered uint64) native.FrameGap {
+	return native.FrameGap{Kind: kind, Form: native.GapFormScalar, CoveredSeq: &covered}
+}
+
+// rangeGap is a role read answer's retention descriptor (from, through].
+func rangeGap(from, through uint64) native.FrameGap {
+	return native.FrameGap{Kind: native.GapKindRetention, Form: native.GapFormRange, From: &from, Through: &through}
+}
+
+// heldRole is the rig's role as a granted claim names it, held by the rig's session at
+// (generation, epoch) with projects.
+func heldRole(generation, epoch uint64, projects map[string]listenerwire.RoleClaimProject) nativeclient.HeldRole {
+	return nativeclient.HeldRole{Role: roleName, Claim: listenerwire.RoleClaimAnswer{
+		Protocol:         1,
+		Holder:           listenerwire.RoleClaimHolder{Session: session},
+		HolderGeneration: generation,
+		HolderEpoch:      epoch,
+		Projects:         projects,
+	}}
 }
 
 // run carries out effects as the stand-ins do, and the effects that follow, and returns them all
@@ -384,17 +409,21 @@ func (r *roleRig) answerLease(rd nativeclient.ReadLease, read native.RoleLeaseRe
 	return r.run(r.step(nativeclient.LeaseAnswer{Now: r.now, Context: r.ctx, Attempt: rd.Attempt, Read: decoded}))
 }
 
-// claim gives the context a claim answer of the role at (generation, epoch) naming position, and
-// carries out what follows.
+// claim gives the context a claim answer of the role at (generation, epoch) naming position as
+// project INFRA's handled position and expiry floor, and carries out what follows.
 func (r *roleRig) claim(generation, epoch, position uint64) []nativeclient.Effect {
 	r.t.Helper()
+	return r.claimProjects(generation, epoch, map[string]listenerwire.RoleClaimProject{
+		roleProject: {HandledPosition: position, ExpiryFloor: position},
+	})
+}
+
+// claimProjects gives the context a claim answer of the role at (generation, epoch) naming
+// projects, and carries out what follows.
+func (r *roleRig) claimProjects(generation, epoch uint64, projects map[string]listenerwire.RoleClaimProject) []nativeclient.Effect {
+	r.t.Helper()
 	r.generation, r.epoch = generation, epoch
-	return r.run(r.step(nativeclient.RoleHeld{Now: r.now, Context: r.ctx, Role: nativeclient.HeldRole{
-		Role:             roleName,
-		HolderGeneration: generation,
-		HolderEpoch:      epoch,
-		Projects:         []nativeclient.RoleProject{{Project: roleProject, Position: position}},
-	}}))
+	return r.run(r.step(nativeclient.RoleHeld{Now: r.now, Context: r.ctx, Role: heldRole(generation, epoch, projects)}))
 }
 
 // receiptsNaming is the receipts among effects whose sequence is one of seqs.

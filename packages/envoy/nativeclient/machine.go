@@ -109,21 +109,14 @@ type ContextConfig struct {
 	Roles []HeldRole
 }
 
-// HeldRole is a role lease a context holds, whose holder is the machine's session: the role, the
-// lease's epoch pair (the holder generation, then the count), and the committed role position of
-// each of its projects, as the claim answer names them. Each project's role mailbox is
-// native.RoleMailboxSubject(project, role).
+// HeldRole is a role lease a context holds: the role the claim request named, and the granted
+// claim's answer (listenerwire.DecodeRoleClaimAnswer), whose holder is the machine's session. The
+// answer carries no role of its own. Each project of the answer names one role mailbox,
+// native.RoleMailboxSubject(project, role), with its handled position and its expiry floor; an
+// answer with no project holds no mailbox.
 type HeldRole struct {
-	Role             string
-	HolderGeneration uint64
-	HolderEpoch      uint64
-	Projects         []RoleProject
-}
-
-// RoleProject is one project of a held role and the project's committed role position.
-type RoleProject struct {
-	Project  string
-	Position uint64
+	Role  string
+	Claim listenerwire.RoleClaimAnswer
 }
 
 // Periods are the machine's waits.
@@ -546,7 +539,7 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 		if c.role(h.Role) != nil {
 			return nil, fmt.Errorf("nativeclient: context %s holds role %q twice", cc.ID, h.Role)
 		}
-		r, err := newRoleState(h)
+		r, err := newRoleState(sid, h)
 		if err != nil {
 			return nil, fmt.Errorf("nativeclient: context %s: %w", cc.ID, err)
 		}
@@ -613,6 +606,12 @@ func (m *Machine) Step(in Input) []Effect {
 		m.positionWriteFailed(c, now, in.Write)
 	case RoleHeld:
 		m.roleHeld(c, in.Role)
+	case RoleCatchupAnswer:
+		if mb := c.roleReadOf(in.Answer.Request); mb != nil {
+			m.roleReadAnswer(c, mb, now, in.Answer)
+		} else {
+			m.count(c, CountStaleAnswer, native.RoleCatchupVerb)
+		}
 	case ReceiptAnswer:
 		m.receiptAnswer(c, now, in)
 	case LeaseAnswer:

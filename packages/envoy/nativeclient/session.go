@@ -161,8 +161,8 @@ type SessionConfig struct {
 	// Activated says the context's activation point is 0: it was registered when its session
 	// started and has had no registration since (ContextConfig.Activated).
 	Activated bool
-	// Roles are the role leases the context holds, as their claim answers name them. Start refuses
-	// any until the role service serves the ordered role catch-up endpoint.
+	// Roles are the role leases the context holds, each the role its claim request named and the
+	// granted claim's answer, whose holder must be this session at Presence.ClientInstanceID.
 	Roles []HeldRole
 
 	// Servers are the NATS server URLs, which the session dials through natsdial under Plan, with
@@ -370,8 +370,10 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 	if cfg.Host == nil {
 		return nil, errors.New("nativeclient: SessionConfig.Host is nil")
 	}
-	if len(cfg.Roles) > 0 {
-		return nil, errors.New("nativeclient: SessionConfig.Roles: role delivery waits for the ordered role catch-up endpoint")
+	for _, h := range cfg.Roles {
+		if err := holderIs(cfg.Session, cfg.Presence.ClientInstanceID, h); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.PresencePeriod < 0 || cfg.ReconnectPeriod < 0 || cfg.StoreAnswer < 0 {
 		return nil, errors.New("nativeclient: a period is negative")
@@ -781,8 +783,7 @@ func (s *Session) apply(e Effect) {
 	case ReadLease:
 		s.requestOn(e.Context, e)
 	case SendRoleCatchup:
-		// The shared ordered-role-read codec is declared, but its service endpoint is not served.
-		// Start refuses held roles; this effect never becomes an own-mailbox request.
+		s.requestOn(e.Context, e)
 	case Deliver:
 		s.deliver(e)
 	case ReportGap:

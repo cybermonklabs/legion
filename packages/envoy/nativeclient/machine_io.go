@@ -59,8 +59,7 @@ type TailAnswer struct {
 	RestoredThrough *uint64
 }
 
-// CatchupAnswer is the answer to a SendCatchup or a SendRoleCatchup request, which comes after the
-// read's last frame; the request id it names says which.
+// CatchupAnswer is the answer to a SendCatchup request, which comes after the read's last frame.
 type CatchupAnswer struct {
 	Now     time.Time
 	Context string
@@ -76,7 +75,7 @@ type RegistrationAnswer struct {
 
 // RequestFailed is a request the driver could not send, or that ended with no answer on the
 // driver's side (no responders, a closed connection): the request of verb Verb whose id is
-// RequestID, a role read's under the verb catchup.
+// RequestID, a role read's (SendRoleCatchup) under the verb catchup.
 type RequestFailed struct {
 	Now       time.Time
 	Context   string
@@ -106,10 +105,19 @@ type PositionWriteFailed struct {
 	Write   uint64
 }
 
-// RoleHeld is a role lease the context holds, as a claim answer names it: the role, its epoch
-// pair and each project's committed role position. At the pair the context holds it raises the
-// positions; at another pair it starts a new epoch, which inherits no receipt of the old one and
-// reads each role mailbox again from the position it names.
+// RoleCatchupAnswer is the answer to a SendRoleCatchup request, which comes after the read's last
+// frame, as native.DecodeRoleCatchupAnswer took it against the request it names.
+type RoleCatchupAnswer struct {
+	Now     time.Time
+	Context string
+	Answer  native.RoleCatchupAnswer
+}
+
+// RoleHeld is a role lease the context holds, as a granted claim's answer names it. At the pair
+// the context holds it raises the committed positions and expiry floors; at another pair it starts
+// a new epoch, which inherits no receipt of the old one and reads each role mailbox again from the
+// handled position it names. A project it does not name is a role mailbox the context no longer
+// holds.
 type RoleHeld struct {
 	Now     time.Time
 	Context string
@@ -226,6 +234,7 @@ func (in HostAnswer) contextID() string          { return in.Context }
 func (in PositionWritten) contextID() string     { return in.Context }
 func (in PositionWriteFailed) contextID() string { return in.Context }
 func (in RoleHeld) contextID() string            { return in.Context }
+func (in RoleCatchupAnswer) contextID() string   { return in.Context }
 func (in ReceiptAnswer) contextID() string       { return in.Context }
 func (in LeaseAnswer) contextID() string         { return in.Context }
 func (in DeadLetterAnswer) contextID() string    { return in.Context }
@@ -249,6 +258,7 @@ func (in HostAnswer) when() time.Time          { return in.Now }
 func (in PositionWritten) when() time.Time     { return in.Now }
 func (in PositionWriteFailed) when() time.Time { return in.Now }
 func (in RoleHeld) when() time.Time            { return in.Now }
+func (in RoleCatchupAnswer) when() time.Time   { return in.Now }
 func (in ReceiptAnswer) when() time.Time       { return in.Now }
 func (in LeaseAnswer) when() time.Time         { return in.Now }
 func (in DeadLetterAnswer) when() time.Time    { return in.Now }
@@ -291,16 +301,13 @@ type SendCatchup struct {
 	Request listenerwire.CatchupCatchupRequest
 }
 
-// SendRoleCatchup asks the driver for an ordered read of one held role mailbox. Request holds the
-// machine's cursor and request id; Project and Role identify the mailbox. The shared
-// native.RoleCatchupRequest codec declares the wire body, but the service does not serve its
-// endpoint yet. A Session refuses held roles (SessionConfig.Roles) rather than sending this
-// internal effect as an own-mailbox catch-up request.
+// SendRoleCatchup sends an ordered read of one held role mailbox,
+// envoy.catchup.v1.role.session.<sid>.<ctx> (native.RoleCatchupSubject): its request id, the
+// mailbox's project and role, and the cursor its stored order is passed to. Its frames come on the
+// context's live subject, and its answer as RoleCatchupAnswer.
 type SendRoleCatchup struct {
 	Context string
-	Project string
-	Role    string
-	Request listenerwire.CatchupCatchupRequest
+	Request native.RoleCatchupRequest
 }
 
 // SendReceipt sends one role receipt, envoy.roles.v1.receipt.session.<sid>.<ctx>: a handled copy's,
