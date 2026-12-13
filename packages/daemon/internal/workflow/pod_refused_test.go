@@ -433,7 +433,9 @@ func TestAQueuedStartOfAnotherRoleOfTheClaimBringsItBack(t *testing.T) {
 	}
 }
 
-// Both retained-role controls keep the owed entry, and a later report must add no duplicate.
+// Both retained-role controls keep the owed entry, and a later report must add no duplicate. Each
+// report says what starts the claim again (refusedRestart.told): a removed current role queues no
+// start, so its report must not promise one once another pod stands.
 func TestARefusedLaunchRetriesTheStoredClaimByItsCurrentRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range mergeForwardLaunchCases {
@@ -457,8 +459,12 @@ func TestARefusedLaunchRetriesTheStoredClaimByItsCurrentRole(t *testing.T) {
 					t.Fatalf("the reports queued %+v, want one resend of this claim's owed entry, marked with pod-1", starts)
 				}
 			}
-			if posted := messageBodies(t, pool); len(posted) != 2 {
-				t.Fatalf("the issue was told %q, want one message per refusal report", posted)
+			told := restartedByStart.told(tc.role)
+			if !tc.sends {
+				told = restartedByLostRole.told(tc.role)
+			}
+			if posted := messageBodies(t, pool); len(posted) != 2 || !strings.HasSuffix(posted[0], told) || !strings.HasSuffix(posted[1], told) {
+				t.Fatalf("the issue was told %q, want one message per refusal report, each ending %q", posted, told)
 			}
 			if kinds := controllerNoticesOn(t, pool, "LEGION-208"); len(kinds) != 2 ||
 				kinds[0] != string(record.PodWaitHeldNotice) || kinds[1] != string(record.PodWaitHeldNotice) {
