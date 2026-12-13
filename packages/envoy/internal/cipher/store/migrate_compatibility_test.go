@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// migrationid closes Cipher's numbered series at 0062, so the concurrent files serving boot builds
-// are the two sign-in indexes for good.
+// migrationid closes Cipher's numbered series at 0063, a transactional file, so the concurrent files
+// serving boot builds are the two sign-in indexes for good.
 func TestTheClosedNumberedSetIsTheTwoSignInIndexes(t *testing.T) {
 	shared, err := closedConcurrentVersions()
 	if err != nil {

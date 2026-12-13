@@ -66,7 +66,7 @@ and 2 for usage or configuration errors.
 SIGINT and SIGTERM cancel the run.
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
-the numbered files, whose series closed at `0062_person_signin_credentials.up.sql` (recorded once in
+the numbered files, whose series closed at `0063_oauth_refresh_tokens_redeemable.up.sql` (recorded once in
 `migrationid`), keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
