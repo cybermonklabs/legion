@@ -22,11 +22,21 @@ import (
 // removal appended names them.
 var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 
+// orphanSliceNodes is how many document nodes one statement of OrphanedDocumentNodes reads. The
+// statement reads the heap row of each node it reads, to test its state, which graph_nodes_pkey
+// does not hold: on a cold heap that is about one page a node, so a slice reads about a thousand
+// pages, near 0.7 s at production's 0.687 ms a block read.
+const orphanSliceNodes = 1000
+
 // OrphanedDocumentNodes answers, in address order, at most limit of the document nodes the
 // project census reads as orphaned at an issue's address: a node at any state but gone at an
-// address no artifacts row holds, whose address names an issue. It reads through the artifacts
-// table's unique index on ref_key and the issues table's key, so a read with nothing to find costs
-// an index scan of the document nodes alone (README's cost of the pass).
+// address no artifacts row holds, whose address names an issue. It reads the document nodes in
+// slices of orphanSliceNodes in address order, each in a statement of its own that starts after
+// the last address the slice before it read (orphanedDocumentSlice), until it holds limit nodes or
+// has read every document node. A read with nothing to find reads every document node's heap row,
+// which in one statement would hold its snapshot for as long as a cold heap takes to read: minutes
+// for a hundred thousand documents. Each statement reads its slice's rows through the artifacts
+// table's unique index on ref_key and the issues table's key.
 //
 // A document is the one kind of the four whose row any build deletes: no build deletes an issue,
 // an ask or a message, and none of the four tables cascades a delete from another. Only an issue's
@@ -37,18 +47,37 @@ var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 // writer of this build commits a node before its row: each writes it in the transaction that
 // writes its row.
 func OrphanedDocumentNodes(ctx context.Context, q store.Queryer, limit int) ([]string, error) {
-	rows, err := q.Query(ctx, `
-		select n.id from graph_nodes n
-		where n.kind = '`+graphstore.KindArtifact+`' and `+orphanedDocumentNode("n")+`
+	return orphanedDocumentNodes(ctx, q, limit, orphanSliceNodes)
+}
+
+// orphanedDocumentSlice reads at most $2 document nodes in address order after the address $1,
+// and answers how many it read, the last address it read (null where it read none) and, in address
+// order, at most $3 of them that stand orphaned.
+var orphanedDocumentSlice = `
+	with slice as materialized (
+		select n.id, n.state from graph_nodes n
+		where n.kind = '` + graphstore.KindArtifact + `' and n.id > $1
 		order by n.id
-		limit $1
-	`, limit)
-	if err != nil {
-		return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
-	}
-	orphaned, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
+		limit $2
+	)
+	select (select count(*) from slice), (select max(id) from slice),
+	       array(select n.id from slice n where ` + orphanedDocumentNode("n") + ` order by n.id limit $3)`
+
+func orphanedDocumentNodes(ctx context.Context, q store.Queryer, limit, slice int) ([]string, error) {
+	var orphaned []string
+	after := ""
+	for len(orphaned) < limit {
+		var read int
+		var last *string
+		var found []string
+		if err := q.QueryRow(ctx, orphanedDocumentSlice, after, slice, limit-len(orphaned)).Scan(&read, &last, &found); err != nil {
+			return nil, fmt.Errorf("read the orphaned document nodes after %q: %w", after, err)
+		}
+		orphaned = append(orphaned, found...)
+		if read < slice {
+			break
+		}
+		after = *last
 	}
 	return orphaned, nil
 }

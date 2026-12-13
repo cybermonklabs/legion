@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,19 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// orphanIssue is the issue seedOrphan writes its document on.
+// orphanIssue is the issue seedDocument writes its document on.
 const orphanIssue = "ORPH-1"
 
-// seedOrphan writes project ORPH, issue ORPH-1 with its node, and a document of the issue at
+// seedDocument writes project ORPH, issue ORPH-1 with its node, and a document of the issue at
 // ORPH-1/<slug> with its node, as this build's create writes them, and each of lenses, a lens of
 // alice's on the document, whose write records the document's row (graphstore.AttributeArtifactID).
-// It then removes the document's row as the release before this one does: the row goes, a removal
-// event is appended, and nothing states the node or a lens gone, so each lens is stale. It answers
-// the document's address and the removal event.
-func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...string) (string, int64) {
+// It answers the document's address.
+func seedDocument(t *testing.T, database *store.Store, slug string, lenses ...string) string {
 	t.Helper()
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -73,6 +73,17 @@ func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...stri
 	}); err != nil {
 		t.Fatalf("seed the document %s: %v", ref, err)
 	}
+	return ref
+}
+
+// seedOrphan writes seedDocument's document and lenses, then removes the document's row as the
+// release before this one does: the row goes, a removal event is appended, and nothing states the
+// node or a lens gone, so each lens is stale. It answers the document's address and the removal
+// event.
+func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...string) (string, int64) {
+	t.Helper()
+	ctx := context.Background()
+	ref := seedDocument(t, database, slug, lenses...)
 	var removal int64
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var artifact []byte
@@ -159,6 +170,73 @@ func TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval(t *testing.T) {
 	}
 	if err := StateOrphanedGone(ctx, database, ref); !errors.Is(err, ErrNotOrphaned) {
 		t.Errorf("a second sweep of %s answered %v, want ErrNotOrphaned", ref, err)
+	}
+}
+
+// The orphan read reads the document nodes a slice at a time, so where orphans lie in several
+// slices, after a slice that holds none and between standing documents, a read in slices of one,
+// two or three answers what one slice of every node answers, in address order, and stops at its
+// limit within a slice.
+func TestTheOrphanReadAnswersTheSameInSlicesOfAnySize(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	var orphans []string
+	for _, slug := range []string{"a-md", "b-md", "c-md", "d-md", "e-md", "f-md", "g-md", "h-md"} {
+		switch slug {
+		case "c-md", "f-md", "g-md":
+			ref, _ := seedOrphan(t, database, slug)
+			orphans = append(orphans, ref)
+		default:
+			seedDocument(t, database, slug)
+		}
+	}
+	for _, read := range []struct {
+		limit, slice int
+		want         []string
+	}{
+		{10, orphanSliceNodes, orphans},
+		{10, 1, orphans},
+		{10, 2, orphans},
+		{10, 3, orphans},
+		{2, 2, orphans[:2]},
+		{1, 3, orphans[:1]},
+	} {
+		got, err := orphanedDocumentNodes(ctx, database.Pool, read.limit, read.slice)
+		if err != nil || !slices.Equal(got, read.want) {
+			t.Errorf("the orphan read of at most %d in slices of %d answered %q (%v), want %q", read.limit, read.slice, got, err, read.want)
+		}
+	}
+}
+
+// Each statement of the orphan read reads one slice of the document nodes, through
+// graph_nodes_pkey from the address after the slice before it, under each plan-cache mode and
+// whatever the statement finds: a slice of 2 over nine document nodes reads 2 rows of graph_nodes.
+// Sequential scans are off, since a table of nine nodes is read fastest whole. The control is the
+// read as one statement over every document node, which reads all nine.
+func TestAnOrphanReadStatementReadsOneSliceOfTheDocumentNodes(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	for _, slug := range []string{"a-md", "b-md", "c-md", "d-md", "e-md", "f-md", "g-md", "h-md"} {
+		seedDocument(t, database, slug)
+	}
+	seedOrphan(t, database, "i-md")
+	const slice = 2
+	keys := explaintest.NewIndexKeys(database.Pool)
+	seqScansOff := []explaintest.Statement{{SQL: "set local enable_seqscan = off"}}
+	read := explaintest.Statement{SQL: orphanedDocumentSlice, Args: []any{orphanIssue + "/b-md", slice, 10}}
+	whole := explaintest.Statement{SQL: `select n.id from graph_nodes n where n.kind = '` + graphstore.KindArtifact + `' and ` +
+		orphanedDocumentNode("n") + ` order by n.id limit $1`, Args: []any{10}}
+	for _, mode := range explaintest.PlanCacheModes {
+		reads := relationReads(t, keys, explaintest.ExplainAfter(t, ctx, database.Pool, seqScansOff, read, mode, "json"), "graph_nodes", "graph_nodes_pkey")
+		if len(reads.unprobed) > 0 || reads.probeLoops == 0 || reads.rows > slice {
+			t.Errorf("a slice of %d under %s reads %.0f rows of graph_nodes, want at most %d, each through graph_nodes_pkey:\n  %s\nplan:\n%s", slice, mode, reads.rows, slice,
+				strings.Join(slices.Concat(reads.unprobed, reads.probed), "\n  "), explaintest.ExplainAfter(t, ctx, database.Pool, seqScansOff, read, mode, "text"))
+		}
+		control := relationReads(t, keys, explaintest.ExplainAfter(t, ctx, database.Pool, seqScansOff, whole, mode, "json"), "graph_nodes", "graph_nodes_pkey")
+		if control.rows <= slice {
+			t.Errorf("the read as one statement, the control, reads %.0f rows of graph_nodes under %s, so the check cannot tell a slice from every node:\n%s",
+				control.rows, mode, explaintest.ExplainAfter(t, ctx, database.Pool, seqScansOff, whole, mode, "text"))
+		}
 	}
 }
 
