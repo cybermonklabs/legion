@@ -3,8 +3,10 @@
 - `structural-witness-job.sh`
 
   the Job driver of the structural witness checks, `c-structural`, whose Jobs run it before a merge, and `c-production`, which runs it again after the merge at the commit production serves:
-  it builds a commit of this repository in Kubernetes Jobs, each with an isolated database, the browser harness's own PostgreSQL, and runs there every case and variant of the concurrent-edit witness in witness mode (`packages/dispatch/e2e/README.md`, "The concurrent-edit witness"):
-  both witness files, on one Dispatch process and on two, in every order and topology they hold, at the commit and at its merge base, which is the negative control.
+  it builds a commit of this repository in Kubernetes Jobs, each with an isolated database, the browser harness's own PostgreSQL, and runs there every case and variant of `c-structural` in witness mode (`packages/dispatch/e2e/README.md`, "The concurrent-edit witness"):
+  the rows of both witness files that the driver's `check_rows` selects, on one Dispatch process and on two, in every order and topology they hold, at the commit and at its merge base, which is the negative control.
+  `check_rows` takes the header-row deletes and T-two-header-deletes, every list case (the K- rows), each with its variants and writer-alone controls, and the deliberate-delete report rows (`c-report:`).
+  The witness's other classes hold losses that other changes measure and fix, so their rows would fail whatever this change does; a smoke run's `--grep` narrows this selection further.
 
   - The Jobs.
     Each side and process count is split into shards by Playwright's own `--fully-parallel --shard <i>/<n>`, one Job a shard (`--shards-one`, 3 by default, and `--shards-two`, 6 by default), so a full run is 18 Jobs.
@@ -31,9 +33,9 @@
   - The verdict.
     The driver reads each Job's conditions through `--kubeconfig` alone until the Job is Complete or Failed, past its deadline and 900 seconds more, or past `--queue-wait` without starting, then downloads every results object into `--out` with `gcloud storage`.
     It reads each Job's own statuses and Playwright reports, never the Job's phase: a Job is Failed whenever its script exits nonzero, on a failed row as on a broken build.
-    It checks that the shards of each side and process count together ran every row their file lists.
+    It checks that the shards of each side and process count together ran every selected row their file lists.
     Then, for each process count, it runs `bun packages/dispatch/e2e/witness/compare-controls.ts` from its own checkout over the head's and the merge base's collected records, as the README says.
-    `summary.json` in `--out` holds the commit, the base, the provenance of the driver and of the in-Job script, the image and its `postgres` step, every Job's name and results object, each shard's counts and failing titles, the controls' verdicts, each comparison's output and exit status, the grep, and the start and end times.
+    `summary.json` in `--out` holds the commit, the base, the provenance of the driver and of the in-Job script, the image and its `postgres` step, every Job's name and results object, each shard's counts and failing titles, the controls' verdicts, each comparison's output and exit status, the row selection (`check_rows`), the grep and the pattern each Job ran (`job_grep`), and the start and end times.
     A run with `--grep`, or with one side alone (`--sides`), says that it is no check run.
     A Job whose copy of its witness records failed keeps no whole set of them: it could not run unless one of its controls or rows failed, and the row coverage and the comparison read its collected records as absent.
     Exit statuses: 0 every row, control and comparison passed; 1 the Jobs ran and a row, a control or a comparison failed, or a Job's record names another commit or script; 2 the harness could not run (a missing input, the driver not committed at HEAD, a refused manifest, a Job that started no pod or stopped before its rows, a Job that could not keep its witness records, missing results, or shards that together missed a row); 3 a Job reached no verdict inside its deadline.

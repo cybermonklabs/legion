@@ -3,11 +3,13 @@
 # and c-production, which runs it again after the merge at the commit production serves. It builds
 # a commit of this repository in Kubernetes Jobs, each with an isolated database (the browser
 # harness's own PostgreSQL, started from a copy of the image's binaries), and runs there every case
-# and variant of the concurrent-edit witness in witness mode (packages/dispatch/e2e/README.md, "The
-# concurrent-edit witness"): both witness files, on one Dispatch process and on two, in every order
+# and variant of c-structural in witness mode (packages/dispatch/e2e/README.md, "The concurrent-edit
+# witness"): the rows of both witness files that `check_rows` below selects, with their writer-alone
+# controls and the deliberate-delete report rows, on one Dispatch process and on two, in every order
 # and topology they hold, at the commit and at its merge base, the merge base being the negative
-# control. It then compares the two sides' controls with that README's compare-controls.ts and
-# judges the run from what each Job uploaded.
+# control. The witness's other classes hold losses that other changes measure and fix, so a row of
+# theirs fails here whatever this change does. It then compares the two sides' controls with that
+# README's compare-controls.ts and judges the run from what each Job uploaded.
 #
 # Each side and process count is split into shards by Playwright's own `--fully-parallel --shard
 # <i>/<n>`, one Job a shard, and each Job runs the commands of the README's "Merge-base controls and
@@ -98,8 +100,9 @@
 #   --shards-one <n>                the Jobs of each side's one-process file (default 3).
 #   --shards-two <n>                the Jobs of each side's two-process file (default 6).
 #   --sides <side>[,<side>]         head, base or both (default head,base).
-#   --grep <regex>                  narrows the rows of a smoke run; the controls run whole.
-#                                   summary.json records it and says that such a run is no check run.
+#   --grep <regex>                  narrows the selected rows of a smoke run; the controls run
+#                                   whole. summary.json records it and says that such a run is no
+#                                   check run.
 #   --dry-run                       render every manifest, validate each with a server-side dry
 #                                   run, create nothing, and exit.
 #
@@ -196,6 +199,12 @@ queue_wait=10800
 shards_one=3
 shards_two=6
 sides=head,base
+# The rows c-structural runs, by their titles: the header-row deletes (T-api-delete-row,
+# T-menu-delete-type and the deliberate deletes of the last body row) and T-two-header-deletes,
+# every list case (K-tab, K-shift-tab, K-set-markup, K-markdown-replace, their moves, retypes and
+# deliberate deletes), each with its variants and writer-alone controls, and the deliberate-delete
+# report rows (c-report).
+check_rows='witness (control:)?(T-(api-delete|menu-delete|two-header)|K-|c-report:)'
 grep_rows=""
 grep_given=0
 dry_run=0
@@ -232,7 +241,7 @@ usage: scripts/e2e/structural-witness-job.sh --commit <40 hex> [--base <40 hex>]
   --shards-one     Jobs for each side's one-process file (default 3).
   --shards-two     Jobs for each side's two-process file (default 6).
   --sides          head, base or head,base (default head,base).
-  --grep           narrows the rows of a smoke run, which is no check run.
+  --grep           narrows the selected rows of a smoke run, which is no check run.
   --dry-run        render every manifest, validate each with a server-side dry run, create
                    nothing, and exit.
 
@@ -353,9 +362,13 @@ for side in "${side_list[@]}"; do
 done
 [ $((run_head + run_base)) -gt 0 ] || structural_witness_refuse "--sides names no side"
 if [ "$grep_given" -eq 1 ]; then
-  [ -n "$grep_rows" ] || structural_witness_refuse "--grep is empty; leave it out to run every row"
+  [ -n "$grep_rows" ] || structural_witness_refuse "--grep is empty; leave it out to run every selected row"
   [[ ! $grep_rows =~ [[:cntrl:]] ]] || structural_witness_refuse "--grep holds a control character"
 fi
+# The one pattern each Job hands Playwright's --grep: the check's rows, and, in a smoke run, only
+# those that --grep also matches.
+job_grep=$check_rows
+[ "$grep_given" -eq 0 ] || job_grep="^(?=.*(?:$check_rows))(?=.*(?:$grep_rows))"
 
 # structural_witness_map_add <JSON object> <key> <value>: the object with one more member.
 structural_witness_map_add() { jq -c --arg k "$2" --arg v "$3" '. + {($k): $v}' <<< "$1"; }
@@ -827,7 +840,7 @@ structural_witness_render_manifest() {
     --arg launcher "$launcher" --arg script "$job_script" \
     --arg repository_url "$repository_url" --arg commit "$commit" --arg base "$base" \
     --arg side "$side" --arg processes "$processes" --arg shard "$shard" --arg shards "${part_shards[$part]}" \
-    --arg grep "$grep_rows" --arg bucket "$bucket" --arg object "$results_prefix/$run_id/$part/results.tgz" \
+    --arg grep "$job_grep" --arg bucket "$bucket" --arg object "$results_prefix/$run_id/$part/results.tgz" \
     '($labels + {($run_key): $run, ($part_key): $part}) as $all_labels
     | {
         apiVersion: "batch/v1",
@@ -905,6 +918,7 @@ echo "namespace:     $namespace"
 echo "results:       gs://$bucket/$results_prefix/$run_id/<part>/results.tgz"
 echo "resources:     $cpu CPU requested, $cpu_limit CPU limit, $memory memory, deadline $deadline s, queue wait $queue_wait s"
 echo "jobs:          ${#parts[@]}: ${parts[*]}"
+echo "rows:          $check_rows"
 echo "grep:          ${grep_rows:-none}"
 echo "check run:     $check_run${not_check_run[*]:+ (${not_check_run[*]})}"
 
@@ -1304,6 +1318,7 @@ jq -n \
   --arg run "$run_id" --arg results "gs://$bucket/$results_prefix/$run_id" --arg sides "$sides" \
   --argjson shards_one "$shards_one" --argjson shards_two "$shards_two" \
   --arg grep "$grep_rows" --argjson grep_given "$grep_given" --argjson check_run "$check_run" \
+  --arg check_rows "$check_rows" --arg job_grep "$job_grep" \
   --argjson not_check_run "$(printf '%s\n' "${not_check_run[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
   --arg started_at "$started_at" --arg ended_at "$ended_at" \
   --slurpfile jobs <(for part in "${parts[@]}"; do cat "$out/jobs/$part/verdict.json"; done) \
@@ -1320,6 +1335,7 @@ jq -n \
     image: $image, run: $run, results: $results, sides: ($sides | split(",")),
     postgres: {step: "postgres", description: $postgres, copy: "/work/pg"},
     shards: {one_process: $shards_one, two_processes: $shards_two},
+    check_rows: $check_rows, job_grep: $job_grep,
     grep: (if $grep_given == 1 then $grep else null end),
     started_at: $started_at, ended_at: $ended_at,
     jobs: $jobs,
