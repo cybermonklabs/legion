@@ -18,9 +18,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"seq order. actor is rendered as on that route, including its proven mark. {pages, events_limit}, each " +
 			"page {issue_key, events, error}; error is null on success, and an absent issue gets empty events and " +
 			"{code: ISSUE_NOT_FOUND, error: no issue <key>} without changing its peers. A page shorter than " +
-			"events_limit is its issue's last page. No payload, trees or total are read or returned. No issues, " +
-			"more than 50, a repeated or empty key, an invalid events_limit, or a cursor naming an unrequested issue " +
-			"or naming one twice is 400 INVALID_QUERY before any event read. A malformed issue_before or a seq " +
+			"events_limit is its issue's last page. No payload, trees or total are returned. Readers who see every " +
+			"project use one bounded event statement without reading payloads or trees. Restricted readers read each " +
+			"source event's stored payload for the per-issue masks and make additional reads per issue until the page is full or its " +
+			"source range is exhausted. No issues, more than 50, a repeated or empty key, an invalid events_limit, " +
+			"or a cursor naming an unrequested issue or naming one twice is 400 INVALID_QUERY before any event read. " +
+			"A malformed issue_before or a seq " +
 			"outside 0 to 2147483647 is 400 POSITION_INVALID before any event read. Like the per-issue v2 route, " +
 			"this read admits read-only tokens without a cut, refuses as_of as 400 QUERY_KEY_UNKNOWN and refuses " +
 			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",

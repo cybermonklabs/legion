@@ -1,0 +1,5 @@
+kind: Fixed
+body: Restricted issue and document event pages continue past events removed by privacy masks until the requested visible page is full or its source range is exhausted, in either direction. Batched issue pages use the same refill while readers who see every project retain one bounded event statement and payload-free projected responses.
+time: 2026-12-13T09:24:01Z
+custom:
+    Issue: INFRA-6168

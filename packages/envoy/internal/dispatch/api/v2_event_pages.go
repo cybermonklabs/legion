@@ -105,7 +105,7 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	pages, err := s.readIssueEventPagesV2(r.Context(), query, before)
+	pages, err := s.readIssueEventPagesV2(r.Context(), s.requestReader(r), query, before)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -113,29 +113,26 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, eventPagesV2{Pages: pages, EventsLimit: query.EventsLimit})
 }
 
-// readIssueEventPagesV2 reads each requested issue's page in one statement: the lateral range
-// reads at most EventsLimit events per issue the request's viewer sees, on one snapshot, and an
-// issue the viewer does not see reads as one no row holds. A viewer that does not see every
-// project reads each page through the masks of the per-issue route's reader (readEventRows),
-// maskDeliveryEvents and then maskIssueEvents, which reduce each actor and leave out each event
-// that route leaves out, so a page is that route's page projected. Those masks read each event's
-// id and stored payload, which the statement answers only for such a viewer: every other reader
-// reads no payload, since the masks read nothing for it.
-func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
+// Full readers need no masks, so their independent pages share one bounded statement.
+// Restricted pages use the owner's reader so filtering cannot strand a projected page.
+func (s *server) readIssueEventPagesV2(ctx context.Context, who model.Actor, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
 	viewer, viewed := store.ViewerFrom(ctx)
 	masked := viewed && !viewer.SeesEveryProject()
+	if masked {
+		return s.readRestrictedIssueEventPagesV2(ctx, who, query, before)
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select requested.ordinality::int, i.key is not null, page.id, page.seq, page.type, page.created_at, page.actor, page.payload
+		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
 		left join issues i on i.key = requested.issue_key
 		left join lateral (
-			select e.id, e.seq, e.type, e.created_at, e.actor, case when $4::boolean then e.payload end as payload
+			select e.seq, e.type, e.created_at, e.actor
 			from events e
 			where e.issue_key = i.key and e.seq < requested.before_seq
 			order by e.seq desc limit $3
 		) page on true
 		order by requested.ordinality, page.seq desc
-	`, query.Issue, before, query.EventsLimit, masked)
+	`, query.Issue, before, query.EventsLimit)
 	if err != nil {
 		return nil, fmt.Errorf("read issue event pages: %w", err)
 	}
@@ -151,12 +148,11 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 	for rows.Next() {
 		var ordinal int
 		var held bool
-		var id pgtype.Int8
 		var seq pgtype.Int4
 		var kind pgtype.Text
 		var createdAt pgtype.Timestamptz
-		var actor, payload []byte
-		if err := rows.Scan(&ordinal, &held, &id, &seq, &kind, &createdAt, &actor, &payload); err != nil {
+		var actor []byte
+		if err := rows.Scan(&ordinal, &held, &seq, &kind, &createdAt, &actor); err != nil {
 			return nil, fmt.Errorf("scan issue event page: %w", err)
 		}
 		page := &pages[ordinal-1]
@@ -168,8 +164,7 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 			continue
 		}
 		events = append(events, model.Event{
-			ID: id.Int64, IssueKey: &page.IssueKey, Seq: int(seq.Int32), Type: kind.String, CreatedAt: createdAt.Time,
-			Payload: json.RawMessage(payload),
+			IssueKey: &page.IssueKey, Seq: int(seq.Int32), Type: kind.String, CreatedAt: createdAt.Time,
 		})
 		actors = append(actors, actor)
 	}
@@ -183,21 +178,61 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 			return nil, fmt.Errorf("decode event actor: %w", err)
 		}
 	}
-	if masked {
-		var changed []bool
-		if events, changed, err = s.maskDeliveryEvents(ctx, s.deps.Store.Pool, events); err != nil {
-			return nil, err
-		}
-		if events, _, err = s.maskIssueEvents(ctx, s.deps.Store.Pool, events, changed); err != nil {
-			return nil, err
-		}
-	}
 	for _, event := range events {
 		page := &pages[indexes[*event.IssueKey]]
 		if len(page.Events) == 0 {
 			page.Events = make([]projectedIssueEventV2, 0, query.EventsLimit)
 		}
 		page.Events = append(page.Events, projectedIssueEventV2{Seq: event.Seq, Type: event.Type, CreatedAt: event.CreatedAt, Actor: event.Actor})
+	}
+	return pages, nil
+}
+
+func (s *server) readRestrictedIssueEventPagesV2(ctx context.Context, who model.Actor, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select requested.ordinality::int, i.key is not null
+		from unnest($1::text[]) with ordinality as requested(issue_key, ordinality)
+		left join issues i on i.key = requested.issue_key
+		order by requested.ordinality
+	`, query.Issue)
+	if err != nil {
+		return nil, fmt.Errorf("read requested issues: %w", err)
+	}
+	defer rows.Close()
+	pages := make([]issueEventPageV2, len(query.Issue))
+	for rows.Next() {
+		var ordinal int
+		var held bool
+		if err := rows.Scan(&ordinal, &held); err != nil {
+			return nil, fmt.Errorf("scan requested issue: %w", err)
+		}
+		index := ordinal - 1
+		pages[index] = issueEventPageV2{IssueKey: query.Issue[index], Events: []projectedIssueEventV2{}}
+		if !held {
+			pages[index].Error = &issueEventPageErrorV2{Code: apicode.IssueNotFound.Name(), Error: "no issue " + query.Issue[index]}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read requested issue rows: %w", err)
+	}
+	rows.Close()
+	for index := range pages {
+		page := &pages[index]
+		if page.Error != nil {
+			continue
+		}
+		options := eventListOptions{descending: true, limit: query.EventsLimit}
+		if before[index] <= int64(maxIntegerColumn) {
+			options.before, options.hasBefore = before[index], true
+		}
+		events, err := s.readEvents(ctx, who, issueOwner(page.IssueKey), options)
+		if err != nil {
+			return nil, err
+		}
+		page.Events = make([]projectedIssueEventV2, len(events))
+		for index, event := range events {
+			page.Events[index] = projectedIssueEventV2{Seq: event.Seq, Type: event.Type, CreatedAt: event.CreatedAt, Actor: event.Actor}
+		}
 	}
 	return pages, nil
 }

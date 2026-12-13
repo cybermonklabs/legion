@@ -358,6 +358,26 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 			order by e.seq asc
 		`, arguments...)
 	}
+	viewer, viewed := store.ViewerFrom(ctx)
+	if viewed && !viewer.SeesEveryProject() {
+		read := ownerEventsRead{
+			sort: querySort{Descending: options.descending},
+			page: pageQuery{Limit: options.limit},
+		}
+		arguments := []any{ownerValue}
+		where := predicate
+		if options.descending {
+			if options.hasBefore {
+				where += " and e.seq < $2"
+				arguments = append(arguments, options.before)
+			}
+		} else {
+			where += " and e.seq > $2"
+			arguments = append(arguments, options.after)
+		}
+		exclude, arguments := options.excludeTypesCondition(arguments...)
+		return s.readRestrictedEventPage(ctx, who, read, where+exclude, arguments)
+	}
 	if options.descending {
 		if options.hasBefore {
 			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
@@ -490,6 +510,14 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 // and each post's marks read on the same pool: the request store's for a request's read, the
 // system store's for the relay's page of the whole log.
 func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	events, err := s.readStoredEventRows(ctx, pool, query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	return s.prepareEventRows(ctx, pool, who, events)
+}
+
+func (s *server) readStoredEventRows(ctx context.Context, pool *store.Pool, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -530,6 +558,10 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 			return nil, fmt.Errorf("decode event actor: %w", err)
 		}
 	}
+	return events, nil
+}
+
+func (s *server) prepareEventRows(ctx context.Context, pool *store.Pool, who model.Actor, events []model.Event) ([]model.Event, error) {
 	if err := s.attachAskEventFields(ctx, pool, who, events); err != nil {
 		return nil, err
 	}

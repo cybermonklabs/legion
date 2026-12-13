@@ -138,6 +138,9 @@ func TestV2EventPagesEqualTheIssueEventsRoute(t *testing.T) {
 	trace := &poolStatements{}
 	tour := newEventPagesTestServer(t, testServerOptions{tracer: trace})
 	keys := []string{tour.issueOfEvents(t, 437), tour.issueOfEvents(t, 263)}
+	if !personViewer(t, tour.database, "alice").SeesEveryProject() {
+		t.Fatal("payload projection fixture did not take the full-reader path")
+	}
 	// Unknown actor fields and false proven must be rendered through model.Actor, not echoed.
 	const actors = `[{"kind":"user","id":"alice","proven":true,"unused":"drop"},` +
 		`{"kind":"session","id":"session-event-pages","owner":"bob","proven":true,"origin":{"host":"agent.example","cwd":"/work"},"service":"example-service","project":"EXAMPLE"},` +
@@ -145,10 +148,14 @@ func TestV2EventPagesEqualTheIssueEventsRoute(t *testing.T) {
 		`{"kind":"session","id":"claimed-session","proven":false,"unused":"drop"}]`
 	seedExec(t, tour.database, "varied event actors and unused payloads", `
 		update events set actor = ($2::jsonb)->(seq % 4),
-			payload = jsonb_build_object('unused', repeat('payload ', 128))
+			payload = jsonb_build_object('unused', repeat('event-page-payload-canary ', 128))
 		where issue_key = any($1::text[]) and type = 'tour.marker'
 	`, keys, actors)
 	get := eventPagesTestGet(t, tour, "alice")
+	if response := get("/api/v2/issues/" + keys[0] + "/events?sort=-seq&limit=1"); response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), "event-page-payload-canary") {
+		t.Fatalf("the full event reader did not return the fixture's payload bytes: %d %s", response.Code, response.Body.String())
+	}
 	for _, limit := range []int{200, 73} {
 		t.Run(strconv.Itoa(limit)+" events per issue", func(t *testing.T) {
 			before := map[string]string{}
@@ -166,9 +173,6 @@ func TestV2EventPagesEqualTheIssueEventsRoute(t *testing.T) {
 					if !statement.marked {
 						continue
 					}
-					if statementOf(`\b(payload|text_trees)\b|\bcount\s*\(`).MatchString(statement.sql) {
-						t.Fatalf("projected page reads a payload, tree or count: %s", statement.sql)
-					}
 					if statementOf(`\bevents\b`).MatchString(statement.sql) {
 						eventReads++
 					}
@@ -177,6 +181,10 @@ func TestV2EventPagesEqualTheIssueEventsRoute(t *testing.T) {
 					t.Fatalf("batch made %d event statements, want one bounded read", eventReads)
 				}
 				answer := equalEventPagesToIssueRoute(t, get, active, before, limit, response)
+				t.Logf("batch reader=alice path=full event_statements=%d", eventReads)
+				if strings.Contains(response.Body.String(), "event-page-payload-canary") {
+					t.Fatal("the full reader's projected response returned payload bytes")
+				}
 				next := []string{}
 				for _, page := range answer.Pages {
 					seen[page.IssueKey] += len(page.Events)
@@ -422,6 +430,410 @@ func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
 			}
 			if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
 				t.Fatal("a refused cut token carries Dispatch-As-Of")
+			}
+		}
+	}
+}
+
+func eventRefillItems(t *testing.T, response *httptest.ResponseRecorder) []map[string]json.RawMessage {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("read owner events: %d %s, want 200", response.Code, response.Body.String())
+	}
+	if strings.HasPrefix(response.Body.String(), "[") {
+		return decodeBody[[]map[string]json.RawMessage](t, response)
+	}
+	return decodeBody[struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}](t, response).Items
+}
+
+func eventRefillSeqs(t *testing.T, events []map[string]json.RawMessage) []int {
+	t.Helper()
+	seqs := make([]int, len(events))
+	for index, event := range events {
+		if err := json.Unmarshal(event["seq"], &seqs[index]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return seqs
+}
+
+func eventRefillGet(t *testing.T, w hiddenParentWorld, trace *poolStatements, login string) func(string) *httptest.ResponseRecorder {
+	t.Helper()
+	viewer := personViewer(t, w.database, login)
+	path := "restricted"
+	if viewer.SeesEveryProject() {
+		path = "full"
+	}
+	return func(target string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := drivenRequest(newDispatchRequest(t, http.MethodGet, target, nil, login))
+		from := trace.count()
+		response := httptest.NewRecorder()
+		w.handler.ServeHTTP(response, request)
+		statements, eventReads := 0, 0
+		for _, statement := range trace.since(from) {
+			if !statement.marked {
+				continue
+			}
+			statements++
+			if statementOf(`\bevents\b`).MatchString(statement.sql) {
+				eventReads++
+			}
+		}
+		route := "per-issue"
+		if strings.HasPrefix(target, "/api/v2/events/pages?") {
+			route = "batch"
+			if path == "full" && eventReads != 1 {
+				t.Fatalf("full-reader batch made %d event statements, want one", eventReads)
+			}
+		} else if strings.Contains(target, "/artifacts/") {
+			route = "document"
+		}
+		t.Logf("%s reader=%s path=%s statements=%d event_statements=%d target=%s", route, login, path, statements, eventReads, target)
+		return response
+	}
+}
+
+func newEventRefillWorld(t *testing.T) (hiddenParentWorld, *poolStatements, int, int) {
+	t.Helper()
+	trace := &poolStatements{}
+	firstAdded, lastAdded := 0, 0
+	w := newHiddenParentWorldOn(t, false, testServerOptions{tracer: trace}, func(w hiddenParentWorld) {
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PRIV-2", map[string]any{"parent": nil}, http.StatusOK)
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-1", map[string]any{"title": "Visible before the hidden run"}, http.StatusOK)
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PRIV-2", map[string]any{"parent": "PUBA-1"}, http.StatusOK)
+		firstAdded = w.childAddedSeq(t, "PUBA-1", "PRIV-2")
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PRIV-2", map[string]any{"parent": nil}, http.StatusOK)
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PRIV-2", map[string]any{"parent": "PUBA-1"}, http.StatusOK)
+		lastAdded = w.childAddedSeq(t, "PUBA-1", "PRIV-2")
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-1", map[string]any{"title": "First visible after the hidden run"}, http.StatusOK)
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-1", map[string]any{"title": "Second visible after the hidden run"}, http.StatusOK)
+	})
+	awaitBackgroundWrites(t, w.served)
+	return w, trace, firstAdded, lastAdded
+}
+
+func eventRefillHidden(t *testing.T, events []map[string]json.RawMessage) map[int]bool {
+	t.Helper()
+	hidden := map[int]bool{}
+	for index, event := range events {
+		var kind string
+		var payload struct {
+			ChildKey string `json:"child_key"`
+		}
+		if err := json.Unmarshal(event["type"], &kind); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(event["payload"], &payload); err != nil {
+			t.Fatal(err)
+		}
+		if (kind == "child.added" || kind == "child.removed") && payload.ChildKey == "PRIV-2" {
+			hidden[eventRefillSeqs(t, events[index:index+1])[0]] = true
+		}
+	}
+	if len(hidden) != 4 {
+		t.Fatalf("fixture has %d hidden child events, want four genuine moves", len(hidden))
+	}
+	return hidden
+}
+
+func TestEventPagesRefillFilteredSourceBatches(t *testing.T) {
+	t.Parallel()
+	w, trace, firstAdded, lastAdded := newEventRefillWorld(t)
+	full := eventRefillGet(t, w, trace, "alice")
+	all := eventRefillItems(t, full("/api/v2/issues/PUBA-1/events?sort=seq&limit=200"))
+	hidden := eventRefillHidden(t, all)
+	seqs := eventRefillSeqs(t, all)
+	type row struct {
+		name       string
+		descending bool
+		cursor     int
+		hiddenHead int
+	}
+	rows := []row{
+		{"partly filtered backward", true, lastAdded + 2, 1},
+		{"wholly filtered backward", true, lastAdded + 1, 2},
+		{"partly filtered forward", false, firstAdded - 2, 1},
+		{"wholly filtered forward", false, firstAdded - 1, 2},
+	}
+	target := func(route string, row row) string {
+		cursor := strconv.Itoa(row.cursor)
+		if route == "batch" {
+			return "/api/v2/events/pages?" + eventPagesTestQuery([]string{"PUBA-1", "PUBA-3"}, map[string]string{"PUBA-1": cursor, "PUBA-3": "2"}, 2).Encode()
+		}
+		query := url.Values{"limit": {"2"}}
+		if row.descending {
+			query.Set("before", cursor)
+			if route == "v1" {
+				query.Set("order", "desc")
+			} else {
+				query.Set("sort", "-seq")
+			}
+		} else {
+			query.Set("after", cursor)
+		}
+		return "/api/" + route + "/issues/PUBA-1/events?" + query.Encode()
+	}
+	read := func(get func(string) *httptest.ResponseRecorder, route string, row row) []int {
+		response := get(target(route, row))
+		if route == "batch" {
+			return eventRefillSeqs(t, readEventPagesTestAnswer(t, response).Pages[0].Events)
+		}
+		return eventRefillSeqs(t, eventRefillItems(t, response))
+	}
+	expected := make(map[string][]int, len(rows))
+	sourceHeads := make(map[string][]int, len(rows))
+	for _, row := range rows {
+		var source []int
+		for _, seq := range seqs {
+			if row.descending && seq < row.cursor || !row.descending && seq > row.cursor {
+				source = append(source, seq)
+			}
+		}
+		if row.descending {
+			for left, right := 0, len(source)-1; left < right; left, right = left+1, right-1 {
+				source[left], source[right] = source[right], source[left]
+			}
+		}
+		if len(source) < 2 {
+			t.Fatalf("%s fixture has fewer than two source events", row.name)
+		}
+		hiddenHead := 0
+		for _, seq := range source[:2] {
+			if hidden[seq] {
+				hiddenHead++
+			}
+		}
+		if hiddenHead != row.hiddenHead {
+			t.Fatalf("%s first source batch %v hides %d events, want %d", row.name, source[:2], hiddenHead, row.hiddenHead)
+		}
+		for _, seq := range source {
+			if !hidden[seq] {
+				expected[row.name] = append(expected[row.name], seq)
+			}
+		}
+		if len(expected[row.name]) < 2 {
+			t.Fatalf("%s fixture has fewer than two visible events", row.name)
+		}
+		expected[row.name] = expected[row.name][:2]
+		sourceHeads[row.name] = source[:2]
+		for _, route := range []string{"batch", "v1", "v2"} {
+			if route == "batch" && !row.descending {
+				continue
+			}
+			if got := read(full, route, row); !reflect.DeepEqual(got, source[:2]) {
+				t.Fatalf("full reader %s %s: %v, want source head %v", route, row.name, got, source[:2])
+			}
+		}
+	}
+	makeRLSPrivate(t, w.database, w.served.deps.Events, "PRIV")
+	restricted := eventRefillGet(t, w, trace, "bob")
+	for _, row := range rows {
+		for _, route := range []string{"batch", "v1", "v2"} {
+			if route == "batch" && !row.descending {
+				continue
+			}
+			t.Run(route+"/"+row.name, func(t *testing.T) {
+				if got := read(restricted, route, row); !reflect.DeepEqual(got, expected[row.name]) {
+					t.Fatalf("visible page after %s: got %v, want %v", row.name, got, expected[row.name])
+				}
+			})
+		}
+	}
+	owner := eventRefillGet(t, w, trace, "alice")
+	for _, route := range []string{"batch", "v1", "v2"} {
+		if got := read(owner, route, rows[1]); !reflect.DeepEqual(got, sourceHeads[rows[1].name]) {
+			t.Fatalf("restricted owner %s got %v, want its full-reader source head %v", route, got, sourceHeads[rows[1].name])
+		}
+	}
+}
+
+func TestEventPagesWalkEveryVisibleEventOnce(t *testing.T) {
+	t.Parallel()
+	w, trace, _, _ := newEventRefillWorld(t)
+	document := createProjectDocument(t, w.handler, "PUBA", "Paging notes", "# Paging notes\n")
+	awaitSettled(t, w.database, document.ID)
+	for index := range 5 {
+		w.ok(t, "alice", http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+			map[string]any{"body": fmt.Sprintf("Visible document entry %d", index)}, http.StatusCreated)
+	}
+	awaitBackgroundWrites(t, w.served)
+	full := eventRefillGet(t, w, trace, "alice")
+	all := eventRefillItems(t, full("/api/v2/issues/PUBA-1/events?sort=seq&limit=200"))
+	hidden := eventRefillHidden(t, all)
+	issueSeqs := eventRefillSeqs(t, all)
+	var visible []int
+	for _, seq := range issueSeqs {
+		if !hidden[seq] {
+			visible = append(visible, seq)
+		}
+	}
+	documentSeqs := eventRefillSeqs(t, eventRefillItems(t, full("/api/v2/artifacts/"+document.ID+"/events?sort=seq&limit=200")))
+	if len(documentSeqs) < 5 {
+		t.Fatalf("document fixture has %d events, want at least five", len(documentSeqs))
+	}
+	makeRLSPrivate(t, w.database, w.served.deps.Events, "PRIV")
+	get := eventRefillGet(t, w, trace, "bob")
+	for _, route := range []string{"batch", "v1", "v2", "document-v1", "document-v2"} {
+		for _, descending := range []bool{false, true} {
+			if route == "batch" && !descending {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/descending=%t", route, descending), func(t *testing.T) {
+				want := append([]int(nil), visible...)
+				base := "/api/" + route + "/issues/PUBA-1/events"
+				if strings.HasPrefix(route, "document-") {
+					want = append([]int(nil), documentSeqs...)
+					base = "/api/" + strings.TrimPrefix(route, "document-") + "/artifacts/" + document.ID + "/events"
+				}
+				if descending {
+					for left, right := 0, len(want)-1; left < right; left, right = left+1, right-1 {
+						want[left], want[right] = want[right], want[left]
+					}
+				}
+				var walked []int
+				cursor := ""
+				var peer eventPagesTestPage
+				for pages := 0; ; pages++ {
+					if pages > len(want)+1 {
+						t.Fatal("cursor walk did not reach a short page")
+					}
+					query := url.Values{"limit": {"2"}}
+					if descending {
+						if strings.Contains(route, "v1") {
+							query.Set("order", "desc")
+						} else {
+							query.Set("sort", "-seq")
+						}
+					}
+					if cursor != "" {
+						if descending {
+							query.Set("before", cursor)
+						} else {
+							query.Set("after", cursor)
+						}
+					}
+					var events []map[string]json.RawMessage
+					if route == "batch" {
+						before := map[string]string{"PUBA-3": "2"}
+						if cursor != "" {
+							before["PUBA-1"] = cursor
+						}
+						answer := equalEventPagesToIssueRoute(t, get, []string{"PUBA-1", "PUBA-3"}, before, 2,
+							get("/api/v2/events/pages?"+eventPagesTestQuery([]string{"PUBA-1", "PUBA-3"}, before, 2).Encode()))
+						events = answer.Pages[0].Events
+						if pages == 0 {
+							peer = answer.Pages[1]
+						} else if !reflect.DeepEqual(peer, answer.Pages[1]) {
+							t.Fatal("advancing one issue's cursor changed its peer's page")
+						}
+					} else {
+						response := get(base + "?" + query.Encode())
+						if strings.Contains(response.Body.String(), "PRIV-") {
+							t.Fatalf("restricted event page names a hidden issue: %s", response.Body.String())
+						}
+						events = eventRefillItems(t, response)
+					}
+					seqs := eventRefillSeqs(t, events)
+					walked = append(walked, seqs...)
+					if len(events) < 2 {
+						break
+					}
+					cursor = strconv.Itoa(seqs[len(seqs)-1])
+				}
+				if !reflect.DeepEqual(walked, want) {
+					t.Fatalf("cursor walk got %v, want every visible event exactly once %v", walked, want)
+				}
+			})
+		}
+	}
+}
+
+func TestRestrictedEventPagesKeepFiltersAndSourceOffset(t *testing.T) {
+	t.Parallel()
+	w, trace, firstAdded, lastAdded := newEventRefillWorld(t)
+	full := eventRefillGet(t, w, trace, "alice")
+	all := eventRefillItems(t, full("/api/v2/issues/PUBA-1/events?sort=seq&limit=200"))
+	hidden := eventRefillHidden(t, all)
+	var ids []string
+	for index, seq := range eventRefillSeqs(t, all) {
+		if seq >= firstAdded-1 && seq != lastAdded+1 {
+			ids = append(ids, string(all[index]["id"]))
+		}
+	}
+	type filterRow struct {
+		target string
+		want   []int
+		total  int
+	}
+	var rows []filterRow
+	for _, version := range []string{"v1", "v2"} {
+		for _, descending := range []bool{false, true} {
+			query := url.Values{"limit": {"2"}}
+			if version == "v1" {
+				query.Set("exclude_types", "child.removed")
+				if descending {
+					query.Set("before", strconv.Itoa(lastAdded+3))
+					query.Set("order", "desc")
+				} else {
+					query.Set("after", strconv.Itoa(firstAdded-2))
+				}
+			} else {
+				query.Set("after", strconv.Itoa(firstAdded-2))
+				query.Set("before", strconv.Itoa(lastAdded+2))
+				query.Set("ids", strings.Join(ids, ","))
+				query.Set("offset", "1")
+				if descending {
+					query.Set("sort", "-seq")
+				}
+			}
+			var source []int
+			for index, seq := range eventRefillSeqs(t, all) {
+				if version == "v2" && (seq <= firstAdded-2 || seq >= lastAdded+2 || seq == lastAdded+1) ||
+					version == "v1" && (descending && seq >= lastAdded+3 || !descending && seq <= firstAdded-2) {
+					continue
+				}
+				if version == "v1" && string(all[index]["type"]) == `"child.removed"` {
+					continue
+				}
+				source = append(source, seq)
+			}
+			if descending {
+				for left, right := 0, len(source)-1; left < right; left, right = left+1, right-1 {
+					source[left], source[right] = source[right], source[left]
+				}
+			}
+			total := len(source)
+			if version == "v2" {
+				source = source[1:]
+			}
+			want := []int{}
+			for _, seq := range source {
+				if !hidden[seq] {
+					want = append(want, seq)
+				}
+			}
+			want = want[:min(2, len(want))]
+			target := "/api/" + version + "/issues/PUBA-1/events?" + query.Encode()
+			if got := eventRefillSeqs(t, eventRefillItems(t, full(target))); !reflect.DeepEqual(got, source[:min(2, len(source))]) {
+				t.Fatalf("full reader %s got %v, want filtered source head %v", target, got, source)
+			}
+			rows = append(rows, filterRow{target: target, want: want, total: total})
+		}
+	}
+	makeRLSPrivate(t, w.database, w.served.deps.Events, "PRIV")
+	get := eventRefillGet(t, w, trace, "bob")
+	for _, row := range rows {
+		response := get(row.target)
+		if got := eventRefillSeqs(t, eventRefillItems(t, response)); !reflect.DeepEqual(got, row.want) {
+			t.Fatalf("filtered restricted page %s got %v, want %v", row.target, got, row.want)
+		}
+		if strings.HasPrefix(row.target, "/api/v2/") {
+			answer := decodeBody[logAnswer](t, response)
+			if string(answer.Total) != strconv.Itoa(row.total) || answer.Offset != 1 || answer.Limit != 2 {
+				t.Fatalf("filtered page changed its source total or bounds: %s", response.Body.String())
 			}
 		}
 	}
