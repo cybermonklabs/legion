@@ -210,7 +210,7 @@ function viewer() {
       follower?.stop()
       const following = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn })
       follower = following
-      await until(`the live view reads ${path}`, () => following.caughtUp)
+      await following.read()
     },
     async watch(session = SESSION): Promise<void> {
       nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))

@@ -889,11 +889,9 @@ function lineEvents(raw: string, now: number, deliveries: CodexDeliveries): Code
 
 export interface TranscriptFollower {
   stop(): void
-  /** Reads what is available now, sharing any read already in progress. */
-  flush(): Promise<void>
-  readonly caughtUp: boolean
-  /** Calls once after the initial read or stop. The returned function cancels the call. */
-  onCaughtUp(callback: () => void): () => void
+  /** Reads through a size snapshot taken after this call, even when another read is in flight.
+   *  A missing file waits for a later poll. Stop releases pending reads without reading more. */
+  read(signal?: AbortSignal): Promise<void>
 }
 
 const TRANSCRIPT_POLL_MS = 500
@@ -932,26 +930,33 @@ export function followTranscript(
   let partial: Uint8Array[] = []
   let lineStart = 0
   let stopped = false
-  let reading: Promise<void> | undefined
+  let reading = false
   let again = false
   let watcher: FSWatcher | undefined
-  let caughtUp = false
-  const catchUpCallbacks = new Set<() => void>()
-  const decoder = new TextDecoder()
-  const finishCatchUp = (): void => {
-    if (caughtUp) return
-    caughtUp = true
-    for (const callback of catchUpCallbacks) {
-      catchUpCallbacks.delete(callback)
-      callback()
+  let requested = 0
+  const readers = new Map<number, () => void>()
+  const finishRead = (through: number): void => {
+    for (const [request, resolve] of readers) {
+      if (request > through) break
+      readers.delete(request)
+      resolve()
     }
   }
+  const decoder = new TextDecoder()
 
   const read = async (): Promise<void> => {
     if (stopped) return
+    if (reading) {
+      again = true
+      return
+    }
+    reading = true
     try {
       do {
         again = false
+        // A request made after this pass starts needs another pass: this one's size snapshot
+        // may already be stale, even while its lines or its file close are still being awaited.
+        const through = requested
         let handle: Awaited<ReturnType<typeof open>> | undefined
         try {
           handle = await open(path, "r")
@@ -986,13 +991,13 @@ export function followTranscript(
             }
             if (from < chunk.length) partial.push(chunk.subarray(from))
           }
-          finishCatchUp()
+          finishRead(through)
         } finally {
           await handle.close()
         }
         if (watcher === undefined && !stopped) {
           try {
-            watcher = watch(path, () => void flush())
+            watcher = watch(path, () => void read())
             watcher.on("error", () => undefined)
           } catch {
             // No change notifications here: the poll below reads the file anyway.
@@ -1004,38 +1009,33 @@ export function followTranscript(
         `could not read the ${options.name ?? "Codex"} transcript ${path}: ${String(error)}`,
       )
     } finally {
-      reading = undefined
+      reading = false
     }
   }
 
-  const flush = (): Promise<void> => {
-    if (reading === undefined) reading = read()
-    else again = true
-    return reading
-  }
-  const timer = setInterval(() => void flush(), pollMs)
+  const timer = setInterval(() => void read(), pollMs)
   timer.unref?.()
-  void flush()
+  void read()
   return {
-    get caughtUp() {
-      return caughtUp
-    },
-    onCaughtUp: (callback) => {
-      if (caughtUp) {
-        callback()
-        return () => undefined
+    read: (signal) => {
+      if (signal?.aborted) return Promise.reject(signal.reason)
+      if (stopped) return Promise.resolve()
+      const request = ++requested
+      const result = Promise.withResolvers<void>()
+      const abort = (): void => {
+        readers.delete(request)
+        result.reject(signal?.reason)
       }
-      catchUpCallbacks.add(callback)
-      return () => {
-        catchUpCallbacks.delete(callback)
-      }
+      readers.set(request, result.resolve)
+      signal?.addEventListener("abort", abort, { once: true })
+      void read()
+      return result.promise.finally(() => signal?.removeEventListener("abort", abort))
     },
-    flush,
     stop: () => {
       stopped = true
       clearInterval(timer)
       watcher?.close()
-      finishCatchUp()
+      finishRead(requested)
     },
   }
 }

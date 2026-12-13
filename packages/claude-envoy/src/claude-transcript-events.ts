@@ -655,9 +655,7 @@ export function followClaudeTranscriptEvents(
           },
         },
       )
-      const caughtUp = Promise.withResolvers<void>()
-      follower.onCaughtUp(caughtUp.resolve)
-      return caughtUp.promise.then(() => {
+      return follower.read().then(() => {
         if (abort.signal.aborted || initial === undefined) return
         const caughtUp = [...initial.values()]
         initial = undefined
@@ -676,6 +674,6 @@ export function followClaudeTranscriptEvents(
       abort.abort()
       follower?.stop()
     },
-    flush: () => (initial === undefined ? follower?.flush() : undefined),
+    flush: () => (initial === undefined ? follower?.read() : undefined),
   }
 }
