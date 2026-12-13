@@ -1,28 +1,31 @@
 /**
  * Flanks attention runs in the writer's tree of a document holding a formula, after math's digit
- * pass, never in the live document. Adjacent attention nodes with the same marker fuse their
- * closer and opener into one run. mdast judges those delimiters separately. A fused run needs
- * matching letter classes on both sides in both Goldmark and micromark. References supply
- * punctuation to both readers and can require a reference at the other end of a one-character
- * text or outside its mark too. Each component of boundaries is one transaction, met in the unit's
- * order, and keeps, whole or not at all, the first of these that holds: the closure by both
- * readers' letters, completed and checked with the writer's own markers (`closeBoth`); then the
- * standard alternate markers, strong written with `_` and emphasis with `*`, then strong with `*`
- * and emphasis with `_`, each a palette of markers and references together (`tryPalette`), as
- * Go's mathAttentionFlanks does. Each stands only where every boundary of the component, and each
- * unit edge its spans reach, holds in both readers' own classes, whitespace apart from punctuation
- * (`settle`). These component choices are provisional: delimiter pairing can cross a longer text.
- * `attention-readback.ts` chooses a common writing, prefers the common base where it already
- * holds, or tries empty links around attention delimiters. Their empty labels contribute no
- * document content. This spelling is read back before it stands, and stays outside all link
- * labels and opaque source. A rejected fallback retains an earlier supported writing, or the base
- * rather than a failed partial repair.
+ * pass, never in the live document: strong, emphasis and strikethrough alike. A strikethrough's
+ * `~~` is judged by the same flanking as a `*` run, in each reader's own classes, without the
+ * widening a `*` run takes beside mark syntax, has no alternate marker, and never fuses with a `*`
+ * or `_` run. Adjacent attention nodes with the same marker fuse their closer and opener into one
+ * run. mdast judges those delimiters separately. A fused run needs matching letter classes on both
+ * sides in both Goldmark and micromark. References supply punctuation to both readers and can
+ * require a reference at the other end of a one-character text or outside its mark too. Each
+ * component of boundaries is one transaction, met in the unit's order, and keeps, whole or not at
+ * all, the first of these that holds: the closure by both readers' letters, completed and checked
+ * with the writer's own markers (`closeBoth`); then the standard alternate markers, strong written
+ * with `_` and emphasis with `*`, then strong with `*` and emphasis with `_`, each a palette of
+ * markers and references together (`tryPalette`), as Go's mathAttentionFlanks does. Each stands
+ * only where every boundary of the component, and each unit edge its spans reach, holds in both
+ * readers' own classes, whitespace apart from punctuation (`settle`). A junction inside a link label
+ * is no boundary: the label takes no reference. These component choices are provisional: delimiter
+ * pairing can cross a longer text. `attention-readback.ts` chooses a common writing among the
+ * candidates Go's inlineWithEscapes tries, in its order.
  *
- * A palette's markers are this write's own choice for whole strong and emphasis nodes, never a
- * document attribute: the scanner, the strong and emphasis handlers and their `peek` read one
- * node-to-marker map (`spellMarkers`). A tree with no formula keeps the base writer's bytes. The
- * readers' rules for a character beside a run are `./attention-rules`'s; this module walks the
- * tree and plans with them.
+ * Every reference this write adds beside an attention run is decimal, as Go writes it: the
+ * plan's, and a space or a tab just inside a strong, emphasis or strikethrough run, which Go's text
+ * writer writes as one (`writeEdgeWhitespace`); the strong and emphasis handlers write none of
+ * mdast-util-to-markdown's own (`writeAttentionUnencoded`). A palette's markers are this write's
+ * own choice for whole strong and emphasis nodes, never a document attribute: the scanner, the
+ * strong and emphasis handlers and their `peek` read one node-to-marker map (`spellMarkers`). A
+ * tree with no formula keeps the base writer's bytes. The readers' rules for a character beside a
+ * run are `./attention-rules`'s; this module walks the tree and plans with them.
  */
 import type { Handle, State } from "mdast-util-to-markdown";
 import {
@@ -32,7 +35,6 @@ import {
   type WriteNode,
 } from "./attention-readback";
 import {
-  encodes,
   goldmarkClass,
   letter,
   losslessReference,
@@ -223,10 +225,13 @@ function literalEdges(node: WriteNode): WrittenNode {
   return { node, first: head, last: tail };
 }
 
-/** The inner edge of a mark only extends a run written with that same marker. */
+/**
+ * The inner edge of a mark only extends a run written with that same marker; a tilde inside a `*`
+ * or `_` run is unknown, as micromark lets the run beside it flank both ways.
+ */
 function runEdge(node: WrittenNode | undefined, runMarker: string, last: boolean) {
   if (node?.marker !== undefined && node.marker !== runMarker) {
-    return { character: node.marker };
+    return node.marker === "~" ? undefined : { character: node.marker };
   }
   return last ? node?.last : node?.first;
 }
@@ -316,7 +321,97 @@ function spellMarkers(
   }
 }
 
+const attentionTypes: Record<string, true | undefined> = {
+  strong: true,
+  emphasis: true,
+  delete: true,
+};
+
+/**
+ * Writes the space or tab that opens or ends a strong, emphasis or strikethrough node's own text,
+ * just inside its delimiter run, as the decimal reference Go's text writer writes there
+ * (needsInlineEscape's opener and closer): a delimiter beside whitespace opens or closes nothing.
+ * It runs before the plan, so the planner reads each such edge as the punctuation it is written
+ * as, as Go's mathWrittenEdges does, and every writing of the unit holds it.
+ */
+function writeEdgeWhitespace(node: WriteNode): void {
+  for (const child of node.children ?? []) writeEdgeWhitespace(child);
+  if (attentionTypes[node.type] !== true) return;
+  const children = node.children ?? [];
+  const first = edgeChild(node, false);
+  const last = edgeChild(node, true);
+  const edges = new Map<WriteNode, number>();
+  for (const [text, end] of [
+    [first, referenceFirst],
+    [last, referenceLast],
+  ] as const) {
+    const character =
+      text?.type === "text" ? edgeCharacter(text.value ?? "", end === referenceLast) : undefined;
+    if (text !== undefined && (character === " " || character === "\t")) {
+      edges.set(text, (edges.get(text) ?? 0) | end);
+    }
+  }
+  if (edges.size === 0) return;
+  const written: WriteNode[] = [];
+  for (const child of children) {
+    const ends = edges.get(child);
+    if (ends === undefined) {
+      written.push(child);
+      continue;
+    }
+    let value = child.value ?? "";
+    if (ends & referenceFirst) {
+      written.push({ type: "dispatchNumericReference", value: value[0] });
+      value = value.slice(1);
+    }
+    const tail =
+      ends & referenceLast && value !== ""
+        ? { type: "dispatchNumericReference", value: value.slice(-1) }
+        : undefined;
+    if (tail !== undefined) value = value.slice(0, -1);
+    child.value = value;
+    if (value !== "") written.push(child);
+    if (tail !== undefined) written.push(tail);
+  }
+  node.children = written;
+}
+
+/**
+ * Writes strong and emphasis as mdast-util-to-markdown's handlers do, without their encodeInfo:
+ * in a document holding a formula a reference beside an attention run is the plan's or the text
+ * writer's, decimal, as Go writes it, never the base writer's own hexadecimal one, which Go has no
+ * counterpart of.
+ */
+function writeAttentionUnencoded(state: State): void {
+  for (const type of ["strong", "emphasis"] as const) {
+    const handle = state.handlers[type] as Handle & { peek?: Handle };
+    state.handlers[type] = Object.assign(
+      (...[node, , current, info]: Parameters<Handle>) => {
+        const marker = current.options[type] ?? "*";
+        const run = type === "strong" ? marker + marker : marker;
+        const exit = current.enter(type);
+        const tracker = current.createTracker(info);
+        const before = tracker.move(run);
+        const between = tracker.move(
+          current.containerPhrasing(node as Parameters<State["containerPhrasing"]>[0], {
+            after: marker,
+            before,
+            ...tracker.current(),
+          })
+        );
+        const after = tracker.move(run);
+        exit();
+        return before + between + after;
+      },
+      { peek: handle.peek }
+    );
+  }
+}
+
 export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting | undefined {
+  writeEdgeWhitespace(node);
+  writeAttentionUnencoded(state);
+  let labels = 0;
   const pending: Boundary[] = [];
   const originals = new Map<WriteNode, WriteNode>();
   const originalLinks = new WeakMap<WriteNode, WriteNode>();
@@ -340,6 +435,7 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
   // The markers palettes chose, made at the first palette tried.
   let markers: Map<WriteNode, AttentionMarker> | undefined;
   function markerOf(node: WriteNode): string | undefined {
+    if (node.type === "delete") return "~";
     if (node.type !== "strong" && node.type !== "emphasis") return undefined;
     return markers?.get(node) ?? baseline[node.type];
   }
@@ -538,7 +634,7 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
   function descend(node: WriteNode, last: boolean, opens: boolean): WriteNode | undefined {
     let current: WriteNode | undefined = node;
     while (current?.children !== undefined) {
-      tokens.push(current.type === "delete" ? "~" : markerOf(current));
+      tokens.push(markerOf(current));
       opening.push(opens);
       current = edgeChild(current, last);
     }
@@ -560,12 +656,9 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
     };
   }
   /**
-   * Whether a junction holds under the markers and references chosen now: every `*` or `_` run of
-   * its marks can open and close as they need in both readers, beside known characters; no run
-   * touches a text's own `*` or `_`, which Go's escapes do not keep apart from every run, as this
-   * writer's do, and which can pair with a run of its own character; and no marker asks
-   * the base writer for a reference of its own. Marks close innermost first, then open outermost
-   * first. Go's mathAttentionClosure.junctionHolds.
+   * Every `*`, `_` or `~` run must flank in both readers, a `~` run as one strikethrough's `~~`.
+   * A text's own delimiter beside it can pair with `*` or `_` or lengthen `~` past what either
+   * reader reads. Go's mathAttentionClosure.junctionHolds.
    */
   function junctionHolds(junction: Junction): boolean {
     tokens.length = 0;
@@ -591,7 +684,7 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
       let to = from;
       while (to + 1 < count && tokens[to + 1] === tokens[from]) to++;
       const marker = tokens[from];
-      if (marker === "*" || marker === "_") {
+      if (marker === "*" || marker === "_" || marker === "~") {
         let opens = false;
         let closes = false;
         for (let at = from; at <= to; at++) {
@@ -600,11 +693,15 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
         }
         const before = beside(from - 1);
         const after = beside(to + 1);
+        const refused =
+          marker === "~"
+            ? to !== from || before.character === "~" || after.character === "~"
+            : attentionCharacters.has(before.character ?? "") ||
+              attentionCharacters.has(after.character ?? "");
         if (
+          refused ||
           !before.known ||
           !after.known ||
-          attentionCharacters.has(before.character ?? "") ||
-          attentionCharacters.has(after.character ?? "") ||
           !runHolds(marker, opens, closes, before, after, "goldmark") ||
           !runHolds(marker, opens, closes, before, after, "micromark")
         ) {
@@ -612,14 +709,6 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
         }
       }
       from = to + 1;
-    }
-    for (let at = 0; at < count; at++) {
-      const marker = tokens[at];
-      if (marker !== "*" && marker !== "_") continue;
-      const before = beside(at - 1);
-      const after = beside(at + 1);
-      const [outside, inside] = opening[at] ? [before, after] : [after, before];
-      if (encodes(outside.micromark, inside.micromark, marker)) return false;
     }
     return true;
   }
@@ -886,7 +975,9 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
   function collect(node: WriteNode): WrittenNode {
     const from = pending.length;
     const attentionFrom = attentions;
-    if (node.type === "strong" || node.type === "emphasis") attentions++;
+    if (attentionTypes[node.type] === true) attentions++;
+    const linked = node.type === "link" || node.type === "linkReference";
+    if (linked) labels++;
     let first: WrittenNode | undefined;
     let previous: WrittenNode | undefined;
     if (node.children === undefined) leaves++;
@@ -895,7 +986,7 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
       const position = leaves;
       const current = collect(child);
       if (emptyText(child)) continue;
-      if (previous !== undefined) {
+      if (previous !== undefined && labels === 0) {
         if (previous.marker !== undefined && previous.marker === current.marker) {
           boundary(previous.last, current.first, true, previous, current, position);
         } else {
@@ -910,6 +1001,7 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
       first ??= current;
       previous = current;
     }
+    if (linked) labels--;
     // A unit is one paragraph's, heading's or table cell's phrasing, through its marks and links:
     // the inline run Go's mathAttentionFlanks takes. Phrasing outside a textblock is the root's.
     if (unitTypes.has(node.type)) {

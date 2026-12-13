@@ -163,6 +163,7 @@ import {
   mathCreatable,
   mathInputPlugin,
   mathSchemas,
+  serializeKeepingMarkEdgeSpaces,
   withoutEmptyInlineMath,
   withTextGroupSoftBreaksAsSpaces,
 } from "./math";
@@ -989,7 +990,10 @@ async function theConstruction(
     setDefaultMarkdownParser(ctx.get(parserCtx));
     const serialize = ctx.get(serializerCtx);
     ctx.set(serializerCtx, (doc) =>
-      serialize(withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)))
+      serializeKeepingMarkEdgeSpaces(
+        withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)),
+        serialize
+      )
     );
   });
 

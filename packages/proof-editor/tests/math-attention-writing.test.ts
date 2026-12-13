@@ -105,6 +105,47 @@ test("a palette beside a text's own underscore keeps the writer's markers", asyn
   }
 });
 
+// Strikethrough is a third attention kind, planned, referenced and separated as strong and
+// emphasis are; a run a link label cannot hold is written outside the label; no reference beside an
+// attention run is the base writer's own hexadecimal one; a mark's edge space stays inside it as a
+// decimal reference. Both writers write Go's text of each row, which reads back as its tree
+// through a second save.
+for (const list of [
+  "attention_strikes",
+  "attention_link_labels",
+  "attention_references",
+  "mark_edge_spaces",
+] as const) {
+  test(`Go's ${list} rows are written alike and read back`, async () => {
+    const reader = await creatingEngine();
+    const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
+    const rows = mathCanonicalData[list];
+    expect(rows.length).toBeGreaterThan(0);
+    for (const engine of engines) {
+      for (const row of rows) expectWrittenTreeReadsBack(engine, row, reader);
+    }
+  });
+}
+
+test("a cell's edge references have the same attention spelling as Go", async () => {
+  const reader = await creatingEngine();
+  for (const engine of [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })]) {
+    for (const row of mathCanonicalData.attention_cells) {
+      const expected = row.written
+        .split("\n")
+        .filter((line) => line.startsWith("|"))
+        .at(-1);
+      expectStableTreeReadsBack(engine, row.tree, reader, (written) => {
+        const cell = written
+          .split("\n")
+          .filter((line) => line.startsWith("|"))
+          .at(-1);
+        expect([row.name, cell?.replace(/ +\|$/, " |")]).toEqual([row.name, expected]);
+      });
+    }
+  }
+});
+
 // A document with no formula keeps the base writer's bytes for a fused delimiter run: that run
 // loses a mark on read-back, but the base defect is not this writer's to change.
 test("a document with no formula writes a fused delimiter run with the base writer's bytes", async () => {

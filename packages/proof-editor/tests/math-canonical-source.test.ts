@@ -612,9 +612,9 @@ test("soft breaks keep exact formula bytes when a later boundary needs a line sl
     const before = live.toJSON();
     const want = withoutIds(insert(canonical, true).toJSON());
     // Both spaces still read back. The last one ends the line and the preceding one is
-    // protected from line-end trimming (Go spells its reference as &#32;).
+    // protected from line-end trimming by its decimal reference, as Go spells it.
     const written =
-      row.name === "later formula" ? "$\\text{a$&#x20;\n$}$\n" : row.written.replace("$ ", "$  ");
+      row.name === "later formula" ? "$\\text{a$&#32;\n$}$\n" : row.written.replace("$ ", "$  ");
     let current = live;
     for (let pass = 0; pass < 2; pass++) {
       expect(engine.serializeMarkdown(current)).toBe(written);

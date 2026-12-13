@@ -304,6 +304,31 @@ test("a paragraph holding a formula escapes a line the readers refuse as a direc
   }
 });
 
+test("a document holding a formula keeps the edge spaces of a mark's text and of a cell's text through a save", async () => {
+  // Milkdown's serializer moves a mark's edge spaces out of the mark, and GFM trims a cell's edge
+  // spaces; in a document holding a formula the writer keeps both, as pmdoc's writer does, so on
+  // an engine that creates math and on one that only writes stored math the tree reads back whole.
+  const ordinary = await createHeadlessProof({ blockSchema });
+  const staged = await createHeadlessProof({ blockSchema: stagedSchema });
+  const stored = staged.parseMarkdown(
+    "$x$ &#97;**&#32;**[ ](/target)\n\n| h |\n| --- |\n| &#32;b c&#32; |\n"
+  );
+  const texts: [string, string[]][] = [];
+  stored.descendants((node) => {
+    if (node.isText) texts.push([node.text ?? "", node.marks.map((mark) => mark.type.name)]);
+  });
+  expect(formulas(stored)).toEqual(["x"]);
+  expect(texts).toContainEqual([" ", ["strong"]]);
+  expect(texts).toContainEqual([" ", ["link"]]);
+  expect(texts).toContainEqual([" b c ", []]);
+  const shape = (doc: ProseMirrorNode) =>
+    JSON.stringify(doc.toJSON(), (key, value) => (key === "blockId" ? undefined : value));
+  for (const engine of [ordinary, staged]) {
+    const written = engine.serializeMarkdown(stored);
+    expect(shape(staged.parseMarkdown(written))).toBe(shape(stored));
+  }
+});
+
 test("mixed stored code and native display math keep their kinds and source through edits", async () => {
   const ordinary = await createHeadlessProof({ blockSchema });
   const staged = await createHeadlessProof({ blockSchema: stagedSchema });

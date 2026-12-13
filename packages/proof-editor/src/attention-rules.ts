@@ -1,11 +1,10 @@
 /**
  * The attention rules of the two readers a document holding a formula is written for, Goldmark
- * and micromark: the class each gives a character beside a delimiter run, whether a run of `*` or
- * `_` between two sides can open and close, whether the base writer spells a character beside a
- * marker as a reference of its own, and whether a numeric reference names its character. They
- * read characters and sides alone, never a tree, and keep no state: `./fused-delimiter-runs` walks
- * the writer's tree and plans its references and markers with them. Go's writer holds the same
- * rules (packages/envoy/internal/dispatch/pmdoc/attention_markers.go).
+ * and micromark: the class each gives a character beside a delimiter run, whether a run of `*`,
+ * `_` or `~` between two sides can open and close, and whether a numeric reference names its
+ * character. They read characters and sides alone, never a tree, and keep no state:
+ * `./fused-delimiter-runs` walks the writer's tree and plans its references and markers with them.
+ * Go's writer holds the same rules (packages/envoy/internal/dispatch/pmdoc/attention_markers.go).
  */
 import {
   markdownLineEndingOrSpace,
@@ -50,9 +49,10 @@ export function micromarkClass(character: string): number {
 /**
  * Whether a run of `marker` between `beside` and `after` can open where `opens` and close where
  * `closes`, in `reader`'s classes, as micromark's attention judges it: by its flanking, widened by
- * mark syntax of `*`, `_` or `~` on either side, and for `_`, which opens only with no letter
- * before it, or where it cannot close, and closes only with no letter after it, or where it cannot
- * open. Go's attentionRunHolds, which its editorRules reader shares.
+ * mark syntax of `*`, `_` or `~` on either side for a `*` or `_` run, never for a strikethrough's
+ * `~` run, and for `_`, which opens only with no letter before it, or where it cannot close, and
+ * closes only with no letter after it, or where it cannot open. Go's attentionRunHolds, which its
+ * editorRules reader shares.
  */
 export function runHolds(
   marker: string,
@@ -64,21 +64,15 @@ export function runHolds(
 ): boolean {
   const left = beside[reader];
   const right = after[reader];
-  let open = (right !== space && (right !== punctuation || left !== letter)) || after.marker;
-  let close = (left !== space && (left !== punctuation || right !== letter)) || beside.marker;
+  const widens = marker !== "~";
+  let open =
+    (right !== space && (right !== punctuation || left !== letter)) || (widens && after.marker);
+  let close =
+    (left !== space && (left !== punctuation || right !== letter)) || (widens && beside.marker);
   if (marker === "_") {
     [open, close] = [open && (left !== letter || !close), close && (right !== letter || !open)];
   }
   return (!opens || open) && (!closes || close);
-}
-
-/**
- * Whether the base writer's encodeInfo writes a character beside a marker as a reference of its
- * own, given the classes outside and inside it: Go writes no such reference, so a palette is kept
- * only where none of its markers asks for one. Go's attentionEncodes.
- */
-export function encodes(outside: number, inside: number, marker: string): boolean {
-  return outside === letter ? inside !== letter || marker === "_" : inside === space;
 }
 
 /**

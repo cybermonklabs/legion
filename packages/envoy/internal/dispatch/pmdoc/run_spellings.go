@@ -84,118 +84,106 @@ import (
 //
 // Last, where no writing reads back under inlineMarkdown, the run is written in a spelling for each
 // of its segments, each chosen as the search would choose it for that segment alone
-// (spellBySegment), and kept where that reads back under inlineMarkdown. Where that fails too in
-// the search of a document holding a formula whose plan writes no alternate markers
-// (inlineContext.goldmarkPreferredRetry), and the Goldmark-preferred plan, which tries micromark's
-// closure after Goldmark's, writes other references (mathAttentionFlanks), the search runs again
-// with those references: the first spelling, then those of runSpellings, lastResorts and
-// finalResorts that open marks as written, the only ones that write those references, each list
-// ranked as above and every writing read whole. The search reports an own-reader success, or
-// restores its first writing provisionally; inlineWithEscapes decides the complete textblock
-// before it is kept.
+// (spellBySegment), and kept where that reads back under inlineMarkdown. The search reports an
+// own-reader success, or restores its first writing provisionally; inlineWithEscapes decides the
+// complete textblock before it is kept.
 //
-// A document holding a formula first plans its attention boundaries with the alternate markers
-// (mathMarkers), which a component whose closure by both readers' letters fails tries before any
-// reader's own closure. Where the plan writes a span with `_`, the run is searched with that plan
-// first, with each writing read back whole, always, under inlineMarkdown and the browser's
-// attention classes (inlineReadbacks.depth), and a writing that does not order its marks as
-// written spells them with `*`. Where no writing of that search reads back, the markers and their
-// references are taken back together and the run is searched again with the plan without them.
-// Where the run holds strong or emphasis, each search with the plan tries each spelling that
-// escapes a tilde first with it written `\~`, as the browser editor writes it, then as its
-// reference (backslashTildesFirst). The writer keeps the reference elsewhere because stored
-// documents hold it (textEscape), and none of them holds the math grammar.
-//
-// The complete writing is also read back under the browser's attention classes. Otherwise the
-// unplanned base writing is searched and preferred where both readers hold it. Last, empty links
-// surround each strong and emphasis delimiter outside link labels, separating it from adjacent
-// syntax and from whitespace inside its span. Only a whole read under both readers keeps this
-// spelling. A rejected separator restores an earlier supported writing, or the base where neither
-// was supported; a failed partial reference repair is never the default restoration.
+// A textblock of a document holding a formula that holds strong, emphasis or strikethrough is
+// written in the candidates the browser editor's writer tries too (formulaAttention), in the same
+// order, each kept only where it reads back whole under both readers' classes, inlineMarkdown and
+// browserAttentionMarkdown: first the plan of its attention boundaries (mathAttentionFlanks), its
+// references and alternate markers, then the unplanned base writing, then, where a text is written
+// under a link and an attention mark, the base writing with each link's mark inside the attention
+// marks (marksLinksInside), which writes a run that does not hold inside a label outside it and
+// splits the link at its edges into links of the same destination and title, and last empty links
+// around each strong, emphasis and strikethrough delimiter outside link labels, separating it from
+// adjacent syntax and from whitespace inside its span. The plan's search and the base's try only
+// spellings that write no flanking reference beyond the plan's and open marks as written, and each
+// writes every `*`, `_` and `~` of its text escaped with a backslash, as the browser editor writes
+// them; each writing is read whole. Where no candidate reads back under both, the planned writing
+// stands where it reads back under one reader and the base writing under neither, and the base
+// writing otherwise, as the browser decides.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
 	if !r.holdsFormula {
-		r.spellRun(nodes, prefix, context, false, nil)
+		r.spellRun(nodes, prefix, context, nil)
+		return
+	}
+	plan := mathAttentionFlanks(nodes, context.boundaries.cell)
+	if !plan.attention {
+		r.spellRun(nodes, prefix, context, nil)
 		return
 	}
 	from := r.b.Len()
-	plan := mathAttentionFlanks(nodes, context.boundaries.cell, mathRetryMarkers)
-	var readbacks *inlineReadbacks
-	if plan.attention {
-		readbacks = &inlineReadbacks{
-			labels: referencedLabels(nodes), signature: inlineSignature(nodes), math: r.math,
-			results: make(map[inlineReadKey]inlineReadResult),
-		}
-		context.backslashTildes = true
+	readbacks := &inlineReadbacks{
+		labels: referencedLabels(nodes), signature: inlineSignature(nodes), math: r.math,
+		results: make(map[inlineReadKey]inlineReadResult),
 	}
-	if plan.markers != nil {
-		context.mathFlanks, context.mathMarkers = plan.references, plan.markers
-		if r.spellRun(nodes, prefix, context, false, readbacks) || r.err != nil {
-			return
-		}
-		r.b.Truncate(from)
-		plan = mathAttentionFlanks(nodes, context.boundaries.cell, 0)
-	}
-	context.mathFlanks, context.mathMarkers, context.goldmarkPreferredRetry = plan.references, nil, true
-	preferredReads := r.spellRun(nodes, prefix, context, plan.fallback, readbacks)
-	if r.err != nil || !plan.attention {
-		return
-	}
-	preferredSource := inlineReadbackSource(r.b.Bytes()[from:], prefix)
-	preferredBrowser, _ := readbacks.read(preferredSource, browserAttentionMarkdown)
-	if preferredReads && preferredBrowser {
-		return
-	}
-	// Compare whole writings, not independently settled reference components:
-	// delimiter pairing can cross the two ends of a longer text.
-	preferred := preferredSource
-	if prefix != "" {
-		preferred = string(r.b.Bytes()[from:])
-	}
-	r.b.Truncate(from)
-	context.mathFlanks, context.mathMarkers, context.backslashTildes, context.goldmarkPreferredRetry = nil, nil, false, false
-	baseReads := r.spellRun(nodes, prefix, context, false, readbacks)
+	context.formulaAttention = true
+	context.mathFlanks, context.mathMarkers = plan.references, plan.markers
+	plannedOwn := r.spellRun(nodes, prefix, context, readbacks)
 	if r.err != nil {
 		return
 	}
-	baseSource := inlineReadbackSource(r.b.Bytes()[from:], prefix)
-	baseBrowser, _ := readbacks.read(baseSource, browserAttentionMarkdown)
-	if baseReads && baseBrowser {
+	plannedBrowser, _ := readbacks.read(inlineReadbackSource(r.b.Bytes()[from:], prefix), browserAttentionMarkdown)
+	if plannedOwn && plannedBrowser {
 		return
 	}
-	base := baseSource
-	if prefix != "" {
-		base = string(r.b.Bytes()[from:])
-	}
+	planned := string(r.b.Bytes()[from:])
 	r.b.Truncate(from)
-	r.writeInlineRun(nodes, prefix, context, runSpelling{
-		escapes: delimitersAll, angleURLs: true, tildeBackslash: true, codeAlone: true,
-		separateAttention: true,
-	})
-	if readbacks.depth(inlineReadbackSource(r.b.Bytes()[from:], prefix), true) > 0 {
+	context.mathFlanks, context.mathMarkers = nil, nil
+	baseOwn := r.spellRun(nodes, prefix, context, readbacks)
+	if r.err != nil {
 		return
 	}
-	// A rejected separator, including one suppressed inside a link label, never
-	// replaces an earlier supported writing. With neither supported, keep base.
+	baseBrowser, _ := readbacks.read(inlineReadbackSource(r.b.Bytes()[from:], prefix), browserAttentionMarkdown)
+	if baseOwn && baseBrowser {
+		return
+	}
+	base := string(r.b.Bytes()[from:])
+	for _, spelling := range []runSpelling{
+		{escapes: delimitersAll, angleURLs: true, tildeBackslash: true, codeAlone: true, order: marksLinksInside},
+		{escapes: delimitersAll, angleURLs: true, tildeBackslash: true, codeAlone: true, separateAttention: true},
+	} {
+		if spelling.order == marksLinksInside && !attentionInLabel(nodes, context.boundaries.cell) {
+			continue
+		}
+		r.b.Truncate(from)
+		r.writeInlineRun(nodes, prefix, context, spelling)
+		if r.err != nil || readbacks.depth(inlineReadbackSource(r.b.Bytes()[from:], prefix), true) > 0 {
+			return
+		}
+	}
 	r.b.Truncate(from)
-	if !baseReads && (preferredReads || preferredBrowser && !baseBrowser) {
-		r.b.WriteString(preferred)
+	if !baseOwn && !baseBrowser && (plannedOwn || plannedBrowser) {
+		r.b.WriteString(planned)
 	} else {
 		r.b.WriteString(base)
 	}
 }
 
+// attentionInLabel reports whether a text of nodes is written under a link and a strong,
+// emphasis or strikethrough mark, which the links-inside order writes outside the link's label
+// (marksLinksInside).
+func attentionInLabel(nodes []*Node, escapePipes bool) bool {
+	for _, node := range nodes {
+		if marks := writtenMarks(node, escapePipes, true); containsMark(marks, "link") && slices.ContainsFunc(marks, attentionMark) {
+			return true
+		}
+	}
+	return false
+}
+
 // spellRun writes nodes in their first spelling and searches the others as inlineWithEscapes
 // says, and reports whether the writing it keeps reads back under inlineMarkdown, or needs no
-// read. fallback is whether context's references hold a component's closure by Goldmark's letters
-// alone (mathAttentionPlan.fallback), so the first writing is read back even where its text calls
-// for no read. A run written with the alternate markers (context.mathMarkers) is always read back,
-// whole, and under the browser's attention classes as well (inlineReadbacks.depth).
-func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext, fallback bool, readbacks *inlineReadbacks) bool {
+// read. A run of a formula attention writing (context.formulaAttention) is always read back,
+// whole, and one written with the alternate markers (context.mathMarkers) under the browser's
+// attention classes as well (inlineReadbacks.depth).
+func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext, readbacks *inlineReadbacks) bool {
 	markers := context.mathMarkers != nil
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
-	if r.err != nil || needs == (runNeeds{}) && !markers && !fallback {
+	if r.err != nil || needs == (runNeeds{}) && !context.formulaAttention {
 		return true
 	}
 	var local inlineReadbacks
@@ -216,23 +204,16 @@ func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext,
 	written := string(r.b.Bytes()[from:])
 	// segments is the run's segments, nil where it holds no cut or its first writing reads back
 	// under a reader: only a run no writing reads back under inlineMarkdown is spelled by segment
-	// (spellBySegment), and only its search reads groups of segments. A run written with the
-	// alternate markers is read whole.
+	// (spellBySegment), and only its search reads groups of segments. A run of a formula attention
+	// writing is read whole.
 	var segments *runSegments
-	if firstReads == 0 && !markers {
+	if firstReads == 0 && !context.formulaAttention {
 		segments = newRunSegments(nodes, prefix, r.math)
 	}
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
 	// reads back under, by the digest of its bytes.
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
-	// A run whose text holds no tilde (delimitersInText) writes the same bytes either way.
-	backslashTildes := context.backslashTildes && needs.held == delimitersTildes
-	// keepsDeeper writes each of spellings once and reports whether one of them reads back deeper
-	// than the first writing, leaving the earliest writing of the greatest depth written.
 	keepsDeeper := func(spellings []runSpelling) bool {
-		if backslashTildes {
-			spellings = backslashTildesFirst(spellings)
-		}
 		// reads is each spelling's depth, or -1 for one that orders marks otherwise and still
 		// fuses a delimiter run, which is never kept (runSpelling.discardsFused).
 		reads := make([]int, len(spellings))
@@ -280,30 +261,21 @@ func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext,
 		return false
 	}
 	spellings := runSpellings(needs)
+	if context.formulaAttention {
+		spellings = slices.DeleteFunc(spellings, unsharedSpelling)
+	}
 	if keepsDeeper(spellings) {
 		return true
 	}
 	if firstReads == 0 {
 		last := lastResorts(needs, spellings)
-		if keepsDeeper(last) {
-			return true
-		}
 		final := finalResorts(needs, nestsMarks(nodes))
-		if keepsDeeper(final) || segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
-			return true
+		if context.formulaAttention {
+			last, final = slices.DeleteFunc(last, unsharedSpelling), slices.DeleteFunc(final, unsharedSpelling)
 		}
-		if context.goldmarkPreferredRetry && r.err == nil {
-			if flanks := mathAttentionFlanks(nodes, context.boundaries.cell, mathRetryMicromark).references; !slices.Equal(flanks, context.mathFlanks) {
-				// A spelling that orders marks otherwise writes no mathFlanks reference
-				// (writeInlineNodes), so it would write bytes the search above read already. The
-				// lists are read no more after this, so they are filtered in place.
-				reordered := func(spelling runSpelling) bool { return spelling.order != marksAsWritten }
-				context.mathFlanks, segments = flanks, nil
-				first := slices.Insert(slices.DeleteFunc(spellings, reordered), 0, runSpelling{})
-				if keepsDeeper(first) || keepsDeeper(slices.DeleteFunc(last, reordered)) || keepsDeeper(slices.DeleteFunc(final, reordered)) {
-					return true
-				}
-			}
+		if keepsDeeper(last) || keepsDeeper(final) ||
+			segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
+			return true
 		}
 	}
 	r.b.Truncate(from)
@@ -410,6 +382,14 @@ func (s runSpelling) discardsFused() bool {
 	return s.order != marksAsWritten && !s.flankingFused
 }
 
+// unsharedSpelling reports whether s writes what the browser editor's writer has no counterpart
+// of, which a formula attention writing never tries (inlineContext.formulaAttention): a flanking
+// reference beyond the plan's (flanking, flankingFused, flankingAll), a backslash paired before
+// one (pairBackslash), or marks ordered otherwise than as written.
+func unsharedSpelling(s runSpelling) bool {
+	return s.order != marksAsWritten || s.flanking || s.flankingFused || s.flankingAll || s.pairBackslash
+}
+
 // markOrder is the order writeInlineNodes opens a text's marks in, after those written open before
 // it that the text shares from the outermost.
 type markOrder int
@@ -422,6 +402,8 @@ const (
 	marksByReach
 	// marksReopened: reopening.
 	marksReopened
+	// marksLinksInside: linksInside.
+	marksLinksInside
 )
 
 // runSpellings is every spelling inlineWithEscapes writes a run in after its first writing, in the
@@ -496,25 +478,6 @@ func escapesFrom(held delimiterEscapes) []delimiterEscapes {
 		}
 	}
 	return escapes
-}
-
-// backslashTildesFirst is spellings with each spelling that escapes tildes and writes them as
-// references (textEscape) preceded by the same spelling writing them `\~`, as the browser editor
-// writes an escaped tilde. The search ranks both as it ranks every writing (keepsDeeper), so the
-// `\~` writing is kept wherever it reads back under as many readers as the reference's, and the
-// reference's wherever that reads back under more: a `~` run right after `\~` is text by
-// goldmark's rules (storedMarkdown) and may open or close by the browser editor's.
-func backslashTildesFirst(spellings []runSpelling) []runSpelling {
-	tried := make([]runSpelling, 0, 2*len(spellings))
-	for _, spelling := range spellings {
-		if spelling.escapes >= delimitersTildes && !spelling.tildeBackslash {
-			backslashed := spelling
-			backslashed.tildeBackslash = true
-			tried = append(tried, backslashed)
-		}
-		tried = append(tried, spelling)
-	}
-	return tried
 }
 
 // lastResorts is every spelling inlineWithEscapes writes a run in only where no writing before
@@ -609,10 +572,11 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 // marksKeptOpen keeps the marks written open before a text open around it, then opens the marks
 // the next text still carries (keepingOpen). marksByReach also keeps them open, then opens
 // outermost the mark the texts after it carry furthest (byReach). marksReopened closes the marks a
-// text shares with the one before and opens them again inside its new ones (reopening). following
-// is ordered with next as the marks written open before it, so next is ordered first, and each
-// order moves a code span's mark innermost itself (codeInnermost), since the ordering after it
-// reads its result that way.
+// text shares with the one before and opens them again inside its new ones (reopening).
+// marksLinksInside writes a link's mark inside the others (linksInside). following is ordered
+// with next as the marks written open before it, so next is ordered first, and each order moves a
+// code span's mark innermost itself (codeInnermost), since the ordering after it reads its result
+// that way.
 func (r *renderer) orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
@@ -636,8 +600,29 @@ func (r *renderer) orderMarks(active, next []Mark, nodes []*Node, index int, esc
 	case marksReopened:
 		next = reopening(active, next)
 		following = reopening(next, following)
+	case marksLinksInside:
+		next, following = linksInside(next), linksInside(following)
 	}
 	return next, following
+}
+
+// linksInside reorders marks in place, a list the caller owns (spelledMarks clones each node's),
+// moving a link's mark inside every strong, emphasis and strikethrough mark, still outside a code
+// span's: a run of those marks inside a link label is then written outside the label, the link
+// split at the run's edges into links of the same destination and title (inlineWithEscapes).
+func linksInside(marks []Mark) []Mark {
+	at := slices.IndexFunc(marks, func(mark Mark) bool { return mark.Type == "link" })
+	if at < 0 {
+		return marks
+	}
+	end := len(marks)
+	if marks[end-1].Type == "inlineCode" {
+		end--
+	}
+	link := marks[at]
+	copy(marks[at:end-1], marks[at+1:end])
+	marks[end-1] = link
+	return marks
 }
 
 // keepingOpen orders marks, the marks a text is written under, so that no mark it or the text

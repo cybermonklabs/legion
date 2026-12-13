@@ -1089,6 +1089,11 @@ type mathCanonicalSourceFile struct {
 	AttentionMarkers                  []mathWrittenTree                `json:"attention_markers"`
 	AttentionUnmarked                 []mathWrittenTree                `json:"attention_unmarked"`
 	AttentionMarkerRefusals           []mathWrittenTree                `json:"attention_marker_refusals"`
+	AttentionStrikes                  []mathWrittenTree                `json:"attention_strikes"`
+	AttentionLinkLabels               []mathWrittenTree                `json:"attention_link_labels"`
+	AttentionReferences               []mathWrittenTree                `json:"attention_references"`
+	MarkEdgeSpaces                    []mathWrittenTree                `json:"mark_edge_spaces"`
+	AttentionCells                    []mathWrittenTree                `json:"attention_cells"`
 	NamedTexts                        []mathNamedTextRow               `json:"named_texts"`
 	CellVerbArguments                 []mathCellVerbArgumentRow        `json:"cell_verb_arguments"`
 	FenceEndings                      []mathFenceEndingRow             `json:"fence_endings"`
@@ -1127,6 +1132,11 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	file.AttentionMarkers = sharedWrittenTrees(mathAttentionMarkerRows())
 	file.AttentionUnmarked = sharedWrittenTrees(mathAttentionUnmarkedRows())
 	file.AttentionMarkerRefusals = sharedWrittenTrees(mathAttentionMarkerRefusalRows())
+	file.AttentionStrikes = sharedWrittenTrees(mathAttentionStrikeRows())
+	file.AttentionLinkLabels = sharedWrittenTrees(mathAttentionLinkLabelRows())
+	file.AttentionReferences = sharedWrittenTrees(mathAttentionReferenceRows())
+	file.MarkEdgeSpaces = sharedWrittenTrees(mathMarkEdgeSpaceRows())
+	file.AttentionCells = sharedWrittenTrees(mathAttentionCellRows())
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
 	}
@@ -1971,10 +1981,10 @@ func TestMathAttentionMarkersReadBackInBothReaders(t *testing.T) {
 }
 
 // In an attention writing of a document holding a formula, a tilde right before a strikethrough's
-// `~~` keeps its reference: after `\~` that run is text by goldmark's rules (storedMarkdown), so
-// the `\~` writing reads back under fewer readers than the reference's (backslashTildesFirst).
-// The emphasis makes the paragraph an attention writing.
-func TestMathAttentionTildeBeforeAStrikethroughKeepsItsReference(t *testing.T) {
+// `~~` is escaped `\~`, as the browser editor writes every tilde of phrasing: both readers read the
+// `~~` after an escaped tilde as the strikethrough's. The emphasis makes the paragraph an attention
+// writing.
+func TestMathAttentionTildeBeforeAStrikethroughIsEscapedAsTheBrowserEscapesIt(t *testing.T) {
 	for _, build := range mathBuilds {
 		t.Run(build.name, func(t *testing.T) {
 			if build.creating {
@@ -1985,7 +1995,7 @@ func TestMathAttentionTildeBeforeAStrikethroughKeepsItsReference(t *testing.T) {
 			tree := afterFormula(text("x~"), text("b", "strike_through"), text("e", "emphasis"))
 			requireWrittenTreeReadsBack(t, mathWrittenTreeRow{
 				name: "a tilde before a strikethrough", tree: tree, reads: tree,
-				written: "$x$\n\nx&#126;~~b~~*e*\n",
+				written: "$x$\n\nx\\~~~b~~*e*\n",
 			})
 		})
 	}
@@ -2034,7 +2044,7 @@ func mathAttentionUnmarkedRows() []mathWrittenTreeRow {
 		mathKeptTreeRow(
 			"a separator component before an exclamation and strikethrough",
 			afterFormula(text(".", "strong"), text("\uFDD0\u0085", "emphasis"), text(".", "strong"), text(" q!"), text("r", "strike_through")),
-			"$x$\n\n"+strong(".")+emphasis("\uFDD0\u0085")+strong(".")+" q!~~r~~\n",
+			"$x$\n\n"+strong(".")+emphasis("\uFDD0\u0085")+strong(".")+" q\\!"+mathSeparatedAttention("~~", "r")+"\n",
 		),
 		mathKeptTreeRow(
 			"a separator component before an exclamation and inline code",
@@ -2116,6 +2126,226 @@ func TestMathAttentionMarkersStayInTheirComponent(t *testing.T) {
 				defer CreateStagedForTest()()
 			}
 			for _, row := range mathAttentionMarkerRefusalRows() {
+				requireWrittenTreeReadsBack(t, row)
+			}
+		})
+	}
+}
+
+// mathAttentionLink is the link mark the link-label rows write their labels under.
+func mathAttentionLink(node *Node) *Node {
+	node.Marks = append(node.Marks, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("/target"), Title: Null[string]()}}})
+	sortMarks(node.Marks)
+	return node
+}
+
+// mathAttentionStrikeRows are strikethrough runs, which both writers plan as they plan strong and
+// emphasis: a `~~` beside punctuation inside and a letter outside takes that letter's decimal
+// reference; one beside U+0085, a letter to micromark and whitespace to Goldmark, or U+FEFF, the
+// other way round, that no reference keeps as itself or that stands at a run's edge, is separated
+// by empty links as strong and emphasis are, its neighbours with it.
+func mathAttentionStrikeRows() []mathWrittenTreeRow {
+	text := mathAttentionText
+	afterFormula, _ := mathAttentionMarkerTrees()
+	strike := func(value string) string { return mathSeparatedAttention("~~", value) }
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow("a letter before a strikethrough over punctuation",
+			afterFormula(text("a"), text(".", "strike_through")), "$x$\n\n&#97;~~.~~\n"),
+		mathKeptTreeRow("letters around a strikethrough over punctuation",
+			afterFormula(text("a"), text(".", "strike_through"), text("b")), "$x$\n\n&#97;~~.~~&#98;\n"),
+		mathKeptTreeRow("a strikethrough over U+0085",
+			afterFormula(text("\u0085", "strike_through")), "$x$\n\n"+strike("\u0085")+"\n"),
+		mathKeptTreeRow("a strikethrough over punctuation before U+0085",
+			afterFormula(text(".", "strike_through"), text("\u0085")), "$x$\n\n"+strike(".")+"\u0085\n"),
+		mathKeptTreeRow("a strikethrough over U+FEFF",
+			afterFormula(text("\uFEFF", "strike_through")), "$x$\n\n"+strike("\uFEFF")+"\n"),
+		mathKeptTreeRow("a strong U+FEFF beside a strikethrough",
+			afterFormula(text("\uFEFF", "strong"), text("a", "strike_through")),
+			"$x$\n\n"+mathSeparatedAttention("**", "\uFEFF")+strike("a")+"\n"),
+	}
+}
+
+// Strikethrough is a third attention kind: both writers write each row's text, which reads back as
+// its tree in both readers, through a second save. The browser editor holds its writers to the same
+// rows (testdata/math-canonical-source.json).
+func TestMathAttentionStrikethroughReadsBackInBothReaders(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathAttentionStrikeRows() {
+				requireWrittenTreeReadsBack(t, row)
+			}
+		})
+	}
+}
+
+// mathAttentionLinkLabelRows are attention runs inside a link label that do not hold there as
+// written, which takes neither a reference nor an empty link: each is written outside the label,
+// the link split at the run's edges into links of the same destination and title, whether the run
+// covers the whole label, opens it, or starts before it or ends after it.
+func mathAttentionLinkLabelRows() []mathWrittenTreeRow {
+	text, link := mathAttentionText, mathAttentionLink
+	afterFormula, _ := mathAttentionMarkerTrees()
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow("a strong U+0085 that is the whole label",
+			afterFormula(link(text("\u0085", "strong"))), "$x$\n\n**[\u0085](/target)**\n"),
+		mathKeptTreeRow("an emphasized U+0085 that opens the label",
+			afterFormula(link(text("\u0085", "emphasis")), link(text("b"))), "$x$\n\n*[\u0085](/target)*[b](/target)\n"),
+		mathKeptTreeRow("an emphasized U+FEFF that starts before the label",
+			afterFormula(text("a", "emphasis"), link(text("\uFEFF", "emphasis")), link(text("b"))),
+			"$x$\n\n*a[\uFEFF](/target)*[b](/target)\n"),
+		mathKeptTreeRow("a strong U+0085 that ends after the label",
+			afterFormula(link(text("a")), link(text("\u0085", "strong")), text("b", "strong")),
+			"$x$\n\n[a](/target)**[\u0085](/target)b**\n"),
+	}
+}
+
+// An attention run a link label cannot hold is written outside the label by both writers, and
+// reads back as its tree through a second save (testdata/math-canonical-source.json).
+func TestMathAttentionOutsideALinkLabelReadsBackInBothReaders(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathAttentionLinkLabelRows() {
+				requireWrittenTreeReadsBack(t, row)
+			}
+		})
+	}
+}
+
+// mathAttentionReferenceRows are attention runs beside U+FEFF, whitespace to micromark and a
+// letter to Goldmark, where no planned junction stands: neither writer writes a reference of its
+// own there, the browser's base writer none in hexadecimal, so each run is separated by empty
+// links.
+func mathAttentionReferenceRows() []mathWrittenTreeRow {
+	text := mathAttentionText
+	afterFormula, _ := mathAttentionMarkerTrees()
+	autolink := &Node{Type: "text", Text: "https://e.example/a", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{
+		Href: Some("https://e.example/a"), Title: Null[string](),
+	}}}}}
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow("an emphasized U+FEFF after a code span",
+			afterFormula(text("a", "inlineCode"), text("\uFEFF", "emphasis")),
+			"$x$\n\n`a`"+mathSeparatedAttention("*", "\uFEFF")+"\n"),
+		mathKeptTreeRow("a strong U+FEFF after an autolink",
+			afterFormula(autolink, text("\uFEFF", "strong")),
+			"$x$\n\n<https://e.example/a>"+mathSeparatedAttention("**", "\uFEFF")+"\n"),
+		mathKeptTreeRow("an emphasized underscore after a noncharacter shares the browser's escapes",
+			afterFormula(text("\uFDD0"), text("_", "emphasis")),
+			"$x$\n\n\uFDD0"+mathSeparatedAttention("*", "\\_")+"\n"),
+		mathKeptTreeRow("an emphasized tilde after a noncharacter shares the browser's escapes",
+			afterFormula(text("\uFDD0"), text("~", "emphasis")),
+			"$x$\n\n\uFDD0"+mathSeparatedAttention("*", "\\~")+"\n"),
+	}
+}
+
+// No reference beside an attention run is the browser's base writer's own: both writers write each
+// row's text (testdata/math-canonical-source.json).
+func TestMathAttentionReferencesAreDecimalInBothWriters(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathAttentionReferenceRows() {
+				requireWrittenTreeReadsBack(t, row)
+			}
+		})
+	}
+}
+
+// mathMarkEdgeSpaceRows are marks whose text is a space or ends in one, kept inside the mark in a
+// document holding a formula: the space just inside a delimiter run is written as a decimal
+// reference, which the plan reads as punctuation, and a link's space stays in its label.
+func mathMarkEdgeSpaceRows() []mathWrittenTreeRow {
+	text, link := mathAttentionText, mathAttentionLink
+	afterFormula, _ := mathAttentionMarkerTrees()
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow("a letter before strong over a space",
+			afterFormula(text("a"), text(" ", "strong")), "$x$\n\n&#97;**&#32;**\n"),
+		mathKeptTreeRow("a link whose whole text is a space",
+			afterFormula(link(text(" "))), "$x$\n\n[ ](/target)\n"),
+		mathKeptTreeRow("strong over a text ending in a space before a letter",
+			afterFormula(text("a ", "strong"), text("b")), "$x$\n\n**a&#32;**&#98;\n"),
+	}
+}
+
+// A mark keeps the spaces at its edges inside it in a document holding a formula, in both writers
+// (testdata/math-canonical-source.json).
+func TestMathAttentionMarkEdgeSpacesReadBackInBothReaders(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathMarkEdgeSpaceRows() {
+				requireWrittenTreeReadsBack(t, row)
+			}
+		})
+	}
+}
+
+// mathAttentionCellRows are table cells after a formula whose own text opens or ends with a space,
+// which both writers write as a decimal reference before they plan (mathWrittenEdges,
+// writeCellEdgeWhitespace in math.ts): a one-space text there is a reference to both planners, no
+// text a run's boundary reads, so a strikethrough over U+FEFF beside it is separated in both.
+func mathAttentionCellRows() []mathWrittenTreeRow {
+	text := mathAttentionText
+	cell := func(content ...*Node) *Node {
+		tree, err := ParseRendered("$x$\n\n| h |\n| --- |\n| A |\n", true)
+		if err != nil {
+			panic(err)
+		}
+		var replace func(*Node) bool
+		replace = func(parent *Node) bool {
+			for _, child := range parent.Children {
+				if child.Type == "text" && child.Text == "A" {
+					parent.Children = content
+					return true
+				}
+				if replace(child) {
+					return true
+				}
+			}
+			return false
+		}
+		if !replace(tree) {
+			panic("the table template has no A cell")
+		}
+		// The shared file holds each row byte for byte, so the template's minted ids give way to
+		// fixed ones.
+		next := 0
+		Walk(tree, func(node *Node) bool {
+			if node.ID() != "" {
+				next++
+				node.Attrs = node.Attrs.withID(fmt.Sprintf("cell-row-%d", next))
+			}
+			return true
+		})
+		return tree
+	}
+	strike := mathSeparatedAttention("~~", "\uFEFF")
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow("a strikethrough over U+FEFF before a cell's trailing space",
+			cell(text("\uFEFF", "strike_through"), text(" ")), "$x$\n\n| h |\n| --- |\n| "+strike+"&#32; |\n"),
+		mathKeptTreeRow("a strikethrough over U+FEFF after a cell's leading space",
+			cell(text(" "), text("\uFEFF", "strike_through")), "$x$\n\n| h |\n| --- |\n| &#32;"+strike+" |\n"),
+	}
+}
+
+// A cell's edge space is a reference to both planners alike. The browser editor holds its writers
+// to the same rows, its table padding apart (testdata/math-canonical-source.json).
+func TestMathAttentionCellEdgeSpacesArePunctuationToThePlan(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathAttentionCellRows() {
 				requireWrittenTreeReadsBack(t, row)
 			}
 		})

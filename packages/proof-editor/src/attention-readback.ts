@@ -64,8 +64,8 @@ const opaqueAttentionSource: Record<string, true | undefined> = {
 };
 
 /**
- * Change only raw characters beside attention syntax. Formula and code bytes, HTML,
- * image alt text, destinations and reference identifiers keep their original grammar.
+ * Change only raw characters beside attention syntax, `*`, `_` or `~`. Formula and code bytes,
+ * HTML, image alt text, destinations and reference identifiers keep their original grammar.
  * The parsed ranges are ordered, so this walk and the character pass are both linear.
  */
 function goldmarkAttentionWriting(source: string, tree: WriteNode): string {
@@ -99,11 +99,9 @@ function goldmarkAttentionWriting(source: string, tree: WriteNode): string {
   return source.replace(/\P{ASCII}/gu, (character, at: number) => {
     while (range < opaque.length && opaque[range][1] <= at) range++;
     if (range < opaque.length && opaque[range][0] <= at) return character;
-    const before = source[at - 1];
-    const after = source[at + character.length];
-    return before === "*" || before === "_" || after === "*" || after === "_"
-      ? goldmarkWriting(character)
-      : character;
+    const before = source[at - 1] ?? "";
+    const after = source[at + character.length] ?? "";
+    return /[*_~]/.test(before + after) ? goldmarkWriting(character) : character;
   });
 }
 
@@ -255,10 +253,81 @@ export function protectLeadingMathText(state: State): void {
 }
 
 /**
- * Keep an earlier common writing. Otherwise try empty links around attention delimiters:
- * both readers discard their empty labels. The real unit is read back before that spelling
- * stands, and links suppress it throughout their labels, where nested links would become text.
- * The caller supplies its grammar and canonicalizer, keeping this module independent of math.
+ * `unit` with each strong, emphasis or strikethrough node inside a link label written outside the
+ * label, the link split at the node's edges into links of the same destination and title, and
+ * adjacent nodes of one attention type joined again; undefined where no label holds one. Each
+ * piece of a link is written as that link (`links`). Go's marksLinksInside.
+ */
+function linksInside(unit: WriteNode, links: WeakMap<WriteNode, WriteNode>): WriteNode | undefined {
+  let moved = false;
+  const attention = (node: WriteNode) =>
+    node.type === "strong" || node.type === "emphasis" || node.type === "delete";
+  const piece = (link: WriteNode, children: WriteNode[]): WriteNode => {
+    // The brackets now flank the attention run. Its inner edge's space or tab belongs to the
+    // label, where Go writes it literally rather than as delimiter-adjacent whitespace.
+    const copy = {
+      ...link,
+      children: children.map((child) =>
+        child.type === "dispatchNumericReference" && (child.value === " " || child.value === "\t")
+          ? { type: "text", value: child.value }
+          : child
+      ),
+    };
+    links.set(copy, links.get(link) ?? link);
+    return copy;
+  };
+  const split = (link: WriteNode): WriteNode[] => {
+    const pieces: WriteNode[] = [];
+    let run: WriteNode[] = [];
+    for (const child of link.children ?? []) {
+      if (!attention(child)) {
+        run.push(child);
+        continue;
+      }
+      moved = true;
+      if (run.length > 0) pieces.push(piece(link, run));
+      run = [];
+      pieces.push({ ...child, children: split(piece(link, child.children ?? [])) });
+    }
+    if (run.length > 0 || pieces.length === 0) pieces.push(piece(link, run));
+    return pieces;
+  };
+  const lift = (children: readonly WriteNode[]): WriteNode[] => {
+    const lifted: WriteNode[] = [];
+    for (const child of children) {
+      const pieces =
+        child.type === "link" || child.type === "linkReference"
+          ? split(child)
+          : [
+              child.children === undefined || unitTypes.has(child.type)
+                ? child
+                : { ...child, children: lift(child.children) },
+            ];
+      for (const next of pieces) {
+        const last = lifted.at(-1);
+        if (last !== undefined && attention(next) && last.type === next.type) {
+          lifted[lifted.length - 1] = {
+            ...last,
+            children: lift([...(last.children ?? []), ...(next.children ?? [])]),
+          };
+        } else lifted.push(next);
+      }
+    }
+    return lifted;
+  };
+  const children = lift(unit.children ?? []);
+  return moved ? { ...unit, children } : undefined;
+}
+
+/**
+ * Writes each textblock in the first candidate that reads back whole under both readers' classes,
+ * the candidates and their order Go's inlineWithEscapes tries: the planned writing, the unplanned
+ * base, the base with each attention run inside a link label written outside it (`linksInside`),
+ * and empty links around each strong, emphasis and strikethrough delimiter, which both readers
+ * discard, suppressed throughout link labels, where nested links would become text. Where none
+ * reads back, the planned writing stands where it reads back under one reader and the base under
+ * neither, and the base otherwise, as Go decides. The caller supplies its grammar and
+ * canonicalizer, keeping this module independent of math.
  */
 export function guardAttentionWriting(
   state: State,
@@ -290,7 +359,7 @@ export function guardAttentionWriting(
       { peek: link.peek ?? defaultHandlers.link.peek }
     );
   }
-  for (const type of ["strong", "emphasis"] as const) {
+  for (const type of ["strong", "emphasis", "delete"] as const) {
     const handle = state.handlers[type] as Handle & { peek?: Handle };
     const peek = handle.peek ?? handle;
     state.handlers[type] = Object.assign(
@@ -318,13 +387,20 @@ export function guardAttentionWriting(
     original: WriteNode,
     write: (node: WriteNode) => string
   ): string {
-    const planned = write(current);
     const reads = attentionReadback(original, parse, canonicalSource);
-    const own = reads(planned, false);
-    if (own && reads(planned, true)) return planned;
+    const planned = write(current);
+    const plannedOwn = reads(planned, false);
+    const plannedGoldmark = reads(planned, true);
+    if (plannedOwn && plannedGoldmark) return planned;
     const base = write(original);
     const baseOwn = reads(base, false);
-    if (baseOwn && reads(base, true)) return base;
+    const baseGoldmark = reads(base, true);
+    if (baseOwn && baseGoldmark) return base;
+    const split = linksInside(original, links);
+    if (split !== undefined) {
+      const written = write(split);
+      if (reads(written, false) && reads(written, true)) return written;
+    }
     let separated: string;
     separating = true;
     try {
@@ -333,9 +409,7 @@ export function guardAttentionWriting(
       separating = false;
     }
     if (reads(separated, false) && reads(separated, true)) return separated;
-    // Original copies have no staged references or alternate marker-map entries.
-    // Retain an earlier own-reader success if this fallback is not transparent.
-    return own && !baseOwn ? planned : base;
+    return (plannedOwn || plannedGoldmark) && !baseOwn && !baseGoldmark ? planned : base;
   }
   // GFM writes cells through containerPhrasing, bypassing its registered cell handler.
   const phrasing = state.containerPhrasing;

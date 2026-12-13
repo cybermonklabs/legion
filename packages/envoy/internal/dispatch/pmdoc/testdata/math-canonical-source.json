@@ -14698,7 +14698,7 @@
           }
         ]
       },
-      "written": "$x$\n\n[]()**[]().[]()**[]()[]()*[]()﷐[]()*[]()[]()**[]().[]()**[]() q!~~r~~\n"
+      "written": "$x$\n\n[]()**[]().[]()**[]()[]()*[]()﷐[]()*[]()[]()**[]().[]()**[]() q\\![]()~~[]()r[]()~~[]()\n"
     },
     {
       "name": "a separator component before an exclamation and inline code",
@@ -15228,6 +15228,1050 @@
         ]
       },
       "written": "$x$\n\n[]()*[]()a[]()*[]()﷐[]()*[]()w[]()*[]()[]()**[]()😀y[]()**[]()[]()*[]()😀[]()*[]()\n"
+    }
+  ],
+  "attention_strikes": [
+    {
+      "name": "a letter before a strikethrough over punctuation",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a"
+              },
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n&#97;~~.~~\n"
+    },
+    {
+      "name": "letters around a strikethrough over punctuation",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a"
+              },
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "b"
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n&#97;~~.~~&#98;\n"
+    },
+    {
+      "name": "a strikethrough over U+0085",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[]()~~[]()[]()~~[]()\n"
+    },
+    {
+      "name": "a strikethrough over punctuation before U+0085",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": ""
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[]()~~[]().[]()~~[]()\n"
+    },
+    {
+      "name": "a strikethrough over U+FEFF",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﻿",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[]()~~[]()﻿[]()~~[]()\n"
+    },
+    {
+      "name": "a strong U+FEFF beside a strikethrough",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﻿",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "strike_through"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[]()**[]()﻿[]()**[]()[]()~~[]()a[]()~~[]()\n"
+    }
+  ],
+  "attention_link_labels": [
+    {
+      "name": "a strong U+0085 that is the whole label",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n**[](/target)**\n"
+    },
+    {
+      "name": "an emphasized U+0085 that opens the label",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": null
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "b",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": null
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n*[](/target)*[b](/target)\n"
+    },
+    {
+      "name": "an emphasized U+FEFF that starts before the label",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﻿",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  },
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": null
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "b",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": null
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n*a[﻿](/target)*[b](/target)\n"
+    },
+    {
+      "name": "a strong U+0085 that ends after the label",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": null
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": null
+                    }
+                  },
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "b",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[a](/target)**[](/target)b**\n"
+    }
+  ],
+  "attention_references": [
+    {
+      "name": "an emphasized U+FEFF after a code span",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "inlineCode"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﻿",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n`a`[]()*[]()﻿[]()*[]()\n"
+    },
+    {
+      "name": "a strong U+FEFF after an autolink",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "https://e.example/a",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://e.example/a",
+                      "title": null
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﻿",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n<https://e.example/a>[]()**[]()﻿[]()**[]()\n"
+    },
+    {
+      "name": "an emphasized underscore after a noncharacter shares the browser's escapes",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "_",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n﷐[]()*[]()\\_[]()*[]()\n"
+    },
+    {
+      "name": "an emphasized tilde after a noncharacter shares the browser's escapes",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "~",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n﷐[]()*[]()\\~[]()*[]()\n"
+    }
+  ],
+  "mark_edge_spaces": [
+    {
+      "name": "a letter before strong over a space",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a"
+              },
+              {
+                "type": "text",
+                "text": " ",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n&#97;**&#32;**\n"
+    },
+    {
+      "name": "a link whose whole text is a space",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": " ",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "/target",
+                      "title": null
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[ ](/target)\n"
+    },
+    {
+      "name": "strong over a text ending in a space before a letter",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a ",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "b"
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n**a&#32;**&#98;\n"
+    }
+  ],
+  "attention_cells": [
+    {
+      "name": "a strikethrough over U+FEFF before a cell's trailing space",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "cell-row-1"
+            },
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "attrs": {
+              "blockId": "cell-row-2"
+            },
+            "content": [
+              {
+                "type": "table_header_row",
+                "attrs": {
+                  "blockId": "cell-row-3"
+                },
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "alignment": null,
+                      "blockId": "cell-row-4",
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "cell-row-5"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "attrs": {
+                  "blockId": "cell-row-6"
+                },
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "alignment": null,
+                      "blockId": "cell-row-7",
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "cell-row-8"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "﻿",
+                            "marks": [
+                              {
+                                "type": "strike_through"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": " "
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n| h |\n| --- |\n| []()~~[]()﻿[]()~~[]()&#32; |\n"
+    },
+    {
+      "name": "a strikethrough over U+FEFF after a cell's leading space",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "cell-row-1"
+            },
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "attrs": {
+              "blockId": "cell-row-2"
+            },
+            "content": [
+              {
+                "type": "table_header_row",
+                "attrs": {
+                  "blockId": "cell-row-3"
+                },
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "alignment": null,
+                      "blockId": "cell-row-4",
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "cell-row-5"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "attrs": {
+                  "blockId": "cell-row-6"
+                },
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "alignment": null,
+                      "blockId": "cell-row-7",
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "cell-row-8"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": " "
+                          },
+                          {
+                            "type": "text",
+                            "text": "﻿",
+                            "marks": [
+                              {
+                                "type": "strike_through"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n| h |\n| --- |\n| &#32;[]()~~[]()﻿[]()~~[]() |\n"
     }
   ],
   "named_texts": [

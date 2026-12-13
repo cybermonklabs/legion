@@ -53,17 +53,13 @@ type inlineContext struct {
 	// holding a formula writes with `_`, their whole written spans (mathAttentionFlanks); nil where
 	// every one is written with `*`. Only a spelling that opens marks as written writes them so.
 	mathMarkers []mathMarkers
-	// backslashTildes reports whether the run is one of the attention writings of a document
-	// holding a formula (inlineWithEscapes), whose search tries each spelling that escapes a tilde
-	// with it written `\~`, as the browser editor writes it, before the same spelling with it written
-	// as its reference (backslashTildesFirst).
-	backslashTildes bool
-	// goldmarkPreferredRetry reports whether a search no writing of which reads back under
-	// inlineMarkdown runs again with the references of the Goldmark-preferred plan (spellRun).
-	// inlineWithEscapes sets it only for the search with its plan's references and no alternate
-	// markers: a search with the markers is followed by that one, and the base search writes no
-	// plan.
-	goldmarkPreferredRetry bool
+	// formulaAttention reports whether the run is a textblock of a document holding a formula that
+	// holds strong, emphasis or strikethrough (inlineWithEscapes): each of its writings is read back
+	// whole, escapes every `*`, `_` and `~` of its text as the browser editor's writer does, and
+	// tries no spelling that writes a flanking reference beyond the plan's or orders marks otherwise
+	// than as written, which that writer has no counterpart of, so that both writers try the same
+	// candidates.
+	formulaAttention bool
 }
 
 // setextInline writes a setext heading's inline nodes on a markdown line of their own, each line
@@ -270,10 +266,14 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 }
 
 // mathAttentionFlanks is the formula-document spelling of the attention boundaries of one
-// textblock's inline run. A fused run needs equal letter masks in Goldmark and micromark; an
-// unfused mark's edge is referenced on the outside where some reader sees a letter outside and
-// whitespace or punctuation inside. References supply punctuation to both readers, propagating
-// through a one-code-point text and outside its mark.
+// textblock's inline run, its strong, emphasis and strikethrough runs alike: a strikethrough's `~~`
+// is judged by the same flanking as a `*` run, in each reader's own classes, without the widening
+// a `*` run takes beside mark syntax, and never fuses with a `*` or `_` run. A fused run needs
+// equal letter masks in Goldmark and micromark; an unfused mark's edge is referenced on the outside
+// where some reader sees a letter outside and whitespace or punctuation inside. References supply
+// punctuation to both readers, propagating through a one-code-point text and outside its mark. A
+// junction inside a link label is no boundary: the label takes no reference, and a run there that
+// does not hold as written is written outside the label instead (inlineWithEscapes).
 //
 // A reference changes only its own edge, so the boundaries fall into components, joined only by an
 // edge a reference can change: a text's own code point that some reader sees as a letter. A
@@ -284,29 +284,20 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 //
 // Each component is one transaction. It keeps the first of these that holds: the closure over all
 // of its boundaries by both readers' letters, completed and checked
-// (mathAttentionClosure.closeBoth); then, where retry asks for the alternate markers, the first
-// palette of them that holds (mathAttentionClosure.tryPalette), its markers and references
-// together; then the closure by Goldmark's letters alone; then, where retry asks for it, by
-// micromark's alone. The closure by both readers' letters stands only where every junction the
-// component owns, and each edge of the run its spans reach, holds in both readers' own classes,
-// whitespace apart from punctuation, and asks the browser's base writer for no reference of its
-// own; a junction that does not hold takes references to its own text edges as a palette's does,
-// and where one cannot hold the whole closure is taken back. Only the first two are plans both
-// readers hold, and the browser's flankFusedRuns tries them in the same order; the closures by one
-// reader's letters are that reader's fallbacks. Goldmark's, which no browser writes, is the plan's
-// fallback, which only a read-back keeps (inlineWithEscapes); micromark's comes after it only in
-// the Goldmark-preferred plan of a failed Go read-back (spellRun). Where every closure fails it
-// keeps none, and its characters stay raw: a reference that reads back as U+FFFD loses its
-// character. A transaction stages each reference it makes and clears every one of them where it
-// fails, so a component never keeps part of a closure, whose other references could break a run
-// the raw writing reads. A component by both readers' letters is a union of whole components by
-// either reader's letters, so one closure by a reader's letters over it is that reader's closure
-// over each of those parts, and it fails where any part fails. A closure references only an edge
-// that shows one of its readers a letter, and such an edge joins every boundary at which it shows
-// one, so no closure sets or clears a reference another component kept; a palette changes only
-// spans whose ends are the component's own boundaries or the run's edges, and a transaction reads
-// no junction another component owns, which that component decides. The components are met in the
-// run's order, as the browser meets them.
+// (mathAttentionClosure.closeBoth); then the first palette of the alternate markers that holds
+// (mathAttentionClosure.tryPalette), its markers and references together. Each stands only where
+// every junction the component owns, and each edge of the run its spans reach, holds in both
+// readers' own classes, whitespace apart from punctuation; a junction that does not hold takes
+// references to its own text edges, and where one cannot hold the whole try is taken back. The
+// browser's flankFusedRuns makes the same tries in the same order. Where every try fails the
+// component keeps none, and its characters stay raw: a reference that reads back as U+FFFD loses
+// its character. A transaction stages each reference it makes and clears every one of them where
+// it fails, so a component never keeps part of a closure, whose other references could break a run
+// the raw writing reads. A closure references only an edge that shows a reader a letter, and such
+// an edge joins every boundary at which it shows one, so no closure sets or clears a reference
+// another component kept; a palette changes only spans whose ends are the component's own
+// boundaries or the run's edges, and a transaction reads no junction another component owns, which
+// that component decides. The components are met in the run's order, as the browser meets them.
 //
 // A transaction whose one failing read is the run's end, while a later component may still
 // reference the character beside that end (mathAttentionClosure.endWaits), holds for now and waits.
@@ -316,13 +307,13 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 // (mathAttentionClosure.resume). Only the main pass lets a transaction wait, so no component waits
 // twice and none is met a third time.
 //
-// Each edge changes at most once in a transaction, and each component makes each of its five tries
-// at most once, those after a wait included; the closure's backtracking of one boundary per change
+// Each edge changes at most once in a transaction, and each component makes each of its tries at
+// most once, those after a wait included; the closure's backtracking of one boundary per change
 // keeps its walk linear, and settle meets each junction a bounded number of times.
-func mathAttentionFlanks(nodes []*Node, escapePipes bool, retry mathRetry) mathAttentionPlan {
+func mathAttentionFlanks(nodes []*Node, escapePipes bool) mathAttentionPlan {
 	attention := false
 	for _, node := range nodes {
-		if HasMark(node, "strong") || HasMark(node, "emphasis") {
+		if slices.ContainsFunc(node.Marks, attentionMark) {
 			attention = true
 			break
 		}
@@ -340,18 +331,18 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool, retry mathRetry) mathA
 			marks[index] = writtenMarks(node, escapePipes, true)
 		}
 	}
-	closure := mathAttentionClosure{nodes: nodes, marks: marks, boundaries: make([]mathBoundary, len(nodes)), deferring: true}
+	closure := mathAttentionClosure{nodes: nodes, marks: marks, cell: escapePipes, boundaries: make([]mathBoundary, len(nodes)), deferring: true}
 	for index := 1; index < len(nodes); index++ {
-		closure.boundaries[index] = mathBoundaryAt(nodes, marks, index)
+		closure.boundaries[index] = mathBoundaryAt(nodes, marks, index, escapePipes)
 	}
 	for lo := 1; lo < len(nodes); {
 		hi := closure.extent(lo)
-		plan.fallback = closure.decide(lo, hi, mathTryBoth, retry) || plan.fallback
+		closure.decide(lo, hi, mathTryBoth)
 		lo = hi + 1
 	}
 	closure.deferring = false
 	for _, wait := range closure.waits {
-		plan.fallback = closure.resume(wait, retry) || plan.fallback
+		closure.resume(wait)
 	}
 	if slices.ContainsFunc(closure.references, func(edges mathEdges) bool { return edges != 0 }) {
 		plan.references = closure.references
@@ -363,14 +354,11 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool, retry mathRetry) mathA
 }
 
 // The tries a component makes, in order (mathAttentionFlanks): its closure by both readers'
-// letters (closeBoth), each palette of mathPalettes (tryPalette), its closure by Goldmark's
-// letters, and that by micromark's.
+// letters (closeBoth), then each palette of mathPalettes (tryPalette).
 const (
-	mathTryBoth      = 0
-	mathTryPalette   = 1
-	mathTryGoldmark  = mathTryPalette + len(mathPalettes)
-	mathTryMicromark = mathTryGoldmark + 1
-	mathTries        = mathTryMicromark + 1
+	mathTryBoth    = 0
+	mathTryPalette = 1
+	mathTries      = mathTryPalette + len(mathPalettes)
 )
 
 // mathWait is a component whose transaction holds but for the run's end, which a later
@@ -384,24 +372,17 @@ type mathWait struct {
 }
 
 // decide makes the tries of the component of boundaries lo through hi from try from on, in
-// order, until one holds, and reports whether that one is Goldmark's closure with a reference, the
-// plan's fallback. The alternate markers are tried only where retry asks for them, and micromark's
-// closure only where it asks for that. A transaction that holds but waits for the run's end
-// (settle) stands for now, and the closure keeps what resume needs to take it back.
-func (c *mathAttentionClosure) decide(lo, hi, from int, retry mathRetry) bool {
+// order, until one holds. A transaction that holds but waits for the run's end (settle) stands for
+// now, and the closure keeps what resume needs to take it back.
+func (c *mathAttentionClosure) decide(lo, hi, from int) {
 	for try := from; try < mathTries; try++ {
 		c.waiting = false
 		var holds bool
-		switch {
-		case try == mathTryBoth:
+		if try == mathTryBoth {
 			holds = c.closeBoth(lo, hi)
-		case try < mathTryGoldmark:
+		} else {
 			kind := try - mathTryPalette
-			holds = retry&mathRetryMarkers != 0 && c.tryPalette(lo, hi, kind, mathPalettes[kind])
-		case try == mathTryGoldmark:
-			holds = c.run(lo, hi, mathGoldmarkLetter)
-		default:
-			holds = retry&mathRetryMicromark != 0 && c.run(lo, hi, mathMicromarkLetter)
+			holds = c.tryPalette(lo, hi, kind, mathPalettes[kind])
 		}
 		if !holds {
 			continue
@@ -413,19 +394,17 @@ func (c *mathAttentionClosure) decide(lo, hi, from int, retry mathRetry) bool {
 			}
 			c.waits = append(c.waits, wait)
 		}
-		return try == mathTryGoldmark && len(c.staged) > 0
+		return
 	}
-	return false
 }
 
 // resume decides, once every component has settled, the component of a transaction that waited
 // for the run's end: where the end now holds, the transaction stands; otherwise exactly its
 // references and spans are taken back, and the component makes its later tries, which wait no
-// more, every other component's choice standing. It reports whether the try it keeps then is the
-// plan's fallback (decide).
-func (c *mathAttentionClosure) resume(wait mathWait, retry mathRetry) bool {
+// more, every other component's choice standing.
+func (c *mathAttentionClosure) resume(wait mathWait) {
 	if c.junctionHolds(len(c.nodes)) {
-		return false
+		return
 	}
 	for _, edge := range wait.staged {
 		c.references[edge.index] &^= edge.side
@@ -438,47 +417,70 @@ func (c *mathAttentionClosure) resume(wait mathWait, retry mathRetry) bool {
 			}
 		}
 	}
-	return c.decide(wait.lo, wait.hi, wait.try+1, retry)
+	c.decide(wait.lo, wait.hi, wait.try+1)
 }
 
 // mathBoundary is the attention boundary between two nodes of a run as mathAttentionFlanks reads
-// it before its own references: whether a run of asterisks there closes or opens a mark, and the
-// readers that see a letter at each written edge (mathAttentionEdge). It is the zero mathBoundary
-// where no such run stands or a side is unknown. Only a text's own code point shows a letter, so
-// an edge that shows one is an edge a reference can change.
+// it before its own references: whether a delimiter run of `*` or `~` there closes or opens a
+// mark, and the readers that see a letter at each written edge (mathAttentionEdge). It is the zero
+// mathBoundary where no such run stands, a closing and an opening run there are of two characters,
+// the junction is inside a link label, or a side is unknown. Only a text's own code point shows a
+// letter, so an edge that shows one is an edge a reference can change.
 type mathBoundary struct {
 	closes, opens bool
 	left, right   mathReaders
 }
 
 // mathBoundaryAt is the mathBoundary between nodes[index-1] and nodes[index], each written under
-// its marks. A digit referenced right after a formula is already punctuation (mathWrittenDigit).
-func mathBoundaryAt(nodes []*Node, marks [][]Mark, index int) mathBoundary {
+// its marks, in a table cell where cell says so. An edge the text writer writes as a reference is
+// already punctuation (mathWrittenEdges), and so is a link the writer writes as its address
+// (mathBareLink).
+func mathBoundaryAt(nodes []*Node, marks [][]Mark, index int, cell bool) mathBoundary {
 	before, after := marks[index-1], marks[index]
 	shared := sharedMarks(before, after)
-	before, after = before[shared:], after[shared:]
-	closes := len(before) > 0 && markDelimiter(before[0]) == '*'
-	opens := len(after) > 0 && markDelimiter(after[0]) == '*'
-	if closes && opens || closes && len(after) == 0 || opens && len(before) == 0 {
-		left, leftKnown := mathAttentionEdge(nodes[index-1], before, true, mathWrittenDigit(nodes, marks, index-1))
-		right, rightKnown := mathAttentionEdge(nodes[index], after, false, mathWrittenDigit(nodes, marks, index))
-		if leftKnown && rightKnown {
-			return mathBoundary{closes: closes, opens: opens, left: left, right: right}
-		}
+	if containsMark(before[:shared], "link") {
+		return mathBoundary{}
 	}
-	return mathBoundary{}
+	before, after = before[shared:], after[shared:]
+	closing, opening := attentionRunOf(before), attentionRunOf(after)
+	fused := closing != 0 && closing == opening
+	closes := closing != 0 && (fused || len(after) == 0)
+	opens := opening != 0 && (fused || len(before) == 0)
+	if !closes && !opens {
+		return mathBoundary{}
+	}
+	left, leftKnown := mathAttentionEdge(nodes[index-1], before, true, mathWrittenEdges(nodes, marks, index-1, cell), mathBareLink(nodes, marks, index-1))
+	right, rightKnown := mathAttentionEdge(nodes[index], after, false, mathWrittenEdges(nodes, marks, index, cell), mathBareLink(nodes, marks, index))
+	if !leftKnown || !rightKnown {
+		return mathBoundary{}
+	}
+	return mathBoundary{closes: closes, opens: opens, left: left, right: right}
+}
+
+// attentionRunOf is the delimiter of the run that marks, a side of a junction from the junction
+// inward, write at the junction: `*` or `~`, or 0 where the mark there writes no such run.
+func attentionRunOf(marks []Mark) byte {
+	if len(marks) == 0 {
+		return 0
+	}
+	if delimiter := markDelimiter(marks[0]); delimiter == '*' || delimiter == '~' {
+		return delimiter
+	}
+	return 0
 }
 
 // mathAttentionClosure is mathAttentionFlanks's reference closure over one run: each node's
-// written marks and each boundary, the references and markers kept so far, the edges the
-// transaction running now has referenced, staged until it ends, the run's edges it reads once its
-// own junctions hold (settle), whether the main pass lets a transaction wait for the run's end,
-// whether the one running now waits, and the components that wait (decide), and a palette's
-// working state (tryPalette): the spans it writes with `_`, the junctions it still meets, each
-// span's ends, made at the run's first transaction that reads them, and one junction's syntax.
+// written marks and each boundary, whether the run is a table cell's, the references and markers
+// kept so far, the edges the transaction running now has referenced, staged until it ends, the
+// run's edges it reads once its own junctions hold (settle), whether the main pass lets a
+// transaction wait for the run's end, whether the one running now waits, and the components that
+// wait (decide), and a palette's working state (tryPalette): the spans it writes with `_`, the
+// junctions it still meets, each span's ends, made at the run's first transaction that reads them,
+// and one junction's syntax.
 type mathAttentionClosure struct {
 	nodes                []*Node
 	marks                [][]Mark
+	cell                 bool
 	boundaries           []mathBoundary
 	references           []mathEdges
 	staged               []mathStagedEdge
@@ -509,17 +511,17 @@ func (c *mathAttentionClosure) extent(lo int) int {
 	return hi
 }
 
-// run references the edges that the boundaries lo through hi, one component, need by readers'
-// letters alone, and reports whether every one names its character. At the first that does not,
-// it clears every reference it staged and stops: a reference only takes letters away, so the
-// closure selects that edge in whatever order it meets the boundaries. Each staged reference was
-// unset before the run, since pick selects only an edge that shows a letter, never a referenced
-// one, and such an edge belongs to this component alone, so clearing them leaves every reference
-// another component kept.
-func (c *mathAttentionClosure) run(lo, hi int, readers mathReaders) bool {
+// run references the edges that the boundaries lo through hi, one component, need by both readers'
+// letters, and reports whether every one names its character. At the first that does not, it
+// clears every reference it staged and stops: a reference only takes letters away, so the closure
+// selects that edge in whatever order it meets the boundaries. Each staged reference was unset
+// before the run, since pick selects only an edge that shows a letter, never a referenced one, and
+// such an edge belongs to this component alone, so clearing them leaves every reference another
+// component kept.
+func (c *mathAttentionClosure) run(lo, hi int) bool {
 	c.staged = c.staged[:0]
 	for index := lo; index <= hi; {
-		target, side := c.pick(index, readers)
+		target, side := c.pick(index)
 		if target < 0 {
 			index++
 			continue
@@ -551,12 +553,13 @@ func (c *mathAttentionClosure) unstage() {
 }
 
 // pick is the node and side that the boundary between nodes[index-1] and nodes[index] needs
-// referenced by readers' letters, or -1. A fused run needs the same letters on both sides, and an
-// unfused mark's inner edge needs every letter outside it, so a side that shows a letter the other
-// lacks is referenced, though never inside an unfused mark. A referenced edge shows no letter.
-func (c *mathAttentionClosure) pick(index int, readers mathReaders) (int, mathEdges) {
+// referenced by both readers' letters, or -1. A fused run needs the same letters on both sides,
+// and an unfused mark's inner edge needs every letter outside it, so a side that shows a letter the
+// other lacks is referenced, though never inside an unfused mark. A referenced edge shows no
+// letter.
+func (c *mathAttentionClosure) pick(index int) (int, mathEdges) {
 	boundary := c.boundaries[index]
-	left, right := boundary.left&readers, boundary.right&readers
+	left, right := boundary.left, boundary.right
 	if left != 0 && c.referenced(index-1, mathReferenceLast) {
 		left = 0
 	}
@@ -603,24 +606,71 @@ func mathWrittenDigit(nodes []*Node, marks [][]Mark, index int) mathEdges {
 	return mathReferenceFirst
 }
 
-// mathAttentionEdge classifies the written edge through a run of asterisks: the readers that see
-// a letter there, Goldmark judging the rune and micromark one UTF-16 unit, which it classifies as
-// the browser's autolink transform does (transformBoundary). A different mark supplies
-// punctuation; a tilde is unknown because micromark lets an asterisk beside it flank both ways.
-// References and escaped syntax are punctuation to both, never the character they stand for.
-// References keep their whole code point when writeInlineText writes them.
-func mathAttentionEdge(node *Node, marks []Mark, last bool, references mathEdges) (letters mathReaders, known bool) {
-	for _, mark := range marks {
-		switch markDelimiter(mark) {
-		case '*':
-			continue
-		case '~':
-			return 0, false
-		default:
-			return 0, true
+// mathWrittenEdges is the edges of nodes[index] that writeInlineText writes as references before
+// any plan: a digit right after a formula (mathWrittenDigit); a space or a tab just inside a
+// delimiter run the text opens or closes there (needsInlineEscape's opener and closer); and, in a
+// table cell (cell), a space or a tab that opens the cell's first node or ends its last, where that
+// node is a text under no mark (needsInlineEscape's line start and unfollowed end). The browser
+// writes each as a reference node before it flanks attention runs (writeCellEdgeWhitespace in
+// math.ts for the cell's), so to both readers each is punctuation.
+func mathWrittenEdges(nodes []*Node, marks [][]Mark, index int, cell bool) mathEdges {
+	edges := mathWrittenDigit(nodes, marks, index)
+	node := nodes[index]
+	if node.Type != "text" || node.Text == "" {
+		return edges
+	}
+	bare := len(marks[index]) == 0 && !HasMark(node, "link")
+	if first := node.Text[0]; first == ' ' || first == '\t' {
+		shared := 0
+		if index > 0 {
+			shared = sharedMarks(marks[index-1], marks[index])
+		}
+		if adjacentDelimiter(marks[index][shared:]) != 0 || cell && bare && index == 0 {
+			edges |= mathReferenceFirst
 		}
 	}
-	if node.Type == "math_inline" {
+	if last := node.Text[len(node.Text)-1]; last == ' ' || last == '\t' {
+		shared := 0
+		if index+1 < len(nodes) {
+			shared = sharedMarks(marks[index], marks[index+1])
+		}
+		if adjacentDelimiter(marks[index][shared:]) != 0 || cell && bare && index+1 == len(nodes) {
+			edges |= mathReferenceLast
+		}
+	}
+	return edges
+}
+
+// mathBareLink reports whether nodes[index] is a link's text that the writer writes as its address
+// (writtenMarks), which the browser's writer holds as a link of its own: syntax to both readers'
+// scanners, never a text edge a reference can change.
+func mathBareLink(nodes []*Node, marks [][]Mark, index int) bool {
+	return nodes[index].Type == "text" && HasMark(nodes[index], "link") && !containsMark(marks[index], "link")
+}
+
+// mathAttentionEdge classifies the written edge through the run of `*` or `~` that marks begin
+// with at the junction: the readers that see a letter there, Goldmark judging the rune and
+// micromark one UTF-16 unit, which it classifies as the browser's autolink transform does
+// (transformBoundary). A mark of another delimiter, a link or a code span supplies punctuation,
+// except a tilde inside a `*` run, which is unknown because micromark lets an asterisk beside it
+// flank both ways. A formula, a link written as its address (bare), references and escaped syntax
+// are punctuation to both, never the character they stand for. References keep their whole code
+// point when writeInlineText writes them.
+func mathAttentionEdge(node *Node, marks []Mark, last bool, references mathEdges, bare bool) (letters mathReaders, known bool) {
+	if len(marks) > 0 {
+		run := markDelimiter(marks[0])
+		for _, mark := range marks[1:] {
+			switch delimiter := markDelimiter(mark); {
+			case delimiter == run:
+				continue
+			case delimiter == '~':
+				return 0, false
+			default:
+				return 0, true
+			}
+		}
+	}
+	if node.Type == "math_inline" || bare {
 		return 0, true
 	}
 	if node.Type != "text" || node.Text == "" {
@@ -668,8 +718,8 @@ func opensLabel(marks, following []Mark, after *Node) bool {
 }
 
 // separatorAfter reports whether the first syntax written after a text, its innermost closing
-// mark or else its first opening one, is a separator's `[`: only a strong or emphasis delimiter
-// takes one, and none inside a link label (writeAttentionDelimiter).
+// mark or else its first opening one, is a separator's `[`: only a strong, emphasis or
+// strikethrough delimiter takes one, and none inside a link label (writeAttentionDelimiter).
 func separatorAfter(next, following []Mark, common int) bool {
 	marks, index := following, common
 	if common < len(next) {
@@ -678,7 +728,13 @@ func separatorAfter(next, following []Mark, common int) bool {
 	if index >= len(marks) || containsMark(marks, "link") {
 		return false
 	}
-	return marks[index].Type == "strong" || marks[index].Type == "emphasis"
+	return attentionMark(marks[index])
+}
+
+// attentionMark reports whether mark is one of the attention kinds a document holding a formula
+// plans (mathAttentionFlanks): strong, emphasis or strikethrough.
+func attentionMark(mark Mark) bool {
+	return mark.Type == "strong" || mark.Type == "emphasis" || mark.Type == "strike_through"
 }
 
 // wwwMayFollow reports whether the markdown written so far ends where the browser editor's engine,
@@ -1129,6 +1185,11 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				segment:      textSegment,
 			}
 			text.spell(first, hasLink, bareURL)
+			if context.formulaAttention {
+				// The browser escapes every `*`, `_` and `~` of phrasing with a backslash, and whether a
+				// run beside one holds depends on that spelling, so both writers' candidates share it.
+				text.delimiters, text.tildeBackslash = delimitersAll, true
+			}
 			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
 			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
@@ -1319,7 +1380,7 @@ func (r *renderer) closeMarks(marks []Mark, written []*Node, escapePipes, separa
 
 // Link labels suppress padding because nested empty links would become literal text.
 func (r *renderer) writeAttentionDelimiter(mark Mark, separate bool) {
-	separate = separate && (mark.Type == "strong" || mark.Type == "emphasis")
+	separate = separate && attentionMark(mark)
 	if separate {
 		r.writeSyntax("[]()")
 	}

@@ -16,12 +16,14 @@
 - `src/math.ts` holds the math schemas and Markdown grammar, with creation gated by the manifest.
   `src/math-dom.ts`, served as `@legion/proof-editor/math`, draws formulas and loads `src/math-katex.ts` and KaTeX on first use.
 
-- `src/fused-delimiter-runs.ts` plans the attention references and markers of a document holding a formula: it walks the writer's tree and keeps or takes back each component's choice.
+- `src/fused-delimiter-runs.ts` plans the attention references and markers of a document holding a formula, for strong, emphasis and strikethrough alike: it walks the writer's tree and keeps or takes back each component's choice.
+  It plans no junction inside a link label.
+  Every reference it adds is decimal, as Go's writer writes it, and mdast-util-to-markdown's strong and emphasis handlers write no reference of their own there.
   The rules it reads, each reader's class of a character beside a delimiter run, whether such a run opens and closes, and which characters a reference keeps, are in `src/attention-rules.ts`, which reads no tree and keeps no state.
 
 - `src/attention-readback.ts` keeps unplanned textblock copies and checks each affected writing as a whole, so delimiter pairing across reference components cannot retain a partial repair.
   `src/math.ts` supplies its grammar-backed reader and source canonicalizer without a reverse dependency.
-  An earlier common spelling stays preferred; otherwise an empty-link separator spelling is kept only after readback with both attention classifications.
+  It tries the candidates Go's writer tries, in the same order, and keeps the first that reads back under both readers' classes: the planned writing, the unplanned base, the base with each attention run inside a link label written outside it and the link split at the run's edges, and an empty-link separator spelling.
   Separators stay outside formula, code, image-alt and HTML source, and are suppressed throughout link labels.
   Readback gives each textblock a neutral leading line, keeping an interior U+FEFF out of document-BOM normalization while preserving source positions for opaque-range masking.
   A real leading prose U+FEFF is written as a numeric reference; parser BOM handling and opaque source remain unchanged.

@@ -27,7 +27,12 @@ import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
-import { mathCreatable, withoutEmptyInlineMath, withTextGroupSoftBreaksAsSpaces } from "./math.js";
+import {
+  mathCreatable,
+  serializeKeepingMarkEdgeSpaces,
+  withoutEmptyInlineMath,
+  withTextGroupSoftBreaksAsSpaces,
+} from "./math.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
@@ -217,7 +222,10 @@ export async function createHeadlessProof(
   ) as unknown as (doc: ProseMirrorNode) => string;
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
     currentDoc = doc;
-    return serializer(withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)));
+    return serializeKeepingMarkEdgeSpaces(
+      withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)),
+      serializer
+    );
   };
 
   return { schema, parseMarkdown, serializeMarkdown };

@@ -1405,6 +1405,102 @@ export function withTextGroupSoftBreaksAsSpaces(doc: ProseMirrorNode): ProseMirr
   );
 }
 
+/** The marks Milkdown's serializer writes as an mdast node around their text, out of which its
+ *  moveSpaces moves edge whitespace. */
+const EDGE_TRIMMED_MARKS: ReadonlySet<string> = new Set([
+  "strong",
+  "emphasis",
+  "strike_through",
+  "link",
+]);
+
+/** Each stand-in of the write `serializeKeepingMarkEdgeSpaces` runs, with the character it
+ *  stands for; undefined outside such a write. */
+let edgeSpaceStandIns: ReadonlyMap<string, string> | undefined;
+
+/**
+ * Serializes `doc` with `serialize`, keeping, in a document holding a formula, the whitespace at
+ * each edge of text under a strong, emphasis, strike or link mark inside that mark. Milkdown's
+ * serializer moves such an edge run out of the mark where the run holds an ASCII space at the
+ * text's edge, as far as `trimStart` or `trimEnd` trims it. A strong over a space would then be
+ * written as no strong at all, a tree other than the one pmdoc writes. Each character of such a
+ * run goes through the serializer as a private-use stand-in the document does not hold, and
+ * `withMathBoundaries` writes it back before any of its passes reads the tree.
+ */
+export function serializeKeepingMarkEdgeSpaces(
+  doc: ProseMirrorNode,
+  serialize: (doc: ProseMirrorNode) => string
+): string {
+  if (!holdsFormulaNode(doc)) return serialize(doc);
+  const held = new Set(doc.textContent);
+  const standIns = new Map<string, string>();
+  let next = 0xe000;
+  const standInOf = (character: string): string => {
+    let standIn = standIns.get(character);
+    if (standIn === undefined) {
+      while (held.has(String.fromCodePoint(next))) next++;
+      standIn = String.fromCodePoint(next++);
+      standIns.set(character, standIn);
+    }
+    return standIn;
+  };
+  const kept = withEdgeSpacesStoodIn(doc, standInOf);
+  if (kept === doc) return serialize(doc);
+  edgeSpaceStandIns = new Map([...standIns].map(([character, standIn]) => [standIn, character]));
+  try {
+    return serialize(kept);
+  } finally {
+    edgeSpaceStandIns = undefined;
+  }
+}
+
+function holdsFormulaNode(doc: ProseMirrorNode): boolean {
+  let found = false;
+  doc.descendants((node) => {
+    if (node.type.name === "math_inline" || node.type.name === "math_block") found = true;
+    return !found;
+  });
+  return found;
+}
+
+/** `node` with the edge runs `serializeKeepingMarkEdgeSpaces` keeps written as stand-ins. A text
+ *  under inline code is left alone: Milkdown writes it as a leaf, whose spaces it never moves. */
+function withEdgeSpacesStoodIn(
+  node: ProseMirrorNode,
+  standInOf: (character: string) => string
+): ProseMirrorNode {
+  if (node.isText) {
+    const text = node.text ?? "";
+    if (
+      !node.marks.some((mark) => EDGE_TRIMMED_MARKS.has(mark.type.name)) ||
+      node.marks.some((mark) => mark.type.name === "inlineCode")
+    )
+      return node;
+    let lead = text.startsWith(" ") ? text.length - text.trimStart().length : 0;
+    const trail = text.endsWith(" ") ? text.length - text.trimEnd().length : 0;
+    if (lead === 0 && trail === 0) return node;
+    if (lead + trail > text.length) lead = text.length - trail;
+    const standIn = (run: string) => Array.from(run, standInOf).join("");
+    const kept =
+      standIn(text.slice(0, lead)) +
+      text.slice(lead, text.length - trail) +
+      standIn(text.slice(text.length - trail));
+    return node.type.schema.text(kept, node.marks);
+  }
+  if (node.isLeaf) return node;
+  return mapChildren(node, (child) => withEdgeSpacesStoodIn(child, standInOf));
+}
+
+/** Writes back each stand-in of `standIns` in the text values of `node`'s tree. */
+function restoreEdgeSpaces(node: MathWriteNode, standIns: ReadonlyMap<string, string>): void {
+  if (node.type === "text" && node.value !== undefined) {
+    node.value = Array.from(node.value, (character) => standIns.get(character) ?? character).join(
+      ""
+    );
+  }
+  for (const child of node.children ?? []) restoreEdgeSpaces(child, standIns);
+}
+
 /**
  * `parent` with each child replaced by what `replace` gives for it, and left out where that is
  * null. Where every child comes back the same node, `parent` itself comes back, so a document a
@@ -1512,6 +1608,8 @@ function holdsWrittenMath(node: MathWriteNode): boolean {
  */
 export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) => boolean): Handle {
   return (node, parent, state, info) => {
+    if (edgeSpaceStandIns !== undefined)
+      restoreEdgeSpaces(node as MathWriteNode, edgeSpaceStandIns);
     const escapesDollars = state.unsafe.some(
       (pattern) => pattern.character === "$" && pattern.inConstruct === "phrasing"
     );
@@ -1587,6 +1685,9 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
     });
     const holdsFormula = writeDigitsAfterFormulas(node as MathWriteNode);
     if (holdsFormula) {
+      writeCellEdgeWhitespace(node as MathWriteNode);
+      const hexSafe = state.safe;
+      state.safe = (value, config) => decimalReferences(hexSafe.call(state, value, config));
       protectLeadingMathText(state);
       const writing = flankFusedRuns(node as MathWriteNode, state);
       if (writing !== undefined) {
@@ -1595,6 +1696,48 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
     }
     return root(node, parent, state, info);
   };
+}
+
+/**
+ * Writes the first character of a leading run of spaces or tabs of each table cell's own text, and
+ * the last of a trailing one, as the decimal reference pmdoc writes there: GFM trims a cell's
+ * edge whitespace, so written bare it would read back as no text. Whitespace at the edge of a
+ * mark inside the cell is the attention planner's. Milkdown gives a cell its text inside one
+ * paragraph.
+ */
+function writeCellEdgeWhitespace(node: MathWriteNode): void {
+  if (node.type !== "tableCell") {
+    for (const child of node.children ?? []) writeCellEdgeWhitespace(child);
+    return;
+  }
+  const only = node.children?.length === 1 ? node.children[0] : undefined;
+  const children = only?.type === "paragraph" ? only.children : node.children;
+  if (children === undefined) return;
+  for (const last of [false, true]) {
+    let index = last ? children.length - 1 : 0;
+    while (children[index]?.type === "text" && children[index]?.value === "")
+      index += last ? -1 : 1;
+    const edge = children[index];
+    const value = edge?.value ?? "";
+    if (edge?.type !== "text" || !(last ? /[ \t]$/ : /^[ \t]/).test(value)) continue;
+    const reference = {
+      type: "dispatchNumericReference",
+      value: last ? value.slice(-1) : value[0],
+    };
+    const rest = { ...edge, value: last ? value.slice(0, -1) : value.slice(1) };
+    const kept = rest.value === "" ? [] : [rest];
+    children.splice(index, 1, ...(last ? [...kept, reference] : [reference, ...kept]));
+  }
+}
+
+/** `written` with each hexadecimal character reference mdast-util-to-markdown wrote as the
+ *  decimal one pmdoc writes for the same character. `safe` escapes a text's own `&` wherever a
+ *  `#` follows it, so each `&#x` here is a reference the writer made. */
+function decimalReferences(written: string): string {
+  return written.replace(
+    /&#x([0-9A-Fa-f]+);/g,
+    (_, hex: string) => `&#${Number.parseInt(hex, 16)};`
+  );
 }
 
 /**

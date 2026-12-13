@@ -22,9 +22,9 @@ func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
 	return classifiedInlineParsers(rules, goldmarkClasses)
 }
 
-// classifiedInlineParsers is inlineParsers with its emphasis parser judging a run's flanking by
-// classes: Goldmark's for every reader of Parse's, micromark's only for the writer's read-back of
-// the alternate attention markers (browserAttentionMarkdown).
+// classifiedInlineParsers is inlineParsers with its emphasis and tilde parsers judging a run's
+// flanking by classes: Goldmark's for every reader of Parse's, micromark's only for the writer's
+// read-back of an attention writing under the browser's classes (browserAttentionMarkdown).
 func classifiedInlineParsers(rules delimiterRules, classes attentionClasses) []util.PrioritizedValue {
 	parsers := parser.DefaultInlineParsers()
 	emphasisType := reflect.TypeOf(parser.NewEmphasisParser())
@@ -40,7 +40,7 @@ func classifiedInlineParsers(rules delimiterRules, classes attentionClasses) []u
 			parsers[index].Value = inlineRawHTMLParser{prioritized.Value.(parser.InlineParser)}
 		}
 	}
-	return append(parsers, util.Prioritized(tildeParser{rules: rules}, 500), util.Prioritized(mathInlineParser{}, 150))
+	return append(parsers, util.Prioritized(tildeParser{rules: rules, classes: classes}, 500), util.Prioritized(mathInlineParser{}, 150))
 }
 
 type delimiterRules uint8
@@ -95,8 +95,8 @@ const (
 //
 // classes is whose character classes judge a run's flanking: Goldmark's, by the whole code point,
 // for every reader of Parse's, or micromark's, by one UTF-16 unit (micromarkClass), for the
-// writer's read-back of the alternate attention markers alone (browserAttentionMarkdown). Only the
-// classes change; the widening, the underscore rule and the pairing are rules'.
+// writer's read-back of an attention writing alone (browserAttentionMarkdown). Only the classes
+// change; the widening, the underscore rule and the pairing are rules'.
 type emphasisParser struct {
 	rules   delimiterRules
 	classes attentionClasses
@@ -209,7 +209,14 @@ func (emphasisParser) CloseBlock(_ ast.Node, _ text.Reader, pc parser.Context) {
 // Goldmark scans a run after a `~` before it refuses it, so a run of n tildes cost n scans of the
 // rest of it; returning before the scan keeps that result and makes the run linear (LEGION-465). A
 // run after an escaped `~` is scanned once, and the run after it is refused again before its scan.
-type tildeParser struct{ rules delimiterRules }
+//
+// classes is whose character classes judge a run's flanking, as emphasisParser's are: micromark's
+// only for the writer's read-back under the browser's classes (browserAttentionMarkdown), whose
+// strikethrough judges a `~` run by the same flanking rules as a `*` run, without the widening.
+type tildeParser struct {
+	rules   delimiterRules
+	classes attentionClasses
+}
 
 func (tildeParser) Trigger() []byte {
 	return []byte{'~'}
@@ -229,6 +236,13 @@ func (p tildeParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 	scanWork.Add(uint64(node.OriginalLength))
 	if node.OriginalLength > 2 {
 		return nil
+	}
+	if p.classes == micromarkClasses {
+		after := ' '
+		if node.OriginalLength < len(line) {
+			after = util.ToRune(line, node.OriginalLength)
+		}
+		node.CanOpen, node.CanClose = flanksByClass(micromarkClass(before), micromarkClass(after))
 	}
 	node.Segment = segment.WithStop(segment.Start + node.OriginalLength)
 	block.Advance(node.OriginalLength)
