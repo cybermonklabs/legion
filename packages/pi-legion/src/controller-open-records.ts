@@ -16,24 +16,10 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * The controller's re-read: after each compaction and each restart, the first model request of
  * the controller's main loop carries its job and its open records, read from Dispatch again.
  *
- * Each request of a person becomes an open Dispatch record before the controller starts work on
- * it: an issue, a task in an issue's plan, or an ask (the controller's role text, "Workflow" step
- * 2). The controller puts the label `REQUEST_LABEL` on the issue that holds the record. Those
- * records are the list that outlives each session: this module keeps no list of its own, writes
- * nothing to Dispatch, and reads the records afresh at each re-read.
- *
- * How it finds them, and why. Dispatch's issue list filters by project and label on the server
- * (`GET /api/v1/issues?project=&label=&open=true`, and `&closed_since=` for the issues closed since
- * the last read). A label is part of the record, whichever session wrote it, so a new session of
- * the controller, which `fresh_session` starts under a new id, finds every record that its earlier
- * sessions made. A read scoped to a session (`GET /api/v1/asks/open?author_session=`) would find
- * the current session's alone, and a filter on an issue's author would have to list every open
- * issue of the project, thousands for some, since the issue list takes no author. Each labelled
- * issue's own asks (`GET /api/v1/issues/{key}/asks`) give its open asks and the asks answered or
- * resolved since the last read, and a closed issue's messages (`GET /api/v1/issues/{key}/messages`)
- * give its outcome: `dispatch issue-update --status done --reason` posts the reason as the issue's
- * last message before it closes. A task in a labelled issue's plan is the controller's to read in
- * that plan. Each of these reads exists, so the re-read needs no change to Dispatch.
+ * Dispatch issues are the controller's durable work list. This module only projects existing
+ * labelled issues and their asks; it writes nothing to Dispatch and keeps no work list of its own.
+ * The label query survives a change of controller session without relying on the issue's author
+ * or enumerating every issue in the project. Its subset is not the complete issue board.
  *
  * The message is placed the way pi-envoy places people's answers (`withSessionAnswers`): it goes
  * after the request's last message and is recorded in the session (`REREAD_ENTRY`) with that
@@ -44,7 +30,7 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * whether it resumes the session or starts a new one, reads them again at its first request.
  */
 
-/** The label the controller puts on each issue that holds a person's request. */
+/** The existing issue label used by this read-only projection. */
 export const REQUEST_LABEL = "person-request";
 
 /** The custom entry recording one re-read message a request carried: `{ after, text, readAt }`,
@@ -336,7 +322,7 @@ export async function readOpenRecords(
 
 function openLines(project: string, open: readonly OpenRecord[]): string[] {
   const lines = [
-    `Open records: each open issue of project ${project} with the label \`${REQUEST_LABEL}\`, and each open ask on it.`,
+    `Open records: existing issues of project ${project} with the label \`${REQUEST_LABEL}\`, and their open asks. This subset is not the project's complete work list.`,
   ];
   if (open.length === 0) return [...lines, "- None is open."];
   for (const record of open) {
@@ -373,7 +359,7 @@ function closedLine(record: ClosedRecord): string {
  */
 export function rereadText(project: string, read: RecordsRead): string {
   const job = [
-    "Your job is the controller part of your system prompt. Start each turn from the ranked work and these open records.",
+    "Your job is the controller part of your system prompt. Dispatch issues are your durable work list. Read the ranked issue board and the relevant issues and plans; this message only restores context from existing labelled issues.",
   ];
   const repeat =
     "The runtime gives you this message after each compaction and each restart. It replaces each earlier copy in this conversation.";
@@ -383,7 +369,7 @@ export function rereadText(project: string, read: RecordsRead): string {
       "",
       ...job,
       "",
-      `Your open records could not be read from Dispatch: ${read.reason}. A failed read is not an empty list. Read them with \`dispatch issues --project ${project} --label ${REQUEST_LABEL}\` before you act on a request.`,
+      `The labelled issue subset could not be read from Dispatch: ${read.reason}. A failed read is not an empty list. Read the project's issue board and relevant issues directly; \`dispatch issues --project ${project} --label ${REQUEST_LABEL}\` retries only this subset.`,
     ].join("\n");
   }
   return [

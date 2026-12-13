@@ -22,9 +22,10 @@ The App configuration below uses `agent-secrets`; `provider_keys` can still read
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.
 The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
-The controller keeps each person's request in an open Dispatch record: an issue with the label `person-request`, a task in that issue's plan or an ask on it.
-After each compaction and each restart, its next model request gets its job, the labelled issues with their asks, and the records closed since its last read with their outcomes, read again from Dispatch; the controller reads the tasks in their plans itself.
-It keeps no list of its own and writes no project document.
+Dispatch issues are the controller's durable work list.
+After each compaction and each restart, a read-only projection restores context from existing issues with the label `person-request`, their asks and recently closed outcomes.
+That labelled subset is not the complete work list: the controller reads the project's issue board and relevant plans directly.
+The projection writes nothing to Dispatch and keeps no list of its own.
 
 Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including roles running on Claude Code.
 The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.

@@ -10,6 +10,8 @@ body: |-
   the live proof keeps its composition, launch and addressing assertions and reports sizes.
   The role-profile proof no longer requires authored command, CI-lane or architecture wording.
   Repository-file loading, ordering, replacement and omission checks remain.
+  Controllers use the existing Dispatch issue board as their durable work list, without a
+  separate labelled request workflow. Reviewers submit GitHub reviews directly with gh.
 time: 2026-12-13T01:53:47Z
 custom:
-  Issue: INFRA-6331
+  Issue: pr9283

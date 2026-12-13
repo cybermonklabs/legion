@@ -4,4 +4,4 @@ body: |-
   later plan version. Approval still names the version that the review passed.
 time: 2026-12-13T01:53:47Z
 custom:
-  Issue: INFRA-6331
+  Issue: pr9283
