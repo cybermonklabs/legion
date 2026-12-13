@@ -654,6 +654,17 @@ func (e *Engine) endFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wa
 	if err := e.store.UpdateFix(ctx, tx, *fix); err != nil {
 		return err
 	}
+	// The way can finish before the synchronize arrives, and a later fix can
+	// replace this one as latest, so the ask must retain its own disposition.
+	if fixMadeCommits(*fix) {
+		pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, fix.Task)
+		if err != nil {
+			return err
+		}
+		if err := e.passMergeForwardByFix(ctx, tx, pr, fix); err != nil {
+			return err
+		}
+	}
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: fix.Place}
 	if _, role, typ, ok := stepOfWalk(w, place); ok && recordsSteps(issue) {
 		at := place.StepPlace(w.Task)

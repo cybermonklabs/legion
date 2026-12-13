@@ -156,14 +156,20 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 // fix's one end push (mergeForward). A fix that a stop, a leave or a new generation ended takes no
 // way (wayNone) and holds nothing.
 func (e *Engine) fixHoldsBranch(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (bool, error) {
+	fix, err := e.fixHoldingBranch(ctx, tx, issue, w)
+	return fix != nil, err
+}
+
+// Landing needs the holding fix's identity, while asking needs only the hold.
+func (e *Engine) fixHoldingBranch(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (*record.TaskFix, error) {
 	if !w.Stored {
-		return false, nil
+		return nil, nil
 	}
 	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
-	if err != nil || fix == nil {
-		return false, err
+	if err != nil || fix == nil || fixWay(fix.Way) != wayPending {
+		return nil, err
 	}
-	return fixWay(fix.Way) == wayPending, nil
+	return fix, nil
 }
 
 // mergeForwardAfterFix reads the record's conflict again once the way after a fix is taken
@@ -922,41 +928,18 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
-// mergeForwardLanded records that a merge forward landed (dispatch://INFRA-4374 R1): pr's head,
-// just moved by a synchronize (pullRequestSynchronized) or by a reopen at a head pushed while the
-// pull request was closed (pullRequestOpened), is the first head off the one the merge forward was
-// asked of, so previous, the head that move left, is the asked head. A move off any other head
-// lands nothing. It runs in whatever phase issue stands in, and once for each ask: the
-// record keeps the new head as the one the merge left (record.MergeForward.Landed), which is a
-// new value rather than a change of the one the record holds, since a copy of the pull request
-// shares it.
-//
-// The worker of the phase the issue stands in, when the landed reaches it - the planner, the
-// tester, the reviewer, the merger or, at step, the role of the running step (mergeForwardWorker,
-// record.MergeForwardWorker) - is told the old head and the new one and to read what the merge
-// changed before it goes on (record.MergeForwardLanded). The reviewer is asked for no review of
-// the new head: a forward merge after the reviewer's approval needs none. Before the sign-off the
-// architect reads the head the merge left, and after it the merger merges that head once the
-// checks the repository requires pass, as the landed tells it in merging and its task says
-// (task). A reviewer step still to come reviews the head the issue stands at when it runs.
-// The architect and the role asked are told nothing more: the architect's checks-red notice
-// already said the merge was asked for, and the role asked pushed it; in merging that role is the
-// merger, which the landed reaches as the worker of merging. A tree that lingers
-// (record.TreeLingers, where every role is suspended) records and tells nothing.
-//
-// A merge forward a fix took as its own (record.MergeForward.Fix, takeOwedMerge) lands with the
-// fix's one end push: the record keeps the new head as the one it left, asks no review, and tells
-// nobody, since the fix's own end decides what runs after it (afterFix) and no step beside the fix
-// was held for this merge.
-//
-// While a fix of the task holds its branch (fixHoldsBranch), the only push there is the fix's end
-// push. An ask no fix took, such as one the move into testing or reviewing withdrew (owedMerge),
-// therefore does not land with it: nothing is recorded and nobody is told. Since a later move
-// leaves the fix's head, not the asked one, no later move lands that ask either.
-func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, previous string) error {
+// mergeForwardLanded cannot rely on the previous event's head: a close can record
+// the pushed head before a reopen observes it.
+// A fix's push past an untaken ask is not that ask's merge, even if its synchronize
+// arrives after the fix's way or after a later fix opens. PassedByFix keeps that
+// distinction after the task's latest fix changes.
+// A taken merge needs no landed message because the fix's way decides what the
+// steps beside it do next. Ordinary landings need no new review after approval.
+// A lingering tree records and sends nothing because all its roles are suspended.
+func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	asked := pr.MergeForward
-	if asked == nil || asked.Landed != "" || previous != asked.Head || asked.Head == pr.HeadSHA {
+	if asked == nil || asked.Landed != "" || asked.PassedByFix != nil || asked.Head == pr.HeadSHA {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -973,9 +956,12 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 			"task", asked.Fix.Task, "fix", asked.Fix.Number, "pullRequest", pr.Number, "head", asked.Head, "landed", pr.HeadSHA)
 		return nil
 	}
-	holds, err := e.fixHoldsBranch(ctx, tx, issue, s.walk)
-	if err != nil || holds {
+	fix, err := e.fixHoldingBranch(ctx, tx, issue, s.walk)
+	if err != nil {
 		return err
+	}
+	if fix != nil {
+		return e.passMergeForwardByFix(ctx, tx, pr, fix)
 	}
 	at := record.StandsAt(issue)
 	var recipients []roleRecipient
@@ -1006,6 +992,22 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	e.logOnCommit(ctx, "workflow: the merge forward landed", "issue", issue.Key, "tree", issue.Tree, "phase", at,
 		"pullRequest", pr.Number, "head", asked.Head, "landed", pr.HeadSHA)
 	return nil
+}
+
+// The ask must retain this disposition after the fix's way and after later fixes,
+// when the latest fix can no longer attribute a delayed synchronize.
+func (e *Engine) passMergeForwardByFix(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, fix *record.TaskFix) error {
+	if pr == nil {
+		return nil
+	}
+	asked := pr.MergeForward
+	if asked == nil || asked.Fix != nil || asked.Landed != "" || asked.PassedByFix != nil || asked.Head != fix.Head {
+		return nil
+	}
+	passed := *asked
+	passed.PassedByFix = &record.MergeForwardFix{Generation: fix.Generation, Task: fix.Task, Number: fix.Fix}
+	pr.MergeForward = &passed
+	return e.putPullRequest(ctx, tx, *pr)
 }
 
 // mergeForwardWorker is the worker of the phase issue stands at (at) that a merge forward's

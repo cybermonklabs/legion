@@ -243,8 +243,8 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // another head than the recorded one - commits pushed while the pull request was closed, which no
 // synchronize reports - advances the head as a synchronize would (classify.Reopen), and decides a
 // completed tester's move again only where the pull request is its task's own (redecideTestingOn),
-// as a synchronize does. A reopen keeps the record's merge forward, and at a head
-// its open ask was not made of records the merge landing, as that synchronize would
+// as a synchronize does. A reopen keeps the record's merge forward because a close can move
+// the head before the reopen observes it; the ask's durable disposition then decides its landing
 // (mergeForwardLanded). Where the merge of the head is still owed, it queues the ask for a launch
 // it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). A new generation
 // deletes a pull request that is not open, and all of them with it. The pull request is the row of
@@ -354,11 +354,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 	}
 	if reopened {
-		// A head pushed while closed is the merge landing a synchronize would have recorded.
-		// Record it first so the reopen only requeues an ask and hold for a merge still owed. Both
-		// are read on the scope of the task whose branch the pull request is on
-		// (pullRequestScope), as every fact of a pull request is.
-		if err := e.mergeForwardLanded(ctx, tx, s, &pr, recorded.HeadSHA); err != nil {
+		// A close may already have recorded the pushed head. Settle the ask before
+		// considering a re-send, so a completed merge is never asked for again.
+		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
 			return intake.Result{}, err
 		}
 		if recorded.HeadSHA != pr.HeadSHA {
@@ -464,10 +462,9 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // clock alone. GitHub's whole-second clock cannot distinguish a move away and back to the same
 // head within the recorded second; a later read follows GitHub again.
 //
-// A head that moves off the one a merge forward was asked of is that merge landing, in whatever
-// phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
-// head as the merge's, and the phase's worker is told. It is recorded before the phase's own
-// handling below, which goes on as it would for any move.
+// A move must settle the merge-forward ask before the phase acts on the new head:
+// an ordinary landing changes the completion fence, while a fix's push past an
+// untaken ask must not create one (mergeForwardLanded).
 func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
@@ -508,7 +505,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	}
 	issue := &s.issue
 	if moved {
-		if err := e.mergeForwardLanded(ctx, tx, s, pr, prior.HeadSHA); err != nil {
+		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
 		if err := e.readForwardMerge(ctx, tx, s, pr); err != nil {

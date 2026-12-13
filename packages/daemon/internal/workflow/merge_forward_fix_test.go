@@ -278,89 +278,136 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		}
 	})
 
-	// A commit-making fix that opens beside an ask the move out of implementing withdrew takes
-	// nothing. Its push at Y lands no ordinary merge, so the tester's report at X stands and the
-	// fix's way runs the tester again at Y. Later moves off Y land nothing for X, and the ordinary
-	// landing kept before X still fences its own head. Its reds are the withdrawn ask taken
-	// (owedMerge), under which the fix's start facts owe a merge, and the fix's push landed as the
-	// ordinary merge of X (mergeForwardLanded), under which the tester's report at X is refused.
-	for _, later := range []string{"synchronize", "reopen", "merger's push"} {
-		t.Run("a commit-making fix beside a withdrawn ask lands nothing, nor does a later "+later, func(t *testing.T) {
-			r := askedOfImplementer(t, returnEngine())
-			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-			pr := recordedPR(t, r.pool, "LEGION-208")
-			pr.MergeForward.Earlier = []record.LandedMergeForward{{Head: formerHead, Landed: fixHead}}
-			seedPR(t, r.pool, pr)
-			r.fails(fixHead, "k-ci")
-			if asked := r.asked(); asked == nil || !asked.Withdrawn || asked.Fix != nil || asked.Landed != "" {
-				t.Fatalf("the fix took the withdrawn ask: %+v", asked)
-			}
-			r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
-			if facts := r.startFactsIn(phase.Implementing); !facts.Own || facts.Fix != 1 || facts.MergeHead != "" || facts.MergeBase != "" {
-				t.Fatalf("the fix's start facts = %+v, want fix 1's own, owing no merge", facts)
-			}
-			queued := len(mergeForwardMessages(t, r.pool))
-			r.fixPushes(headTwo)
-			if result := r.apply("fix-done", fixCompletion(headTwo)); result.Refusal != nil {
-				t.Fatalf("the fix's completion was refused: %+v", result.Refusal)
-			}
-			entry := roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester).Entry
-			r.at(fixHead, stateOf("k-unit", stateYes, "", "tester"), ciPassing("k-ci2"))
-			if result := r.testerCompletesAt(fixHead, "test-at-x"); result.Refusal != nil {
-				t.Fatalf("the tester's report at X after the fix's own push was refused: %+v", result.Refusal)
-			}
-			r.assertRunEnded(2, 1, ResultPassed, 0)
-			var rerun []record.SuperviseRequest
-			for _, start := range r.startsOf(claim.RoleTester) {
-				if start.Entry > entry {
-					rerun = append(rerun, start)
-				}
-			}
-			if len(rerun) != 1 || rerun[0].Entry != entry+1 || rerun[0].MoveTo != headTwo {
-				t.Fatalf("tester starts after entry %d: %+v, want one rerun at %s", entry, rerun, headTwo)
-			}
-			if counts := r.counts(); counts.Pass != 1 {
-				t.Fatalf("the task counts %+v, want exactly one return", counts)
-			}
-			if fix := r.latestFix(); fixWay(fix.Way) != wayAfterFix {
-				t.Fatalf("the fix = %+v, want way %d taken", fix, wayAfterFix)
-			}
-			if asked := r.asked(); asked == nil || asked.Fix != nil || asked.Landed != "" {
-				t.Fatalf("the fix's push invented a landing or takeover: %+v", asked)
-			}
-			switch later {
-			case "reopen":
+	for _, delivery := range []struct {
+		name      string
+		pushFirst bool
+		secondFix bool
+	}{
+		{name: "push before completion", pushFirst: true},
+		{name: "completion and way before synchronize"},
+		{name: "a later fix before synchronize", secondFix: true},
+	} {
+		for _, later := range []string{"synchronize", "reopen"} {
+			t.Run(delivery.name+"/a withdrawn ask stays unlanded after a later "+later, func(t *testing.T) {
+				r := askedOfImplementer(t, returnEngine())
+				move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 				pr := recordedPR(t, r.pool, "LEGION-208")
-				pr.State = record.PullRequestClosed
+				pr.MergeForward.Earlier = []record.LandedMergeForward{{Head: formerHead, Landed: fixHead}}
 				seedPR(t, r.pool, pr)
-				if result := r.apply("later-reopen", intake.PullRequestOpened{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
-					Base: "main", HeadSHA: headThree, Reopened: true}); result.Refusal != nil {
-					t.Fatalf("the later reopen was refused: %+v", result.Refusal)
+				r.fails(fixHead, "k-ci")
+				if asked := r.asked(); asked == nil || !asked.Withdrawn || asked.Fix != nil || asked.Landed != "" {
+					t.Fatalf("the fix took the withdrawn ask: %+v", asked)
 				}
-			default:
-				sender := ""
-				if later == "merger's push" {
-					sender = "legion-merger[bot]"
+				r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
+				if facts := r.startFactsIn(phase.Implementing); !facts.Own || facts.Fix != 1 || facts.MergeHead != "" || facts.MergeBase != "" {
+					t.Fatalf("the fix's start facts = %+v, want fix 1's own, owing no merge", facts)
 				}
-				if result := r.apply("later-sync", intake.PullRequestSynchronized{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
-					Before: headTwo, HeadSHA: headThree, Sender: sender}); result.Refusal != nil {
-					t.Fatalf("the later synchronize was refused: %+v", result.Refusal)
+				queued := len(mergeForwardMessages(t, r.pool))
+				if delivery.pushFirst {
+					r.fixPushes(headTwo)
+					if asked := r.asked(); asked == nil || asked.Fix != nil || asked.Landed != "" ||
+						asked.PassedByFix == nil || *asked.PassedByFix != *ownedByFix1 {
+						t.Fatalf("the fix's push left ask %+v, want it passed by fix 1 without a landing or takeover", asked)
+					}
 				}
-			}
-			if asked := r.asked(); asked == nil || asked.Head != fixHead || asked.Fix != nil || asked.Landed != "" ||
-				len(asked.Earlier) != 1 || asked.Earlier[0].Head != formerHead || asked.Earlier[0].Landed != fixHead || asked.Earlier[0].Fix != nil {
-				t.Fatalf("the later move changed the stale ask or its prior ordinary landing: %+v", asked)
-			}
-			if got := len(mergeForwardMessages(t, r.pool)); got != queued {
-				t.Fatalf("merge-forward messages %+v, want only the %d queued before the fix's push", mergeForwardMessages(t, r.pool), queued)
-			}
-			if pr := recordedPR(t, r.pool, "LEGION-208"); pr.HeadSHA != headThree {
-				t.Fatalf("the later move left head %s, want %s", pr.HeadSHA, headThree)
-			}
-			if code := refusalCode(r.testerCompletesAt(formerHead, "test-before-x-again")); code != "HANDOFF_HEAD_MERGED_FORWARD" {
-				t.Fatalf("the preserved ordinary landing's completion fence answered %q, want HANDOFF_HEAD_MERGED_FORWARD", code)
-			}
-		})
+				if result := r.apply("fix-done", fixCompletion(headTwo)); result.Refusal != nil {
+					t.Fatalf("the fix's completion was refused: %+v", result.Refusal)
+				}
+				if asked := r.asked(); asked == nil || asked.Fix != nil || asked.Landed != "" ||
+					asked.PassedByFix == nil || *asked.PassedByFix != *ownedByFix1 {
+					t.Fatalf("the fix's completion left ask %+v, want it passed by fix 1 without a landing or takeover", asked)
+				}
+				entry := roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester).Entry
+				r.at(fixHead, stateOf("k-unit", stateYes, "", "tester"), ciPassing("k-ci2"))
+				if result := r.testerCompletesAt(fixHead, "test-at-x"); result.Refusal != nil {
+					t.Fatalf("the tester's report at X was refused: %+v", result.Refusal)
+				}
+				r.assertRunEnded(2, 1, ResultPassed, 0)
+				var rerun []record.SuperviseRequest
+				for _, start := range r.startsOf(claim.RoleTester) {
+					if start.Entry > entry {
+						rerun = append(rerun, start)
+					}
+				}
+				if len(rerun) != 1 || rerun[0].Entry != entry+1 || rerun[0].MoveTo != headTwo {
+					t.Fatalf("tester starts after entry %d: %+v, want one rerun at %s", entry, rerun, headTwo)
+				}
+				testerStarts := len(r.startsOf(claim.RoleTester))
+				if counts := r.counts(); counts.Pass != 1 {
+					t.Fatalf("the task counts %+v, want exactly one return", counts)
+				}
+				if fix := r.latestFix(); fixWay(fix.Way) != wayAfterFix {
+					t.Fatalf("the fix = %+v, want way %d taken", fix, wayAfterFix)
+				}
+				if delivery.secondFix {
+					r.fails(fixHead, "k-ci2")
+					if fix := r.latestFix(); fix.Fix != 2 || fix.Head != fixHead || fix.State != record.FixReading {
+						t.Fatalf("the later fix = %+v, want fix 2 reading its job at X before fix 1's synchronize", fix)
+					}
+					if result := r.apply("second-fix-job", intake.FixJobRead{Key: "LEGION-208", Generation: 1, Task: "a",
+						Fix: 2, Name: "unit", URL: fixPage}); result.Refusal != nil {
+						t.Fatalf("the second fix's job read was refused: %+v", result.Refusal)
+					}
+				}
+				if !delivery.pushFirst {
+					r.fixPushes(headTwo)
+				}
+				if asked := r.asked(); asked == nil || asked.Fix != nil || asked.Landed != "" ||
+					asked.PassedByFix == nil || *asked.PassedByFix != *ownedByFix1 {
+					t.Fatalf("the synchronize changed the ask passed by fix 1: %+v", asked)
+				}
+				if delivery.secondFix {
+					completion := fixCompletion(headTwo)
+					completion.Fix, completion.HandoffRecord = 2, "second-fix-done"
+					if result := r.apply("second-fix-done", completion); result.Refusal != nil {
+						t.Fatalf("the second fix's completion was refused: %+v", result.Refusal)
+					}
+					r.at(headTwo, stateOf("k-unit", stateYes, "", "tester"), ciPassing("k-ci"), ciPassing("k-ci2"))
+					if result := r.testerCompletesAt(headTwo, "test-at-y"); result.Refusal != nil {
+						t.Fatalf("the tester's report beside the second fix was refused: %+v", result.Refusal)
+					}
+					if fix := r.latestFix(); fix.Fix != 2 || fixWay(fix.Way) != wayAfterFix {
+						t.Fatalf("the later fix = %+v, want fix 2's way taken before the next move", fix)
+					}
+				} else {
+					if counts := r.counts(); counts.Pass != 1 {
+						t.Fatalf("the task counts %+v after synchronize, want exactly one return", counts)
+					}
+					if starts := r.startsOf(claim.RoleTester); len(starts) != testerStarts {
+						t.Fatalf("tester starts after synchronize: %+v, want the same %d starts", starts, testerStarts)
+					}
+				}
+				switch later {
+				case "reopen":
+					pr := recordedPR(t, r.pool, "LEGION-208")
+					pr.State = record.PullRequestClosed
+					seedPR(t, r.pool, pr)
+					if result := r.apply("later-reopen", intake.PullRequestOpened{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
+						Base: "main", HeadSHA: headThree, Reopened: true}); result.Refusal != nil {
+						t.Fatalf("the later reopen was refused: %+v", result.Refusal)
+					}
+				case "synchronize":
+					if result := r.apply("later-sync", intake.PullRequestSynchronized{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
+						Before: headTwo, HeadSHA: headThree}); result.Refusal != nil {
+						t.Fatalf("the later synchronize was refused: %+v", result.Refusal)
+					}
+				}
+				if asked := r.asked(); asked == nil || asked.Head != fixHead || asked.Fix != nil || asked.Landed != "" ||
+					asked.PassedByFix == nil || *asked.PassedByFix != *ownedByFix1 ||
+					len(asked.Earlier) != 1 || asked.Earlier[0].Head != formerHead || asked.Earlier[0].Landed != fixHead || asked.Earlier[0].Fix != nil {
+					t.Fatalf("the later move changed the passed ask or its prior ordinary landing: %+v", asked)
+				}
+				if got := len(mergeForwardMessages(t, r.pool)); got != queued {
+					t.Fatalf("merge-forward messages %+v, want only the %d queued before the fix's push", mergeForwardMessages(t, r.pool), queued)
+				}
+				if pr := recordedPR(t, r.pool, "LEGION-208"); pr.HeadSHA != headThree {
+					t.Fatalf("the later move left head %s, want %s", pr.HeadSHA, headThree)
+				}
+				if code := refusalCode(r.testerCompletesAt(formerHead, "test-before-x-again")); code != "HANDOFF_HEAD_MERGED_FORWARD" {
+					t.Fatalf("the preserved ordinary landing's completion fence answered %q, want HANDOFF_HEAD_MERGED_FORWARD", code)
+				}
+			})
+		}
 	}
 
 	t.Run("control: an ordinary merge of a withdrawn ask keeps its fence", func(t *testing.T) {

@@ -20,9 +20,11 @@ body: |-
   implementer that still stands when a fix opens is the fix's first work: it makes the merge in its
   own working copy and pushes it with its end push. An ask that the move into testing or reviewing
   withdrew is no fix's: the merger merges the base forward in `merging`, and the fix makes no merge.
-  The fix's end push does not land that withdrawn ask or create its ordinary completion fence.
-  A later move off the fix's head cannot land the stale ask either. Ordinary merge landings,
-  including withdrawn asks merged without a fix, keep their completion fences.
+  When a fix reports its own end commit, the daemon records that its push passed an ask it did
+  not take, even if the fix's synchronize arrives after the fix's way or after a later fix opens.
+  Later moves cannot turn that passed ask into an ordinary landing.
+  Ordinary merge landings, including close/reopen and withdrawn asks merged without a fix,
+  keep their completion fences.
   A task that takes a fix, once its
   last step passed, is held before its merge and its retro while a fix of it runs (`fix`), and
   until each check a CI job runs passes at its head (`ci`); an unmarked run takes no fix

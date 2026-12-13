@@ -2338,15 +2338,15 @@ type PullRequest struct {
 	// conflict was confirmed and acted on (dispatch://INFRA-4374 R1), nil while none stands. The
 	// issue keeps its phase, and the ask is a message on the role's own topic rather than a phase
 	// start: it names the head and the base branch of the conflict, the role asked, the phase the
-	// issue stood in and stays in, why the act was needed, when it was asked, and, once a new head
-	// arrives, that head (MergeForward.Landed). It also keeps every merge forward that landed
-	// before it in the same stretch of work (MergeForward.Earlier).
+	// issue stood in and stays in, why the act was needed, when it was asked, and any landing
+	// (MergeForward.Landed). It also keeps every merge forward that landed before it in the same
+	// stretch of work (MergeForward.Earlier).
 	//
-	// Who writes it: Engine.mergeForward, in the transaction that queues the merge_forward rows,
-	// and pullRequestSynchronized, which sets Landed on the first head that moves off
-	// MergeForward.Head. An ask that replaces the one the record holds - of a new head whose
-	// conflict was confirmed, or of the same head asked again on a phase entry - carries that
-	// ask's Earlier, and the ask itself, its head and the head that landed, once it landed.
+	// Who writes it: Engine.mergeForward, in the transaction that queues the merge_forward rows;
+	// mergeForwardLanded, at a synchronize or reopen; and endFix, which can record PassedByFix
+	// before the synchronize arrives. An ask that replaces the one the record holds carries that
+	// ask's Earlier and, only once it landed, the ask itself. A new ask has no PassedByFix:
+	// passing an untaken ask is not a merge that Earlier's completion fences should retain.
 	// What clears it: any transition into implementing, a move into awaiting_children, the issue
 	// leaving the workflow, and a new generation (Store.ClearGeneration), since it is an ask of the
 	// run before. That ends the stretch of work, Earlier with it.
@@ -2355,14 +2355,13 @@ type PullRequest struct {
 	// conflict or a transition at the head it names sends nothing (an ask made in implementing
 	// covers implementing only); the merge_forward row's executor in internal/daemon, which
 	// finishes undelivered once the record's ask no longer names the row's head; Engine.handoff,
-	// which refuses a completion at MergeForward.Head once the record's head has moved off it, or
-	// at the head of any merge forward of Earlier the record's head is not
+	// which refuses a completion at a head an ordinary landing in this ask or Earlier replaced
 	// (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed head as
 	// the head to merge as MergedHeadApproval says.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
-	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
-	// a new head is what Landed records, not a reason to drop the ask.
+	// the head leave it as it is (classify's replayRun, withJudgement and advance): a new head can
+	// settle the ask, not drop it.
 	MergeForward *MergeForward
 	// ForwardRead is the newest head observed in merging and its one Dispatch forward-merge
 	// answer, nil while none was observed in this stretch of work. It is independent of the
@@ -2486,7 +2485,7 @@ type ConflictRead struct {
 // the head when the ask was made, each once and sorted (classify.RequiredWithNoPass), for why
 // ConflictCheckNotGreen, and empty for every other why; the ask and the hold name them
 // (MergeForwardMessage.Checks). AskedAt is when the ask was written. Landed is the
-// first new head that arrived after the ask, "" until one does; a stored key `reviewAsked` is read
+// first new head counted as this ask's merge, "" until one is; a stored key `reviewAsked` is read
 // as nothing. Earlier is every merge forward that landed
 // before this ask in the same stretch of work, oldest first: a later ask replaces the one the
 // record holds, so when the head a merge left conflicts in its turn and is merged forward again,
@@ -2508,28 +2507,30 @@ type ConflictRead struct {
 // took this ask as its own first work, nil for an ask no fix took: a fix that opens while the
 // implementer owes the merge of the task's head makes it in its own working copy and pushes it in
 // its one end push, so the ask's own messages, its landing and its completion fence are the fix's
-// (workflow's mergeForwardLanded, mergedForwardRefusal). It is stored as the jsonb of
-// pull_requests.merge_forward (migration 20261119003157), null for nil; the jsonb takes Earlier,
-// Role, Withdrawn, SentLaunch, Checks and Fix with no migration of their own, and leaves each out
-// while it is empty. scanPullRequest reads the jsonb with json.Unmarshal, which refuses no key it
-// does not know, so a release before them reads the jsonb without them.
+// (workflow's mergeForwardLanded, mergedForwardRefusal). PassedByFix instead identifies a fix
+// whose own push passed this ask without taking it. Its identity survives that fix's way and later
+// fixes, so a delayed synchronize or later move cannot invent an ordinary landing or fence.
+// It is stored as the jsonb of pull_requests.merge_forward (migration 20261119003157), null for nil;
+// Earlier, Role, Withdrawn, SentLaunch, Checks, Fix and PassedByFix need no migration and are omitted
+// while empty. json.Unmarshal ignores unknown keys, so older readers can read the remaining facts.
 type MergeForward struct {
-	Head       string               `json:"head"`
-	Base       string               `json:"base"`
-	Role       claim.Role           `json:"role,omitempty"`
-	Phase      phase.Phase          `json:"phase"`
-	Why        ConflictWhy          `json:"why"`
-	Checks     []string             `json:"checks,omitempty"`
-	AskedAt    time.Time            `json:"askedAt"`
-	Landed     string               `json:"landed,omitempty"`
-	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
-	Withdrawn  bool                 `json:"withdrawn,omitempty"`
-	SentLaunch uint64               `json:"sentLaunch,omitempty"`
-	Fix        *MergeForwardFix     `json:"fix,omitempty"`
+	Head        string               `json:"head"`
+	Base        string               `json:"base"`
+	Role        claim.Role           `json:"role,omitempty"`
+	Phase       phase.Phase          `json:"phase"`
+	Why         ConflictWhy          `json:"why"`
+	Checks      []string             `json:"checks,omitempty"`
+	AskedAt     time.Time            `json:"askedAt"`
+	Landed      string               `json:"landed,omitempty"`
+	Earlier     []LandedMergeForward `json:"earlier,omitempty"`
+	Withdrawn   bool                 `json:"withdrawn,omitempty"`
+	SentLaunch  uint64               `json:"sentLaunch,omitempty"`
+	Fix         *MergeForwardFix     `json:"fix,omitempty"`
+	PassedByFix *MergeForwardFix     `json:"passedByFix,omitempty"`
 }
 
-// MergeForwardFix names the fix that took a merge forward as its own (MergeForward.Fix,
-// LandedMergeForward.Fix): fix Number of Task in the issue's Generation.
+// MergeForwardFix keeps the generation, task and number together, so a later fix or generation
+// cannot be mistaken for the fix named by MergeForward.Fix, PassedByFix or LandedMergeForward.Fix.
 type MergeForwardFix struct {
 	Generation uint64 `json:"generation"`
 	Task       string `json:"task"`

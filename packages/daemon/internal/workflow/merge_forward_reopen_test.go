@@ -260,17 +260,24 @@ func TestAnAskRowsEndRecordsItsLaunchOnlyWhereItWasDeliveredToTheAskItsOwn(t *te
 	}
 }
 
-// A reopen at a head pushed while closed records the merge forward landing, as a synchronize
-// would. It keeps the rest of the ask and sends the merger the landing. No new review is due
-// after approval. A reopen that drops the ask loses the landing and the merger's message.
+// A close can already carry the pushed head, leaving no changed-head reopen to
+// read it again. The ask must still settle so the merger is not asked to repeat it.
 func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 	t.Parallel()
-	for _, planned := range []bool{false, true} {
-		t.Run(fmt.Sprintf("plan rows=%t", planned), func(t *testing.T) {
+	for _, tc := range []struct {
+		planned   bool
+		closeHead string
+	}{
+		{closeHead: conflictHead},
+		{planned: true, closeHead: conflictHead},
+		{closeHead: forwardHead},
+		{planned: true, closeHead: forwardHead},
+	} {
+		t.Run(fmt.Sprintf("plan rows=%t/close at %s", tc.planned, tc.closeHead), func(t *testing.T) {
 			t.Parallel()
 			var pool *pgxpool.Pool
 			task := ""
-			if planned {
+			if tc.planned {
 				pool = plannedConflictIssue(t, phase.Merging, settledGreen("lint"), "implementer", "tester", "reviewer")
 				task = "a"
 			} else {
@@ -285,7 +292,8 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 			seedPR(t, pool, pr)
 			before := len(mergeForwardMessages(t, pool))
 
-			applyRefusingNothing(t, pool, readsAfter(10*time.Minute), closedAt(conflictHead, firstConflictRead.Add(10*time.Minute)))
+			applyRefusingNothing(t, pool, readsAfter(10*time.Minute), closedAt(tc.closeHead, firstConflictRead.Add(10*time.Minute)))
+			closedRead := recordedPR(t, pool, "LEGION-208").ForwardRead
 			mark := lastOutboxID(t, pool)
 			applyRefusingNothing(t, pool, readsAfter(20*time.Minute), reopensAt(forwardHead, 20*time.Minute))
 
@@ -296,27 +304,34 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 			}
 			wantAsk := asked
 			wantAsk.Landed = forwardHead
-			read := reopened.ForwardRead
-			if read == nil || read.ID == "" {
-				t.Fatalf("after the reopen at %s the record's forward read is %+v, want a pending forward-merge read", forwardHead, read)
-			}
-			wantRead := record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{
-				ID: read.ID, Generation: 1, Task: task, Repo: "sjawhar/legion", Number: 42, BaseBranch: "main", Head: forwardHead,
-			}}
-			if !reflect.DeepEqual(*read, wantRead) {
-				t.Errorf("after the reopen at %s the record's forward read is %+v, want %+v", forwardHead, read, wantRead)
-			}
 			var queuedReads []record.ForwardMergeRead
 			for _, payload := range payloadsSince(t, pool, mark) {
 				if queued, ok := payload.(record.ForwardMergeRead); ok {
 					queuedReads = append(queuedReads, queued)
 				}
 			}
-			if !reflect.DeepEqual(queuedReads, []record.ForwardMergeRead{read.ForwardMergeRead}) {
-				t.Fatalf("the reopen queued forward reads %+v, want its pending read %+v", queuedReads, read.ForwardMergeRead)
-			}
-			if !forwardReadOwed(t, pool, read.ForwardMergeRead) {
-				t.Error("the reopened pull request's pending forward-merge read is not owed")
+			read := reopened.ForwardRead
+			if tc.closeHead == forwardHead {
+				if !reflect.DeepEqual(read, closedRead) || len(queuedReads) != 0 {
+					t.Fatalf("the same-head reopen changed forward read %+v to %+v and queued %+v, want the close's observation unchanged and no new read",
+						closedRead, read, queuedReads)
+				}
+			} else {
+				if read == nil || read.ID == "" {
+					t.Fatalf("after the reopen at %s the record's forward read is %+v, want a pending forward-merge read", forwardHead, read)
+				}
+				wantRead := record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{
+					ID: read.ID, Generation: 1, Task: task, Repo: "sjawhar/legion", Number: 42, BaseBranch: "main", Head: forwardHead,
+				}}
+				if !reflect.DeepEqual(*read, wantRead) {
+					t.Errorf("after the reopen at %s the record's forward read is %+v, want %+v", forwardHead, read, wantRead)
+				}
+				if !reflect.DeepEqual(queuedReads, []record.ForwardMergeRead{read.ForwardMergeRead}) {
+					t.Fatalf("the reopen queued forward reads %+v, want its pending read %+v", queuedReads, read.ForwardMergeRead)
+				}
+				if !forwardReadOwed(t, pool, read.ForwardMergeRead) {
+					t.Error("the reopened pull request's pending forward-merge read is not owed")
+				}
 			}
 			if !reflect.DeepEqual(*got, wantAsk) {
 				t.Fatalf("after the reopen at %s the record's merge forward is %+v, want %+v", forwardHead, got, wantAsk)
@@ -327,12 +342,24 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 				t.Fatalf("the reopen queued the merge-forward messages %+v, want %+v", messages[min(before, len(messages)):], want)
 			}
 			wantOwed(t, pool, "after the reopen", "")
+			for _, commit := range []string{conflictHead, headThree} {
+				if _, refused := mergedForwardRefusal(storedIssue(t, pool, "LEGION-208"), task, claim.RoleTester, phase.Testing, commit, &reopened); !refused {
+					t.Fatalf("the completion fence accepted %s after the reopen, want both the new and earlier ordinary landings fenced", commit)
+				}
+			}
+			if _, refused := mergedForwardRefusal(storedIssue(t, pool, "LEGION-208"), task, claim.RoleTester, phase.Testing, forwardHead, &reopened); refused {
+				t.Fatal("the completion fence refused the reopened current head")
+			}
+			if tc.closeHead == forwardHead {
+				return
+			}
 
 			answer := dispatch.ForwardMergeAnswer{Read: false, To: forwardHead, Reason: "no authoritative approved head"}
 			mark = lastOutboxID(t, pool)
 			applyRefusingNothing(t, pool, readsAfter(21*time.Minute), intake.ForwardMergeComputed{
 				Issue: "LEGION-208", Read: read.ForwardMergeRead, Answer: answer,
 			})
+			wantRead := *read
 			wantRead.Answer = &answer
 			if stored := recordedPR(t, pool, "LEGION-208").ForwardRead; stored == nil || !reflect.DeepEqual(*stored, wantRead) {
 				t.Fatalf("the reopened forward-merge read = %+v, want its computed answer recorded as %+v", stored, wantRead)
