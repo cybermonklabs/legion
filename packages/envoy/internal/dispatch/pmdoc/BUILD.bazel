@@ -378,6 +378,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/mdengine:__pkg__",
     ],
 )
 

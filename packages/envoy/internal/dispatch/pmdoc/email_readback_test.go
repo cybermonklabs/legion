@@ -76,7 +76,9 @@ func TestAnEmailAutolinkIsAMailLinkInGoAndTheEngine(t *testing.T) {
 		// address alone, and as an explicit link to its mailto: URL where the label carries other
 		// marks; the reading back below checks the label.
 		for _, address := range addresses {
-			if !strings.Contains(rendering, "<"+address+">") && !strings.Contains(rendering, "](mailto:"+address+")") {
+			if !strings.Contains(rendering, "<"+address+">") &&
+				!strings.Contains(rendering, "](mailto:"+address+")") &&
+				!strings.Contains(rendering, `](mailto\:`+address+")") {
 				t.Errorf("%q: Render = %q, which does not link to %q", markdown, rendering, "mailto:"+address)
 			}
 		}

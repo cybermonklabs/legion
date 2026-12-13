@@ -8,12 +8,17 @@ import (
 	"unicode/utf8"
 )
 
-// engineWriteJSON is the input the engine's writer takes for doc: the bytes Node.JSON gives, so
-// the engine's answer and any key made of those bytes are the same, appended into one buffer.
-// Node.JSON builds a tree of attribute maps that encoding/json then walks by reflection, which a
-// render writing every cell a table's spans lay out paid some 1.4 KiB a cell for. A string or a
-// number that encoding/json writes otherwise than as its plain spelling, and any attribute value
-// but a string, a number, a bool, null or a list of numbers, is handed to encoding/json itself.
+// engineWriteJSON is the input the engine's writer takes for doc: Node.JSON's bytes for every
+// attribute the writer reads, appended into one buffer. The engine builds each node and mark from
+// its type's declared attributes alone, and main's Go writer read only those too, so an attribute a
+// node or mark carries outside them (an annotation a Yjs peer set, or a malformed value of a
+// declared attribute) is left out: such a value can be one no JSON holds, which Node.JSON refuses,
+// and would refuse the write of a document the writer can write. Where nothing is carried, the
+// bytes are Node.JSON's, so the engine's answer and any key made of those bytes are the same.
+// Node.JSON builds a tree of attribute maps that encoding/json then walks by reflection; a string
+// or a number that encoding/json writes otherwise than as its plain spelling, and any attribute
+// value but a string, a number, a bool, null or a list of numbers, is handed to encoding/json
+// itself.
 func engineWriteJSON(doc *Node) ([]byte, error) {
 	if err := doc.Validate(); err != nil {
 		return nil, err
@@ -32,47 +37,86 @@ type jsonAppender struct {
 	entries []attrEntry
 }
 
+// Doubling bounds the total bytes copied while encoding large expanded tables. Slice append's
+// smaller growth factor otherwise allocates several times the finished document's size.
+func (w *jsonAppender) grow(extra int) {
+	if extra <= cap(w.buf)-len(w.buf) {
+		return
+	}
+	buf := make([]byte, len(w.buf), max(2*cap(w.buf), len(w.buf)+extra))
+	copy(buf, w.buf)
+	w.buf = buf
+}
+
+func (w *jsonAppender) literal(text string) {
+	w.grow(len(text))
+	w.buf = append(w.buf, text...)
+}
+
 func (w *jsonAppender) node(n *Node) error {
-	w.buf = append(w.buf, `{"type":`...)
+	w.literal(`{"type":`)
 	w.string(n.Type)
-	w.entries = n.Attrs.appendEntries(w.entries[:0], n.Type, false)
+	w.entries = writtenNodeEntries(w.entries[:0], n)
 	if err := w.attrs(); err != nil {
 		return err
 	}
 	if len(n.Children) > 0 {
-		w.buf = append(w.buf, `,"content":[`...)
+		w.literal(`,"content":[`)
 		for index, child := range n.Children {
 			if index > 0 {
-				w.buf = append(w.buf, ',')
+				w.literal(",")
 			}
 			if err := w.node(child); err != nil {
 				return err
 			}
 		}
-		w.buf = append(w.buf, ']')
+		w.literal("]")
 	}
 	if n.Text != "" {
-		w.buf = append(w.buf, `,"text":`...)
+		w.literal(`,"text":`)
 		w.string(n.Text)
 	}
 	if len(n.Marks) > 0 {
-		w.buf = append(w.buf, `,"marks":[`...)
+		w.literal(`,"marks":[`)
 		for index, mark := range n.Marks {
 			if index > 0 {
-				w.buf = append(w.buf, ',')
+				w.literal(",")
 			}
-			w.buf = append(w.buf, `{"type":`...)
+			w.literal(`{"type":`)
 			w.string(mark.Type)
-			w.entries = mark.Attrs.appendEntries(w.entries[:0], mark.Type, appendAttrs)
+			w.entries = writtenMarkEntries(w.entries[:0], mark)
 			if err := w.attrs(); err != nil {
 				return err
 			}
-			w.buf = append(w.buf, '}')
+			w.literal("}")
 		}
-		w.buf = append(w.buf, ']')
+		w.literal("]")
 	}
-	w.buf = append(w.buf, '}')
+	w.literal("}")
 	return nil
+}
+
+// writtenNodeEntries appends the attributes of n the writer reads: its block id, its type's core
+// fields and a typed block's declared values, as Attrs.appendEntries gives them, without what it
+// carries.
+func writtenNodeEntries(dst []attrEntry, n *Node) []attrEntry {
+	if id, ok := n.Attrs.BlockID.Get(); ok {
+		dst = append(dst, attrEntry{name: BlockIDAttr, value: id})
+	} else if n.Attrs.BlockID.Present() {
+		dst = append(dst, attrEntry{name: BlockIDAttr})
+	}
+	dst = n.Attrs.appendCoreEntries(dst, n.Type, appendAttrs, false)
+	return appendMapEntries(dst, n.Attrs.Block)
+}
+
+// writtenMarkEntries appends mark's core fields, as MarkAttrs.appendEntries gives them, without
+// what it carries.
+func writtenMarkEntries(dst []attrEntry, mark Mark) []attrEntry {
+	if c, ok := markAttrCodecs[mark.Type]; ok && mark.Attrs.Core != nil {
+		_, v := c.visit(mark.Attrs.Core, attrVisit{action: appendAttrs, entries: dst})
+		dst = v.entries
+	}
+	return dst
 }
 
 // attrs appends the attributes in entries as the map asMap makes of them: sorted by name, and
@@ -84,23 +128,23 @@ func (w *jsonAppender) attrs() error {
 		return nil
 	}
 	slices.SortStableFunc(entries, compareAttrEntries)
-	w.buf = append(w.buf, `,"attrs":{`...)
+	w.literal(`,"attrs":{`)
 	first := true
 	for index, entry := range entries {
 		if index+1 < len(entries) && entries[index+1].name == entry.name {
 			continue
 		}
 		if !first {
-			w.buf = append(w.buf, ',')
+			w.literal(",")
 		}
 		first = false
 		w.string(entry.name)
-		w.buf = append(w.buf, ':')
+		w.literal(":")
 		if err := w.value(entry.value); err != nil {
 			return err
 		}
 	}
-	w.buf = append(w.buf, '}')
+	w.literal("}")
 	return nil
 }
 
@@ -111,28 +155,29 @@ func (w *jsonAppender) value(value any) error {
 	}
 	switch v := value.(type) {
 	case nil:
-		w.buf = append(w.buf, "null"...)
+		w.literal("null")
 	case string:
 		w.string(v)
 	case bool:
+		w.grow(len("false"))
 		w.buf = strconv.AppendBool(w.buf, v)
 	case float64:
 		return w.number(v)
 	case []float64:
 		if v == nil {
-			w.buf = append(w.buf, "null"...)
+			w.literal("null")
 			return nil
 		}
-		w.buf = append(w.buf, '[')
+		w.literal("[")
 		for index, number := range v {
 			if index > 0 {
-				w.buf = append(w.buf, ',')
+				w.literal(",")
 			}
 			if err := w.number(number); err != nil {
 				return err
 			}
 		}
-		w.buf = append(w.buf, ']')
+		w.literal("]")
 	default:
 		return w.marshaled(v)
 	}
@@ -143,6 +188,7 @@ func (w *jsonAppender) value(value any) error {
 // encoding/json writes it, any other as encoding/json writes it.
 func (w *jsonAppender) number(number float64) error {
 	if number == math.Trunc(number) && math.Abs(number) < 1e21 {
+		w.grow(24)
 		w.buf = strconv.AppendFloat(w.buf, number, 'f', -1, 64)
 		return nil
 	}
@@ -170,6 +216,7 @@ func (w *jsonAppender) string(text string) {
 		}
 		index += size
 	}
+	w.grow(len(text) + 2)
 	w.buf = append(w.buf, '"')
 	w.buf = append(w.buf, text...)
 	w.buf = append(w.buf, '"')
@@ -177,6 +224,7 @@ func (w *jsonAppender) string(text string) {
 
 func (w *jsonAppender) quotedByJSON(text string) {
 	raw, _ := json.Marshal(text)
+	w.grow(len(raw))
 	w.buf = append(w.buf, raw...)
 }
 
@@ -185,6 +233,7 @@ func (w *jsonAppender) marshaled(value any) error {
 	if err != nil {
 		return err
 	}
+	w.grow(len(raw))
 	w.buf = append(w.buf, raw...)
 	return nil
 }
