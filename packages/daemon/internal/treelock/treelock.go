@@ -284,7 +284,7 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	}
 	var roots []string
 	if scope.Kind == KindExclusive {
-		waiting := beginExclusiveWait()
+		waiting := exclusiveWaitOf(ctx)
 		_, err := tx.Exec(ctx, takeExclusive, h.project)
 		endExclusiveWait(waiting)
 		if err != nil {

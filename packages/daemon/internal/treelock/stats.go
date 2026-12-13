@@ -1,6 +1,7 @@
 package treelock
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -69,6 +70,25 @@ func endFlight(kind Kind, roots []string) {
 		}
 	}
 	statistics.Unlock()
+}
+
+type exclusiveWaitKey struct{}
+
+// WithExclusiveWait starts the wait of an exclusive attempt at the runner's request for the fact
+// gate, where a single daemon's exclusive operation waits for the shared holders of its own pool,
+// and ends it after the attempt's exclusive take (Take) or when end is called, whichever comes
+// first. Without it, Take times only its own statement, which waits only on another process.
+func WithExclusiveWait(ctx context.Context) (context.Context, func()) {
+	id := beginExclusiveWait()
+	return context.WithValue(ctx, exclusiveWaitKey{}, id), func() { endExclusiveWait(id) }
+}
+
+// exclusiveWaitOf is the wait WithExclusiveWait started for ctx's attempt, or a new one.
+func exclusiveWaitOf(ctx context.Context) uint64 {
+	if id, ok := ctx.Value(exclusiveWaitKey{}).(uint64); ok {
+		return id
+	}
+	return beginExclusiveWait()
 }
 
 func beginExclusiveWait() uint64 {
