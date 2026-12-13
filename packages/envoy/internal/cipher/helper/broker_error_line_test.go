@@ -4,7 +4,6 @@
 package helper
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -109,11 +108,11 @@ func TestACredentialIDTheBrokerIssuedLogsOnOneLine(t *testing.T) {
 		t.Fatal("the check passes an id written as it came, which starts a line of its own")
 	}
 	for _, id := range []string{"lcred-1", forged, "lcred-1\r\nFORGED", "lcred-1\x1b[2KFORGED"} {
-		for name, handler := range map[string]func(*bytes.Buffer) slog.Handler{
-			"text": func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
-			"json": func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+		for name, handler := range map[string]func(*syncBuffer) slog.Handler{
+			"text": func(b *syncBuffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+			"json": func(b *syncBuffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
 		} {
-			var out bytes.Buffer
+			var out syncBuffer
 			b := &Broker{MachineFile: filepath.Join(t.TempDir(), "machine.json"), Log: slog.New(handler(&out))}
 			b.unsaveFile(&machineCredential{id: id}, errors.New("no space left on device"))
 			if !oneLine(out.String()) {

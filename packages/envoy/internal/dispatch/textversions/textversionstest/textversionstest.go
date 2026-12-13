@@ -5,12 +5,16 @@
 // events (WrittenIssue.Event, WrittenIssue.InsertVersion) and their append through the broker
 // (AppendEvents, and in a transaction of their own CommitEvents), an issue's run of events of
 // every type a keyword rule reads (WriteIssue), a fixture of production's shape
-// (WriteProductionShape) and a spec version's document vector that differs from its markdown's
-// (WriteDifferingSpecVector), the rows the fill wrote for given events (RowsOf, RequireRowsOf,
-// RequireOnlyRowsOf, AwaitRowsUntil, AwaitRows), the fill's cursor (Cursor), the fill run as a
-// serving process runs it (StartFill), and the switch that holds the fill's spec-vector pass
-// (HoldSpecVectors). A later rules version or a change of the schema changes them here, once, for
-// the tests of textversions, of the API and of the dispatch command.
+// (WriteProductionShape), a fixture of short specs that holds each kind of spec version the
+// keyword table's pass must handle (WriteVersionKinds, WriteHalvedVersion), and a spec version's
+// document vector that differs from its markdown's (WriteDifferingSpecVector), with what those
+// writers fail through (Failer) and the run of them a filled template's Fill makes
+// (WriteFixture), the rows the fill wrote for given events (RowsOf, RequireRowsOf,
+// RequireOnlyRowsOf, AwaitRowsUntil, AwaitRows), each row's stored vector and the rows the pass
+// marks (RowVectors, MarkedKeys), the fill's cursor (Cursor), the fill run as a serving process
+// runs it (StartFill), and the switch that holds the fill's spec-vector pass (HoldSpecVectors). A
+// later rules version or a change of the schema changes them here, once, for the tests of
+// textversions, of the API and of the dispatch command.
 //
 // It is an ordinary package rather than a _test.go file because Go cannot share test-only code
 // across packages; only tests import it. It does not import textversions, whose own tests import
@@ -43,8 +47,57 @@ const Issue = Project + "-1"
 // author is the user the events of these helpers name as their actor.
 var author = model.Actor{Kind: "user", ID: "alice"}
 
+// Failer is what the helpers that write a fixture fail through and take their context from: a
+// test's t, which *testing.T and *testing.B satisfy, or the failer WriteFixture runs a filled
+// template's writes through (storetest.Filled), since a Fill is given a context and a store and
+// no test. testing.TB cannot be implemented outside package testing, and those helpers call
+// nothing of it but these three methods, so they take a Failer.
+type Failer interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	Context() context.Context
+}
+
+// WriteFixture runs write, a filled template's writes of its fixture (storetest.Filled), through
+// a Failer whose Context is ctx, the Fill's, and answers the error the write failed with, nil
+// where write returned. A template's Fill runs outside any test, before the tests or inside the
+// one run that every test cloning the template waits on, so no test's t can fail the write, and
+// the Fill must answer its failure as an error for storetest to fail each of those tests with.
+// The Failer's Fatalf therefore panics, and WriteFixture recovers that panic and answers it, so
+// the write stops at its first failure as a test's Fatalf stops it. Any other panic goes on.
+func WriteFixture(ctx context.Context, write func(Failer)) (err error) {
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		failure, ok := recovered.(fixtureFailure)
+		if !ok {
+			panic(recovered)
+		}
+		err = failure.err
+	}()
+	write(fixtureFailer{ctx: ctx})
+	return nil
+}
+
+// fixtureFailer is the Failer WriteFixture runs its write through: its Context is the Fill's, and
+// its Fatalf panics with a fixtureFailure, which WriteFixture recovers.
+type fixtureFailer struct{ ctx context.Context }
+
+func (fixtureFailer) Helper() {}
+
+func (f fixtureFailer) Context() context.Context { return f.ctx }
+
+func (fixtureFailer) Fatalf(format string, args ...any) {
+	panic(fixtureFailure{err: fmt.Errorf(format, args...)})
+}
+
+// fixtureFailure is the panic of fixtureFailer's Fatalf.
+type fixtureFailure struct{ err error }
+
 // SeedProject writes project ACME.
-func SeedProject(t testing.TB, database *store.Store) {
+func SeedProject(t Failer, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(),
 		`insert into projects (key, name, default_assignee) values ($1, 'Acme', 'alice')`, Project); err != nil {
@@ -65,7 +118,7 @@ func SeedIssue(t testing.TB, database *store.Store) {
 // the test in, or that does not commit, is rolled back on context.Background(), so a test whose
 // context is done still ends it. A test that holds a transaction open while others run begins it
 // with BeginTransaction.
-func Commit(t testing.TB, database *store.Store, write func(tx pgx.Tx)) {
+func Commit(t Failer, database *store.Store, write func(tx pgx.Tx)) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -137,8 +190,9 @@ func OneEach(ids ...int64) []Written {
 // events appended through broker as the routes append them: one of every type a rule reads, each
 // changing the text it reads, so each starts one version, and two that start none, an
 // issue.updated that keeps the title and an issue.claimed, a type no rule reads. It answers each
-// event with the versions it starts.
-func WriteIssue(t testing.TB, database *store.Store, broker *events.Broker, n int) []Written {
+// event with the versions it starts. It fails through t, a Failer, so a filled template's Fill
+// writes it as a test does.
+func WriteIssue(t Failer, database *store.Store, broker *events.Broker, n int) []Written {
 	t.Helper()
 	var written []Written
 	Commit(t, database, func(tx pgx.Tx) { written = writeIssue(t, tx, broker, n) })
@@ -147,7 +201,7 @@ func WriteIssue(t testing.TB, database *store.Store, broker *events.Broker, n in
 
 // writeIssue writes WriteIssue's issue ACME-n, its primary document and its events in tx, and
 // answers each event with the versions it starts.
-func writeIssue(t testing.TB, tx pgx.Tx, broker *events.Broker, n int) []Written {
+func writeIssue(t Failer, tx pgx.Tx, broker *events.Broker, n int) []Written {
 	t.Helper()
 	title := fmt.Sprintf("Rotate the signing keys of region %d", n)
 	issue := InsertIssue(t, tx, n, title, fmt.Sprintf("# Rotation %d\n\nMove each signing key to its successor.", n))
@@ -207,7 +261,7 @@ type WrittenIssue struct {
 // tx, and with markdown its primary document too, at versions 1 onwards, one for each of markdown
 // in order. They are all made in tx, so version 1 is made at the created_at of an issue.created
 // tx appends, as the create route writes them. It answers the issue.
-func InsertIssue(t testing.TB, tx pgx.Tx, n int, title string, markdown ...string) WrittenIssue {
+func InsertIssue(t Failer, tx pgx.Tx, n int, title string, markdown ...string) WrittenIssue {
 	t.Helper()
 	ctx := t.Context()
 	issue := WrittenIssue{N: n, Key: fmt.Sprintf("%s-%d", Project, n), Title: title}
@@ -261,7 +315,7 @@ func (issue WrittenIssue) askEvent(eventType, id, question string, answer *model
 
 // InsertVersion writes version number of the issue's primary document, of markdown, in tx, and
 // answers the artifact.version event that the route that writes a version appends with it.
-func (issue WrittenIssue) InsertVersion(t testing.TB, tx pgx.Tx, number int, markdown string) model.Event {
+func (issue WrittenIssue) InsertVersion(t Failer, tx pgx.Tx, number int, markdown string) model.Event {
 	t.Helper()
 	issue.insertVersion(t, tx, number, markdown)
 	return issue.versionEvent(number, len(markdown))
@@ -276,7 +330,7 @@ func (issue WrittenIssue) versionEvent(number, size int) model.Event {
 }
 
 // insertVersion writes version number of the issue's primary document, of markdown, in tx.
-func (issue WrittenIssue) insertVersion(t testing.TB, tx pgx.Tx, number int, markdown string) {
+func (issue WrittenIssue) insertVersion(t Failer, tx pgx.Tx, number int, markdown string) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1::uuid, $2, $3, '[]')`,
 		issue.Artifact, number, markdown); err != nil {
@@ -284,9 +338,23 @@ func (issue WrittenIssue) insertVersion(t testing.TB, tx pgx.Tx, number int, mar
 	}
 }
 
+// insertNoMarkdownVersion writes version number of the issue's primary document in tx as a file
+// uploaded with no markdown, whose document vector is null, and answers the artifact.version event
+// that the route that writes a version appends with it.
+func (issue WrittenIssue) insertNoMarkdownVersion(t Failer, tx pgx.Tx, number int) model.Event {
+	t.Helper()
+	const content = "%PDF-1.7 a spec version uploaded as a file, with no markdown"
+	if _, err := tx.Exec(t.Context(), `
+		insert into artifact_versions (artifact_id, number, content, mime, size, authors)
+		values ($1::uuid, $2, $3, 'application/pdf', $4, '[]')`, issue.Artifact, number, []byte(content), len(content)); err != nil {
+		t.Fatalf("insert version %d of %s's primary document, with no markdown: %v", number, issue.Key, err)
+	}
+	return issue.versionEvent(number, len(content))
+}
+
 // AppendEvents appends events through broker in tx, in order, queued in one write as the routes
 // queue theirs (store.RunWrite), and answers their ids in the same order.
-func AppendEvents(t testing.TB, tx pgx.Tx, broker *events.Broker, appended ...model.Event) []int64 {
+func AppendEvents(t Failer, tx pgx.Tx, broker *events.Broker, appended ...model.Event) []int64 {
 	t.Helper()
 	ids := make([]int64, 0, len(appended))
 	if err := store.RunWrite(t.Context(), tx, func(batch *store.WriteBatch) error {
@@ -304,7 +372,7 @@ func AppendEvents(t testing.TB, tx pgx.Tx, broker *events.Broker, appended ...mo
 
 // CommitEvents appends events through broker in a transaction of their own (Commit), in order
 // (AppendEvents), and answers their ids in the same order.
-func CommitEvents(t testing.TB, database *store.Store, broker *events.Broker, appended ...model.Event) []int64 {
+func CommitEvents(t Failer, database *store.Store, broker *events.Broker, appended ...model.Event) []int64 {
 	t.Helper()
 	var ids []int64
 	Commit(t, database, func(tx pgx.Tx) { ids = AppendEvents(t, tx, broker, appended...) })

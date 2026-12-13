@@ -12,7 +12,6 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted, hostedCard } from "./ask-blocks-rows";
-import { startAskBack } from "./ask-card";
 import { documentEditor, indexedBlockAsk, pickVersion } from "./editor";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -99,21 +98,19 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
     // The question is the editor's text; the card does not repeat it.
     await expect(ask.getByText("Should we ship?")).toHaveCount(1);
     await expect(hosted.getByRole("radio")).toHaveCount(3);
-    // Nothing chosen yet: nothing to submit, under the answer box that stands in place.
-    const answer = hosted.getByLabel("Your answer");
-    const submit = hosted.getByRole("button", { exact: true, name: "Answer" });
+    // Nothing chosen yet: the action under the answer box, which stands in place, asks a
+    // question back while no option is picked, and has nothing to send.
+    const answer = hosted.locator("[data-ask-answer]");
+    const submit = hosted.locator("[data-ask-action]");
+    await expect(submit).toHaveText("Ask back");
     await expect(submit).toBeDisabled();
+    await pickOption(hosted, "Ship Release it");
+    // With an option picked the action is Answer, and the box holds a note that goes with it.
+    await expect(submit).toHaveText("Answer");
     await answer.fill("Yes.");
     await answer.press("Enter");
     await expect(answer).toHaveValue("Yes.\n");
-    // A note alone is not an answer while the decision has options.
-    await expect(submit).toBeDisabled();
-    await answer.press("Control+Enter");
     await expect(ask).not.toContainText("Answered by");
-    await pickOption(hosted, "Ship Release it");
-    // The note field stays open over its text (the compact card's rule) and the note goes with
-    // the answer.
-    await expect(answer).toHaveValue("Yes.\n");
     await expect(submit).toBeEnabled();
     await answer.press("Control+Enter");
     await expect(ask).toContainText("Answered by alice");
@@ -165,12 +162,12 @@ test("a reader asks back from a decision block: the question threads under the b
     const hosted = await expectHosted(block);
     // No exchange yet: nothing to disclose.
     await expect(block.getByRole("button", { name: /repl/ })).toHaveCount(0);
-    // The same composer as the Inbox card: Ask back from the split button's menu turns its action
-    // into Ask back, which waits for words.
-    await startAskBack(hosted);
+    // The same composer as the Inbox card: with no option picked its action is Ask back, which
+    // waits for words.
     const askBack = hosted.locator("[data-ask-action]");
+    await expect(askBack).toHaveText("Ask back");
     await expect(askBack).toBeDisabled();
-    await hosted.getByLabel("Your answer").fill(question);
+    await hosted.getByLabel("Ask a question back").fill(question);
     await expect(askBack).toBeEnabled();
     await block.scrollIntoViewIfNeeded();
     await block.screenshot({
@@ -179,13 +176,13 @@ test("a reader asks back from a decision block: the question threads under the b
     await askBack.click();
 
     // The clarification remains directly visible under the block while the decision stays open.
-    await expect(hosted.getByLabel("Your answer")).toHaveValue("");
+    await expect(hosted.getByLabel("Ask a question back")).toHaveValue("");
     const thread = block.getByTestId(`thread-${blockAsk.id}`);
     await expect(thread).toContainText(questionLead);
     // The reply is typeset as the Inbox typesets it: a real list and a code box, not bare text.
     await expect(thread.locator(".dispatch-markdown ul")).toHaveCSS("list-style-type", "disc");
     await expect(thread.locator(".dispatch-markdown pre")).toHaveCSS("overflow-x", "auto");
-    await expect(hosted.getByRole("button", { exact: true, name: "Answer" })).toBeVisible();
+    await expect(hosted.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
     await expect(block).not.toContainText("Answered by");
     // The turn passed to the asker, and the block says so from the refetched issue asks.
     await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText(
@@ -236,7 +233,7 @@ test("a decision block that takes several answers keeps the box for the reader's
     const hosted = await expectHosted(block);
     const other = hosted.getByRole("checkbox", { exact: true, name: "Other" });
     const docs = hosted.getByRole("checkbox", { exact: true, name: "Docs" });
-    const box = hosted.getByLabel("Your answer");
+    const box = hosted.locator("[data-ask-answer]");
     const disclosure = hosted.locator("[data-ask-note-disclosure]");
     // Nothing ticked: the box stands in place, and no disclosure is drawn.
     await expect(box).toBeVisible();
@@ -528,13 +525,17 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     await context.click();
     await expect(storage).not.toHaveAttribute("data-dispatch-ask-editing", "true");
     await expect(source).toBeHidden();
-    // The hosted card offers the options as the shared choice rows plus Other; nothing to
-    // submit until one is chosen.
+    // The hosted card offers the options as the shared choice rows plus Other. Nothing is sent
+    // until one is chosen: with none chosen its action asks a question back, which the empty box
+    // refuses, and a pick makes it Answer.
     const storageCard = hostedCard(storage);
     await expect(storageCard.getByRole("radio")).toHaveCount(3);
     await expect(storageCard.getByText("Reuse the existing cluster")).toBeVisible();
-    await expect(storageCard.getByRole("button", { exact: true, name: "Answer" })).toBeDisabled();
+    const storageAction = storageCard.locator("[data-ask-action]");
+    await expect(storageAction).toHaveText("Ask back");
+    await expect(storageAction).toBeDisabled();
     await pickOption(storageCard, "Postgres Reuse the existing cluster");
+    await expect(storageAction).toHaveText("Answer");
     await expect(storageCard.getByRole("button", { exact: true, name: "Answer" })).toBeEnabled();
 
     // The card sits in the prose with the same gap above and below it.

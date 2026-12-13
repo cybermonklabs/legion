@@ -36,7 +36,8 @@ import (
 // /api/v2/issues/{key} (include=legion): the issue, the project its row names, whether that
 // project names a Legion daemon, the issue's state as that daemon recorded it, the newest read of
 // the daemon, and the revision of the issue's runs.
-// Mirrors packages/contracts/src/dispatch-api.ts's LegionIssueResponse exactly.
+// The contracts package generates LegionIssueResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type legionIssueResponse struct {
 	Issue string `json:"issue"`
 	// Project is the issue row's project_key: the project whose daemon the state and the read are
@@ -91,6 +92,7 @@ type legionIssueState struct {
 	// daemon stored them, and [] where it names none: never null, so a page reads the list and
 	// needs no second rule for its absence.
 	BlockedBy []string `json:"blocked_by"`
+	Needs     []string `json:"needs"`
 	// WaitingOn is what the issue waits on from a person, the daemon's stored waitingOn under the
 	// API's names (legionIssueWaitOf), null where it waits on nothing and where that object does
 	// not decode or names no kind.
@@ -220,6 +222,7 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 		Roles: current.State.Roles(), Slot: current.State.Slot,
 		BlockedBy: current.Admission.BlockersOf(key), WaitingOn: legionIssueWaitOf(key, current.State.WaitingOn),
 	}
+	state.Needs = state.BlockedBy
 	if place, length, ok := current.Admission.Place(key); ok {
 		state.WaitingLine = &legionIssueWaitingLine{Place: place, Length: length}
 	}

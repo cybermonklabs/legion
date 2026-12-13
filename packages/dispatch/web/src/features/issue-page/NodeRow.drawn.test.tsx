@@ -24,6 +24,7 @@ import type {
   IssueChild,
   ReferenceTarget,
 } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
@@ -1953,8 +1954,8 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   };
   try {
     expect(drawn(true)).toEqual([
-      { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
-      { label: CONTROL_LABELS.scrolls_table, role: null, tabIndex: "0" },
+      { label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.table, role: null, tabIndex: "0" },
     ]);
     expect(drawn(false)).toEqual([
       { label: null, role: null, tabIndex: "-1" },
@@ -2420,46 +2421,49 @@ test("the read's names are named as chips once per answer, not once per row", as
   const engine = loadedEngine();
   if (engine === undefined) throw new Error("the markdown engine has not loaded");
   const draw = spyOn(engine, "draw");
-  const published: PublishedReferences = {
-    ambiguous: new Set(),
-    asked: new Set(readings.keys()),
-    deleted: new Map(),
-    edited: new Set(),
-    gone: new Set(),
-    readings,
-    statuses: new Map(),
-    unnamed: new Set(),
-  };
-  const target = "dispatch://CORE-1/spec#b-r0";
-  const text = `It follows ${target}.`;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <ReferenceNamesProvider>
-          <Named published={published}>
-            {Array.from({ length: 20 }, (_unused, at) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
-              <RowText key={at} markdown={text} tree={readingOf(text)} />
-            ))}
-          </Named>
-        </ReferenceNamesProvider>
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
   try {
-    await waitFor(() => {
-      const chips = view.container.querySelectorAll(`a[data-row-reference="${target}"]`);
-      expect(chips).toHaveLength(20);
-      expect(chips[19]?.textContent).toBe("The words of statement 0, which…");
-    });
-    const projections = draw.mock.calls.filter(([tree]) => names.has(tree)).length;
-    expect(projections, "every row named the read's names again").toBeLessThanOrEqual(
-      readings.size
+    const published: PublishedReferences = {
+      ambiguous: new Set(),
+      asked: new Set(readings.keys()),
+      deleted: new Map(),
+      edited: new Set(),
+      gone: new Set(),
+      readings,
+      statuses: new Map(),
+      unnamed: new Set(),
+    };
+    const target = "dispatch://CORE-1/spec#b-r0";
+    const text = `It follows ${target}.`;
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ReferenceNamesProvider>
+            <Named published={published}>
+              {Array.from({ length: 20 }, (_unused, at) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
+                <RowText key={at} markdown={text} tree={readingOf(text)} />
+              ))}
+            </Named>
+          </ReferenceNamesProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
     );
+    try {
+      await waitFor(() => {
+        const chips = view.container.querySelectorAll(`a[data-row-reference="${target}"]`);
+        expect(chips).toHaveLength(20);
+        expect(chips[19]?.textContent).toBe("The words of statement 0, which…");
+      });
+      const projections = draw.mock.calls.filter(([tree]) => names.has(tree)).length;
+      expect(projections, "every row named the read's names again").toBeLessThanOrEqual(
+        readings.size
+      );
+    } finally {
+      view.unmount();
+    }
   } finally {
     draw.mockRestore();
-    view.unmount();
   }
 });
 

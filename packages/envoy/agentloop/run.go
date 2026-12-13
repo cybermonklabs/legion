@@ -127,7 +127,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
 			result.Fault, result.Detail = FaultTime, fmt.Sprintf("the run went past %s", req.Bounds.Time)
 		case stream.Err() != nil:
+			// The status is the transport's record of the call's final attempt, not the SDK's
+			// error: the Anthropic provider gives an error event in a stream the endpoint
+			// answered 200 a status of its own (a rate_limit_error reads 429).
 			result.Fault, result.Detail = FaultProviderError, shownFailure(req.Model.Endpoint.BaseURL, stream.Err()).Error()
+			result.Status = int(transport.refused.Load())
 		case len(result.Steps) == r.before:
 			result.Fault, result.Detail = FaultProviderError, "the model made no reply"
 		default:

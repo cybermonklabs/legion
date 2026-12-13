@@ -26,7 +26,7 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the one transaction that
 -- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
--- database stopped and before the release before starts, through psql '<postgres_dsn>' -X -v
+-- database stopped and before the release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
 -- ON_ERROR_STOP=1. The release before needs neither statement to run, since it never names the
 -- table: the delete of this migration's row is what makes the version the store reports, its
 -- highest recorded row (store.SchemaVersionTx), that release's own again, and the drop is what

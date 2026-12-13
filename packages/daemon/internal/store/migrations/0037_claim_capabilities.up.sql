@@ -9,6 +9,8 @@
 -- against the claim's current locator without decoding the document. The report document is
 -- {"elapsedMs": n, "rows": [{"name", "ok", "detail"}]}, the rows in the capability table's order.
 -- A claim's row goes with the claim.
+--
+-- It carries no way back.
 create table claim_capabilities (
   claim_token text primary key references claims (token) on delete cascade,
   generation bigint not null,

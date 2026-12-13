@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -299,10 +300,17 @@ var probeReservation = config.Reservation{CPU: "500m", CPURequest: "500m", Memor
 
 // imageProbe is the probe of the daemon's worker image: this daemon's contract, the role prompts
 // every pod is handed — this daemon's, inlined at each launch, so the probe resolves what they name
-// rather than the image's copy — and the probe's own reservation (probeReservation), translated as
-// every pod's is (requirements), its requests equal to its limits so the probe pod is Guaranteed
-// whatever an issue pod requests: a deployment's Burstable issue pods never reach the probe. The error is
-// the translation's, which only an edit to probeReservation can cause. Budget is ProbeBudget's.
+// rather than the image's copy — whether the image's Oh My Pi must take --resume-in-cwd, and the
+// probe's own reservation (probeReservation), translated as every pod's is (requirements), its
+// requests equal to its limits so the probe pod is Guaranteed whatever an issue pod requests: a
+// deployment's Burstable issue pods never reach the probe. The error is the translation's, which
+// only an edit to probeReservation can cause. Budget is ProbeBudget's.
+//
+// The flag is required wherever the deployment runs a role on Oh My Pi (config.Backends), whichever
+// roles those are, since every Oh My Pi resume carries it. The architect runs on Oh My Pi alone
+// (runtime.Backends), so every deployment requires it today; a pod this daemon makes runs the image
+// this probe passed, so its record of its maker stays at or above the resume threshold
+// (sandboxContracts, sandbox.Contracts.BelowResumeInCWD) with an Oh My Pi that takes the flag.
 func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImageProbe, error) {
 	resources, err := requirements("the image probe's reservation", probeReservation)
 	if err != nil {
@@ -311,8 +319,9 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 	budget, _ := ProbeBudget(cfg)
 	return sandbox.ImageProbe{
 		Contract: api.DaemonAPIVersion(), Budget: budget, Retry: imageProbeRetry,
-		RoleReferences: references,
-		Resources:      resources,
+		RoleReferences:     references,
+		RequireResumeInCWD: slices.Contains(cfg.Backends(), runtime.BackendOmp),
+		Resources:          resources,
 	}, nil
 }
 
@@ -407,10 +416,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
-	var watchedWorkflows []sandbox.WatchedWorkflow
-	for _, entry := range cfg.Projects[cfg.Project].WatchedWorkflows {
-		watchedWorkflows = append(watchedWorkflows, sandbox.WatchedWorkflow(entry))
-	}
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
@@ -422,10 +427,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// and a launch into a kept pod built before it waits for the pod's round.
 		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
 		NATSURLs:       cfg.NatsURLs,
-		// The controller this runtime launches reads the project's watched workflows from its
-		// registration's answer, and is relaunched when they change (sandbox's address record), so
-		// its new registration answers the new list.
-		ControllerWatchedWorkflows: watchedWorkflows,
 		// The controller this runtime launches is told the project's channels, and is relaunched
 		// when they change (sandbox's address record).
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
@@ -451,6 +452,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
 		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:        cfg.LeakCheck,
+		PrepushRepositories:     cfg.PrepushRepositories,
 		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Contracts:               sandboxContracts(),
 		BootTimeout:             cfg.WorkerBootTimeout,
@@ -471,11 +473,14 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
 // daemon's contract, which each pod it makes records, the floor and first floor of internal/api's
 // version.go, the number of the entry from which a pod's shim adopts a
-// task's own branch (api.DaemonAPITaskBranchAdoption), and that of the entry from which a pod's
-// shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads).
+// task's own branch (api.DaemonAPITaskBranchAdoption), that of the entry from which a pod's
+// shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads),
+// and the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
+// already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract.
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads()}
+		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
@@ -762,7 +767,7 @@ func keptPodStart(st *store.Store, project string) runtime.KeptPodStart {
 // workflow opens, and the fact path, which exists only after it: prepareSandbox makes one and
 // hands it to the factory, and the boot fills it the moment the workflow is open
 // (plan.memoryGuardKills, daemon.run). A holder nobody filled refuses every report with
-// errMemoryGuardKillsUnbound, which the launcher session logs with the report it drops.
+// errMemoryGuardKillsUnbound, which the runtime logs for each failed attempt while it retries.
 //
 // It is filled once, in the boot's own goroutine, before the runtime is built and so before any
 // launcher can connect: there is nothing to lock, and nothing ever replaces what was filled.
@@ -772,14 +777,14 @@ type memoryGuardKills struct {
 }
 
 // errMemoryGuardKillsUnbound is what a holder the boot never filled answers every report with. Its
-// text names the line that fills it, since a log line is then the only place the drop shows: the
-// role or the controller whose process was ended is told nothing. An unbound holder can only be a
+// text names the line that fills it, since only the failed-attempt logs explain why the report
+// cannot apply: the role or controller is not told until it does. An unbound holder can only be a
 // boot bug, never a daemon that runs no workflow: prepareSandbox makes the holder only under
 // runtime: kubernetes, and configuration load refuses a runtime: kubernetes file that names no
 // dispatch_url (config's checkKubernetesKeys, "the workflow is what launches every pod"), so every
 // daemon with a holder opens the workflow whose boot fills it.
 var errMemoryGuardKillsUnbound = errors.New("the daemon's memory guard kill holder was never bound to the workflow " +
-	"(daemon.go, plan.memoryGuardKills.bind), so this report and every later one is dropped")
+	"(daemon.go, plan.memoryGuardKills.bind), so this report cannot be applied until it is bound")
 
 // bind gives the holder the daemon's guarded pool (store.Pool) and the handlers a fact applies
 // through, which is what the workflow has and the factory does not.
@@ -789,12 +794,11 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 
 // killed applies one kill of issue's pod as one intake fact (runtime.MemoryGuardKilled), crediting
 // it to token, the role whose connection carried the report, and to podUID, the pod that launcher
-// runs in, both the session's and never the report's. It runs on the launcher's own frame loop
-// under that loop's bounded context, so an apply that cannot be made is returned to the launcher
-// session, which logs it and drops the report. Every launcher's frame loop runs beside the others
-// and beside the daemon's own loops, so each report applies under a hold mark of its own
-// (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context where
-// it starts (store.ErrNestedAcquire).
+// runs in, both the session's and never the report's. The runtime's ordered kill-report worker
+// calls it under a bounded context and retries an error independently of the launcher connection.
+// Each launcher's worker runs beside the others and the daemon's own loops, so each attempt
+// applies under a hold mark of its own (store.ForConcurrentWorker): this is a fact source, and a
+// fact source marks its context where it starts (store.ErrNestedAcquire).
 //
 // The event id is the kill's own identity, the guard's id and its sequence
 // (memoryGuardKillEventID), and never the daemon's receipt: a launcher that wrote a report on a
@@ -828,8 +832,8 @@ func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMe
 		// through. That is a boot that skipped plan.memoryGuardKills.bind, never a daemon that runs
 		// no workflow: only a runtime: kubernetes daemon has a holder, and configuration load refuses
 		// one whose file names no dispatch_url (errMemoryGuardKillsUnbound). Every report of every
-		// pod meets it, so it is returned rather than swallowed: the launcher session logs it with
-		// the report it dropped (sandbox's memoryKilled), which is what makes the drop findable.
+		// pod meets it, so it is returned rather than swallowed: the runtime logs every failed
+		// attempt with the report's identity (sandbox's memoryKilled) while it retries.
 		return errMemoryGuardKillsUnbound
 	}
 	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {

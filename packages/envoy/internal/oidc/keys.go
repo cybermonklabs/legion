@@ -37,10 +37,10 @@ const (
 	// and an older set is read again first. So for a caller that waits, while the issuer answers
 	// within the caller's wait, a withdrawn key verifies for at most Lifetime + MinRefresh after
 	// the last good read. A caller whose keys deadline (WithKeysDeadline) ends first is answered
-	// from the cached set until that read lands, at most FetchTimeout later. While the issuer
-	// fails, the cached set answers the keys it holds. A caller whose own context has ended gets
-	// no answer from a set past Lifetime + MinRefresh; younger sets answer it as they answer any
-	// caller.
+	// from the cached set until that read lands, at most FetchTimeout later, or what a test's arm
+	// (WithWaitArm) gives in its place. While the issuer fails, the cached set answers the keys it
+	// holds. A caller whose own context has ended gets no answer from a set past Lifetime +
+	// MinRefresh; younger sets answer it as they answer any caller.
 	DefaultKeysLifetime = 15 * time.Minute
 	// DefaultKeysMinRefresh is the shortest interval between two fetches made because a token
 	// named a key id the cached set does not hold, while reads succeed; while they fail, it is one
@@ -54,10 +54,10 @@ const (
 	DefaultKeysFetchTimeout = 10 * time.Second
 	// DefaultKeysFailureSpacing is how long after a failed read no other read starts, until a
 	// read succeeds: the failure answers instead, from the cached set where it holds the key, as
-	// discovery's does (discoveryRetrySpacing). Without it a key set that is down is read as fast
-	// as tokens arrive, one read per request. It is also how soon a key id a failed read could not
-	// find may be looked for again, rather than waiting out MinRefresh.
-	DefaultKeysFailureSpacing = 5 * time.Second
+	// discovery's does (discoveryRetrySpacing, which it is). Without it a key set that is down is
+	// read as fast as tokens arrive, one read per request. It is also how soon a key id a failed
+	// read could not find may be looked for again, rather than waiting out MinRefresh.
+	DefaultKeysFailureSpacing = discoveryRetrySpacing
 )
 
 // maxKeySetBytes is the most of an issuer's key-set response that is read. A real set is a few
@@ -86,11 +86,14 @@ type Keys struct {
 	// (DefaultKeysMinRefresh).
 	MinRefresh time.Duration
 	// FetchTimeout bounds one key-set read, which runs detached from the caller that started it:
-	// a caller that hangs up ends only its own wait (DefaultKeysFetchTimeout).
+	// a caller that hangs up ends only its own wait (DefaultKeysFetchTimeout). A test's arm
+	// (WithWaitArm) replaces this bound: a Keys built with one bounds each read by what the arm
+	// gives in its place, and hands the arm FetchTimeout as the production bound.
 	FetchTimeout time.Duration
 	// FailureSpacing is how long a failed read answers for, with no new read, until a read
 	// succeeds; and how soon after it a key id the failed read was looking for may prompt another
-	// read (DefaultKeysFailureSpacing).
+	// read (DefaultKeysFailureSpacing). Zero spaces nothing: every Key that needs the set reads it,
+	// so no failed read answers a later Key.
 	FailureSpacing time.Duration
 	// HTTPClient reads the key set. A caller replaces it to route the read through a proxy or an
 	// instrumented transport; it is never nil.
@@ -98,11 +101,14 @@ type Keys struct {
 	// Now is the clock a set's age and the spacing of its reads are read on (Lifetime,
 	// MinRefresh, FailureSpacing): nil, as NewKeysAt leaves it, reads time.Now. A test that ages
 	// a set hands it a clocktest.Fake's Now and moves the fake past Lifetime + MinRefresh, rather
-	// than waiting that age out on the machine's own clock. FetchTimeout is not read on it: it
-	// bounds a real network read.
+	// than waiting that age out on the machine's own clock. A read's bound, FetchTimeout or what
+	// a test's arm (WithWaitArm) gives in its place, is not read on it: it bounds a real network
+	// read.
 	Now func() time.Time
 
 	jwksURI string
+	// arm replaces FetchTimeout for key reads when a test supplied WithWaitArm.
+	arm WaitArm
 
 	mu       sync.Mutex
 	keys     []jose.JSONWebKey
@@ -130,7 +136,13 @@ type keysFetch struct {
 // redact.URL and the failure as issuerError prints it, one whose discovery document cannot be
 // read or names no jwks_uri: an issuer a credential was pasted into prints none of it. No key is
 // fetched here: the first Key reads the set, and ctx bounds discovery alone.
-func NewKeys(ctx context.Context, issuer string) (*Keys, error) {
+// WithWaitArm replaces the bound on key reads, not the caller's discovery context.
+func NewKeys(ctx context.Context, issuer string, options ...LazyOption) (*Keys, error) {
+	return newKeys(ctx, issuer, lazyOptionsOf(options).arm)
+}
+
+// newKeys is NewKeys with its options already parsed to an arm.
+func newKeys(ctx context.Context, issuer string, arm WaitArm) (*Keys, error) {
 	provider, err := gooidc.NewProvider(ctx, issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oidc: discovering issuer %s: %w", redact.URL(issuer), issuerError(issuer, err))
@@ -141,16 +153,19 @@ func NewKeys(ctx context.Context, issuer string) (*Keys, error) {
 	if err := provider.Claims(&discovery); err != nil {
 		return nil, fmt.Errorf("oidc: reading issuer %s discovery document: %w", redact.URL(issuer), issuerError(issuer, err))
 	}
-	return keysAt(issuer, discovery.JWKSURI)
+	return keysAt(issuer, discovery.JWKSURI, arm)
 }
 
 // keysAt is the key source for jwksURI, the key set issuer's discovery document names, refusing a
 // document that names none: NewKeys and the code flow's discovery read keys this way.
-func keysAt(issuer, jwksURI string) (*Keys, error) {
+// arm replaces the bound on key reads when one was supplied.
+func keysAt(issuer, jwksURI string, arm WaitArm) (*Keys, error) {
 	if jwksURI == "" {
 		return nil, fmt.Errorf("oidc: issuer %s names no jwks_uri in its discovery document", redact.URL(issuer))
 	}
-	return NewKeysAt(jwksURI), nil
+	keys := NewKeysAt(jwksURI)
+	keys.arm = arm
+	return keys, nil
 }
 
 // issuerError is err, a failure to read issuer's discovery document, as an error prints it: err
@@ -190,16 +205,17 @@ func NewKeysAt(jwksURI string) *Keys {
 // issuer answers within the caller's wait, a key it has withdrawn is answered for at most
 // Lifetime + MinRefresh after the last good read. A caller whose keys deadline passes during
 // that read is answered from the cached set where it holds the key, so for it the old set
-// answers until the read lands, at most FetchTimeout later; a caller whose own context has ended
-// is not answered from a set that old, while younger sets answer it as they answer any caller. A
+// answers until the read lands, at most FetchTimeout later, or what a test's arm
+// (WithWaitArm) gives in its place. A caller whose own context has ended gets no
+// answer from a set that old, while younger sets answer it as they answer any caller. A
 // kid the set does not hold is a rotation the cache has not seen yet, so it prompts one more read,
 // at most once per MinRefresh, or once FailureSpacing has passed since that read failed. A read
 // that fails leaves the last good set serving a caller still waiting, with no new read for
 // FailureSpacing, and is returned only when that set does not hold the key asked for — an issuer
 // that is down stops no verification it does not have to. A kid the set does not hold while the
-// read that would settle it has not (one is under way, or the last
-// one failed within MinRefresh) is ErrKeySet, not ErrNoKey: no verdict on that key has been
-// reached yet.
+// read that would settle it has not (one is under way, or the last one failed within MinRefresh)
+// is ErrKeySet, not ErrNoKey: no verdict on that key has been reached yet, and the key may be one
+// the issuer rotated in, which is the outage's to answer and not a key nobody published.
 //
 // Every error wraps ErrNoKey, ErrAmbiguousKey or ErrKeySet. One that wraps ErrKeySet also carries
 // k's FailureSpacing, how long the failure answers before the set is read again, which RetryAfter
@@ -360,10 +376,10 @@ func (k *Keys) settleMiss(ctx context.Context, kid, alg string) (crypto.PublicKe
 // many tokens arrive meanwhile. A read that fails keeps the last good set.
 //
 // Every read runs on a context of its own, detached from the caller that started it and bounded by
-// FetchTimeout alone. A caller waits for it only until its own context ends or until the keys
-// deadline its context carries (WithKeysDeadline) ends, and then leaves with ErrKeySet; the read
-// carries on and is kept for the next caller. So a caller that hangs up ends only its own wait, and
-// a read's failure is always the issuer's.
+// FetchTimeout, or by a test's arm in its place (WithWaitArm). A caller waits for it
+// only until its own context or its keys deadline (WithKeysDeadline) ends, then
+// leaves with ErrKeySet; the read carries on and is kept for the next caller.
+// A caller that hangs up ends only its own wait; a read's failure is the issuer's.
 //
 // A read that failed less than FailureSpacing ago, with no good read since, answers every caller
 // with its failure and no new read starts, whether or not a set was ever read: so a key set that
@@ -393,9 +409,9 @@ func (k *Keys) spacedLocked() bool {
 }
 
 // startReadLocked makes a new read the read in flight and starts it on a context detached from
-// ctx, bounded by FetchTimeout alone (complete): the one way a read starts, so every read is
-// detached from the caller that started it. k.mu is held and k.inflight is nil: one read runs at a
-// time, so reads end in the order they start, and the outcome complete records last is the latest.
+// ctx, bounded by FetchTimeout or the test's arm (fetchContext). Every read is
+// detached from its first caller. k.mu is held and k.inflight is nil: one read runs
+// at a time, so the outcome complete records last is the latest.
 func (k *Keys) startReadLocked(ctx context.Context) *keysFetch {
 	k.inflight = &keysFetch{done: make(chan struct{})}
 	go k.complete(context.WithoutCancel(ctx), k.inflight)
@@ -473,14 +489,15 @@ func (k *Keys) complete(ctx context.Context, inflight *keysFetch) {
 type keysDeadlineKey struct{}
 
 // WithKeysDeadline returns ctx carrying deadline for every key-set read a verification under it
-// waits for: each wait ends once deadline ends and fails as ErrKeySet, which a verifier reports
-// as ErrIssuerUnavailable, while ctx itself goes on. That is the difference from a deadline on
-// ctx, whose end a verifier reports as ErrCancelled: a server that must answer within a window
-// uses it to bound the key read without turning a slow issuer into a refused token. deadline is a
-// context whose end is the keys deadline, which the caller arms on its own clock (a
-// clock.Clock's WithTimeout, as the listener arms its identity budget): only its end is read,
-// never a moment, so a caller whose clock a test fakes has its wait end where the test moves the
-// fake.
+// waits for, and for every read of its issuer's discovery document it waits for (a LazyVerifier's,
+// an IssuerSet's issuer's): each wait ends once deadline ends, a key-set wait failing as ErrKeySet,
+// which a verifier reports as ErrIssuerUnavailable, and a discovery wait as ErrIssuerUnavailable,
+// while ctx itself goes on. That is the difference from a deadline on ctx, whose end a verifier
+// reports as ErrCancelled: a server that must answer within a window uses it to bound the issuer's
+// reads without turning a slow issuer into a refused token. deadline is a context whose end is the
+// keys deadline, which the caller arms on its own clock (a clock.Clock's WithTimeout, as the
+// listener arms its identity budget): only its end is read, never a moment, so a caller whose
+// clock a test fakes has its wait end where the test moves the fake.
 func WithKeysDeadline(ctx, deadline context.Context) context.Context {
 	return context.WithValue(ctx, keysDeadlineKey{}, deadline)
 }
@@ -499,10 +516,15 @@ func (k *Keys) now() time.Time {
 	return k.Now()
 }
 
-// read fetches and parses the issuer's key set once, under FetchTimeout and the detached context
-// it is given (startReadLocked), never a caller's.
+// fetchContext bounds a key read by FetchTimeout or the test's arm.
+func (k *Keys) fetchContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return k.arm.or(context.WithTimeout)(ctx, k.FetchTimeout)
+}
+
+// read fetches and parses the set under fetchContext and the detached context
+// startReadLocked gives it, never the first caller's cancellation.
 func (k *Keys) read(ctx context.Context) ([]jose.JSONWebKey, error) {
-	ctx, cancel := context.WithTimeout(ctx, k.FetchTimeout)
+	ctx, cancel := k.fetchContext(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.jwksURI, nil)
 	if err != nil {

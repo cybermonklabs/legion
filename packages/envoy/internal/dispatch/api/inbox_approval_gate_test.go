@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -406,18 +407,18 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 	seed := seedInboxReadOn(t, options)
 	const target = "/api/v1/me/replies?kind=reply,agent&state=inbox&limit=10"
 	const titleQuery = "from session_titles "
-	read := func(target string) (model.MyRepliesResponse, []string, []string) {
+	read := func(target string) (displaymodel.MyRepliesResponse, []string, []string) {
 		t.Helper()
 		response := countedGet(t, seed.handler, target)
 		requireGateStatus(t, response, http.StatusOK)
 		trips, batched := counter.takeBatched()
-		return decodeBody[model.MyRepliesResponse](t, response), trips, batched
+		return decodeBody[displaymodel.MyRepliesResponse](t, response), trips, batched
 	}
 	mixed := func(name string) []string {
 		t.Helper()
 		page, trips, batched := read(target)
-		agent := slices.IndexFunc(page.Rows, func(row model.MyReplyRow) bool { return row.ThreadID == seed.agent })
-		issue := slices.IndexFunc(page.Rows, func(row model.MyReplyRow) bool { return row.ThreadID == seed.first })
+		agent := slices.IndexFunc(page.Rows, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == seed.agent })
+		issue := slices.IndexFunc(page.Rows, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == seed.first })
 		if agent < 0 || page.Rows[agent].Session == nil || page.Rows[agent].Session.Name != name ||
 			issue < 0 || len(page.Rows[issue].ApprovalGate) == 0 {
 			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Rows)

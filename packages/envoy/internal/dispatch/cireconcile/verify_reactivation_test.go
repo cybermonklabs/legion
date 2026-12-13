@@ -257,6 +257,10 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 			h, settlements, writes, oldRequest, earlier := stoppedProofHarness(t, repeats)
 			h.github.setPull(gitHubRepository, 7, "open", headSHA)
 			writer := h.interposeProofWriter()
+			// A process's first pass reads every head's record in its start read (readStart)
+			// before it takes any up. The race below belongs after the take-up's own read, so the
+			// pass runs as a later pass of the process.
+			h.reconciler.startRead = true
 			var newer cistore.State
 			var newerRevision uint64
 			var newerRequest contracts.CIVerifyRequest
@@ -485,6 +489,10 @@ func TestARefusedClearIsReadAgainAtTheNextPass(t *testing.T) {
 	h.github.setPull(gitHubRepository, 7, "open", headSHA)
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	writer := h.interposeProofWriter()
+	// A process's first pass reads every head's record in its start read (readStart) before it
+	// takes any up. The race below belongs after the take-up's own read, so the passes run as
+	// later passes of the process.
+	h.reconciler.startRead = true
 	var raced uint64
 	writer.afterCarriage = func(carriage cistore.Carriage) {
 		if !carriage.Stopped {

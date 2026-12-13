@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+A list item in a priority description can start with a heading, also a heading that holds a line
+break. When Dispatch saves the description, the heading stays in its item.
+
 ## Tab and Shift+Tab
 
 If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
@@ -48,6 +51,10 @@ If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
+
+In the document editor, Redo of a list key restores the caret to where the key left it.
+This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
+An Undo after that Redo puts the caret where the first Undo put it.
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line.
@@ -194,20 +201,20 @@ since that version is one of these, none of which changes a decision:
 - An attribute of an ask block that the server owns, which holds no answer.
 - What Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
   `## Decisions` part.
-- A check block that gains the mark `subject`, the mark `program`, or both, where its block at that
-  version held neither.
+- A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
+  that version lacked each mark gained, while keeping every mark that block held.
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
 and the review history shows it carried, so nobody asks anyone to approve again what was only
 decided or marked. An answer carries an approval that already stands; it never approves a document
 nobody approved. After a carry, the approval stands at the version it was carried to, and the next
-version is compared with that one: add both marks of a check in one edit, since a check that holds
-one mark there and gains the other leaves the document `changed since`. So does any other change,
-and the next request shows you the diff: other text, a change of a mark a block already held, a
-check's words or other attributes changed beside its marks, an ask block added or removed, a
-decided ask block whose question or options were changed, or a request for changes newer than the
-approval.
+version is compared with that one: a check can gain one mark in an edit and the other in a later
+edit, carrying the approval each time.
+Any other change leaves the document `changed since`, and the next request shows you the diff:
+other text, a mark a block already held changed or removed, a check's words or other attributes
+changed beside its marks, an ask block added or removed, a decided ask block whose question or
+options were changed, or a request for changes newer than the approval.
 
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the

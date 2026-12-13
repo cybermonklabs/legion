@@ -34,7 +34,10 @@ import (
 // queued task is judged by (Deps.PhaseHolds): where the request brings the claim back (startHolds),
 // and where each wait of the launch it raised ends (startLeftWhileParked), for which the claim
 // keeps it, written with its launching write (Claim.Start). The zero StartWork — an operator's
-// request, a start of no phase — is judged by nothing.
+// request, a start of no phase — is judged by nothing. A start that brings a role back and hands
+// it nothing (BringsBack, record.SuperviseRequest.BringsBack) is judged by its phase and run alone,
+// never by the role of the step, since at the phase step the role it brings back ran another step
+// of the task (record.BroughtBackHolds).
 //
 // Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
@@ -45,6 +48,7 @@ import (
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
+	BringsBack bool
 	Agent      plan.AgentID
 }
 
@@ -55,18 +59,18 @@ func (start StartWork) kept() StartWork {
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
-// (startHolds): the issue has left the phase or the run the start was queued for. The decision
-// changes nothing of the claim and starts no process; the start's runner starts no process
-// either, and finishes its row once the claim has taken any re-admission the row carries
+// (startHolds): the issue has left the phase, the step or the run the start was queued for. The
+// decision changes nothing of the claim and starts no process; the start's runner starts no
+// process either, and finishes its row once the claim has taken any re-admission the row carries
 // (Machine.TakeReadmission), which can end a hold of its failed launches (internal/daemon's
 // outbox).
-var ErrStartLeft = errors.New("the issue has left the phase or the run this start was queued for")
+var ErrStartLeft = errors.New("the issue has left the phase, the step or the run this start was queued for")
 
 // startHolds is ErrStartLeft where start's work is not the work of the claim's issue now, nil where
 // it is or names none, and the read's error where the record could not be read. It runs under the
 // machine's lock, before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation})
+	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, BringsBack: start.BringsBack})
 	if err != nil {
 		return err
 	}
@@ -180,6 +184,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		m.recorded(ctx, err)
 		return m.writeFailed("AdmitClaim", err)
 	}
+	m.confirmWork(c.WorkAdvance)
 	m.rowState = bound.State
 	if len(m.owedStops()) == 0 {
 		m.settleOwedWrite(ctx, "AdmitClaim")
@@ -279,11 +284,12 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // (relaunchAfterFailure, launchAfter, runWake) and so the one to try again, and kind the wake kind
 // the refused launch waits under, which the retry records with it (relaunchLater): the lane's own
 // kind for a launch of the stale-plugin lane, WakeLaunch for every other. A claim that records
-// its process, or runs none — a spawn, a resume, a retry — is left exactly as it was: the error
-// goes back to whoever asked for it, and this writes nothing, arms nothing and starts nothing.
+// its process, or runs none — a spawn, a resume, a retry — is left as it was: the error goes back
+// to whoever asked for it, and this arms nothing and starts nothing, and writes nothing but the end
+// of the start it was owed (below).
 //
 // A claim that records its process is left stored working over it where a death or a
-// displacement raised the relaunch, and nothing of the claim is written to say so: this
+// displacement raised the relaunch, and nothing of its process is written to say so: this
 // refusal is one of the windows Claim.ProcessGone is read for, and what that field is and
 // what reads it is written there. It is no record this refusal makes, and none it clears —
 // the report that raised the relaunch made it, and the next report of the same process, the
@@ -349,8 +355,17 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // it. A reserved cleanup suspends it for the daemon, its session kept, for the tree's close to
 // retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
 // the relaunch waits (retryLaunchAtProbe), as a stop that fails does.
+//
+// A claim that keeps its process keeps it as it stands. Only the tree's own refusal ends the
+// start it was owed: reserved cleanup, a stale epoch, a closed lifecycle or an absent lifecycle.
+// That cancellation is written alone (persistSpentStart), so no restart restores its queue time
+// for unrelated work. A store that did not answer leaves the start owed for the next report.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
+		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
+			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
+			return errors.Join(err, m.persistSpentStart(ctx))
+		}
 		return err
 	}
 	if errors.Is(err, treelifecycle.ErrCleanupReserved) {

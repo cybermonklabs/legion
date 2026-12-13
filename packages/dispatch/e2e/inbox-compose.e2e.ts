@@ -1064,7 +1064,9 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
     const dialog = composeDialog(page);
     const field = dialog.getByRole("textbox", { name: "Comment" });
     const word = "Check the relay before the release";
-    const note = dialog.getByText(/^Dispatch has not confirmed this message\./);
+    const note = dialog.getByText(
+      /^Dispatch has not confirmed your comment: it may have been posted\./
+    );
     const pending = pendingWrites(page);
     await field.fill(word);
     await dialog.getByRole("button", { exact: true, name: "Send" }).click();

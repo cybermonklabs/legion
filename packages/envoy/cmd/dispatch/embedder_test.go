@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"path/filepath"
@@ -56,9 +55,9 @@ func withOverrides(base, overrides map[string]string) map[string]string {
 }
 
 // capturedLog sends the default logger to the returned buffer for the rest of the test.
-func capturedLog(t *testing.T) *bytes.Buffer {
+func capturedLog(t *testing.T) *markedLog {
 	t.Helper()
-	var logged bytes.Buffer
+	var logged markedLog
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	return &logged
 }

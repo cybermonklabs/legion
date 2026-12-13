@@ -38,6 +38,9 @@
 -- as this release last wrote it, until the issue's next event or the boot listing, which replaces
 -- it where Dispatch shows another. That release refuses `admission_p0_bound` in legion.yaml as a
 -- key it does not know, so a rollback takes the key out of the file first.
+--
+-- It carries no way back: a rollback needs no statement, since a daemon of an earlier release reads
+-- no row of the table and names none of the three columns.
 create table project_p0_bound_changes (
   id bigserial primary key,
   project text not null check (project ~ '^[A-Z][A-Z0-9]*$'),

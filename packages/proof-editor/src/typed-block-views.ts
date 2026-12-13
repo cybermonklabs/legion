@@ -54,14 +54,21 @@ function renderBlockSpec(
 }
 
 /**
- * A node view drawn by its block's spec, with slots a React portal fills and ProseMirror never
- * reads back: `AnchoredBlockView`, and Dispatch's requirement block's view. A slot needs a node
- * view, as Dispatch's decision block's does (`AskBlockView`): ProseMirror reads a DOM change inside
+ * A node view with host-owned chrome and optional slots a React portal fills and ProseMirror never
+ * reads back: `AnchoredBlockView`, and Dispatch's typed-block and requirement views. A slot needs a
+ * node view, as Dispatch's decision block's does (`AskBlockView`): ProseMirror reads a DOM change inside
  * a spec-rendered node as a suspect edit and redraws the node from its state, which would wipe a
  * portal, so `ignoreMutation` excludes the slots and `stopEvent` keeps the keystrokes and clicks
  * in them out of the editor's keymaps. The slots stay mounted, and the portals in them with them,
  * while the block's own text changes; a changed id, type or attribute is another block, which
  * ProseMirror redraws (`update`).
+ *
+ * The host owns the attributes of the drawing's chrome as well: each element under `dom` that
+ * neither holds the content hole nor sits inside it, such as a typed block's header. A change to
+ * them is a DOM change ProseMirror would read as an edit, as above, so `ignoreMutation` ignores
+ * it. Every other change takes ProseMirror's own rule: a change to the attributes of `dom`, of the
+ * content hole or of an element that holds the hole or sits inside it, where the document's
+ * attributes are drawn, and every change of children, text or selection outside the slots.
  */
 export abstract class SlottedBlockView implements NodeView {
   abstract readonly dom: HTMLElement;
@@ -84,6 +91,17 @@ export abstract class SlottedBlockView implements NodeView {
 
   ignoreMutation(mutation: ViewMutationRecord): boolean {
     if (this.slots.some((slot) => slot.contains(mutation.target))) {
+      return true;
+    }
+    // Attributes on header chrome disjoint from the content hole belong to the host.
+    // The root and any ancestor of the content hole still carry document attributes.
+    if (
+      mutation.type === "attributes" &&
+      mutation.target !== this.dom &&
+      this.dom.contains(mutation.target) &&
+      !this.contentDOM?.contains(mutation.target) &&
+      !mutation.target.contains(this.contentDOM ?? null)
+    ) {
       return true;
     }
     // ProseMirror's own rule for everything else (`NodeViewDesc.ignoreMutation`).

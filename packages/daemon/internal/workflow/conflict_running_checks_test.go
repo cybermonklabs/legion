@@ -78,10 +78,10 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 
 				var asked []string
 				settling := readsAfter(2 * time.Minute)
-				settling.cfg.ReadMergeState = func(key string) { asked = append(asked, key) }
+				settling.cfg.ReadMergeState = func(key PullRequestKey) { asked = append(asked, prName(key.Repo, key.Number)) }
 				applyRefusingNothing(t, pool, settling, ended.settled)
-				if !slices.Equal(asked, []string{"LEGION-208"}) {
-					t.Fatalf("the settlement of the head's checks asked for reads of %v, want one read of LEGION-208: the conflict put off while they ran is decided again once they end", asked)
+				if !slices.Equal(asked, []string{"sjawhar/legion#42"}) {
+					t.Fatalf("the settlement of the head's checks asked for reads of %v, want one read of sjawhar/legion#42: the conflict put off while they ran is decided again once they end", asked)
 				}
 
 				// The read the settlement owed: the same head, still conflicting, its checks ended.
@@ -160,7 +160,7 @@ func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 	reviewed := func(t *testing.T) *pgxpool.Pool {
 		pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
 		handing := readsAfter(0)
-		handing.cfg.ReadMergeState = func(string) {}
+		handing.cfg.ReadMergeState = func(PullRequestKey) {}
 		applyRefusingNothing(t, pool, handing, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
 			Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
 		return pool
@@ -207,10 +207,10 @@ func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 
 			var asked []string
 			settling := readsAfter(conflictConfirmWait + time.Second)
-			settling.cfg.ReadMergeState = func(key string) { asked = append(asked, key) }
+			settling.cfg.ReadMergeState = func(key PullRequestKey) { asked = append(asked, prName(key.Repo, key.Number)) }
 			applyRefusingNothing(t, pool, settling, tc.settled)
-			if !slices.Equal(asked, []string{"LEGION-208"}) {
-				t.Fatalf("the settlement of the conflicting head asked for reads of %v, want one read of LEGION-208: a read in flight across it can still record the checks running", asked)
+			if !slices.Equal(asked, []string{"sjawhar/legion#42"}) {
+				t.Fatalf("the settlement of the conflicting head asked for reads of %v, want one read of sjawhar/legion#42: a read in flight across it can still record the checks running", asked)
 			}
 
 			want := withChecks(implementerAsked(phase.Implementing, record.ConflictCheckNotGreen), "ci")

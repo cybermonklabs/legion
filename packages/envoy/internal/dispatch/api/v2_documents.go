@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -230,9 +231,9 @@ type artifactV2 struct {
 	// stored markdown is Markdown, else the newest version. The token is the write's concurrency key.
 	Markdown *string `json:"markdown,omitempty"`
 	// MarkdownTree is the tree Markdown is shown as, for a caller that sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        *string           `json:"token,omitempty"`
-	Version      *int              `json:"version,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        *string                  `json:"token,omitempty"`
+	Version      *int                     `json:"version,omitempty"`
 	// Unsettled is false where Version's stored markdown is Markdown, and true when Markdown equals
 	// no stored version's markdown: the document holds edits no version holds yet (a room's
 	// unsettled typing), or its newest version was rendered by an older build; Version is then the
@@ -542,13 +543,15 @@ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // renameArtifactV2 answers PATCH /api/v2/artifacts/{id}: the title correction PATCH
-// /api/v1/artifacts/{id} makes (renameArtifactTo), answered as the artifact row.
+// /api/v1/artifacts/{id} makes (renameArtifactTo), by the writer correctionActor resolves from the
+// body's actor, answered as the artifact row.
 func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	input := v2Body[renameArtifactInput](r)
+	actor, ok := s.correctionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	renamed, ok := s.renameArtifactTo(w, r, actor, v2Body[renameArtifactInput](r))
+	renamed, ok := s.renameArtifactTo(w, r, actor, input)
 	if !ok {
 		return
 	}
@@ -942,14 +945,11 @@ type artifactSubscribersV2Query struct {
 }
 
 // listArtifactSubscribersV2 answers GET /api/v2/artifacts/{id}/subscribers: one page of the sessions
-// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf).
+// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document held to be of a project
+// the caller sees (seenDocument) before it is refused as no project document.
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	artifact, ok := s.seenDocument(w, r)
+	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
 	subscribers, ok := s.subscribersOf(w, r, documentSubscriberBase(artifact.Project, artifact.Slug))
@@ -957,6 +957,25 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	WriteJSON(w, http.StatusOK, pageOf(subscribers, v2Query[artifactSubscribersV2Query](r).pageQuery))
+}
+
+// unsubscribeArtifactSessionV2 answers DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: the
+// removal DELETE /api/v1/artifacts/{id}/subscribers/{session_id} makes (unsubscribeSession), the
+// document read first (removedDocument), held to be of a project the caller sees unless the caller
+// removes as a person, then the writer subscriptionRemover resolves from the body the decoder read,
+// a body the request may leave out, then the refusal of an artifact that is no project document.
+// The caller is resolved once, for all three.
+func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
+	artifact, ok := s.removedDocument(w, r)
+	if !ok {
+		return
+	}
+	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	if !ok || !s.requireProjectDocument(w, r, artifact) {
+		return
+	}
+	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
 }
 
 // artifactVersionsV2Query is GET /api/v2/artifacts/{id}/versions's query.
@@ -1130,6 +1149,7 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 // holds carries no approval, and an artifact it found only the versions before it.
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
 	body := v2Body[jsonArtifactUpload](r)
+	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {

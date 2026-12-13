@@ -411,6 +411,42 @@ func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 	}
 }
 
+// The design-approved resume always tells the architect it now owns the work. A newer version
+// that closes the gate makes the resume no design-approved wake and adds no ownership message.
+func TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
+	t.Parallel()
+	answered := time.Date(2026, 11, 11, 20, 31, 58, 0, time.UTC)
+	approved := 13
+	waiting := record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q", Since: record.EventMark{Seq: 8}}
+	open := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 13, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 23}}
+	closed := open
+	closed.LatestVersion = 14
+	steps := []record.DesignStep{record.DesignStepSpec}
+	for _, tc := range []struct {
+		name string
+		gate record.DesignGate
+		wake bool
+	}{
+		{name: "the gate open", gate: open, wake: true},
+		{name: "the gate closed by a newer version", gate: closed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gates := specGates(tc.gate)
+			mains := resumeTask("LEGION-208", waiting, record.DesignStepSpec, gates, nil, true)
+			if strings.Contains(mains, DesignApprovedWake) != tc.wake {
+				t.Fatalf("main's resume task %q is the design-approved wake: %t, want %t", mains, !tc.wake, tc.wake)
+			}
+			want := mains
+			if tc.wake {
+				want += " " + ownsTheWork
+			}
+			if got := resumeTaskFor("LEGION-208", waiting, steps, gates, nil); got != want {
+				t.Fatalf("the resume task under rebuilt = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // dispatch://INFRA-2964: two approval requests were made for version 13 and the person approved
 // the second; the mirror still holds the first open. The approval answers it, whichever request it
 // landed on (requestStands), so neither the resume nor the wait's start names it, while a request

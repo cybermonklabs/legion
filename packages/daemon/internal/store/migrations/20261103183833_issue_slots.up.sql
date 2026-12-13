@@ -30,6 +30,33 @@
 -- writing its first spec can already have a parked child. A gate that shows neither never
 -- opened, and keeps the default, which leaves its root at work (record.AtWork) and its slot
 -- where it is.
+--
+-- A release before this one reads one slot per root, and reads a running root that holds none as
+-- stranded, and it decodes an outbox payload strictly. So the way back, the last paragraph of this
+-- header (migrations.WayBack), runs with the daemon stopped and before the earlier image is
+-- pinned, every daemon sharing the database moving together. Block A puts the slots back in the
+-- shape the earlier release reads; read the count its insert wrote against the deployment's
+-- admissionCap before starting the earlier image. Block B deletes the outbox rows the earlier
+-- release refuses, with or without a dump restored.
+--
+-- -- Block A: once, only where no dump taken before the upgrade is restored.
+-- -- Every slot a child holds, which the earlier release never writes and counts against its cap.
+-- delete from slots where issue <> (select tree from issues where issues.key = slots.issue);
+-- -- One slot for every root the earlier release expects to hold one: in the workflow, not
+-- -- lingering, and not waiting in the line, which under this release is a root in todo.
+-- insert into slots (issue, index, admitted_at)
+-- select i.key, row_number() over (order by i.key) + coalesce((select max(index) from slots), -1), now()
+--   from issues i
+--  where i.key = i.tree and i.linger_until is null and i.phase <> 'done' and i.status <> 'todo'
+--    and i.status not in ('triage', 'icebox', 'backlog', 'done')
+--    and not exists (select 1 from slots held where held.issue = i.key);
+-- -- Block B: once, with or without a dump restored.
+-- -- The marks a phase worker's start carries: needsSlot, which this release writes, and relaunch,
+-- -- which an earlier build of it wrote onto the task-less row of a pair.
+-- update outbox set payload = payload - 'needsSlot' - 'relaunch'
+--  where kind = 'supervise' and (payload ? 'needsSlot' or payload ? 'relaunch');
+-- -- The notice kinds the earlier release does not know.
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'children-first';
 alter table design_gates add column ever_opened boolean not null default false;
 
 update design_gates set ever_opened = true

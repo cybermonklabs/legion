@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -126,8 +127,8 @@ func (l *collaboratorsListener) serve(t *testing.T) testServerOptions {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(release) })
+	testcleanup.Add(t, server.Close)
+	testcleanup.Add(t, func() { close(release) })
 	options := testServerOptions{envoyURL: server.URL}
 	if l.kind == listenerHolding {
 		options.envoyTimeout = 100 * time.Millisecond
@@ -597,7 +598,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		insertEventAt(t, database, key, "issue.role_holders_changed", daemon,
 			issueRoleHoldersChange{Key: key, Holders: []issueRoleHolderRecord{b}, PreviousHolders: []issueRoleHolderRecord{a}}, t2.Add(time.Millisecond))
 		if _, err := database.Pool.Exec(context.Background(), `
-			insert into issue_role_holders (issue_key, role, session, recorded_at, daemon_proven) values ($1, $2, $3, $4, false)
+			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, b.Role, b.Session, b.RecordedAt); err != nil {
 			t.Fatalf("store %s's implementer ses-b: %v", key, err)
 		}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch restore-answered-asks --dry-run` and `convert-decisions --dry-run` no longer
+  compact the documents they read. Each dry run rolls back its own transactions, but every
+  document it loaded was noted to its document service's compaction queue, and a compaction
+  commits on a transaction of its own: a dry run still running when the queue's check came due,
+  two minutes after a load, folded and deleted that document's older `doc_updates` rows and its
+  `doc_compaction_owed` entry. A dry run's document service is now built with its compaction queue
+  stopped (`docs.Deps.NoCompactionQueue`), so it schedules no compaction, on its clock or at its
+  shutdown; every other command and the server compact as before.
+time: 2026-12-06T17:15:00Z
+custom:
+    Issue: decisions-dry-run-compacts-nothing

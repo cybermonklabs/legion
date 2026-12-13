@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -239,7 +240,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			path := route.path(issue, document)
 			server := httptest.NewServer(handler)
 			// The hold first: closing the server waits for the held handler.
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				listener.release()
 				testwait.Returns(t, "the test server's requests to end once the held send was released", server.Close)
 			})
@@ -250,7 +251,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// clock past every timer armed on it and past the take-over window of every sender's
 			// first try: a held send's call window runs out, and a try that fails after the move
 			// starts no backoff (takeoverRetry.again). A row that passed leaves no sender waiting.
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
 					past := start.Add(listenerTakeoverWindow)
 					if n := len(armed); n > 0 && armed[n-1].After(past) {
@@ -353,7 +354,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// the row writes nothing more. Each join waits on work whose windows run on the clock,
 			// which nothing moves past the backoff, so a sender that armed a second backoff, or
 			// waits on a window, fails the row naming the join.
-			testwait.Returns(t, "the dead sender's detached work to end once its take-over backoff passed", served.detached.wait)
+			testwait.Returns(t, "the dead sender's detached work to end once its take-over backoff passed", served.detached.Wait)
 			testwait.Returns(t, "the dead sender's mention lanes to end once its take-over backoff passed", served.mentions.wait)
 			if sent := listener.answered(key); sent != 1 {
 				t.Fatalf("after the dead sender's late outcome the listener answered %d sends under %s, want the one resume", sent, key)
@@ -416,7 +417,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 			issue := createTestIssue(t, handler, "GONE", "Clients that give up")
 			document := createProjectDocument(t, handler, "GONE", "Runbook", "# Runbook\n\nStep one.\n").ID
 			server := httptest.NewServer(handler)
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				letProceed()
 				testwait.Returns(t, "the test server's requests to end once the held send was let go", server.Close)
 			})
@@ -456,7 +457,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 				return state, state == "sent"
 			})
 			testwait.Returns(t, "the test server's requests to end once the mention's attempt settled", server.Close)
-			testwait.Returns(t, "the server's detached work to end once the mention's attempt settled", served.detached.wait)
+			testwait.Returns(t, "the server's detached work to end once the mention's attempt settled", served.detached.Wait)
 			if state != "sent" || len(keysOf(sends)) != 1 {
 				t.Fatalf("the mention's attempt is %q after %d sends, want it sent once though the client gave up", state, len(keysOf(sends)))
 			}
@@ -579,7 +580,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	})
 	stop()
 	testwait.Receive(t, "the maintenance loop's return once its context ended", done)
-	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.wait)
+	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.Wait)
 	if keys := keysOf(sends); !equalStrings(keys, []string{id + ":steer"}) {
 		t.Fatalf("the loop sent %v, want the owed attempt of %s", keys, id)
 	}

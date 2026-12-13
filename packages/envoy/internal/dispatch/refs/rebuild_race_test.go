@@ -314,7 +314,7 @@ func writeInTx(t *testing.T, ctx context.Context, pool Pool, write func(pgx.Tx))
 
 // wantRefs reads the edges one source stores and reports them against the ones the edited text
 // writes.
-func wantRefs(t *testing.T, q Queryer, kind, id string, want []Target) {
+func wantRefs(t *testing.T, q store.Queryer, kind, id string, want []Target) {
 	t.Helper()
 	slices.SortFunc(want, func(a, b Target) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))

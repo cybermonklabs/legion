@@ -19,8 +19,14 @@ import (
 // WordQuestionFromDefine is the source of a person's Define use (RecordDefineUse).
 const WordQuestionFromDefine = "define"
 
+// WordQuestionSources are the sources this build writes. Event classification is reserved.
+var WordQuestionSources = []string{WordQuestionFromDefine}
+
 // WordQuestionDone is the state of a record with a verdict, which a Define use is from the start.
 const WordQuestionDone = "done"
+
+// WordQuestionStates are the states this build writes. Event classification is reserved.
+var WordQuestionStates = []string{WordQuestionDone}
 
 // DefineUse is one Define use: the definition's id, which makes it one record, the person who
 // asked, the project of the text, the words they asked about, the agent text they asked about
@@ -46,8 +52,8 @@ type DefineUseWriter interface {
 //
 // The record belongs to the request that made the definition (POST /api/v1/definitions), which
 // passes its own transaction as q: the definition and its use commit together or not at all, so a
-// repeat under the request's Idempotency-Key, answered KEY_COMMITTED, never finds the definition
-// without its use.
+// repeat under the request's Idempotency-Key, answered the definition its key's recovery point
+// names (api's replayDefinition), never finds the definition without its use.
 func (s *Store) RecordDefineUse(ctx context.Context, q DefineUseWriter, use DefineUse) error {
 	if use.DefinitionID == "" || use.Person == "" {
 		return errors.New("record a Define use: the definition and the person are required")

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secrets/secretstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -151,6 +153,47 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 	}
 }
 
+// TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster: the azure-login minter
+// newRequestMachine builds mints a secret other than the one BROKER_AZURE_LOGIN_SECRET names at
+// the stand-in cluster the local stack's three settings name, with no KUBERNETES_SERVICE_HOST of
+// its own: at BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS, trusting the CA in
+// BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE, with the pod token in
+// BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE. It asks the TokenRequest of the secret's own
+// ServiceAccount and releases the token the stand-in issued, of the issuer BROKER_AZURE_ISSUER
+// names. A minter that kept the process's address or the pod's mounted files would reach no
+// cluster from a broker of the local stack, which runs outside one.
+func TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster(t *testing.T) {
+	t.Parallel()
+	const (
+		issuer = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher"
+		secret = "azure.example.probe"
+	)
+	cluster := secretstest.NewKubernetes(t, secretstest.KubernetesOptions{Issuer: issuer})
+	machine := newRequestMachine(config.Config{
+		Secrets: awsSecretsConfig(t, policytest.Prefix), AzureLoginSecret: "AZURE_LOGIN", AzureIssuer: issuer,
+		AirlockTestKubernetesAddress:   cluster.Address,
+		AirlockTestKubernetesTokenFile: cluster.TokenFile,
+		AirlockTestKubernetesCAFile:    cluster.CAFile,
+	}, nil, nil, nil, nil, nil, nil, nil, nil)
+	minted, err := machine.Minters[policy.TypeAzureLogin](t.Context(), secrets.MintRequest{
+		Name: secret, Source: secret, Type: policy.TypeAzureLogin, Value: `{"tenant_id":"tenant","client_id":"client"}`,
+	})
+	if err != nil {
+		t.Fatalf("Mint of %s: %v", secret, err)
+	}
+	var value map[string]string
+	if json.Unmarshal([]byte(minted.Value), &value) != nil || value["tenant_id"] != "tenant" || value["client_id"] != "client" {
+		t.Fatal("the azure-login minter released no document of the stored identity")
+	}
+	if issued := cluster.LastIssued(); issued == "" || value["federated_token"] != issued {
+		t.Fatal("the azure-login minter did not release the token the stand-in cluster issued")
+	}
+	calls := cluster.Recorded()
+	if len(calls) == 0 || !reflect.DeepEqual(calls[len(calls)-1], secretstest.RequestToken(secret)) {
+		t.Fatalf("the stand-in cluster was called %+v; want the mint to end on the TokenRequest of %s's ServiceAccount", calls, secret)
+	}
+}
+
 // TestTypeMintersShareOneRetryBudget: the GitHub and Google minters newRequestMachine builds, as
 // main builds them, hold the one Retry it is given, so their retries draw from one process-wide
 // budget: thirty GitHub mints, each failing at a 503 three times, spend its 60 retries, and a
@@ -269,7 +312,7 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer "+installations.Installations["acme-org"].Token)
-		response, err := http.DefaultClient.Do(request)
+		response, err := brokerHTTP.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}

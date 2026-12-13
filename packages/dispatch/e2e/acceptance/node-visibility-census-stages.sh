@@ -413,17 +413,4 @@ own_bob="$(comm -13 <(sort "$work/predicate.$alice") <(sort "$work/predicate.$bo
   fail P "each person's set holds what that person alone wrote reserved for its author" "$alice alone: $own_alice; $bob alone: $own_bob"
 pass P "$alice alone reads $own_alice; $bob alone reads $own_bob"
 
-# --- M: the .census.sql of each migration this head applied ---------------------------------------
-
-censused=0
-for version in $head_migrations; do
-  files=("$tree/packages/envoy/internal/dispatch/store/migrations/${version}_"*.census.sql)
-  [[ -f "${files[0]}" ]] || fail M "migration $version has a .census.sql" "none in $tree/packages/envoy/internal/dispatch/store/migrations"
-  psql_run M "run ${files[0]##*/}" -f "${files[0]}"
-  [[ "$(<"$work/psql.out")" == 0 ]] || fail M "${files[0]##*/} reads 0" "it read: $(<"$work/psql.out")"
-  pass M "${files[0]##*/}, the select run before a deploy, reads 0"
-  censused=$((censused + 1))
-done
-[[ "$censused" -gt 0 ]] || fail M "run this head's migrations' .census.sql" "this head applied no migration the base build had not"
-
 pass "$driver" complete

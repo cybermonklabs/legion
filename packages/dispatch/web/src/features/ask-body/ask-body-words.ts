@@ -20,6 +20,7 @@
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
+import { stillSendingText } from "../writes/write-words";
 
 /** The card's own words, around the body: its name for a screen reader, the box that keeps an
  *  answer the reader could not send, and the session's copy handles. */
@@ -103,8 +104,10 @@ export const ASK_FORM_WORDS = Object.freeze({
   other: "Other",
   placeholder: Object.freeze({
     add_note: "Add a note (optional)",
-    /** The box's placeholder while the reader asks a question back (the menu's Ask back). */
+    /** The box's placeholder, and its name, while the action asks a question back: the menu's
+     *  or `b`'s Ask back, and an ask that offers options while none is picked. */
     ask_back: "Ask a question back",
+    /** The box's placeholder, and its name, on an approval with Approve picked. */
     note: "Note (optional)",
     own_words: "Answer in your own words",
     why: "Why?",
@@ -122,17 +125,21 @@ export const ASK_FORM_WORDS = Object.freeze({
   refused: Object.freeze({
     answer: "Pick an option or write an answer.",
     empty: EMPTY_DRAFT_REFUSAL,
+    question_back:
+      "Your question back was not sent, or Dispatch has not confirmed it. Retry it, or change the words to send them as your answer.",
+    question_back_no_retry:
+      "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer.",
   } as const),
-  reason_label: "Reason",
   reason_required: "Reason (required)",
   save_answer: "Save answer",
   saving: "Saving…",
   sending: "Sending…",
-  /** What a stopped write says of the answer and the question back (`stoppedNote`), and of an
-   *  answer stopped as the question closed. */
+  /** What a late or stopped write says of the answer and the question back (`stillSendingText`,
+   *  `stoppedNote`), and of an answer stopped as the question closed. */
   stopped: Object.freeze({
     answer: "your answer",
     answer_done: "saved",
+    answer_late: stillSendingText("answer", "saved"),
     closed: "The question has closed, and the record above shows how.",
     clarification: "your clarification",
     clarification_done: "sent",
@@ -157,14 +164,20 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
 /** The card's split button: its menu, which holds every action of the card but the one the
  *  button itself presses, each item's key, and why an item cannot run now. */
 export const ASK_MENU_WORDS = Object.freeze({
-  /** The Ask back item while the reader asks a question back: back to answering. */
-  answer_instead: "Answer instead",
   ask_back: "Ask back",
+  /** Why Ask back waits: the card's answer or question back is still out, which holds every send
+   *  of the card. */
+  ask_back_held: "The card is still sending",
+  /** Why Ask back waits: a picture pasted into the box is still uploading, which the line under
+   *  the box says too (`ArtifactUpload`'s status). */
+  ask_back_uploading: "A picture is still uploading",
   decline: "Decline to answer",
   define: "Define selected words",
   /** Why Define cannot run: no words of the question are selected. */
   define_refused: "Select words in the question first",
   hand_on: "Hand this question to…",
+  /** Why Hand this question to… cannot run: a hand-on of the question is out. */
+  hand_on_refused: "The question is being handed on",
   rewrite: "Rewrite",
   /** Why Rewrite cannot run: one is running. */
   rewrite_refused: "A rewrite is running",

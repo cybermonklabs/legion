@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -52,7 +51,7 @@ func TestTheServerWarnsOfTheOldCheckoutFile(t *testing.T) {
 	oldPath := filepath.Join(cwd, ".opencode", "envoy.json")
 	writeConfigFile(t, filepath.Join(home, ".config", "legion", "envoy.json"), `{"dispatch": {"serverUrl": "https://user.dispatch.example"}}`)
 	writeConfigFile(t, oldPath, `{"dispatch": {"serverUrl": "https://old.dispatch.example"}, "natsUrls": ["nats://old:4222"]}`)
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	cfg, err := loadEnvoyConfig(envGetter(map[string]string{}), config.LoadOptions{CWD: cwd, HomeDir: home})

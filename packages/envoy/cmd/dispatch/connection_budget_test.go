@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
@@ -78,23 +79,31 @@ const budgetTakeOverWithin = 15 * time.Second
 //     is argued from for all three intakes (minimumPoolSizes, internal/dispatch/store/pool.go).
 //     Both must bind within budgetTakeOverWithin of the release.
 //
-// None of the processes' logs may show the server out of connections (53300).
+// None of the processes' logs may show the server out of connections (SQLSTATE 53300,
+// outOfConnections).
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
 	// Not parallel: it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within
 	// which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take
 	// every slot of dispatchSlots.
+	phase := time.Now()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
 	databaseURL := databaseURLOf(t, database)
+	t.Logf("database fixture and delivery settings ready in %v", time.Since(phase).Round(time.Millisecond))
+	phase = time.Now()
 	_, natsURL := multiprocessNATS(t)
+	t.Logf("NATS fixture ready in %v", time.Since(phase).Round(time.Millisecond))
+	phase = time.Now()
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, "[]")
 	}))
 	t.Cleanup(github.Close)
 	app := githubAppEnv(t, github.URL)
+	t.Logf("GitHub App fixture ready in %v", time.Since(phase).Round(time.Millisecond))
 
+	phase = time.Now()
 	sampler, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("connect the sampler: %v", err)
@@ -114,32 +123,48 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		relays[i] = startConnectionRelay(t, databaseURL)
 	}
 	peaks := sampleConnections(t, sampler, relays)
+	t.Logf("connection sampler and %d relays ready in %v", len(relays), time.Since(phase).Round(time.Millisecond))
+	// Every slot is reserved before the shared build, so each start takes a reserved slot and none
+	// sets requireRunsAlone's marker in the test process's environment, which cmdtest.Build's memo
+	// key holds: every start's lookup finds the binary built here.
+	dispatchSlots.reserve(t, testlimits.MaxProcessesAtOnce)
+	phase = time.Now()
+	cmdtest.Build(t, "envoy-dispatch")
+	t.Logf("shared envoy-dispatch binary resolved in %v", time.Since(phase).Round(time.Millisecond))
 	start := func(i int, extra map[string]string) *dispatchProcess {
+		started := time.Now()
 		env := map[string]string{"DISPATCH_TEST_POOL_BUDGET": strconv.Itoa(budget)}
 		maps.Copy(env, extra)
-		return startDispatchProcessWith(t, relays[i].url, dispatchOptions{
+		process := startDispatchProcessWith(t, relays[i].url, dispatchOptions{
 			NATSURL: natsURL, SigningKey: multiprocessSigningKey, Env: env,
 		})
+		t.Logf("process %d start preparation and launch took %v", i, time.Since(started).Round(time.Millisecond))
+		return process
 	}
 	const bound = `msg="dispatch delivery: NATS consumer bound"`
 	processes := make([]*dispatchProcess, testlimits.MaxProcessesAtOnce)
 	processes[0] = start(0, app)
+	phase = time.Now()
 	processes[0].waitHealthy(t)
 	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchLegionStateDurable) {
-		processes[0].waitForLog(t, 30*time.Second, bound, "name="+durable)
+		processes[0].awaitLog(t, bound, "name="+durable)
 	}
+	t.Logf("process 0 became healthy and bound its initial durables in %v after start", time.Since(phase).Round(time.Millisecond))
 	processes[1] = start(1, app)
 	for i := 2; i < len(processes); i++ {
 		processes[i] = start(i, nil)
 	}
+	phase = time.Now()
 	for _, process := range processes {
 		process.waitHealthy(t)
-		process.waitForLog(t, 10*time.Second, "dispatch: pools scaled to the test connection budget", "budget="+strconv.Itoa(budget))
+		process.awaitLog(t, "dispatch: pools scaled to the test connection budget", "budget="+strconv.Itoa(budget))
 	}
 	for _, durable := range deliveryDurables {
-		processes[1].waitForLog(t, 30*time.Second, `msg="dispatch delivery: NATS consumer held by another process; standing by"`, "name="+durable)
+		processes[1].awaitLog(t, `msg="dispatch delivery: NATS consumer held by another process; standing by"`, "name="+durable)
 	}
+	t.Logf("all %d processes passed health and budget checks and process 1 reached delivery standby in %v after all starts", len(processes), time.Since(phase).Round(time.Millisecond))
 
+	phase = time.Now()
 	var failures sync.Map
 	var load sync.WaitGroup
 	release := make(chan struct{})
@@ -148,17 +173,51 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		goAhead()
 		load.Wait()
 	})
+	// Each process's project and issues are its own, so the processes make them at once, one
+	// goroutine each. A goroutine may not end the test, so each keeps its first error, and the test
+	// fails on the first process's error once every goroutine has returned.
+	type httpFixture struct {
+		keys, artifacts []string
+		took            time.Duration
+		err             error
+	}
+	fixtures := make([]httpFixture, len(processes))
+	var making sync.WaitGroup
 	for i, process := range processes {
-		project := fmt.Sprintf("BUDGET%d", i)
-		process.createProject(t, project, "Budget")
-		keys := make([]string, 4)
-		artifacts := make([]string, len(keys))
-		for k := range keys {
-			keys[k], artifacts[k] = process.createIssueIn(t, project, fmt.Sprintf("Budget %d", k), "before")
+		making.Go(func() {
+			fixture := &fixtures[i]
+			started := time.Now()
+			defer func() { fixture.took = time.Since(started) }()
+			project := fmt.Sprintf("BUDGET%d", i)
+			if fixture.err = process.tryCreateProject(project, "Budget"); fixture.err != nil {
+				return
+			}
+			fixture.keys = make([]string, 4)
+			fixture.artifacts = make([]string, len(fixture.keys))
+			for k := range fixture.keys {
+				fixture.keys[k], fixture.artifacts[k], fixture.err = process.tryCreateIssueIn(project, fmt.Sprintf("Budget %d", k), "before")
+				if fixture.err != nil {
+					return
+				}
+			}
+		})
+	}
+	making.Wait()
+	t.Logf("all %d processes' HTTP fixtures made at once in %v", len(processes), time.Since(phase).Round(time.Millisecond))
+	for i, fixture := range fixtures {
+		if fixture.err != nil {
+			t.Fatalf("process %d could not make its project and issues: %v", i, fixture.err)
 		}
+	}
+	for i, process := range processes {
+		keys, artifacts := fixtures[i].keys, fixtures[i].artifacts
+		feedOpening := time.Now()
 		process.openLiveEvents(t)
+		feedReady := time.Now()
 		editor := process.openEditor(t, artifacts[0], "before\n")
 		replaceText(t, editor, "before", "typed")
+		t.Logf("process %d fixtures: HTTP %v, live event feed %v, editor open and edit %v", i,
+			fixtures[i].took.Round(time.Millisecond), feedReady.Sub(feedOpening).Round(time.Millisecond), time.Since(feedReady).Round(time.Millisecond))
 		const workers, rounds = 16, 8
 		for worker := range workers {
 			load.Go(func() {
@@ -180,11 +239,13 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 			})
 		}
 	}
+	t.Logf("all %d processes' fixtures and load workers ready in %v", len(processes), time.Since(phase).Round(time.Millisecond))
 	loaded := time.Now()
 	goAhead()
 	load.Wait()
 	t.Logf("the processes served their load in %v", time.Since(loaded).Round(time.Millisecond))
 
+	phase = time.Now()
 	// The holder dies with both holds live, as a task killed mid-deploy does, so they lapse rather
 	// than being released (a stopped process releases them, and the standby's polls find them free
 	// one at a time).
@@ -192,6 +253,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		t.Fatalf("kill the intakes' holder: %v", err)
 	}
 	<-processes[0].Exited
+	holderExited := time.Now()
 	holds := make([]string, len(deliveryDurables))
 	for i, durable := range deliveryDurables {
 		holds[i] = "delivery-intake-" + durable
@@ -208,11 +270,15 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	if locked, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(locked) != len(holds) {
 		t.Fatalf("locked the hold rows %v (%v), want %v: process 0 held no hold to lapse", locked, err, holds)
 	}
+	t.Logf("holder exit took %v; hold rows locked %v after exit",
+		holderExited.Sub(phase).Round(time.Millisecond), time.Since(holderExited).Round(time.Millisecond))
+	phase = time.Now()
 	// Each lapses at most 15 s (the hold's TTL) after process 0's last renewal, and the standby
 	// tries for it at the lapse: each of its takings queues behind the row lock held here. The wait
 	// ends on that fact, one backend for each hold, and its one bound is the test binary's deadline
 	// (less testwait's margin), which fails the test naming the count it last read.
 	storetest.WaitForLockWaiters(t, locker, len(holds))
+	t.Logf("both takeover attempts queued behind the hold-row locks in %v", time.Since(phase).Round(time.Millisecond))
 	if err := locker.Rollback(ctx); err != nil {
 		t.Fatalf("let the standby's takings of the holds go: %v", err)
 	}
@@ -227,9 +293,12 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		}
 	}
 	t.Logf("the standby bound both durables %v after it took both holds at once", time.Since(released).Round(time.Millisecond))
+	phase = time.Now()
 	waitForEveryEventPublished(t, database)
+	outboxDrained := time.Now()
 
 	byProcess, total, samples := peaks()
+	t.Logf("outbox drained in %v after both takeover binds", outboxDrained.Sub(phase).Round(time.Millisecond))
 	failures.Range(func(request, failure any) bool {
 		t.Errorf("%s answered %s, want 200", request, failure)
 		return true
@@ -248,8 +317,74 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		}
 	}
 	for i, process := range processes {
-		if output := process.Output.String(); strings.Contains(output, "53300") || strings.Contains(output, "remaining connection slots") {
+		if output := process.Output.String(); outOfConnections(output) {
 			t.Errorf("process %d met a server out of connections:\n%s", i, output)
+		}
+	}
+}
+
+// outOfConnections reports whether a Dispatch process's output shows Postgres refusing it a
+// connection because the server had no slot left for it: pgx's error for that, which ends in its
+// SQLSTATE (tooManyConnections), or Postgres's message that the remaining slots are reserved, in
+// whatever form the output carries it. The digits 53300 alone are no such sign, since a
+// timestamp's nanoseconds, a port, an id or a count can hold them.
+func outOfConnections(output string) bool {
+	return strings.Contains(output, tooManyConnections) || strings.Contains(output, "remaining connection slots")
+}
+
+// outOfConnections, which the budget row's guard calls, reads a connection Postgres refused for
+// want of a slot as a server out of connections, and nothing else that holds the digits 53300. pgx
+// v5.13.0, the version packages/envoy/go.mod requires, writes the server's refusal as
+// PgError.Error does,
+//
+//	pe.Severity + ": " + pe.Message + " (SQLSTATE " + pe.Code + ")"
+//
+// ($GOMODCACHE/github.com/jackc/pgx/v5@v5.13.0/pgconn/errors.go), and a refused connect puts
+// "failed to connect to `user=<user> database=<database>`: <address> (<host>): server error: "
+// before it (ConnectError.Error and perDialConnectError.Error in that file, and connectOne in
+// pgconn.go beside it). Postgres refuses with "sorry, too many clients already" once every slot is
+// taken, and with "remaining connection slots are reserved for ..." once only the superuser
+// reserve is left, which PostgreSQL 16 and later end "for roles with the SUPERUSER attribute" and
+// earlier releases "for non-replication superuser connections".
+func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, output string
+		out          bool
+	}{
+		{
+			name:   "a leased pass's due time, whose nanoseconds hold 53300",
+			output: `time=2026-12-09T18:39:07.979Z level=INFO msg="dispatch duty: leased pass skipped" lease=document-compaction due=2026-12-09T18:39:07.841533005Z period=2026-12-09T18:00:00Z`,
+		},
+		{
+			name:   "an artifact id that holds 53300",
+			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/artifacts/{id}/text path=/api/v1/artifacts/6fcbda5b-fb97-479d-8628-da5653300d22/text caller_kind=user caller=alice status=200`,
+		},
+		{
+			name:   "a port and a count that hold 53300",
+			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} host=127.0.0.1:53300 status=200 elapsed_ms=86 bytes=1533004`,
+		},
+		{
+			name:   "pgx's refused connect when every slot is taken",
+			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE 53300)\"",
+			out:    true,
+		},
+		{
+			name:   "pgx's refused connect when only the superuser reserve is left",
+			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute (SQLSTATE 53300)\"",
+			out:    true,
+		},
+		{
+			name:   "the remaining-slots wording of PostgreSQL 15 and earlier, with no SQLSTATE",
+			output: "FATAL:  remaining connection slots are reserved for non-replication superuser connections",
+			out:    true,
+		},
+	} {
+		if !row.out && !strings.Contains(row.output, "53300") {
+			t.Fatalf("%s: the output holds no 53300, so it says nothing of the digits alone:\n%s", row.name, row.output)
+		}
+		if got := outOfConnections(row.output); got != row.out {
+			t.Errorf("%s: outOfConnections = %v, want %v:\n%s", row.name, got, row.out, row.output)
 		}
 	}
 }

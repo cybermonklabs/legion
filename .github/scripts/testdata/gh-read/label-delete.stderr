@@ -1,0 +1,25 @@
+* Request at 2026-12-08 12:49:27.162176663 +0000 UTC m=+0.064373211
+* Request to http://api.github.localhost/repos/o/r/issues/7/labels/fixture
+> DELETE /repos/o/r/issues/7/labels/fixture HTTP/1.1
+> Host: api.github.localhost
+> Accept: */*
+> Authorization: token ████████████████████
+> Content-Type: application/json; charset=utf-8
+> Time-Zone: UTC
+> User-Agent: GitHub CLI 2.98.0
+> X-Github-Api-Version: 2022-11-28
+
+< HTTP/1.0 403 Forbidden
+< Content-Length: 118
+< Content-Type: application/json; charset=utf-8
+< Date: Tue, 08 Dec 2026 12:49:27 GMT
+< Server: BaseHTTP/0.6 Python/3.12.3
+
+{
+  "message": "Resource not accessible by integration",
+  "documentation_url": "https://docs.github.com/rest",
+  "status": "403"
+}
+
+* Request took 2.9348ms
+gh: Resource not accessible by integration (HTTP 403)

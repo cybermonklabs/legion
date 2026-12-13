@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -99,7 +100,7 @@ func newParkRig(t testing.TB, capacity int) *parkRig {
 		}
 	}
 	rig.sender.mu.Unlock()
-	t.Cleanup(func() { stopMentionSender(t, stop, rig.sender) })
+	testcleanup.Add(t, func() { stopMentionSender(t, stop, rig.sender) })
 	return rig
 }
 

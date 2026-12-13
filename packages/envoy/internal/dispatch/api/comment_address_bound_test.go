@@ -82,7 +82,7 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 
 	// The comment has no node, and its row names none, so the old comments arm of graph_edges
 	// answers its owned_by edge once rather than the tuple arm answering it short the edge.
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, commentID); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, commentID); err != nil || held {
 		t.Fatalf("the store holds the comment's node %t (err %v), want none", held, err)
 	}
 	var nodeKindCol *string
@@ -147,10 +147,10 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	}
 
 	// The comment's node is written; the over-bound session is no node and no authored_by tuple.
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, commentID); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, commentID); err != nil || !held {
 		t.Fatalf("the store holds the comment's node %t (err %v), want it", held, err)
 	}
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, pastSession); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, pastSession); err != nil || held {
 		t.Fatalf("the store holds the over-bound session node %t (err %v), want none", held, err)
 	}
 	requireNoFarEndTuple(t, database, graphstore.KindComment, commentID, graphstore.TupleAuthoredBy)
