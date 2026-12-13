@@ -14,6 +14,7 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -3587,7 +3588,7 @@ function plannerExchange(id: string, reply: string): MessageRead {
 // shows none of it - no draft, no refusal, no pending turn, no Retry that would send it as a reply
 // there - and what that box sends is its own reply, under its own thread's newest message.
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     plannerExchange("message-1", "reply-1"),
     plannerExchange("message-2", "reply-2"),
@@ -3637,7 +3638,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     ]);
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     listAgentMessages.mockRestore();
     createAgentMessage.mockRestore();
   }

@@ -298,7 +298,6 @@ export function AskRecipients({
     subscribed,
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
-  const text = useAgentText();
   // Inside `NoTooltips` the control draws in the page's quiet grey, as the rest of the card's
   // line does (`AskBody`'s `ON_PAGE`).
   const tooltips = useTooltips();
@@ -322,6 +321,7 @@ export function AskRecipients({
   const [opened, setOpened] = useState(false);
   const open = alwaysOpen || opened;
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
+  const text = useAgentText(confirming?.sessionId);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
   // already (`404 FOLLOWER_NOT_FOUND`, `404 SUBSCRIBER_NOT_FOUND`), which is the change done
   // (`removedEvenIfGone`). Each press carries the ask, or the owner's subscription, it is of:
@@ -347,7 +347,7 @@ export function AskRecipients({
     method: "DELETE",
     write: (press: { askId: string; sessionId: string }, bounds) =>
       removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
-    label: (press) => `${text.sessionText(press.sessionId, undefined)} taken off this ask`,
+    label: (press) => `${text.cached.sessionText(press.sessionId, undefined)} taken off this ask`,
     onMutate: pressOfWrite,
     onSuccess: (_result, press, writePress: WritePress) =>
       holdUnfollowThrough(
@@ -370,7 +370,7 @@ export function AskRecipients({
       );
     },
     label: (press) =>
-      `${text.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
+      `${text.cached.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
     onMutate: pressOfWrite,
     onSuccess: (_result, press, writePress: WritePress) =>
       holdUnsubscribeThrough(
@@ -391,7 +391,8 @@ export function AskRecipients({
   }
 
   // A follower carries no title of its own: it reads by its registry title, else its short id.
-  const followerLabel = (sessionId: string): string => text.sessionText(sessionId, undefined);
+  const followerLabel = (sessionId: string): string =>
+    text.cached.sessionText(sessionId, undefined);
   const viaLabel = subscription === undefined ? "" : `via ${subscription.noun} subscription`;
   // What still delivers to a session once its claim or route is all that is left; the route's
   // session is a role's holder too. A role route the listener could not judge may be held by any

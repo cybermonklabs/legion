@@ -104,7 +104,7 @@ export function RowAvatar({
   actor: Actor | null;
   type: InboxThreadType;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(actor);
   return (
     <span className="relative flex h-13 w-9 shrink-0" data-inbox-avatar="">
       <span

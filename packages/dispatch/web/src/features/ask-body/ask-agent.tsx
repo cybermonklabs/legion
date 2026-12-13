@@ -39,7 +39,7 @@ export function AskAvatar({
   /** The palette the tile draws in (`AVATAR_TONES`). */
   tone?: AskPalette;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(actor);
   // Inside `NoTooltips` the initials are the author's name in short, so they carry the page's
   // mark of a value, as the name beside them does (`issue/text-marks.ts`'s `authorText`, R21).
   const page = usePageWords();
@@ -114,7 +114,7 @@ function CachedAgent({
   // A session nothing names is drawn by the card's word wherever its name comes from - the live
   // registry or the registry the cache already holds - and never by its short address, which
   // names nobody (the design's Part 2, 9.2 row 4, root R22; step 9's review, fix 25).
-  return authored(marks, useAgentText().label(actor, unnamedAs));
+  return authored(marks, useAgentText(actor).label(actor, unnamedAs));
 }
 
 /** The actor sentence of a resolution (`AskResolutionLine`), as the ask body names its agent:
@@ -136,7 +136,7 @@ export function AskResolutionActor({
 }
 
 function CachedResolution({ resolution }: { resolution: AskResolution }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(resolution);
   // The sentence alone: the record draws the reason after it itself, as it does after
   // `AskResolutionLine`. The agent is named by the card's word where nothing else names it, as
   // the live sentence names it.

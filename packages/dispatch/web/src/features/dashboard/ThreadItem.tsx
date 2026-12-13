@@ -5,7 +5,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
@@ -35,7 +35,7 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { useAgentText } from "../refs/AgentName";
-import { agentsQuery, EMPTY_AGENTS } from "../refs/agent-registry";
+import { CachedNaming } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
@@ -138,7 +138,7 @@ function EntryView({
   palette: AskPalette;
   source: TextSource | undefined;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(entry.author);
   return (
     <li className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2" data-thread-entry={entry.id}>
       <p className={`col-span-2 flex min-w-0 items-center gap-2 text-xs ${pageQuietText}`}>
@@ -186,17 +186,6 @@ function ThreadLink({ to }: { to: string }): ReactNode {
   );
 }
 
-/** The agents a reply's mentions offer, from the client's cache of `GET /api/v1/agents`: the read
- *  is enabled only once the reader reaches for the reply control - by focus, pointer or touch -
- *  so drawing it sends none (R8). */
-function useReachedAgents(): { agents: typeof EMPTY_AGENTS; reach: () => void } {
-  const [reached, setReached] = useState(false);
-  const agents = useQuery({ ...agentsQuery(), enabled: reached }).data ?? EMPTY_AGENTS;
-  return { agents, reach: () => setReached(true) };
-}
-
-export { useReachedAgents };
-
 /** Where a reply's send is held, by the thread it answers. */
 export function replySendKey(threadId: string): readonly unknown[] {
   return ["dashboard-thread-reply", threadId];
@@ -232,7 +221,6 @@ function ReplyThread({
   thread?: ReplyTarget["thread"];
 }): ReactNode {
   const queryClient = useQueryClient();
-  const { agents, reach } = useReachedAgents();
   // Quote reply (`threads/quote-reply.ts`): the thread's words go into its reply
   // box, while the root takes a reply and none of the box's is out.
   const { sending } = useSending(replySendKey(root.id));
@@ -269,37 +257,29 @@ function ReplyThread({
           parentKind={parentKind}
         />
       ) : (
-        <fieldset
-          className="m-0 min-w-0 border-0 p-0"
-          onFocus={reach}
-          onPointerEnter={reach}
-          onTouchStart={reach}
-        >
-          <MentionComposer
-            agentNames="cache"
-            agents={agents}
-            box="inbox-thread-reply"
-            closed={closed}
-            inline
-            mutationKey={replySendKey(root.id)}
-            onClose={noReturn}
-            onSent={() => {
-              void queryClient.invalidateQueries({ queryKey: readQuery.queryKey });
-              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-            }}
-            owner={{ issueKey, kind: "issue" }}
-            palette={palette}
-            replyParent={root}
-            replyTo={{
-              actor: root.author,
-              excerpt: "",
-              id: root.id,
-              parentKind,
-              ...(thread === undefined ? {} : { thread }),
-            }}
-            standing
-          />
-        </fieldset>
+        <MentionComposer
+          agentNames="cache"
+          box="inbox-thread-reply"
+          closed={closed}
+          inline
+          mutationKey={replySendKey(root.id)}
+          onClose={noReturn}
+          onSent={() => {
+            void queryClient.invalidateQueries({ queryKey: readQuery.queryKey });
+            void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+          }}
+          owner={{ issueKey, kind: "issue" }}
+          palette={palette}
+          replyParent={root}
+          replyTo={{
+            actor: root.author,
+            excerpt: "",
+            id: root.id,
+            parentKind,
+            ...(thread === undefined ? {} : { thread }),
+          }}
+          standing
+        />
       )}
       <ThreadLink to={buildIssuePath({ id: root.id, key: issueKey, kind: parentKind })} />
     </div>
@@ -413,7 +393,9 @@ function AskThreadItem({
   );
 }
 
-/** One thread item, by its kind. A row of any other kind draws nothing here. */
+/** One thread item, by its kind. A row of any other kind draws nothing here. Its text names,
+ *  including its citations and reply quote, stay passive (`CachedNaming`), as Dashboard's
+ *  `agentNames="cache"` convention requires. A draft's addressed parties still read their states. */
 export function ThreadItem({
   closed,
   issueKey,
@@ -441,9 +423,10 @@ export function ThreadItem({
   urgentMark?: AskCardHead["urgentMark"];
   viewer: string | undefined;
 }): ReactNode {
+  let thread: ReactNode;
   switch (row.kind) {
     case "ask":
-      return (
+      thread = (
         <AskThreadItem
           issueKey={issueKey}
           priority={priority}
@@ -452,8 +435,9 @@ export function ThreadItem({
           urgentMark={urgentMark}
         />
       );
+      break;
     case "comment":
-      return (
+      thread = (
         <CommentThread
           closed={closed}
           issueKey={issueKey}
@@ -462,8 +446,9 @@ export function ThreadItem({
           viewer={viewer}
         />
       );
+      break;
     case "message":
-      return (
+      thread = (
         <MessageThread
           closed={closed}
           issueKey={issueKey}
@@ -472,7 +457,9 @@ export function ThreadItem({
           viewer={viewer}
         />
       );
+      break;
     default:
       return null;
   }
+  return <CachedNaming.Provider value={true}>{thread}</CachedNaming.Provider>;
 }

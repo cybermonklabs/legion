@@ -153,7 +153,7 @@ export function ThreadReplyLine({
   className: string;
   thread: MyReplyRow;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(thread.reply.deleted_at, thread.reply.deleted_by);
   const deleted = postDeletion(thread.reply);
   const tone = `${className} ${threadWordsTone(thread.unread)}`;
   if (deleted !== null) {

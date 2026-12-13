@@ -50,7 +50,7 @@ import {
 import { EDIT_TITLE_CONTROL } from "../issue-page/IssueTitleRow";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
-import { useAgentText } from "../refs/AgentName";
+import { useCachedAgentText } from "../refs/AgentName";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -164,7 +164,7 @@ export function IssueHeader({
    *  judge the route the issue held before the save. */
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
