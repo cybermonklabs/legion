@@ -65,6 +65,7 @@ const FIXED: Record<string, string> = {
   "cut block split changed": "cut block split changed",
   "cut refusal changed": "cut refusal changed",
   "cut text tree changed": "cut text tree changed",
+  "cut typed block fields changed": "cut typed block fields changed",
   "cut in-place tree changed": "cut in-place tree changed",
   "cut trailing whitespace-only code lines": "cut trailing whitespace-only code lines",
 };

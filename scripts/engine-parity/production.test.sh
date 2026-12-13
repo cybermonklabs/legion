@@ -11,16 +11,18 @@
 # builds each row's scratch directory links.
 set -uo pipefail
 
-base=""
+base="" head=""
 while [ $# -gt 0 ]; do
   case $1 in
     --base) base=$2; shift 2 ;;
+    --head) head=$2; shift 2 ;;
     *) echo "production.test.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$base" ] || { echo "production.test.sh: --base <rev> is required" >&2; exit 2; }
 : "${ENGINE_PARITY_DATABASE_URL:?}" "${ADMIN_DATABASE_URL:?}"
 tool=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+head=${head:-$(git -C "$tool" rev-parse --show-toplevel)}
 root=$(mktemp -d "${TMPDIR:-/tmp}/production-test.XXXXXX")
 failed=0
 ok() { echo "ok $1"; }
@@ -37,7 +39,7 @@ invoke() { # <name> <scratch> [VAR=value]... -- [run.sh options]
   shift 2
   while [ $# -gt 0 ] && [ "$1" != -- ]; do settings+=("$1"); shift; done
   shift
-  env "${settings[@]}" bash "$tool/run.sh" --production --base "$base" --scratch "$scratch" "$@" \
+  env "${settings[@]}" bash "$tool/run.sh" --production --base "$base" --head "$head" --scratch "$scratch" "$@" \
     > "$root/$name.out" 2> "$root/$name.err"
 }
 
@@ -136,6 +138,13 @@ if [ "$pipelines_started" = 1 ] && [ "$chunks" -ge 3 ]; then
 else
   fail "process reuse" "$pipelines_started pipelines started for $chunks chunks"
 fi
+if awk '/^production: released chunk cache bytes, peaks:/ {
+  for (i = 1; i <= NF; i++) if ($i ~ /^(base|candidate|cutBase|cutHead)$/ && $(i+1)+0 > 0) found[$i] = 1
+} END { exit !(found["base"] && found["candidate"] && found["cutBase"] && found["cutHead"]) }' "$root/chunked.err"; then
+  ok "the generic and cut steps release their chunks' cached trees while their processes survive"
+else
+  fail "chunk cache release" "a generic or cut step reported no released cache"
+fi
 
 # 3. The space refusal: before any text is read, and leaving nothing.
 space=$(scratch_for space)
@@ -206,7 +215,7 @@ fi
 # 7. A signal, then SIGKILL a second later, leaves no file that holds a text.
 term=$(scratch_for term)
 setsid env ENGINE_PARITY_CHUNK_BYTES=150000 ENGINE_PARITY_CHUNK_PAUSE=30 \
-  bash "$tool/run.sh" --production --base "$base" --scratch "$term" --budget 3000 > "$root/term.out" 2> "$root/term.err" &
+  bash "$tool/run.sh" --production --base "$base" --head "$head" --scratch "$term" --budget 3000 > "$root/term.out" 2> "$root/term.err" &
 leader=$!
 inputs_of() { find "$1/work" -name dump-inputs.jsonl -print 2> /dev/null | head -n 1; }
 for _ in $(seq 1 600); do
@@ -355,5 +364,9 @@ fi
 for name in chunked space resume2 kill2 cpu-pause bounded parallel pkill2 memory space-bound edited2; do
   clean "$name" || fail "output of $name" "a line names a text, key or hash"
 done
+if [ -n "${ENGINE_PARITY_TEST_ARTIFACTS:-}" ]; then
+  mkdir -p "$ENGINE_PARITY_TEST_ARTIFACTS"
+  cp "$root"/*.out "$root"/*.err "$ENGINE_PARITY_TEST_ARTIFACTS/"
+fi
 rm -rf "$root"
 exit "$failed"

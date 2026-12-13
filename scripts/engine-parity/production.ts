@@ -630,6 +630,7 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
 interface Usage {
   cpu: number;
   rss: number;
+  held?: number;
 }
 
 /** The lines of a process's output, as they come. */
@@ -653,6 +654,7 @@ class Server {
   private readonly lines: AsyncGenerator<string>;
   private cpu = 0;
   rss = 0;
+  held = 0;
 
   constructor(
     readonly step: Step,
@@ -692,6 +694,7 @@ class Server {
       const seconds = (usage.cpu - this.cpu) / 1e6;
       this.cpu = usage.cpu;
       this.rss = usage.rss;
+      this.held = Math.max(this.held, usage.held ?? 0);
       return seconds;
     }
   }
@@ -1395,6 +1398,9 @@ const steps = checkpoint.steps;
 say(
   `steps, CPU s over every chunk: ${STEPS.map((step) => `${step} ${steps[step].cpuSeconds.toFixed(1)}`).join(", ")}; ` +
     `start-up CPU s: ${STEPS.map((step) => `${step} ${steps[step].startupSeconds.toFixed(1)} in ${steps[step].starts}`).join(", ")}`
+);
+say(
+  `released chunk cache bytes, peaks: ${STEPS.map((step) => `${step} ${Math.max(0, ...pipelines.map((pipeline) => pipeline.servers[step].held))}`).join(", ")}`
 );
 say(
   `the coordinator: ${checkpoint.coordinator.cpuSeconds.toFixed(1)} CPU s; the reads: ` +

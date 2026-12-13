@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"syscall"
 	"testing"
 )
 
@@ -66,29 +65,9 @@ func parityOutlineDump(inPath, outPath string) error {
 	return out.Close()
 }
 
-func parityOutlineUsage() string {
-	var usage syscall.Rusage
-	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &usage)
-	return fmt.Sprintf(`{"cpu":%d,"rss":%d}`, (usage.Utime.Nano()+usage.Stime.Nano())/1000, int64(usage.Maxrss)*1024)
-}
-
 func TestEngineParitySpecOutlines(t *testing.T) {
 	if os.Getenv("ENGINE_PARITY_SERVE") == "1" {
-		fmt.Printf("engine-parity-ready %s\n", parityOutlineUsage())
-		scanner := bufio.NewScanner(os.Stdin)
-		for scanner.Scan() {
-			var request struct{ In, Out string }
-			if json.Unmarshal(scanner.Bytes(), &request) != nil {
-				t.Fatal("request is no JSON object")
-			}
-			if err := parityOutlineDump(request.In, request.Out); err != nil {
-				t.Fatal(err)
-			}
-			fmt.Printf("engine-parity-done %s\n", parityOutlineUsage())
-		}
-		if err := scanner.Err(); err != nil {
-			t.Fatal(err)
-		}
+		parityServe(t, parityOutlineDump)
 		return
 	}
 	in, out := os.Getenv("ENGINE_PARITY_INPUT"), os.Getenv("ENGINE_PARITY_OUT")
