@@ -1,0 +1,8 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/zz-write-probe.test.ts:
+(pass) write probe [836.74ms]
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [1.87s]
