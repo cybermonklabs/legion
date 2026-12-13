@@ -4,10 +4,9 @@ body: |-
   Each event names its issue, role and session; a launch names its requested model selector and
   daemon release, and a pod launch also names its worker image. Each prompt names the reason it
   is sent, its delivery and its send (the stream request id of that send); its result names the
-  same send, with `timeout` for a send whose wait ran out, and a send the daemon later learns was
-  taken after all is confirmed under the id the worker's result carries. Every refusal a worker
-  gives after it accepted a send, or of a send whose wait ran out, is recorded once under that
-  send, a refusal the shim replays included. A prompt the daemon's store cannot record is not
-  sent, and is logged as the store's failure.
+  same send, with `timeout` when its wait ran out and `closed` when its connection closed after
+  the frame was written. Both remain unknown until confirmed or refused. The worker's result names
+  the send confirmed; a replayed refusal can also name either unanswered send. A prompt the daemon's
+  store cannot record is not sent, and is logged as the store's failure.
 custom:
   Issue: worker-events

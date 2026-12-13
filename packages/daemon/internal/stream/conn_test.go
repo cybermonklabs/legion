@@ -2373,3 +2373,33 @@ func TestAModelTotalsReadIsNotEndedByTheRPCTimeout(t *testing.T) {
 		t.Fatalf("ModelTotals = %#v, want %#v", *got, want)
 	}
 }
+
+func TestPromptClosedAfterItsFrameWasWritten(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	_, result := h.prompt(p, "delivery-1", "verify #41")
+	p.conn.Close()
+	err := awaitResult(t, result)
+	if !errors.Is(err, ErrClosed) || !errors.Is(err, runtime.ErrPromptWritten) || errors.Is(err, runtime.ErrPromptUnanswered) {
+		t.Fatalf("written prompt closed: %v; want ErrClosed and ErrPromptWritten, not ErrPromptUnanswered", err)
+	}
+}
+
+func TestPromptClosedBeforeItsFrameIsNotWritten(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	frame, result := h.prompt(p, "delivery-1", "verify")
+	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatal(err)
+	}
+	conn := h.conn()
+	p.conn.Close()
+	if event := h.next(); event != (Closed{Claim: testClaim}) {
+		t.Fatalf("event = %#v, want Closed", event)
+	}
+	err := conn.Prompt(context.Background(), runtime.NewSend("delivery-2"), "test")
+	if !errors.Is(err, ErrClosed) || errors.Is(err, runtime.ErrPromptWritten) {
+		t.Fatalf("prompt after close: %v; want ErrClosed without ErrPromptWritten", err)
+	}
+}

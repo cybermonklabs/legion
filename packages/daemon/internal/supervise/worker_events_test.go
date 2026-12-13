@@ -368,19 +368,15 @@ const (
 	readUnknown      = "unknown"
 )
 
-// sendReading is the contract's reading of a send, order-free (plan's "Worker lane message"): a
-// send that any refusal names (a prompt_refused, or a prompt_result refused) or whose result is an
-// error other than timeout was not delivered; otherwise a send with a sent result or a
-// prompt_confirmed was delivered; otherwise (no result, or only timeout) it reads unknown. The order
-// the lane holds the facts in decides nothing: a send that holds both a sent result and a refusal
-// reads not delivered, whichever came first.
+// sendReading is order-free: a refusal or error other than timeout or closed means not delivered;
+// otherwise sent or confirmed means delivered; otherwise unknown.
 func sendReading(events []WorkerEvent, send string) string {
 	var took, refused bool
 	for _, fact := range factsOf(events, send) {
 		switch {
 		case fact == "prompt_result:sent", fact == "prompt_confirmed:":
 			took = true
-		case fact == "prompt_result:timeout", strings.HasPrefix(fact, "prompt:"):
+		case fact == "prompt_result:timeout", fact == "prompt_result:closed", strings.HasPrefix(fact, "prompt:"):
 		case strings.HasPrefix(fact, "prompt_result:"), strings.HasPrefix(fact, "prompt_refused:"):
 			refused = true
 		}
@@ -874,7 +870,7 @@ func TestASendWhoseWaitRanOutAndIsNeverConfirmedReadsUnknown(t *testing.T) {
 // Two sends of one delivery both time out, and the shim (the real shimwire.Dedupe) forwarded only
 // the first: it holds every later send of a delivery while the first is unanswered. The worker runs
 // the first, and its result names that send's request id, so the lane confirms exactly that send:
-// the first reads delivered, and the second, which the worker never saw, stays unknown.
+// the first reads delivered, and the second stays unknown because its own wait also timed out.
 func TestAConfirmationNamesTheSendTheShimForwardedNotTheNewest(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)

@@ -21,10 +21,11 @@ const (
 	WorkerEventEnd             = "end"
 )
 
-// WorkerEventTimeout is the outcome of a send whose wait ran out with no answer
-// (runtime.ErrPromptUnanswered): the frame was written and the worker may still run it, so the
-// send reads as unknown until a prompt_confirmed or a prompt_refused names it.
-const WorkerEventTimeout = "timeout"
+// Written but unanswered sends stay unknown until a later result or refusal names them.
+const (
+	WorkerEventTimeout = "timeout"
+	WorkerEventClosed  = "closed"
+)
 
 // WorkerEvent is one event of the worker lane: the fields its kind carries, the rest empty.
 // A prompt's four kinds name its delivery and its send (runtime.Send), and a reader pairs them by
@@ -46,18 +47,15 @@ type WorkerEvent struct {
 	Pod      string `json:"pod,omitempty"`
 }
 
-// recordedSend is a send the worker lane recorded a prompt of (Machine.sends): the session it went
-// to, what Conn.Prompt answered it (answered, and accepted when that answer was an
-// acknowledgement), whether its wait ran out with no answer (timedOut), and whether the lane has
-// recorded a confirmation or a refusal of it.
+// A written frame can still run after its wait ends or connection closes.
 type recordedSend struct {
-	id        string
-	session   string
-	answered  bool
-	accepted  bool
-	timedOut  bool
-	confirmed bool
-	refused   bool
+	id                string
+	session           string
+	answered          bool
+	accepted          bool
+	unansweredWritten bool
+	confirmed         bool
+	refused           bool
 }
 
 // maxRecordedSends bounds Machine.sends. A late refusal names a send still outstanding, one of the
@@ -124,28 +122,28 @@ func (m *Machine) sendAt(id string) int {
 
 // sendAnswered records what Conn.Prompt answered send id: an acknowledgement, which accepted it,
 // or anything else. The machine's lock must be held.
-func (m *Machine) sendAnswered(id string, accepted bool, timedOut bool) {
+func (m *Machine) sendAnswered(id string, accepted bool, unansweredWritten bool) {
 	if at := m.sendAt(id); at >= 0 {
-		m.sends[at].answered, m.sends[at].accepted, m.sends[at].timedOut = true, accepted, timedOut
+		m.sends[at].answered, m.sends[at].accepted, m.sends[at].unansweredWritten = true, accepted, unansweredWritten
 	}
 }
 
-// promptTimedOut is whether err is a send's wait running out with no answer: its frame was
-// written, so the worker may run it yet (runtime.ErrPromptUnanswered).
-func promptTimedOut(err error) bool {
-	return errors.Is(err, runtime.ErrPromptUnanswered)
+// promptUnansweredWritten means the worker may still run the written frame.
+func promptUnansweredWritten(err error) bool {
+	return errors.Is(err, runtime.ErrPromptUnanswered) || errors.Is(err, runtime.ErrPromptWritten)
 }
 
-// recordPromptResult records what the send of prompt answered: sent, refused, timeout, or the
-// error.
+// recordPromptResult records what the send answered.
 func (m *Machine) recordPromptResult(ctx context.Context, prompt WorkerEvent, err error) {
 	result := prompt
 	result.Kind, result.Reason, result.Outcome = WorkerEventPromptResult, "", "sent"
 	switch {
 	case errors.Is(err, runtime.ErrPromptRefused):
 		result.Outcome = "refused"
-	case promptTimedOut(err):
+	case errors.Is(err, runtime.ErrPromptUnanswered):
 		result.Outcome = WorkerEventTimeout
+	case errors.Is(err, runtime.ErrPromptWritten):
+		result.Outcome = WorkerEventClosed
 	case err != nil:
 		result.Outcome = err.Error()
 	}
@@ -157,8 +155,8 @@ func (m *Machine) recordPromptResult(ctx context.Context, prompt WorkerEvent, er
 // first for every such result, whatever the decision then makes of it. It names the send the
 // result's request id names, never a guess from the delivery: the shim forwards one send of a
 // delivery and holds every later one while the first is unanswered, so the send that ran need not
-// be the newest. A send this machine recorded is confirmed only where its wait ran out and the lane
-// holds no confirmation or refusal of it; one this machine holds no record of (an earlier daemon's,
+// be the newest. A recorded send is confirmed only when written but unanswered and not yet
+// confirmed or refused; one this machine holds no record of (an earlier daemon's,
 // or one older than maxRecordedSends) is confirmed as it is named: this machine cannot tell what
 // result the lane holds for it, and a confirmation of a send whose result was sent changes no reading.
 func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID string) {
@@ -168,7 +166,7 @@ func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID 
 	send := recordedSend{id: sendID, session: m.claim.Session}
 	if at := m.sendAt(sendID); at >= 0 {
 		send = m.sends[at]
-		if !send.timedOut || send.confirmed || send.refused {
+		if !send.unansweredWritten || send.confirmed || send.refused {
 			return
 		}
 	}
@@ -188,12 +186,11 @@ func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID 
 // still outstanding after a re-queue, of a send the machine forgot, or of a send an earlier
 // connection made, which the shim replays from its backlog.
 //
-// A send this machine made and the worker acknowledged is refused after it accepted it, which is
-// prompt_refused, and so is a send whose wait ran out, which no answer reached: the refusal is its
-// answer, the shim's replay of it included. A replayed refusal of a send this machine saw answered
-// with anything else records nothing: that send was never accepted, and the refusal is the copy of
-// the one answer the shim fans out to every send of a delivery it held. A refusal of a send this
-// machine never made, an earlier daemon's whose prompt that daemon recorded on this lane, is that
+// A send this machine made and the worker acknowledged is refused after acceptance. A refusal of a
+// written but unanswered send, including a replay, also names that send.
+// A replayed refusal of a send answered otherwise records nothing: it may be the answer fanned out
+// to a send the shim held.
+// A refusal of a send this machine never made, an earlier daemon's, is recorded as that
 // send's result, `refused`: this machine never saw it accepted, so it cannot say the worker took it
 // first. A second refusal of one send records nothing, and the send is marked refused only once
 // its write lands, so a write the store refused is made again by the next refusal of it.
@@ -205,7 +202,7 @@ func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) 
 	if at := m.sendAt(r.SendID); at >= 0 {
 		send, known = m.sends[at], true
 	}
-	if send.refused || (r.Replayed && send.answered && !send.accepted && !send.timedOut) || send.session == "" {
+	if send.refused || (r.Replayed && send.answered && !send.accepted && !send.unansweredWritten) || send.session == "" {
 		return
 	}
 	event := WorkerEvent{Kind: WorkerEventPromptRefused, Issue: m.claim.Issue, Role: string(m.claim.Role),

@@ -39,6 +39,9 @@ func SendDelivery(id string) string {
 	return id[:at]
 }
 
+// ErrPromptWritten marks a prompt whose frame was written but whose connection closed before an answer.
+var ErrPromptWritten = errors.New("runtime: prompt written before connection closed")
+
 // ErrPromptRefused is Oh My Pi answering a prompt frame with `success: false`. Prompt wraps it
 // for a refusal and for nothing else, because the two failures are charged differently: an agent
 // that refuses prompts spends its prompt budget (a worker that refused every prompt would

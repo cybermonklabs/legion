@@ -69,14 +69,13 @@ A pod launch also names its worker image; a tmux launch, and a pod launch whose 
 Resumed launches name the session resumed.
 Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.
 One delivery can be sent more than once, after a restart or a lost transport, so a prompt's events name both its delivery and its send, the stream request id of that send, and a reader pairs them by the send, never by the delivery alone or by their order.
-A separate prompt result records `sent`, `refused`, `timeout` (the send's wait ran out with no answer) or another send error after the call returns.
-A `prompt_confirmed` is recorded when a worker's result says its agent ran a turn for a send, naming the exact send whose request id that result carries, never a guess: for a send this daemon holds a record of, only where that send's wait ran out and the lane holds no confirmation or refusal of it; for a send it holds no record of (an earlier daemon's, or one older than the last 32 sends of its claim), whatever result was recorded for it.
-A worker that refuses a send after it accepted it, as a busy answer does, adds a `prompt_refused` with the refusal's code under that send, a refusal the shim replays from its backlog included, and a send whose wait ran out included; the daemon sends the task again.
-A copy of an answer to a send the daemon saw answered with anything but an acknowledgement or a timeout records no `prompt_refused`: that send was never accepted. A refusal of a send this daemon never made, an earlier daemon's, is that send's result, `refused`.
-A send's reading does not depend on the order of its facts.
-A send that any refusal names (a `prompt_refused`, or a `prompt_result` `refused`), or whose result is an error other than `timeout`, was not delivered, whatever else names it.
-Otherwise a send with a `sent` result or a `prompt_confirmed` was delivered.
-Otherwise, with no result or only `timeout`, its outcome is unknown.
+A prompt result records `sent`, `refused`, `timeout` (no answer before the wait ended), `closed` (the connection closed after the frame was written), or another send error.
+`sent` means the worker side accepted the send; its own frame need not have reached the worker. The shim can answer a held send with an earlier send's acknowledgement, or answer a retry from its record.
+A `prompt_confirmed` names the exact send whose request id the worker's result says ran a turn. For a send this daemon remembers, it records confirmation when the frame was written but unanswered (`timeout` or `closed`), unless already confirmed or refused; for a send it no longer remembers, it records confirmation regardless of its earlier result.
+A worker's refusal after acceptance, or of a written but unanswered send, records `prompt_refused` under that send, including a refusal replayed from the shim's backlog.
+A replay of an answer to a known send answered otherwise records no `prompt_refused`; a refusal of a send this daemon does not remember is recorded as that send's `prompt_result` `refused`.
+A send's reading is order-free. Any refusal or result error other than `timeout` or `closed` means not delivered. Otherwise a `sent` result or `prompt_confirmed` means delivered. Otherwise, with no result or only `timeout` and `closed`, it is unknown.
+Measures count delivered deliveries, not sends: the shim can acknowledge multiple sends for a single delivery.
 A delivery was delivered when one of its sends was.
 Releases name the pod, and ends name the session.
 An empty pod name means the runtime could not read its identity.

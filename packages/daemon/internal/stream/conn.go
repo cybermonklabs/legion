@@ -283,10 +283,9 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 // answers `{success:true}` before the turn starts, and the turn is observed on Events(). OMP
 // refusing the prompt is a *RefusedError that is runtime.ErrPromptRefused; every other failure —
 // ErrClosed, runtime.ErrNoAnswer, the context, a refused negotiation — is transport and is not.
-// A wait that runs out after the prompt's frame was written is runtime.ErrPromptUnanswered as
-// well as its own cause: the prompt went out, and Oh My Pi may still run it. A negotiation that
-// times out comes before that write and is not. Nor is a bound that runs out while the prompt
-// waits for the writer or is written, since the request's bound covers both (request).
+// A wait that runs out after the prompt's frame was written is runtime.ErrPromptUnanswered;
+// a connection that closes after that write is runtime.ErrPromptWritten. The worker may still run
+// either frame. Neither sentinel applies when negotiation or the write itself fails.
 //
 // The send's id is the prompt's request id (runtime.Send). OMP's answer carries only the request
 // id, and a refusal it gave while no daemon was connected reaches a later connection, which never
@@ -304,8 +303,13 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
 	}
 	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}, send.ID, send.Delivery)
 	var written *writtenError
-	if errors.As(err, &written) && (errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)) {
-		return fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
+	if errors.As(err, &written) {
+		if errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
+		}
+		if errors.Is(err, ErrClosed) {
+			return fmt.Errorf("%w: %w", runtime.ErrPromptWritten, err)
+		}
 	}
 	return err
 }
@@ -748,16 +752,14 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 			return got, nil
 		default:
 		}
-		return nil, fmt.Errorf("worker-stream: %s %s: %w before it was answered", c.claim, frame.FrameType(), ErrClosed)
+		return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w before it was answered", c.claim, frame.FrameType(), ErrClosed)}
 	case <-ctx.Done():
 		return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), context.Cause(ctx))}
 	}
 }
 
-// writtenError is a request's failure after its frame was written whole: the context ended the
-// wait for the answer. Its text and chain are its cause's. Prompt reads it, since only a prompt
-// whose frame was written may still run (runtime.ErrPromptUnanswered). The same bound also ends a
-// wait for the writer and a write, so the bound's error alone does not say the frame was written.
+// writtenError marks a failure after a frame was written whole. The request's bound also covers
+// waiting for the writer and writing, so the underlying error alone cannot establish that.
 type writtenError struct{ err error }
 
 func (e *writtenError) Error() string { return e.err.Error() }
