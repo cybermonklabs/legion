@@ -124,9 +124,6 @@ func TestParseReadsWhatOpensNoBlockPastTheBound(t *testing.T) {
 	}
 }
 
-// A list opens with its first item, so a list whose item would stand inside 100 blocks is refused
-// with it, naming the list's line, rather than opened without the item: goldmark's list parser
-// panics on an itemless list at the list's next line. A list with room for its item reads.
 func TestParseRefusesAListWithNoRoomForItsItem(t *testing.T) {
 	t.Parallel()
 	quotes := func(depth int) string { return strings.Repeat("> ", depth) }
@@ -193,12 +190,8 @@ func blockMarkdownReaders() []callerReader {
 	}
 }
 
-// A textblock's inline markdown opens at most 100 marks inside one another. Every reader of
-// caller markdown refuses the same run: an upload, an edit fragment and an accepted suggestion
-// through the document readers, and a replacement's inline markdown through ParseInline. A link
-// and an image are marks too, and an image whose own marks pass the bound, which goldmark's parse
-// refuses as it makes the image, is refused for the same line as any other run: the first one past
-// the bound, wherever goldmark meets it first.
+// A textblock opens at most 100 marks inside one another, links and images included. Every reader
+// of caller markdown refuses at the first run past the bound in source order, wherever it stands.
 func TestParseRefusesInlineMarksNestedPastTheBound(t *testing.T) {
 	t.Parallel()
 	// Two `*` either side open one mark.
@@ -221,7 +214,6 @@ func TestParseRefusesInlineMarksNestedPastTheBound(t *testing.T) {
 				{markdown: "a\n\n" + imageInLink(10_000), line: 3},
 				{markdown: imageInLink(10_000) + "\n\n" + nested(expectedMaxInlineNesting+1), line: 1},
 				{markdown: nested(expectedMaxInlineNesting+1) + "\n\n" + imageInLink(10_000), line: 1},
-				// goldmark reads a footnote definition's text before the rest.
 				{markdown: nested(expectedMaxInlineNesting+1) + "\n\n[^a]: " + imageInLink(10_000), line: 1},
 				{markdown: imageInLink(10_000) + "\n\n[^a]: " + imageInLink(10_000), line: 1},
 			} {
@@ -245,12 +237,7 @@ func runsPastTheInlineBound() []struct{ name, markdown string } {
 	}
 }
 
-// The inline bound is what keeps the readers' recursion off a stack that grows with the caller's
-// nesting: every walk through a textblock's marks takes a frame per level, the one through a table
-// cell's code spans among them, and so does goldmark's own walk through a link's label while it
-// parses, which enters every image the label holds. Under a stack far below the default, a run
-// that nests ten thousand times past the bound is refused rather than recursed into
-// (runsPastTheInlineBound).
+// A small Go stack makes an unbounded walk fail instead of hiding the missing engine refusal.
 func TestInlineMarksNestNoDeeperThanTheBoundUnderASmallStack(t *testing.T) {
 	t.Parallel()
 	stacktest.Under(t, 16<<20, func(t *testing.T) {
