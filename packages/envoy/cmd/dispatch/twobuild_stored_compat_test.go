@@ -253,6 +253,9 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 	manifest := readManifest(t, builds.build.path("pmdoc", "schema", "blocks.json"))
 	currentManifest := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json"))
 	typed := typedBlocksMarkdown(t, manifest, currentManifest)
+	bodyManifest := manifest
+	bodyManifest.Types = slices.DeleteFunc(slices.Clone(manifest.Types), func(typed manifestType) bool { return typed.Name == "ask" })
+	bodyTyped := typedBlocksMarkdown(t, bodyManifest, currentManifest)
 	var accepted, refused []compatInventoryMember
 	for _, member := range compatInventory(t) {
 		answer := previous.send(t, http.MethodPost, "/api/v1/markdown/round-trip", jsonBody(t, map[string]any{"markdown": member.markdown, "new_document": true}), asUser(dispatchTestLogin))
@@ -271,13 +274,15 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 	}
 	t.Logf("BASELINE-SEED-COUNTS accepted=%d refused=%d total=%d", len(accepted), len(refused), len(accepted)+len(refused))
 	type seeded struct {
-		issue, id, pending, request, first string
-		count                              int
-		bodies                             map[string]string
+		issue, id, pending, request, first, body string
+		count                                    int
+		bodies                                   map[string]string
+		refusedBodies                            map[string]string
 	}
 	var documents []seeded
 	for i, inventory := range compatInventoryChunks(accepted) {
 		body := "# Stored compatibility\n\n" + inventory + "\n" + typed + "\nCompatibility edit target.\n"
+		itemBody := "# Stored compatibility\n\n" + inventory + "\n" + bodyTyped + "\nCompatibility edit target.\n"
 		issue, id := createDocument(t, previous, "SC", fmt.Sprintf("Inventory %d", i), body)
 		waitForSettled(t, builds, id)
 		first := previous.documentText(t, id)
@@ -294,15 +299,26 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 			t.Fatalf("approval request: %s", answer)
 		}
 		bodies := map[string]string{}
+		refusedBodies := map[string]string{}
 		for _, kind := range []string{"comments", "messages"} {
-			answer := previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/"+kind, jsonBody(t, map[string]string{"body": body}), http.StatusCreated)
+			refusal := previous.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/"+kind, jsonBody(t, map[string]string{"body": body}), asUser(dispatchTestLogin))
+			var decoded struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			if refusal.status != http.StatusBadRequest || json.Unmarshal(refusal.body, &decoded) != nil || decoded.Code != "DECISION_BLOCK_IN_BODY" || decoded.Error == "" {
+				t.Fatalf("seed refusal %s with ask block on B: %s", kind, refusal)
+			}
+			refusedBodies[kind] = decoded.Error
+			t.Logf("BODY-REFUSAL-PARITY build=%s kind=%s code=%s error=%q", builds.buildName(previous), kind, decoded.Code, decoded.Error)
+			answer := previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/"+kind, jsonBody(t, map[string]string{"body": itemBody}), http.StatusCreated)
 			var posted struct {
 				ID string `json:"id"`
 			}
 			if json.Unmarshal(answer, &posted) != nil || posted.ID == "" {
 				t.Fatalf("seed %s: %s", kind, answer)
 			}
-			bodies[kind+":"+posted.ID] = body
+			bodies[kind+":"+posted.ID] = itemBody
 		}
 		answer = previous.call(t, http.MethodPost, "/api/v1/priorities", jsonBody(t, map[string]string{"title": fmt.Sprintf("Inventory %d", i), "description": body}), http.StatusCreated)
 		var priority struct {
@@ -315,7 +331,7 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 		waitForSettled(t, builds, id)
 		waitForSettled(t, builds, pending.ID)
 		compatRecord(t, builds, "0-before-switch", id, previous)
-		documents = append(documents, seeded{issue: issue, id: id, pending: pending.ID, request: request.Ask.ID, first: first, count: compatVersionCount(t, builds, id), bodies: bodies})
+		documents = append(documents, seeded{issue: issue, id: id, pending: pending.ID, request: request.Ask.ID, first: first, body: body, count: compatVersionCount(t, builds, id), bodies: bodies, refusedBodies: refusedBodies})
 	}
 	current := builds.startCurrent(t, referenceEnv())
 	storedRefused := 0
@@ -356,6 +372,17 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 				}
 				if got != want {
 					t.Errorf("step (4), stored %s changed without a save: got=%q want=%q", record, got, want)
+				}
+			}
+			for kind, wantError := range doc.refusedBodies {
+				refusal := current.send(t, http.MethodPost, "/api/v1/issues/"+doc.issue+"/"+kind, jsonBody(t, map[string]string{"body": doc.body}), asUser(dispatchTestLogin))
+				var decoded struct {
+					Code  string `json:"code"`
+					Error string `json:"error"`
+				}
+				t.Logf("BODY-REFUSAL-PARITY build=%s kind=%s status=%d answer=%s", builds.buildName(current), kind, refusal.status, refusal.body)
+				if refusal.status != http.StatusBadRequest || json.Unmarshal(refusal.body, &decoded) != nil || decoded.Code != "DECISION_BLOCK_IN_BODY" || decoded.Error != wantError {
+					t.Errorf("kind (c), %s body holding ask block refusal differs: B=%q H=%s", kind, wantError, refusal)
 				}
 			}
 			socket := openDocumentSocket(t, current, doc.id, page)
@@ -527,13 +554,14 @@ var compatSpellings = []compatSpelling{
 	{"table cell padding", "| header |\n| --- |\n| cell |\n", "| header |\n| ------ |\n| cell   |\n", "cell", "cell"},
 	{"bullet marker", "- a\n- b\n", "* a\n* b\n", "- b", "* b"},
 	{"rule", "first\n\n---\n", "first\n\n***\n", "first", "first"},
-	{"whitespace-only code line", "x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n", "x[^f1]\n\n[^f1]: > ```\n    > ```\n", "x[^f1]", "x[^f1]"},
+	{"whitespace-only code line", "x[^f1]\n\n[^f1]: > ```\n    > \n    > ```\n", "x[^f1]\n\n[^f1]: > ```\n    > ```\n", "x", "x"},
 	{"empty attribute bare", ":::callout{#c kind=\"note\" title=\"\"}\ntext\n:::\n", ":::callout{#c kind=\"note\" title}\ntext\n:::\n", "text", "text"},
 	{"email autolink", "Write to [a@b.test](mailto:a@b.test).\n", "Write to <a@b.test>.\n", "Write to [a@b.test](mailto:a@b.test).", "Write to <a@b.test>."},
 	{"URL autolink", "see https://example.com/docs\n", "see <https://example.com/docs>\n", "see https://example.com/docs", "see <https://example.com/docs>"},
 	{"blank quote line", "> ```\n> a\n> \n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n", "a", "a"},
 	{"blank line before sublist", "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n", "* [x] P\n\n  more\n\n  * [x] C\n  * [ ] D\n* [ ] S\n", "more", "more"},
 	{"destination escape", "see [https://x.y/a\\<b](https://x.y/a<b)\n", "see [https://x.y/a\\<b](https://x.y/a\\<b)\n", "see [https://x.y/a<b](https://x.y/a<b)", "see [https://x.y/a\\<b](https://x.y/a\\<b)"},
+	{"www explicit link", "see www.x.test b\n", "see [www.x.test](http://www.x.test) b\n", "see www.x.test b", "see [www.x.test](http://www.x.test) b"},
 }
 
 func TestStoredCompatSpellingClassCallers(t *testing.T) {
@@ -648,4 +676,37 @@ func TestStoredCompatSpellingAloneKeepsVersion(t *testing.T) {
 		t.Errorf("step (5): spelling alone wrote a version: before=%d after=%d", before, got)
 	}
 	compatRecord(t, builds, "5-spelling-alone", id, previous, current)
+}
+
+func TestStoredCompatSublistLedgerThroughBaselineRoutes(t *testing.T) {
+	builds := storedCompatBuilds(t)
+	previous := builds.startPrevious(t, referenceEnv())
+	previous.createProject(t, "SCL", "Sublist ledger routes")
+	const input = "* [x] P\n\n  more\n  * [x] C\n  * [ ] D\n* [ ] S\n"
+	issue, id := createDocument(t, previous, "SCL", "Ledger sublist", input)
+	current := builds.startCurrent(t, referenceEnv())
+	reproduced := 0
+	record := func(route, document string) {
+		t.Helper()
+		b, h := compatRead(t, previous, document), compatRead(t, current, document)
+		t.Logf("SUBLIST-LEDGER route=%q document=%s input=%q B-bytes=%q H-bytes=%q B-tree=%s H-tree=%s", route, document, input, b.Markdown, h.Markdown, b.Tree, h.Tree)
+		compatSameJSON(t, "sublist route "+route, h.Tree, b.Tree)
+		if strings.Contains(b.Markdown, "more\n  * [x] C") || strings.Contains(b.Markdown, "more\n  - [x] C") {
+			if strings.Contains(h.Markdown, "more\n\n  * [x] C") || strings.Contains(h.Markdown, "more\n\n  - [x] C") {
+				reproduced++
+			}
+		}
+	}
+	record("issue create", id)
+	before := compatRead(t, previous, id)
+	compatEdit(t, previous, id, before.Token, "more", "more changed by B")
+	compatEdit(t, previous, id, "", "more changed by B", "more")
+	waitForSettled(t, builds, id)
+	record("server-side quote edit and restore inside the list", id)
+	uploaded := uploadExcerptDoc(t, previous, issue, "ledger.md", input)
+	record("artifact upload", uploaded.ID)
+	appendParagraph(t, previous, uploaded.ID, "A server-side edit outside the list.")
+	waitForSettled(t, builds, uploaded.ID)
+	record("server-side insert outside the list", uploaded.ID)
+	t.Logf("SUBLIST-LEDGER-COVERAGE blank-line-reproduced=%d routes=4; zero reproductions count only under bullet marker", reproduced)
 }
