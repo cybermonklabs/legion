@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -151,7 +152,7 @@ func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the %s's system prompt: %v", role, err)
 		}
-		promptFile, err := runtime.WriteSystemPrompt(stateDir, string(spec.Claim), prompt)
+		promptFile, err := runtime.WriteSystemPrompt(stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 		if err != nil {
 			t.Fatal(err)
 		}
