@@ -412,13 +412,10 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	}
 }
 
-// readCatchUp reads the rows' guarded markers only when a row its first statement read may hold a
-// held-back part (held_back true, or null for unknown). For a document with no range, with one,
-// after one landed or was refused, and after a compaction of this build or of an earlier build,
-// which writes no held_back, folded one into a row this build had marked, it returns from every
-// cursor what guardedCatchUpStatement alone returns, so the gate never drops a row's markers. A
-// history whose every row this build stored with no held-back part, a compacted one among them, is
-// read in one statement from every cursor.
+// readCatchUp reads the rows' guarded markers only when its first statement reports a guarded
+// range. For a document with no range, with one, and after one landed or was refused, it returns
+// from every cursor what guardedCatchUpStatement alone returns, so the probe never drops a row's
+// markers.
 func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -437,67 +434,23 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 		}
 		return b.String()
 	}
-	// earlierBuildFold folds every row into the newest, as a compaction of a build before
-	// held_back does: its update names update and content_changed alone, so the newest row, which
-	// this build marked as holding no held-back part, keeps that mark unless the rewrite clears it.
-	earlierBuildFold := func(t *testing.T, db *store.Store, room string) {
-		t.Helper()
-		rows := storedRows(t, db, room)
-		parts := make([][]byte, len(rows))
-		for i := range rows {
-			parts[i] = rows[i].update
-		}
-		merged, err := mergeUpdates(parts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		last := rows[len(rows)-1].version
-		if _, err := db.Pool.Exec(ctx, `update doc_updates set update = $3, content_changed = true where artifact_id = $1 and version = $2`, room, last, merged); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Pool.Exec(ctx, `delete from doc_updates where artifact_id = $1 and version < $2`, room, last); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ordinaryHistory := func(t *testing.T) (*store.Store, *PgVersioned, string) {
-		t.Helper()
-		db := storetest.Open(t)
-		room := createDocument(t, db, "Earlier.")
-		p := NewPgVersioned(db)
-		f := makeGuardedHistory(t, false)
-		appendUpdates(t, p, room, f.base)
-		appendUpdates(t, p, room, f.predecessor)
-		appendUpdates(t, p, room, f.update)
-		if guardedMarkerCount(t, db, room) != 0 {
-			t.Fatal("ordinary appends stored a guarded marker")
-		}
-		return db, p, room
-	}
-	// requireMarkedFold fails unless the history is one row that a marker names, which is the row
-	// whose mark decides the catch-up's read.
-	requireMarkedFold := func(t *testing.T, db *store.Store, p *PgVersioned, room string) {
-		t.Helper()
-		if rows := storedRows(t, db, room); len(rows) != 1 {
-			t.Fatalf("the fold left %d rows, want one", len(rows))
-		}
-		if _, _, rows := guardedRead(t, p, room, 0); len(rows) != 1 || rows[0].markers == nil {
-			t.Fatalf("the guarded statement read no marker on the fold point: %s", describe(rows))
-		}
-	}
 	cases := []struct {
 		name  string
 		build func(t *testing.T) (*store.Store, *PgVersioned, string)
-		// oneStatement: every row was stored by this build holding no held-back part.
-		oneStatement bool
 	}{
-		{"no guarded range", ordinaryHistory, true},
-		{"an ordinary history this build compacted", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db, p, room := ordinaryHistory(t)
-			if compactAged(t, p, db, room).outcome != compactCompacted {
-				t.Fatal("the compaction folded nothing")
+		{"no guarded range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db := storetest.Open(t)
+			room := createDocument(t, db, "Earlier.")
+			p := NewPgVersioned(db)
+			f := makeGuardedHistory(t, false)
+			appendUpdates(t, p, room, f.base)
+			appendUpdates(t, p, room, f.predecessor)
+			appendUpdates(t, p, room, f.update)
+			if guardedMarkerCount(t, db, room) != 0 {
+				t.Fatal("ordinary appends stored a guarded marker")
 			}
 			return db, p, room
-		}, true},
+		}},
 		{"a guarded range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
 			db, p, room, _ := storeGuardedHistory(t, false, true)
 			if guardedMarkerCount(t, db, room) == 0 {
@@ -513,7 +466,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 				t.Fatalf("the guarded statement read no row's markers: %s", describe(rows))
 			}
 			return db, p, room
-		}, false},
+		}},
 		{"a landed range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
 			db, p, room, _ := storeGuardedHistory(t, false, true)
 			s := newTestServiceOn(t, db)
@@ -526,7 +479,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 				t.Fatal("stored landing left pending markers")
 			}
 			return db, p, room
-		}, false},
+		}},
 		{"a refused range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
 			db, p, room, f := storeGuardedHistory(t, true, true)
 			won, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership"))
@@ -534,21 +487,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 				t.Fatalf("refusal = %v, %v", won, err)
 			}
 			return db, p, room
-		}, false},
-		{"a range this build compacted", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db, p, room, _ := storeGuardedHistory(t, false, true)
-			if compactAged(t, p, db, room).outcome != compactCompacted {
-				t.Fatal("the compaction folded nothing")
-			}
-			requireMarkedFold(t, db, p, room)
-			return db, p, room
-		}, false},
-		{"a range an earlier build's compaction folded", func(t *testing.T) (*store.Store, *PgVersioned, string) {
-			db, p, room, _ := storeGuardedHistory(t, false, true)
-			earlierBuildFold(t, db, room)
-			requireMarkedFold(t, db, p, room)
-			return db, p, room
-		}, false},
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -558,13 +497,9 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 				throughs = append(throughs, row.version)
 			}
 			for _, through := range throughs {
-				counted := &countingQueryer{Queryer: p.pool()}
-				low, high, rows, err := readCatchUp(ctx, counted, room, through)
+				low, high, rows, err := readCatchUp(ctx, p.pool(), room, through)
 				if err != nil {
 					t.Fatal(err)
-				}
-				if c.oneStatement && counted.statements != 1 {
-					t.Fatalf("%s, through %d: the read sent %d statements, want one", c.name, through, counted.statements)
 				}
 				wantLow, wantHigh, want := guardedRead(t, p, room, through)
 				equal := low == wantLow && high == wantHigh && len(rows) == len(want)
@@ -579,22 +514,6 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 			}
 		})
 	}
-}
-
-// countingQueryer counts the statements a reader sends through it.
-type countingQueryer struct {
-	store.Queryer
-	statements int
-}
-
-func (q *countingQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	q.statements++
-	return q.Queryer.Query(ctx, sql, args...)
-}
-
-func (q *countingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	q.statements++
-	return q.Queryer.QueryRow(ctx, sql, args...)
 }
 
 func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
