@@ -370,6 +370,12 @@ func TestIdenticalCreatesCallNoPolicyForEachRow(t *testing.T) {
 				identicalCountStatement(t, ctx, tx, counter, "relatedKeywordExcludingQuery", mode, keyword, false)
 				identicalCountStatement(t, ctx, tx, counter, "document_blocks_upsert", mode, blockUpsert, false)
 				identicalCountStatement(t, ctx, tx, counter, "readBlockStand", mode, stand, false)
+				// Disabling indexes does not order scan qualifications; make the UUID key
+				// expensive only in this rolled-back planner setup so the policy runs first.
+				copiedProjectExec(t, tx, `savepoint identical_forced_scan`)
+				copiedProjectExec(t, tx, `reset role`)
+				copiedProjectExec(t, tx, `alter function pg_catalog.uuid_eq(uuid,uuid) cost 1000000`)
+				copiedProjectExec(t, tx, `set local role dispatch_app`)
 				for _, setting := range []string{"set local enable_indexscan=off", "set local enable_bitmapscan=off", "set local enable_indexonlyscan=off"} {
 					copiedProjectExec(t, tx, setting)
 				}
@@ -390,9 +396,8 @@ func TestIdenticalCreatesCallNoPolicyForEachRow(t *testing.T) {
 					t.Fatal(problem)
 				}
 				identicalCountStatement(t, ctx, tx, counter, "readBlockStand", mode+"_forced_scan", stand, false)
-				for _, setting := range []string{"set local enable_indexscan=on", "set local enable_bitmapscan=on", "set local enable_indexonlyscan=on"} {
-					copiedProjectExec(t, tx, setting)
-				}
+				copiedProjectExec(t, tx, `rollback to savepoint identical_forced_scan`)
+				copiedProjectExec(t, tx, `release savepoint identical_forced_scan`)
 			}
 			var update []byte
 			if err := database.Pool.QueryRow(t.Context(), `select update from doc_updates where artifact_id=$1::uuid order by version desc limit 1`, issue.PrimaryArtifactID).Scan(&update); err != nil {
