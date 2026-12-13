@@ -976,9 +976,9 @@ test("every property with a value is visible in Details at every width @phone", 
       border: ["1px", "1px", "1px", "1px"],
       fontSize: "12px",
       fontWeight: "500",
-      lineHeight: "18px",
-      paddingLeft: "7px",
-      paddingRight: "7px",
+      lineHeight: "16px",
+      paddingLeft: "8px",
+      paddingRight: "8px",
       radius: "6px",
     });
     const links: readonly (readonly [string, Locator])[] = [

@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, type Locator } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { listedSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -19,7 +19,14 @@ import {
   createIssue,
   createProject,
 } from "./api";
-import { badgeOf, keptRewrite, pressMenuItem, rewriteRule, rewriteText } from "./ask-card";
+import {
+  askNow,
+  badgeOf,
+  keptRewrite,
+  pressMenuItem,
+  rewriteRule,
+  rewriteText,
+} from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { test } from "./test";
 import { asUser } from "./users";
@@ -57,6 +64,10 @@ interface HeaderBaseline {
 }
 
 const WIDTHS = [1440, 1024, 390] as const;
+
+/** How long the stand-in holds each rewrite, so the route's answer lands while it still runs, as
+ *  `e2e/ask-card-badge.e2e.ts` holds it. */
+const REWRITE_HOLD_MS = 3_000;
 
 const WRITE_STATES = ["pending", "done", "failed"] as const;
 const ASK_STATES = [...WRITE_STATES, "rewriting", "rewritten", "rewrite-failed"] as const;
@@ -205,6 +216,28 @@ async function readBox(locator: Locator, label: string): Promise<BoxSnapshot> {
   const box = await locator.boundingBox();
   expect(box, `${label}: missing bounding box`).not.toBeNull();
   return box as BoxSnapshot;
+}
+
+/** Waits for the rewrite route's answer to the press `press` makes, and holds it to a run that
+ *  started and is rewriting. */
+async function expectRewriteStarted(
+  page: Page,
+  askId: string,
+  press: () => Promise<void>,
+  label: string
+): Promise<void> {
+  const answered = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith(`/asks/${askId}/rewrites`)
+  );
+  await press();
+  const response = await answered;
+  expect(response.status(), `${label}: the rewrite route answers 202`).toBe(202);
+  expect(await response.json(), `${label}: the press starts a run`).toMatchObject({
+    rewrite: { state: "rewriting" },
+    started: true,
+  });
 }
 
 function expectStablePosition(
@@ -391,8 +424,13 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
           { description: "Renamed label breaks kept contract.", label: "Wrong label" },
           options[1],
         ]);
-        await setModelRules([rewriteRule(brokenRewrite, { delayMs: 2_500 })]);
-        await pressMenuItem(card, "rewrite");
+        await setModelRules([rewriteRule(brokenRewrite, { delayMs: REWRITE_HOLD_MS })]);
+        await expectRewriteStarted(
+          page,
+          createdAsk.id,
+          () => pressMenuItem(card, "rewrite"),
+          `AskCard ${width}px Rewrite`
+        );
         const badge = badgeOf(card);
         await expect(badge).toHaveText("Rewriting…", { timeout: 15_000 });
         expectStableHeight(
@@ -430,8 +468,19 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
 
         const rewrittenQuestion = `Rewritten ${width}px header stability question?`;
         const validRewrite = await keptRewrite(createdAsk.id, () => rewrittenQuestion);
-        await setModelRules([rewriteRule(validRewrite, { delayMs: 200 })]);
-        await badge.click();
+        await setModelRules([rewriteRule(validRewrite, { delayMs: REWRITE_HOLD_MS })]);
+        await expectRewriteStarted(
+          page,
+          createdAsk.id,
+          () => badge.click(),
+          `AskCard ${width}px Try again`
+        );
+        await expect
+          .poll(async () => (await askNow(createdAsk.id)).rewrite?.state, {
+            message: `AskCard ${width}px: Dispatch applies the retried rewrite`,
+            timeout: 20_000,
+          })
+          .toBe("rewritten");
         await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
         expectStableHeight(
           beforeStatus,

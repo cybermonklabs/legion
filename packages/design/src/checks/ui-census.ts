@@ -687,20 +687,19 @@ function freeTypeResolver(
     const binding = scope.imports.get(name);
     return binding ? bindingAt(scope, binding, visiting) : undefined;
   };
+  /** The member `member` of what a name's earlier parts found: a module's export, a React export's
+   *  member, or nothing a type of the project can name. */
+  const memberOf = (found: Found | undefined, member: string): Found | undefined => {
+    if (found?.kind === "module")
+      return exported(found.file, member, new Set()) ?? unread({ ...found.binding, name: member });
+    if (found?.kind === "react")
+      return { kind: "react", name: found.name === "*" ? member : `${found.name}.${member}` };
+    return found?.kind === "opaque" ? found : undefined;
+  };
   const named = (parts: readonly string[], scope: TypeScope): Found | undefined => {
     const [head, ...rest] = parts;
     let found = local(scope, head, new Set());
-    for (const member of rest) {
-      if (found?.kind === "module")
-        found =
-          exported(found.file, member, new Set()) ?? unread({ ...found.binding, name: member });
-      else if (found?.kind === "react")
-        found = {
-          kind: "react",
-          name: found.name === "*" ? member : `${found.name}.${member}`,
-        };
-      else return found?.kind === "opaque" ? found : undefined;
-    }
+    for (const member of rest) found = memberOf(found, member);
     return found;
   };
   /** Do not cache a negative answer if a recursion cut could have changed it. */
@@ -776,6 +775,23 @@ function freeTypeResolver(
       return false;
     return freeTypes.has((head === "React" ? parts.slice(1) : parts).join("."));
   };
+  /** `import("react").ReactNode` names its module inline: the module is read as a namespace
+   *  import would be, so React's exports and the project's declarations answer as they do by name. */
+  const freeImported = (
+    type: ts.ImportTypeNode,
+    scope: TypeScope,
+    visiting: Set<string>
+  ): boolean => {
+    const { argument, qualifier } = type;
+    if (type.isTypeOf || qualifier === undefined) return false;
+    if (!ts.isLiteralTypeNode(argument) || !ts.isStringLiteral(argument.literal)) return false;
+    const binding = { name: "*", node: type, specifier: argument.literal.text };
+    let found = bindingAt(scope, binding, new Set());
+    for (const member of nameParts(qualifier) ?? []) found = memberOf(found, member);
+    if (found?.kind === "declaration")
+      return freeDeclaration(found.scope, found.declaration, visiting);
+    return found?.kind === "react" && freeTypes.has(found.name);
+  };
   /** Inspect every branch, including one after a renderer, so required imports cannot disappear. */
   const freeAny = (
     types: readonly ts.TypeNode[],
@@ -802,6 +818,10 @@ function freeTypeResolver(
     if (ts.isFunctionTypeNode(type) || ts.isConstructorTypeNode(type))
       return freeIn(type.type, scope, visiting);
     if (ts.isTypeLiteralNode(type)) return signaturesFree(type.members, scope, visiting);
+    if (ts.isImportTypeNode(type)) {
+      const argumentsFree = freeAny(type.typeArguments ?? [], scope, visiting);
+      return freeImported(type, scope, visiting) || argumentsFree;
+    }
     if (!ts.isTypeReferenceNode(type)) return false;
     const argumentsFree = freeAny(type.typeArguments ?? [], scope, visiting);
     const nameFree = freeNamed(nameParts(type.typeName), scope, visiting);

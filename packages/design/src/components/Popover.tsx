@@ -117,7 +117,6 @@ export function Popover<Payload = unknown>({
     closedByDialogRef.current = dismissal === "dialog";
     outsideEventRef.current = reason instanceof PointerEvent ? reason : null;
     actions.current?.close();
-    if (dismissal === "gone") actions.current?.unmount();
   }, []);
   return (
     <PopoverOwnerContext.Provider value={owner}>

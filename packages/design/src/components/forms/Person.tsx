@@ -62,7 +62,9 @@ export function Person({ value, className, prefix, suffix, avatar = true }: Pers
         .join(" ")}
     >
       {avatar ? (
+        // The initial is the name's own first letter, so it carries the name's marks.
         <span
+          {...value.dataAttributes}
           aria-hidden="true"
           className={[
             "inline-flex size-[var(--size-avatar)] shrink-0 items-center justify-center overflow-hidden bg-surface type-meta font-semibold text-text-muted",

@@ -157,6 +157,30 @@ describe("free-element props", () => {
     ]);
   });
 
+  test("an inline import type names a free type by its module, React's or the project's", () => {
+    const result = census({
+      "app/renderer.ts": [
+        "export type Renderer = () => React.ReactNode;",
+        "export type Count = number;",
+      ].join("\n"),
+      "app/Card.tsx": [
+        "interface CardProps {",
+        '  node: import("react").ReactNode;',
+        '  element?: import("react").JSX.Element;',
+        '  slot: import("./renderer").Renderer;',
+        '  views: Array<import("react").ReactElement>;',
+        '  count: import("./renderer").Count;',
+        '  ref: import("react").RefObject<HTMLDivElement>;',
+        "}",
+      ].join("\n"),
+    });
+    expect(result.items.map(({ file, line, what }) => `${file}:${line} ${what}`)).toEqual(
+      ["node", "element", "slot", "views"].map(
+        (prop, index) => `app/Card.tsx:${2 + index} free-element prop ${prop}`
+      )
+    );
+  });
+
   test("configured paths and workspace exports resolve required project declarations", () => {
     const result = census({
       "package.json": JSON.stringify({ private: true, workspaces: ["packages/*"] }),

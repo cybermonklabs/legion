@@ -105,12 +105,20 @@ test("with the display menu open and its radio focused, the page's keys fire not
   }
 });
 
-/** A panel a host opens from its own anchor, noting each dismissal it is told of. The anchor can
- *  be taken off the page with no press, and a control outside the panel can be pressed. */
-function DismissedPanel({ dismissals }: { dismissals: PanelDismissal[] }) {
+/** A panel a host opens from its own anchor, noting each dismissal it is told of. `hideAnchor`
+ *  takes the anchor off the page with no event at all, as a read that redraws the host does; a
+ *  DOM click would be a press outside the panel. A control outside the panel can be pressed. */
+function DismissedPanel({
+  dismissals,
+  hideAnchor,
+}: {
+  dismissals: PanelDismissal[];
+  hideAnchor?: { current: (() => void) | null };
+}) {
   const [open, setOpen] = useState(false);
   const [anchored, setAnchored] = useState(true);
   const anchor = useRef<HTMLButtonElement>(null);
+  if (hideAnchor) hideAnchor.current = () => setAnchored(false);
   return (
     <Popover
       open={open}
@@ -120,9 +128,7 @@ function DismissedPanel({ dismissals }: { dismissals: PanelDismissal[] }) {
       }}
     >
       {anchored ? <PopoverTrigger ref={anchor}>Open</PopoverTrigger> : null}
-      <button onClick={() => setAnchored(false)} type="button">
-        Outside
-      </button>
+      <button type="button">Outside</button>
       <PopoverPopup
         anchor={anchor}
         aria-label="Panel"
@@ -141,7 +147,8 @@ function DismissedPanel({ dismissals }: { dismissals: PanelDismissal[] }) {
 test("a panel tells its host what dismissed it: Escape, Tab past its end, a press outside, its anchor gone", async () => {
   const user = userEvent.setup();
   const dismissals: PanelDismissal[] = [];
-  const view = render(<DismissedPanel dismissals={dismissals} />);
+  const hideAnchor: { current: (() => void) | null } = { current: null };
+  const view = render(<DismissedPanel dismissals={dismissals} hideAnchor={hideAnchor} />);
   try {
     const open = screen.getByRole("button", { name: "Open" });
     const outside = screen.getByRole("button", { name: "Outside" });
@@ -158,9 +165,9 @@ test("a panel tells its host what dismissed it: Escape, Tab past its end, a pres
     fireEvent.pointerDown(outside);
     await user.click(open);
     // The anchor leaves the page with no press at all.
-    act(() => outside.click());
+    act(() => hideAnchor.current?.());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull());
     expect(dismissals).toEqual(["escape", "tab", "press", "gone"]);
-    expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull();
   } finally {
     view.unmount();
   }
@@ -184,7 +191,7 @@ test("an input method's Escape in the panel, marked composing or sent with keyCo
         },
       })
     ).toEqual({ composing: true, plain: false, safari: true });
-    expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull());
     expect(dismissals).toEqual(["escape"]);
   } finally {
     view.unmount();
@@ -227,7 +234,7 @@ test("a press outside on a control that stops it from propagating still closes t
     expect(screen.getByRole("dialog", { name: "Panel" })).toBeTruthy();
     // A press with no release, as the outside press above is.
     fireEvent.pointerDown(screen.getByRole("button", { name: "Stopped" }));
-    expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull());
     expect(dismissals).toEqual(["press"]);
   } finally {
     view.unmount();
@@ -1200,7 +1207,7 @@ for (const consumer of ["DisplayMenu", "MultiSelect"] as const) {
     const view = render(<Consumer />);
     try {
       await user.click(
-        screen.getByRole("button", { name: consumer === "DisplayMenu" ? "View" : "Labels" })
+        screen.getByRole("button", { name: consumer === "DisplayMenu" ? "View" : /^Labels\b/ })
       );
       const control =
         consumer === "DisplayMenu"
@@ -1290,8 +1297,10 @@ test("a consumer can veto Escape after receiving panel dismissal metadata, then 
 test("a connected anchor that stops being drawn closes its panel with the gone reason", async () => {
   const user = userEvent.setup();
   const dismissals: PanelDismissal[] = [];
+  let hideAnchor: (() => void) | undefined;
   function Consumer() {
     const [hidden, setHidden] = useState(false);
+    hideAnchor = () => setHidden(true);
     return (
       <Popover
         onOpenChange={(open, details) => {
@@ -1299,9 +1308,6 @@ test("a connected anchor that stops being drawn closes its panel with the gone r
         }}
       >
         <PopoverTrigger hidden={hidden}>Open disappearing anchor</PopoverTrigger>
-        <button type="button" onClick={() => setHidden(true)}>
-          Hide anchor
-        </button>
         <PopoverPopup aria-label="Panel with disappearing anchor" closeOnTabExit>
           <button type="button">Inside</button>
         </PopoverPopup>
@@ -1316,10 +1322,13 @@ test("a connected anchor that stops being drawn closes its panel with the gone r
     trigger.getBoundingClientRect = () =>
       trigger.hidden ? new DOMRect() : new DOMRect(0, 0, 44, 44);
     panel.getBoundingClientRect = () => new DOMRect(0, 48, 256, 100);
-    act(() => screen.getByRole("button", { name: "Hide anchor" }).click());
+    // The anchor stops being drawn with no press: a DOM click would be a press outside the panel.
+    act(() => hideAnchor?.());
     expect(trigger.isConnected).toBe(true);
     expect(trigger).toHaveAttribute("hidden");
-    expect(screen.queryByRole("dialog", { name: "Panel with disappearing anchor" })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Panel with disappearing anchor" })).toBeNull()
+    );
     expect(dismissals).toEqual(["gone"]);
   } finally {
     view.unmount();
