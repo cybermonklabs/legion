@@ -29,6 +29,7 @@ export interface ReadPolicy {
   frontMatter?: boolean;
   /** Latest and Version trim block HTML's terminal line feeds; Body keeps its own HTML policy. */
   displayHTML?: boolean;
+  displayMisplaced?: boolean;
   /** Only the host can return parser-native source places before schema conversion. */
   syntaxOnly?: boolean;
 }
@@ -39,6 +40,7 @@ const display: ReadPolicy = {
   typedBlocks: "readOnly",
   mintIds: false,
   displayHTML: true,
+  displayMisplaced: true,
 };
 export const DISPLAY_POLICIES: Record<string, ReadPolicy> = {
   display_latest: display,
@@ -94,7 +96,7 @@ interface HeadlessEditor {
     softBreaks?: SoftBreaks,
     rawHtml?: RawHtml,
     mintIds?: boolean,
-    options?: { displayHTML?: boolean }
+    options?: { displayHTML?: boolean; displayMisplaced?: boolean }
   ): ProseMirrorNode;
   serializeMarkdown(doc: ProseMirrorNode): string;
 }
@@ -201,7 +203,7 @@ export async function createParityEngine(
           policy.softBreaks,
           policy.rawHtml,
           policy.mintIds,
-          { displayHTML: policy.displayHTML }
+          { displayHTML: policy.displayHTML, displayMisplaced: policy.displayMisplaced }
         );
         return { doc: doc.toJSON() as JSONNode };
       } catch (error) {

@@ -222,7 +222,11 @@ func parityControlledDump(t *testing.T, inPath, outPath string) error {
 		if json.Unmarshal(scanner.Bytes(), &input) != nil {
 			return fmt.Errorf("input line %d is no JSON object", line)
 		}
-		if err := encoder.Encode(parityControlledOf(t, input)); err != nil {
+		record := parityControlledOf(t, input)
+		if t.Failed() {
+			return fmt.Errorf("input line %d: controlled caller failed", line)
+		}
+		if err := encoder.Encode(record); err != nil {
 			return err
 		}
 	}

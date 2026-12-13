@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# display-policies.test.sh - the run's display read policies (DISPLAY_POLICIES in engine.ts)
-# against the server's own at a head (pmdoc's displayPolicy, through api/display_policy_test.go):
-# each mode's options are equal, and a run that reads Version with another option fails.
-#
-#   bash display-policies.test.sh --head <dir>
 set -euo pipefail
 head=""
 while [ $# -gt 0 ]; do
@@ -20,25 +15,44 @@ shards=1 engine=auto worktrees=()
 source "$tool/lib.sh"
 trap 'rm -rf "$out"' EXIT
 build_dump head "$head" cgo
-bun -e "import { DISPLAY_POLICIES } from '$tool/engine.ts'; console.log(JSON.stringify(DISPLAY_POLICIES))" \
-  > "$out/policies.json"
-jq '.display_version.typedBlocks = "strict"' "$out/policies.json" > "$out/changed.json"
-pin() { # <policies.json> - whether the head's server reads each display mode with those options
-  ENGINE_PARITY_DISPLAY_POLICIES=$1 "$out/head.test" -test.run '^TestEngineParityDisplayPolicies$' \
-    -test.count=1 -test.v > "$out/pin.log" 2>&1 && grep -q -- '--- PASS: TestEngineParityDisplayPolicies' "$out/pin.log"
-}
+bun -e '
+  import { readFileSync } from "node:fs";
+  const root = process.argv[1], tool = process.argv[2];
+  const placement = JSON.parse(readFileSync(`${root}/packages/envoy/internal/dispatch/pmdoc/testdata/display-reading-placement.json`, "utf8"));
+  for (const row of placement.rows) console.log(JSON.stringify({ id: row.name, source: "fixture:display-placement", md: row.markdown }));
+  for (const file of ["block-cuts.jsonl", "doc-callers.jsonl"]) process.stdout.write(readFileSync(`${tool}/fixtures/${file}`, "utf8"));
+  console.log(JSON.stringify({ id: "display:soft-break-html", source: "fixture:display", md: "First.\nSecond <!-- hidden --> <em>word</em>.\n" }));
+  console.log(JSON.stringify({ id: "display:refused-directive", source: "fixture:display", md: ":::unknown\nWord.\n:::\n" }));
+' "$head" "$tool" > "$out/inputs.jsonl"
+go_dump "$out/head.test" "$out/inputs.jsonl" "$out/server.jsonl"
 status=0
-if pin "$out/policies.json"; then
-  echo "ok each display mode reads with the server's options"
-else
-  echo "FAIL the run's display policies differ from the server's" >&2
-  cat "$out/pin.log" >&2
-  status=1
-fi
-if pin "$out/changed.json"; then
-  echo "FAIL a run reading Version with the strict typed blocks passed" >&2
-  status=1
-else
-  echo "ok a run reading Version with the strict typed blocks fails"
-fi
+bun "$tool/display-policies-check.ts" "$head" "$out/inputs.jsonl" "$out/server.jsonl" || status=1
+for control in without-misplaced strict-version; do
+  result=0
+  bun "$tool/display-policies-check.ts" "$head" "$out/inputs.jsonl" "$out/server.jsonl" "$control" \
+    > "$out/$control.log" 2>&1 || result=$?
+  if [ "$result" != 1 ]; then
+    echo "FAIL display policy control $control: exit $result" >&2
+    cat "$out/$control.log" >&2
+    status=1
+    continue
+  fi
+  if [ "$control" = without-misplaced ]; then
+    for mode in latest version body; do
+      if grep -q $'^difference\tdisplay_'"$mode"$'\texisting-placement-test:quote\t' "$out/$control.log"; then
+        echo "ok display_$mode: removing displayMisplaced changes the quoted reading"
+      else
+        echo "FAIL display_$mode: removing displayMisplaced changed no quoted reading" >&2
+        cat "$out/$control.log" >&2
+        status=1
+      fi
+    done
+  elif grep -q $'^difference\tdisplay_version\t' "$out/$control.log"; then
+    echo "ok display_version: strict typed blocks change the reading"
+  else
+    echo 'FAIL display_version: strict typed blocks changed no reading' >&2
+    cat "$out/$control.log" >&2
+    status=1
+  fi
+done
 exit "$status"
