@@ -217,7 +217,6 @@ type loadWorkload struct {
 	observerEntry  map[string]any
 	observerClosed bool
 	shutdownOnce   sync.Once
-	shutdownErr    error
 	shutdownHooks  *driverHooksRecord
 }
 
@@ -2298,17 +2297,19 @@ func (w *loadWorkload) shutdownEvidence(ctx context.Context, outputs []ProcessOu
 }
 
 // stopObservers is shared by audit drain and finalization so cleanup hooks run once while their
-// connections can still observe the programs' final requests and acknowledgements.
-func (w *loadWorkload) stopObservers(ctx context.Context) error {
+// connections can still observe the programs' final requests and acknowledgements. Only the call
+// that ran the hooks answers their errors, so an audit run, whose drain runs first and reports
+// them, does not record them a second time at its shutdown evidence.
+func (w *loadWorkload) stopObservers(ctx context.Context) (err error) {
 	w.shutdownOnce.Do(func() {
-		w.shutdownHooks, w.shutdownErr = w.runDriverHooks(ctx, MomentProgramsStopped, "")
+		w.shutdownHooks, err = w.runDriverHooks(ctx, MomentProgramsStopped, "")
 		w.closeObserver()
 		if w.conn != nil {
 			w.conn.Close()
 		}
-		w.shutdownErr = errors.Join(w.shutdownErr, w.driver().end())
+		err = errors.Join(err, w.driver().end())
 	})
-	return w.shutdownErr
+	return err
 }
 
 // Run runs the load workload under rec, its original recorder, until its work deadline, which

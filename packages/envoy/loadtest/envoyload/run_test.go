@@ -964,7 +964,8 @@ func schemaFields(t *testing.T, schema, node map[string]any) (props map[string]b
 	return props, required
 }
 
-// jsonFieldNames is the JSON names of a struct's fields, those of an embedded struct among them.
+// jsonFieldNames is the JSON names of a struct's fields, those of an embedded struct among them, as
+// encoding/json names them: a field with no json name keeps its Go name, and "-" is left out.
 func jsonFieldNames(typ reflect.Type) []string {
 	var names []string
 	for i := range typ.NumField() {
@@ -976,7 +977,13 @@ func jsonFieldNames(typ reflect.Type) []string {
 			names = append(names, jsonFieldNames(f.Type)...)
 			continue
 		}
-		names = append(names, strings.Split(f.Tag.Get("json"), ",")[0])
+		switch name := strings.Split(f.Tag.Get("json"), ",")[0]; name {
+		case "-":
+		case "":
+			names = append(names, f.Name)
+		default:
+			names = append(names, name)
+		}
 	}
 	return names
 }
@@ -1060,6 +1067,7 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 		{R3ConsumerReads{}, []string{"$defs", "consumer_reads"}, true},
 		{R3Process{}, []string{"$defs", "process_resources"}, true},
 		{StopTranscript{}, []string{"$defs", "session_stop"}, true},
+		{RegistrationTranscript{}, []string{"$defs", "registration_transcript"}, true},
 		{ObservationParts{}, []string{"$defs", "observation_parts"}, true},
 		{SessionTiming{}, []string{"$defs", "session_timing"}, true},
 		{RoleHandBack{}, []string{"$defs", "session_stop", "properties", "role_hand_backs", "items"}, true},
