@@ -35,12 +35,14 @@ type ReviewAssignRequest struct {
 const reviewAssignCaller = "review_assign"
 
 // reviewAssign records the pull request and head an architect assigns the reviewer of an issue of
-// its tree (record.ReviewAssignment), which a launch of that reviewer reviews while the issue
-// records no pull request of its own (the daemon's recordedReviewPR), and answers the empty
-// object. It replaces the issue's last assignment. A process the reviewer runs at another head is
-// started again at the assigned one at the end of its turn, and before the daemon hands it a task
-// or a message the daemon holds for it (supervise's reviewHeadHolds); a message an architect sends
-// the reviewer through Envoy reaches the process it runs then. It refuses, recording nothing:
+// its tree (record.ReviewAssignment), which a launch of that reviewer reviews while the issue's own
+// pull request is not open (the daemon's recordedReviewPR), and answers the empty object. It
+// replaces the issue's last assignment; nothing updates it after a push to the pull request, so a
+// launch at a head GitHub no longer answers fails until the architect assigns again (the daemon's
+// readReviewBase). A process the reviewer runs at another head is started again at the assigned
+// one at the end of its turn, and before the daemon hands it a task or a message the daemon holds
+// for it (supervise's reviewHeadHolds); a message an architect sends the reviewer through Envoy
+// reaches the process it runs then. It refuses, recording nothing:
 //   - a grant that is no architect's (ARCHITECT_REQUIRED), the reviewer's own among them, so no
 //     reviewer chooses its own commits, and an architect of another tree (ISSUE_OUTSIDE_TREE);
 //   - a head that is no full commit ID (INVALID_HEAD), and no pull request (INVALID_PULL_REQUEST);
