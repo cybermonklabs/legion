@@ -205,9 +205,9 @@ func (state *startupState) serve() {
 		exitAfterIntakes()
 	}
 	// The registry row carries the document schema numbers this build reads and creates,
-	// which every process's document socket admission reads; the identity of its embedder, "" with
-	// none, the same string the embedding queue compares stored vectors with, from which every
-	// process's queue takes the one identity that embeds and drops (embedqueue, active.go); whether
+	// which every process's document socket admission reads; the identity of its current embedder,
+	// "" with none, from which queues select the one identity allowed to embed and repair the
+	// legacy embeddings table (embedqueue, active.go); whether
 	// it stores files in a bucket, which keeps an upload's bytes in its row as well while any live
 	// process has none, and refuses backfill-files meanwhile; and the ids of the vector sets it
 	// registered (vectorsets.Sets.IDs), the sets it names, which no queue's recheck drops while

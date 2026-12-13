@@ -2210,18 +2210,19 @@ what a set holds, not what a model answers: without `azureEmbedEndpoint` the cur
 Bedrock's Cohere Embed v4, which takes 256, 512, 1,024 and 1,536 alone, and Dispatch refuses any
 other `embedSize` at boot, naming those four.
 
-`nextAzureEmbedEndpoint` turns on the next embedder, on Azure AI Foundry:
-`DISPATCH_NEXT_EMBEDDER=azure` and `DISPATCH_NEXT_AZURE_EMBED_ENDPOINT`. It comes with
-`nextAzureEmbedDeployment` (`DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT`, which has no default) and
-`nextEmbedTokensPerMinute` (plain, a positive integer, the next deployment's quota, rendered as
-`DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE`), and may come with `nextAzureEmbedQueryDeployment`,
-`nextEmbedSize`, `nextEmbedTextVersion` and `nextEmbedFloor`
-(`DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT`, `DISPATCH_NEXT_EMBED_SIZE`,
-`DISPATCH_NEXT_EMBED_TEXT_VERSION` and `DISPATCH_NEXT_EMBED_FLOOR`), which are to the next
-embedder what the current embedder's four are to it. The current embedder need not be on Azure:
-beside a Bedrock embedder the next one takes the credential below. After search has moved to the
-next embedder's vectors, the closing apply gives the current embedder's inputs the next embedder's
-values and removes the next embedder's inputs, and Dispatch then drops the old vectors.
+`nextAzureEmbedEndpoint` turns on the next embedder on Azure AI Foundry through `DISPATCH_NEXT_EMBEDDER=azure` and `DISPATCH_NEXT_AZURE_EMBED_ENDPOINT`.
+It requires `nextAzureEmbedDeployment` (`DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT`, no default) and `nextEmbedTokensPerMinute` (`DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE`, a positive quota).
+The optional `nextAzureEmbedQueryDeployment` renders `DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT`.
+The optional `nextEmbedSize`, `nextEmbedTextVersion` and `nextEmbedFloor` render `DISPATCH_NEXT_EMBED_SIZE`, `DISPATCH_NEXT_EMBED_TEXT_VERSION` and `DISPATCH_NEXT_EMBED_FLOOR`.
+Those settings have the current set's defaults and bounds, and the Azure model must support the requested vector width.
+The next embedder takes the Azure credential below even when the current embedder is on Bedrock.
+Dispatch fills its vectors while search reads the current set.
+The automatic move requires a recorded fill, valid indexes, no owed windows and no lacking items.
+It also requires at least the current set's items per kind and no more failed items in total.
+After the move, give the current embedder's inputs the next embedder's values and remove the next inputs.
+Dispatch reuses the moved set without embedding the corpus again.
+It retains the old set while any live process names it, and for ten minutes after a registration last named it.
+Background maintenance then removes the old storage, while the catalog and move records remain.
 
 An embedder on Azure takes exactly one credential form, and the next embedder signs in with the
 current embedder's. The key form is `azureEmbedKeySecret`, a Secret Manager secret's resource path

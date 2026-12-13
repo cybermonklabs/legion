@@ -47,7 +47,7 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone, as for each model endpoint, `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_GITHUB_API_BASE`. |
 | NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. Dispatch starts if it cannot reach NATS, but refuses to start if NATS confirms that the notification stream is missing. Set `DISPATCH_NATS_DISABLED=1` to run without NATS. |
 | An address to listen on | `DISPATCH_LISTEN_HOST`, `DISPATCH_PORT` | Port `8766` by default. |
-| Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings; for a next embedder, `DISPATCH_NEXT_EMBEDDER` and the other `DISPATCH_NEXT_*` settings | Search by meaning embeds text with the current embedder, which `DISPATCH_EMBEDDER` chooses: Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials), or the model of a deployment on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment, which is `embed-v-4-0` by default, the name of a Cohere Embed v4 deployment, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without an embedder, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes. To change the model, the size of the vectors or the text that is embedded, set a next embedder beside the current one (`DISPATCH_NEXT_EMBEDDER=azure` and the other `DISPATCH_NEXT_*` settings). Dispatch then fills a second set of vectors while search reads the current set, and search moves to the new set by itself once that set is whole. After the move, set the current embedder to the next embedder's values and remove the next embedder. Dispatch then answers from the new set at once, embeds nothing again, and deletes the old set. `GET /api/v2/search-coverage` shows how far the current set has got, the next set under `next`, and the newest move under `last_move`. |
+| Meaning search | `DISPATCH_EMBEDDER`, `DISPATCH_EMBED_SIZE`, `DISPATCH_EMBED_TEXT_VERSION`, `DISPATCH_EMBED_FLOOR`, the Azure `DISPATCH_AZURE_*` settings and the optional `DISPATCH_NEXT_*` settings | The current embedder serves search while an optional next embedder fills a replacement set ([settings and switching](#meaning-search)). |
 
 These are the settings most deployments need, not all of them. The full list, generated from the
 server, is in [Configuration](/legion/dispatch/reference/configuration/).
@@ -79,6 +79,26 @@ assertion Google Cloud's Identity-Aware Proxy signs instead
 tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and refuses every
 `DISPATCH_SIGNIN_*` setting. Serve Dispatch over HTTPS. `DISPATCH_INSECURE_COOKIE=1` is only for
 trying it over plain HTTP on your own machine.
+
+### Meaning search
+
+The current embedder calls Cohere Embed v4 on AWS Bedrock by default, using the AWS SDK's region and credentials.
+With `DISPATCH_EMBEDDER=azure`, it calls the model served by the configured Azure AI Foundry deployment.
+Its default deployment name is `embed-v-4-0`.
+Azure needs an endpoint, deployment quota and either an API key or the shared keyless Azure sign-in.
+A separate query deployment must share the passage model's vector space.
+Vector width, text version and similarity floor default to 1,536, 1 and 0.25.
+Supported widths depend on the model, within the storage bound of 1 to 2,000.
+Text version 2 adds owner context and limits an issue vector to its key, title and the start of its spec.
+Without an embedder, search answers by words alone and says so.
+
+To prepare a replacement, configure `DISPATCH_NEXT_EMBEDDER=azure` with its endpoint, deployment and quota, and its width, text version and floor as needed.
+It shares the Azure credentials.
+Search reads the current set while Dispatch fills the next one.
+A move requires a recorded fill, valid indexes, no owed windows, no lacking items, at least the current set's items per kind and no more failed items in total.
+After the move, copy the next embedder's settings to the current embedder and remove the next settings.
+Dispatch reuses the stored vectors and retains the old set while a live process names it or its registration grace period holds.
+`GET /api/v2/search-coverage` counts the configured current set, reports the next set under `next` even after the move, and reports the newest move under `last_move`.
 
 ## Signing people in
 
