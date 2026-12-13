@@ -61,7 +61,13 @@ import {
   sourceBytesRow,
 } from "./task-drawing/drawing-source-rows";
 import { expectAnswerStart } from "./task-drawing/excerpts";
-import { formFixtures, negativeFixtures, originCase, slicedFixture } from "./task-drawing/fixtures";
+import {
+  answerFormFixture,
+  formFixtures,
+  negativeFixtures,
+  originCase,
+  slicedFixture,
+} from "./task-drawing/fixtures";
 import {
   askCardQuestion,
   expectCompleted,
@@ -391,7 +397,9 @@ function definitionReading(doc: DocumentJSON): Record<string, unknown> {
   return {
     checked: item?.attrs?.checked ?? null,
     first: (item?.content?.[0]?.content ?? []).map((node) =>
-      node.type === "html" ? { type: "html", value: node.attrs?.value } : { text: node.text, type: node.type }
+      node.type === "html"
+        ? { type: "html", value: node.attrs?.value }
+        : { text: node.text, type: node.type }
     ),
     item: item?.type ?? null,
     links,
@@ -415,7 +423,10 @@ test("task drawing/definition-browser-parse: the editor's parse of a definition 
       const page = await alice.newPage();
       const { state } = await openVersion(page, issue.key, stored.version.number);
       const counts = await readParseCounts(page);
-      expect(counts.editor, "the version view parsed its Markdown with setMarkdown").toBeGreaterThan(0);
+      expect(
+        counts.editor,
+        "the version view parsed its Markdown with setMarkdown"
+      ).toBeGreaterThan(0);
       const observed = definitionReading(state.doc);
       evidence.add({
         input: {
@@ -774,14 +785,21 @@ const ASK_CASES = [
   "ask-task-split-pieces",
 ];
 
-// SLOW(>=2s): ten asks written and answered, one search, and each hit's option read in the palette.
+// SLOW(>=2s): eleven asks written and answered, one search, and each hit's option read in the
+// palette.
 test("task drawing/search-ask: each ask hit draws its question-derived snippet tree with exactly the producer's eligible comments hidden, and an answer's start its task form's comment hidden", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(180_000);
-  const asks = await seedOriginAsks(ASK_CASES);
+  // `ask-answer-text`'s task holds no block, so an answer written with a task form over a
+  // heading holds the start to the state and the block in its task. That answer holds no origin
+  // query, so the probe also keeps a drawing that holds its heading's words.
+  const answer = answerFormFixture();
+  const asks = await seedOriginAsks(ASK_CASES, [answer]);
   const evidence = new RowEvidence(testInfo, "task drawing/search-ask");
-  const alice = await probedContext(browser, [ORIGIN_QUERY]);
+  const heading = formOf(answer).block?.text;
+  if (heading === undefined) throw new Error(`${answer.name}'s task holds no block`);
+  const alice = await probedContext(browser, [ORIGIN_QUERY, heading]);
   try {
     const page = await alice.newPage();
     const answers = watchAnswers(page, (path) => searchPath(new URL(path, "http://x/")));
@@ -789,16 +807,30 @@ test("task drawing/search-ask: each ask hit draws its question-derived snippet t
     const carried: Carried[] = [];
     const drawn: Carried[] = [];
     const owed = new Map<string, readonly number[]>();
-    for (const { id, name } of asks) {
+    for (const { answer, id, name } of asks) {
       const { option, preview } = await searchOption(dialog, "ask", id);
       const hit = await searchHit(answers, "ask", id);
-      const read = await expectSearchHit(name, hit, option, preview);
-      drawn.push(read.carried);
+      if (answer === undefined) {
+        const read = await expectSearchHit(name, hit, option, preview);
+        drawn.push(read.carried);
+        carried.push(read.carried);
+        owed.set(read.carried.label, read.eligible);
+        evidence.add(read.evidence);
+      } else {
+        // Its question names no origin case and holds no task form: its snippet is only carried.
+        const snippet = hit.snippet_tree;
+        if (snippet === null || typeof snippet !== "object") {
+          throw new Error(`${name}: the hit carries no snippet tree`);
+        }
+        carried.push({ label: name, tree: snippet as DocumentJSON });
+      }
       // The hit's answer draws under the excerpt too (`AskHitStatus`), from its own tree.
-      carried.push(read.carried, ...answerTrees(name, hit));
-      owed.set(read.carried.label, read.eligible);
-      evidence.add(read.evidence);
-      const start = await expectAnswerStart(name, hit, option);
+      carried.push(...answerTrees(name, hit));
+      const wanted = answer === undefined ? undefined : formOf(answer);
+      const start = await expectAnswerStart(name, hit, option, wanted);
+      if (answer !== undefined) {
+        expect(start, `${name}: the answer's start holds its task form`).toBeDefined();
+      }
       if (start !== undefined) {
         carried.push(start.carried);
         drawn.push(start.carried);

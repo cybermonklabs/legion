@@ -255,7 +255,10 @@ export async function searchRow(
       if (start !== undefined) {
         carried.push(start.carried);
         snippets.push(start.carried);
-        const main = await answerStartShown(mainHit.option, `${name}'s answer start on pinned main`);
+        const main = await answerStartShown(
+          mainHit.option,
+          `${name}'s answer start on pinned main`
+        );
         expect(
           commentsShown(main),
           `${name}: pinned main draws every exact comment of the answer's start`

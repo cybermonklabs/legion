@@ -908,7 +908,11 @@ test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answe
       const found = await foundExcerpts(picked.answers, excerpt, holder.read);
       for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
       pickedTrees.push({ label: excerpt.name, tree: found[0].tree });
-      evidence.add({ excerpt: excerpt.name, head: label, owed_log: owedExcerptLog(excerpt, found) });
+      evidence.add({
+        excerpt: excerpt.name,
+        head: label,
+        owed_log: owedExcerptLog(excerpt, found),
+      });
     }
 
     const searched = await headContext.newPage();
