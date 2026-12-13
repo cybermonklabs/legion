@@ -70,6 +70,11 @@ env:
 
 jobs:
   changes:
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      pull-requests: write
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
@@ -135,6 +140,20 @@ jobs:
       pull_request: ${{ github.event_name == 'pull_request' && 'true' || '' }}
       base: ${{ steps.base.outputs.sha }}
     steps:
+      - name: Emit independent same-head control marker
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == 9434 && contains(fromJSON('["2d14345090cdfdbd9ed665147a05fe77e2f47da6"]'), github.event.pull_request.head.sha) }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKER_NONCE: 'infra8778-tester-H3-step7-20261213'
+          MARKER_PR: ${{ github.event.pull_request.number }}
+          MARKER_HEAD: ${{ github.event.pull_request.head.sha }}
+          MARKER_RUN: ${{ github.run_id }}
+          MARKER_ATTEMPT: ${{ github.run_attempt }}
+          MARKER_JOB: ${{ job.check_run_id }}
+        run: |
+          body=$(jq -cn --arg nonce "$MARKER_NONCE" --arg pr "$MARKER_PR" --arg head "$MARKER_HEAD" --arg run "$MARKER_RUN" --arg attempt "$MARKER_ATTEMPT" --arg job "$MARKER_JOB" '{marker:"infra8778-samehead-v1",nonce:$nonce,pr:$pr,head:$head,run:$run,attempt:$attempt,job:$job,workflow:"ci.yaml"}')
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$MARKER_PR/comments" -f body="$body"
       - name: Read whether this run's ref is exactly refs/heads/main
         id: ref
         timeout-minutes: 1
