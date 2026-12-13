@@ -143,6 +143,9 @@ export interface HeadlessProofOptions {
    *  accepts what the document service accepts (`relaxAskContentCheck`). A general read-only
    *  mode, so later read-only rules hang on it too. */
   readOnly?: boolean;
+  /** Display is not a live Markdown import: raw HTML atoms must not become block-spanning marks
+   *  or keep their block's closing line ending as part of the atom. */
+  displayHTML?: boolean;
   /** With a `blockSchema` and outside read-only mode, the document service's own checks
    *  (./server-checks.ts): the parse refuses the blocks the service refuses that the editor reads
    *  (an HTML block, a link reference definition, a malformed typed block opening), and a typed
@@ -249,6 +252,7 @@ export async function createHeadlessProof(
     const processor = applyParseRemarkPlugins(unified().use(remarkParse), {
       rawHtml,
       softBreaks,
+      displayHTML: options.displayHTML,
       serverChecks:
         typedBlockStep && options.serverChecks === true
           ? { stored: readOptions.stored === true }
