@@ -43,12 +43,14 @@ const (
 	// fillFilled is a fill that took, in their order, every message of the cursor's store the
 	// stream holds past the cursor, and took the gap read out of what the cursor owes.
 	fillFilled
+	// Later deliveries cannot pass a retained run/store boundary until a read verifies it.
+	fillBlocked
 )
 
 // String is the result as fillLine names it.
 func (r fillResult) String() string {
 	switch r {
-	case fillGap:
+	case fillGap, fillBlocked:
 		return "gap"
 	case fillFilled:
 		return "filled"
@@ -84,8 +86,7 @@ type fillStep int
 const (
 	// fillTook is a state message of the project that judge takes, taken (takeMessage).
 	fillTook fillStep = iota
-	// fillSkipped is a message the fill leaves to its own delivery: one of a store the cursor drops
-	// or of another store, whose delivery calls for what it calls for.
+	// fillSkipped is a message the fill leaves to its own delivery: one of a store the cursor drops.
 	fillSkipped
 	// fillStopped is a message the fill stops at: one judge finds past a gap or a boot that does not
 	// follow (outcomeUnfollowed), or one the database refuses for good.
@@ -93,6 +94,8 @@ const (
 	// fillMoved is a message the fill could not judge on the cursor it began on: the setting was
 	// written meanwhile, or the project deleted.
 	fillMoved
+	// The cursor's counter cannot order this run/store against the messages behind it.
+	fillBoundary
 )
 
 // fill takes into project's cursor, in their order, the state messages of the cursor's store the
@@ -107,8 +110,7 @@ const (
 //
 // Without a stored-message reader or an established source/store it answers fillUnavailable.
 // A null stream position starts at sequence 1 and seeks a retained message matching the cursor's
-// store and run before applying anything; a missing run anchor returns an error. Once anchored,
-// messages at or below last_seq are skipped and higher messages are judged normally.
+// store and run before applying anything. Without that anchor a snapshot must verify the baseline.
 // A known position starts after cursor.streamSeq. A prior stopped position answers fillGap
 // without scanning. NextStoredMessage then reads each answer's sequence + 1 until ErrMsgNotFound.
 // It skips messages that are not state messages of the project (another
@@ -169,10 +171,8 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 		stored, err := in.stored.NextStoredMessage(ctx, subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			if !anchored && retainedStore {
-				err := fmt.Errorf("no retained replay anchor for %s's store and run", project)
-				in.logger().Warn(fillReadFailedLine, "project", project, "subject", subject,
-					"stateId", *current.stateID, "run", logValue(current.run), "error", err)
-				return fillUnavailable, err
+				in.stopAt(project, current)
+				return fillGap, nil
 			}
 			ended, more, err := in.fillEnd(ctx, project, identity, subject, next)
 			if err != nil {
@@ -231,6 +231,9 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			continue
 		}
 		result = fillGap
+		if step == fillBoundary {
+			result = fillBlocked
+		}
 		if step == fillMoved {
 			result = fillUnavailable
 		}
@@ -253,8 +256,9 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 //     ReadReasonAddress) owed with no holder where the cursor does not owe it yet, so the read it
 //     calls for is made as any owed read is. A message at or below the cursor moves no cursor, and
 //     the stream position still moves to it where it stands below.
-//   - A message of a store the cursor drops, or of another store (outcomeForgotten,
-//     outcomeOtherStore), is skipped: its own delivery calls for what it calls for.
+//   - A message of a store the cursor drops (outcomeForgotten) is skipped. An unverified other
+//     store is a boundary: a later message cannot move stream progress past a possible new
+//     baseline before a read orders both stores.
 //   - A message that does not follow the cursor stops at missing sequences or a counter
 //     rollback. A good snapshot later authorizes replay across that boundary.
 //   - A message refused for good advances the cursor without its events and owes refused via
@@ -279,17 +283,31 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 	if err != nil {
 		return fillMoved, err
 	}
+	if current.holdsStore(message.StateID) && current.run != nil && current.lastSeq != nil &&
+		message.Run != *current.run && message.Seq <= *current.lastSeq {
+		// A lower counter of another run cannot be ordered by the cursor alone. Owe the read even if
+		// a crowded delivery already acknowledged this message.
+		if err := oweAgain(ctx, tx, project, identity, []string{ReadReasonBoot}); err != nil {
+			return fillMoved, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fillMoved, fmt.Errorf("commit the retained run boundary of %s: %w", project, err)
+		}
+		return fillBoundary, nil
+	}
 	result, reason := judge(current, held, source, message, false, false)
 	switch result {
 	case outcomeDone:
-	case outcomeForgotten, outcomeOtherStore:
+	case outcomeForgotten:
 		return fillSkipped, nil
+	case outcomeOtherStore:
+		return fillBoundary, nil
 	default:
 		in.stopAt(project, current)
 		return fillStopped, nil
 	}
 	err = func() error {
-		moved, err := takeMessage(ctx, tx, project, message, len(stored.Data), current, held, stored.Subject, int64(stored.Sequence))
+		moved, err := takeMessage(ctx, tx, project, message, len(stored.Data), current, held, stored.Subject, int64(stored.Sequence), nil)
 		if err != nil {
 			return err
 		}
@@ -446,13 +464,12 @@ func (in *Intake) streamFloor(ctx context.Context) *int64 {
 	return &floor
 }
 
-// replaySnapshot records retained messages before a good snapshot can replace observations. The
-// snapshot verifies the daemon, store, run and upper sequence; within that prefix it authorizes
-// crossing missing intervals, not discarding later retained transitions. Messages committed while
-// the snapshot was fetched are replayed too. A stream failure leaves the fetched answer pending
-// and retries without recording it.
+// A snapshot authorizes missing intervals, not replacement of retained transitions. The cursor's
+// run identifies its own suffix even when the snapshot verifies a different run or store. The
+// stream end observed at the start bounds the scan; a later old-baseline message after a newer
+// snapshot-baseline message defers the cutover until a later snapshot can order both.
 func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *wholeRead) error {
-	if in.stored == nil || read.failure != nil || read.stateID == nil || read.stateSeq == nil {
+	if in.stored == nil {
 		return nil
 	}
 	project := owed.source.Project
@@ -460,25 +477,60 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *whole
 	if err != nil || !found {
 		return err
 	}
-	if source.Identity() != read.source || !current.follows(read.source) || !current.holdsStore(*read.stateID) {
+	if source.Identity() != read.source || !current.follows(read.source) || current.stateID == nil || current.lastSeq == nil {
+		return nil
+	}
+	if read.failure != nil {
+		if current.streamSeq == nil {
+			read.observed = false
+		}
+		return nil
+	}
+	if read.stateID == nil || read.stateSeq == nil {
+		return nil
+	}
+	if owed.noGap() && current.keeps(owed, read) {
 		return nil
 	}
 	subject, next := stateSubject, uint64(1)
 	if current.streamSubject != nil {
 		subject = *current.streamSubject
 	}
-	if current.streamSeq != nil {
+	anchored := current.streamSeq != nil
+	if anchored {
 		next = uint64(*current.streamSeq) + 1
 	}
-	seekingRun := read.stateRun != nil && (current.run == nil || *current.run != *read.stateRun)
-	for {
+	sameRun := current.holdsStore(*read.stateID) && current.run != nil && read.stateRun != nil && *current.run == *read.stateRun
+	anchored = anchored || sameRun
+	retainedStore := false
+	finish := func() error {
+		if !anchored && retainedStore {
+			return fmt.Errorf("no verified snapshot replay anchor for %s's retained store and run", project)
+		}
+		return in.replayOne(ctx, project, read, nil, bus.StoredMessage{})
+	}
+	through, err := in.stored.LastStoredSequence(ctx, subject)
+	if err != nil {
+		return fmt.Errorf("read the retained replay boundary of %s: %w", project, err)
+	}
+	pastLive := false
+	lastCursor := *current.lastSeq
+	progress := time.Now()
+	for next <= through {
+		if owed.message != nil && time.Since(progress) >= applyLastRetry {
+			in.inProgress(owed.message)
+			progress = time.Now()
+		}
 		stored, err := in.stored.NextStoredMessage(ctx, subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return in.replayOne(ctx, project, read, nil, bus.StoredMessage{})
+			return finish()
 		}
 		if err != nil {
 			in.logger().Warn(fillReadFailedLine, "project", project, "subject", subject, "seq", next, "error", err)
 			return fmt.Errorf("read retained state messages before recording %s's snapshot: %w", project, err)
+		}
+		if stored.Sequence > through {
+			return finish()
 		}
 		next = stored.Sequence + 1
 		envelope, of, snapshot := payloadHead(stored.Data)
@@ -486,34 +538,57 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, read *whole
 			continue
 		}
 		message, err := decodeStateMessage(envelope, stored.Data)
-		if err != nil || message.StateID != *read.stateID {
+		if err != nil {
 			continue
 		}
-		if seekingRun {
-			if message.Run != *read.stateRun {
-				if current.lastSeq != nil && message.Seq > *current.lastSeq {
-					return fmt.Errorf("no verified snapshot replay anchor for %s's retained run %s", project, message.Run)
-				}
+		retainedStore = retainedStore || current.holdsStore(message.StateID)
+		ofCursor := current.holdsStore(message.StateID) && current.run != nil && message.Run == *current.run
+		ofSnapshot := message.StateID == *read.stateID && (read.stateRun == nil || message.Run == *read.stateRun)
+		if !anchored {
+			if !ofCursor {
 				continue
 			}
-			seekingRun = false
-		} else if read.stateRun != nil && message.Run != *read.stateRun {
-			// The next run is outside this snapshot's authority. Its delivery remains queued.
-			return in.replayOne(ctx, project, read, nil, bus.StoredMessage{})
+			anchored = true
 		}
-		if message.Seq > *read.stateSeq {
-			return in.replayOne(ctx, project, read, nil, bus.StoredMessage{})
+		if !ofCursor && !ofSnapshot {
+			if sameRun && current.streamSeq == nil {
+				continue
+			}
+			if current.holdsStore(message.StateID) {
+				// A third run in the cursor's store is outside both identified sequences.
+				return finish()
+			}
+			continue
+		}
+		if ofSnapshot && message.Seq > *read.stateSeq {
+			if current.holdsStore(*read.stateID) &&
+				(read.stateRun == nil || current.run == nil || *read.stateRun == *current.run) {
+				return finish()
+			}
+			pastLive = true
+			continue
+		}
+		if pastLive {
+			if ofCursor && message.Seq > lastCursor {
+				read.deferred = true
+				return finish()
+			}
+			continue
 		}
 		if err := in.replayOne(ctx, project, read, &message, stored); err != nil {
 			return err
 		}
-		subject = stored.Subject
+		if ofCursor && !message.More {
+			lastCursor = max(lastCursor, message.Seq)
+		}
+		if read.floor == nil || int64(stored.Sequence) > *read.floor {
+			read.replayFloor = int64(stored.Sequence)
+			read.floor = &read.replayFloor
+		}
 	}
+	return finish()
 }
 
-// replayOne takes a retained message within read's verified prefix, even across missing sequence
-// intervals. A nil message completes the prefix's surviving held parts. Parts with a missing
-// continuation are recorded before the next transaction, never deleted with the snapshot.
 func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead, message *stateMessage, stored bus.StoredMessage) error {
 	tx, err := in.pool.Begin(ctx)
 	if err != nil {
@@ -524,8 +599,27 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 	if err != nil || !found {
 		return err
 	}
-	if source.Identity() != read.source || !current.follows(read.source) || !current.holdsStore(*read.stateID) {
+	if source.Identity() != read.source || !current.follows(read.source) || current.stateID == nil {
 		return nil
+	}
+	replayed := read.replaySeq
+	take := func(message stateMessage, bytes int, held []part, subject string, sequence int64) error {
+		position := current
+		var keep *cursor
+		if !current.holdsStore(message.StateID) || (current.run != nil && *current.run != message.Run) {
+			if message.StateID != *read.stateID || (read.stateRun != nil && message.Run != *read.stateRun) {
+				return fmt.Errorf("no verified snapshot replay anchor for %s's retained run %s", project, message.Run)
+			}
+			// Keep the old baseline until the snapshot commits, so a retry or take-over can still
+			// identify old-store messages interleaved with the verified snapshot's prefix.
+			keep = &current
+			position.lastSeq, position.run, position.stateID = &replayed, &message.Run, &message.StateID
+		}
+		_, err := takeMessage(ctx, tx, project, message, bytes, position, held, subject, sequence, keep)
+		if err == nil && keep != nil && !message.More && message.Seq > replayed {
+			replayed = message.Seq
+		}
+		return err
 	}
 	held, err := heldParts(ctx, tx, project)
 	if err != nil {
@@ -533,10 +627,14 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 	}
 	if len(held) > 0 {
 		last := held[len(held)-1]
-		if last.lastSeq <= *read.stateSeq && (message == nil || (message.Seq > last.lastSeq && !message.continues(last))) {
+		ofCursor := current.holdsStore(last.stateID) && current.run != nil && last.run == *current.run
+		covered := ofCursor || (last.stateID == *read.stateID && last.lastSeq <= *read.stateSeq &&
+			(read.stateRun == nil || last.run == *read.stateRun))
+		if covered && (message == nil || (!message.continues(last) &&
+			(message.Run != last.run || message.StateID != last.stateID || message.Seq > last.lastSeq))) {
 			complete := stateMessage{Project: project, Run: last.run, StateID: last.stateID,
 				FirstSeq: last.firstSeq, Seq: last.lastSeq, At: read.at, Events: last.events}
-			if _, err := takeMessage(ctx, tx, project, complete, last.bytes, current, held[:len(held)-1], "", 0); err != nil {
+			if err := take(complete, last.bytes, held[:len(held)-1], "", 0); err != nil {
 				return err
 			}
 			_, current, _, err = lockPosition(ctx, tx, project)
@@ -547,17 +645,7 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 		}
 	}
 	if message != nil {
-		// A verified snapshot of a new run authorizes its counter rollback, not old higher
-		// sequences retained from the run before the restore.
-		if read.stateRun != nil && message.Run == *read.stateRun && current.run != nil &&
-			*current.run != message.Run && current.lastSeq != nil && message.Seq <= *current.lastSeq {
-			if _, err := tx.Exec(ctx, `update legion_event_cursors set last_seq = null, run = $2,
-				stream_seq = null, stream_subject = null where project = $1`, project, message.Run); err != nil {
-				return err
-			}
-			current.lastSeq = nil
-		}
-		if _, err := takeMessage(ctx, tx, project, *message, len(stored.Data), current, held, stored.Subject, int64(stored.Sequence)); err != nil {
+		if err := take(*message, len(stored.Data), held, stored.Subject, int64(stored.Sequence)); err != nil {
 			if refusedForGood(err) != nil {
 				_ = tx.Rollback(ctx)
 				return in.skipRefused(ctx, project, *message, stored.Subject, int64(stored.Sequence))
@@ -565,5 +653,9 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	read.replaySeq = replayed
+	return nil
 }

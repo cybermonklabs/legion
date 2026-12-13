@@ -3295,10 +3295,14 @@ A trigger of the table (`legion_event_cursors_stream_seq_stale`) clears both whe
 A fill reads the stream from the sequence after the position to its end, with a stored-message read (STREAM.MSG.GET with `next_by_subj`), a grant Dispatch's NATS user holds already, which takes no message of the durable's window.
 With no stream position, the fill starts at sequence 1, the first retained message where earlier ones expired, and seeks a message matching both the cursor's store and run before taking higher sequences.
 Older retained runs, including higher counters left before a same-store restore, are not replayed as the restored daemon's new moves.
-If same-store messages remain but no matching run can be found, the runner retries with an explicit missing-anchor warning and records no snapshot over that unproven timeline.
+If same-store messages remain but no matching run can be found, the fill leaves the baseline unchanged and permits the read rule to request a snapshot.
+A good snapshot naming the cursor's own store and run can establish the missing stream position without reapplying predecessor runs.
+A failed answer records no unverified observations on that legacy baseline; an answer naming another run still needs a retained anchor for the cursor's run.
 Stream-get failures are also retried in place, with the message kept in hand and the existing retry backoff; they never prove that messages are missing.
 It skips each message that is no state message of the project, another key's, one that does not decode and a snapshot answer's part, which shares the lane, and judges each of the project's on the cursor as its delivery would be judged, in a transaction of its own, taking it as that delivery would take it.
-It skips a message of a store the cursor drops or of another store, whose own delivery calls for what it calls for; it stops at missing sequences, a boot that does not follow, or a part that does not continue the held parts.
+It skips a message of a store the cursor drops, whose own delivery calls for what it calls for.
+It stops at a message of an unverified other store, or a different run in the cursor's store whose counter is not above the cursor, because stream progress past it could hide a new baseline's retained prefix.
+It also stops at missing sequences, a boot that does not follow, or a part that does not continue the held parts.
 A message the database refuses for good advances the cursor without its own events and owes a `refused` read; later retained transitions are still applied separately, and the read's observations stay pending if its snapshot is ahead.
 Where it reaches the stream's end with `gap` owed, it reads the stream once more under the cursor's lock, and where nothing was stored meanwhile it takes `gap` out of the reasons owed and clears the holder only where nothing remains owed; with no `gap` owed it makes neither that extra stream read nor a row update.
 A message a fill takes holds no read and is acknowledged at its own delivery, which finds it at or below the cursor.
@@ -3308,6 +3312,18 @@ The read rule decides again on the cursor the fill left, so a read that the gap 
 A remaining gap requires a good snapshot to authorize crossing the missing interval, not merging later retained moves.
 Before recording that snapshot, the intake replays retained messages in its verified store/run prefix up to `stateSeq`, each separately, then records only snapshot values that still differ (`Intake.replaySnapshot`).
 This includes moves committed after the pre-read fill while the daemon fetched the snapshot.
+When the snapshot changes the run or store, the cursor still identifies its own retained suffix, including counters above a restored snapshot's lower counter.
+The intake records that suffix and the verified snapshot's retained prefix in stored order before the snapshot's remaining observations.
+It keeps the old store/run baseline until the snapshot commits, so interleaved old-store messages remain identifiable through retries.
+Replay ends at the stream sequence observed when it starts, so a continuously publishing lane cannot extend it forever.
+If a message of the new run or store above the snapshot is followed by another message of the old cursor's run or store, the snapshot's observations and baseline switch wait.
+The durable stream position stays before that newer message, and each replay transaction before it is kept.
+The `legion_reads` row remains a good read with no observations written, and `legion intake: whole read` has `ok=true`, `rows=0` and `deferred=true`.
+A good bus answer still retires a typed address in that record; deferral never reads the address instead.
+The same reasons stay owed and the read's start is recorded, so the holder's redelivery or the existing take-over/message path fetches again only when the ordinary minute permits it.
+That later snapshot covers the previously newer messages, then replay records both identified sequences in stream order before switching the baseline.
+An ordinary same-store/same-run message above a snapshot does not use this deferral.
+Long replays periodically tell NATS that the actual triggering delivery remains in hand, using the fill's progress interval.
 Surviving committed parts of a split transaction are recorded before later transactions even if another part is missing.
 A starting read establishes the initial baseline where no daemon/store is recorded.
 A person's write of the setting explicitly restarts that baseline, including a write of the same address; it does not replay history before the reset.

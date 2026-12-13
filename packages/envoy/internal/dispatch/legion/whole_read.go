@@ -208,12 +208,13 @@ func (in *Intake) makeRead(ctx context.Context, attempt *messageAttempt, read ow
 	// read, at the most (fetchSnapshot), 70 s: the message is still in hand, and this restarts its
 	// stateAckWait of two minutes.
 	in.inProgress(attempt.msg)
+	read.message = attempt.msg
 	recorded, err := in.readWhole(ctx, read, &attempt.pending)
 	if err != nil {
 		return outcomeDone, err
 	}
 	if recorded != nil {
-		attempt.readMade, attempt.readGood = true, recorded.failure == nil
+		attempt.readMade, attempt.readGood = true, recorded.failure == nil && !recorded.deferred
 	}
 	return outcomeAgain, nil
 }
@@ -243,11 +244,14 @@ type wholeRead struct {
 	started time.Time
 	at      time.Time
 	took    time.Duration
-	// floor is the notification stream's last sequence on the state lanes, read before the read
-	// began (Intake.streamFloor), and nil where it was not read: a good read that moves the cursor
-	// to its snapshot sets the cursor's stream position to it (cursor.afterRead), since every state
-	// message past the snapshot was committed after the daemon took it, and so stored after floor.
+	// The pre-fetch stream floor keeps later live messages reachable. Replay can extend it over
+	// recorded arrivals, but not over a suffix above the snapshot's counter.
 	floor *int64
+	// The snapshot prefix needs its own counter while the durable cursor still identifies the
+	// old run/store; otherwise a retry can confuse restored low counters with old high ones.
+	replaySeq, replayFloor int64
+	// A good answer may not yet authorize the baseline switch across an interleaved live suffix.
+	deferred bool
 	// failure is why the read is a failed one, nil for a good read.
 	failure error
 	// transport is how the read took its state (transportSnapshot, transportAddress), request the
@@ -444,10 +448,8 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 		}
 		*pending = read
 	}
-	if !owed.noGap() {
-		if err := in.replaySnapshot(ctx, owed, read); err != nil {
-			return nil, err
-		}
+	if err := in.replaySnapshot(ctx, owed, read); err != nil {
+		return nil, err
 	}
 	recorded, err := in.finishWhole(ctx, owed, read)
 	if err != nil {
@@ -654,6 +656,9 @@ func (in *Intake) logRead(owed owedRead, read *wholeRead, rows int64, retired bo
 	if read.unaccepted != "" {
 		attributes = append(attributes, "unaccepted", read.unaccepted)
 	}
+	if read.deferred {
+		attributes = append(attributes, "deferred", true)
+	}
 	if read.failure != nil {
 		attributes = append(attributes, "error", read.failure.Error())
 	}
@@ -722,7 +727,7 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 		return false, 0, false, nil
 	}
 	kept := current.keeps(owed, read)
-	if written, err = recordRead(ctx, tx, project, owed.reason, read, !kept); err != nil {
+	if written, err = recordRead(ctx, tx, project, owed.reason, read, !kept && !read.deferred); err != nil {
 		return false, 0, false, err
 	}
 	if retires && source.typed() {
@@ -730,10 +735,21 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 			return false, 0, false, err
 		}
 	}
-	if err := writeCursor(ctx, tx, project, current.afterRead(owed, read)); err != nil {
+	next := current.afterRead(owed, read)
+	if err := writeCursor(ctx, tx, project, next); err != nil {
 		return false, 0, false, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
 	}
+	if read.failure == nil && !kept && next.streamSeq != nil &&
+		(!current.holdsStore(*read.stateID) || (current.lastSeq != nil && *read.stateSeq < *current.lastSeq)) {
+		// The old-build rollback trigger cannot distinguish an explicit unchanged stream position
+		// from an old writer that omitted it. Restore the verified position under the same lock.
+		if _, err := tx.Exec(ctx, `update legion_event_cursors set stream_seq = $2, stream_subject = $3 where project = $1`,
+			project, next.streamSeq, next.streamSubject); err != nil {
+			return false, 0, false, err
+		}
+	}
 	switch {
+	case read.deferred && read.failure == nil:
 	case kept:
 		if err := keepPending(ctx, tx, project, read); err != nil {
 			return false, 0, false, err
