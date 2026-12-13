@@ -20,10 +20,9 @@ import (
 //     and the options' (the fixtures TestFirstLoadOptionsAnswerTheirShape writes), each of which
 //     must exist;
 //   - and an empty answer of each default and each option, read from an issue with no checks, no
-//     comments, no messages, no asks and no requirements, the events below its first, and the
-//     sessions an id no session holds names. An answer that holds no row matches the default's
-//     shape and the option's both, which is why the operation's 200 is an anyOf of them and no
-//     oneOf (routeAnswer.Narrowed).
+//     comments, no messages, no asks and no requirements, and the events below its first. An
+//     answer that holds no row matches the default's shape and the option's both, which is why
+//     the operation's 200 is an anyOf of them and no oneOf (routeAnswer.Narrowed).
 func TestFirstLoadGoldensMatchTheirSchemas(t *testing.T) {
 	t.Parallel()
 	contract := newFirstLoadContract(t)
@@ -69,7 +68,7 @@ func TestFirstLoadGoldensMatchTheirSchemas(t *testing.T) {
 			issue("/results?check_words=none"), issue("/results?results=standing&check_words=none"),
 			issue("/results?check=" + firstLoadDrawn), issue("/results?check=" + firstLoadDrawn + "&results=none"),
 			issue(""), issue("?artifacts=brief"),
-			"/api/v1/agents?id=ses-nobody", "/api/v1/agents?role=nobody",
+			"/api/v1/agents/states?id=ses-nobody", "/api/v1/agents/states?role=nobody",
 			issue("/events?limit=200&order=desc&before=1"), issue("/events?limit=200&order=desc&before=1&fields=marks"),
 			issue("/events?limit=1&order=desc&before=1"), issue("/events?limit=1&order=desc&before=1&fields=marks"),
 			issue("/comments"), issue("/comments?limit=20&person=in&order=activity"),

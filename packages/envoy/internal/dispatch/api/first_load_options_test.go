@@ -593,8 +593,8 @@ type firstLoadDefault struct {
 // firstLoadIssuePath is the issue's route with suffix.
 func firstLoadIssuePath(suffix string) string { return "/api/v1/issues/" + firstLoadIssue + suffix }
 
-// firstLoadDefaults are the fourteen default answers, each with the query the page sends it with:
-// the results; the issue read; agents; the events list as Threads pages it (threadEventsQuery,
+// firstLoadDefaults are the thirteen default answers, each with the query the page sends it with:
+// the results; the issue read; the events list as Threads pages it (threadEventsQuery,
 // limit=200&order=desc) and the head Conversation reads (IssueReadMark, limit=1&order=desc); the
 // comments list with no option and the comment thread page (listComments' shapedComments and
 // readCommentThreadPage branches); the messages list with no outline and the message thread page
@@ -606,7 +606,6 @@ func firstLoadIssuePath(suffix string) string { return "/api/v1/issues/" + first
 var firstLoadDefaults = []firstLoadDefault{
 	{"results", firstLoadIssuePath("/results")},
 	{"issue", firstLoadIssuePath("")},
-	{"agents", "/api/v1/agents"},
 	{"events", firstLoadIssuePath("/events?limit=200&order=desc")},
 	{"events-head", firstLoadIssuePath("/events?limit=1&order=desc")},
 	{"comments", firstLoadIssuePath("/comments")},
@@ -730,7 +729,7 @@ func firstLoadGoldenText(t *testing.T, target string, caller firstLoadCaller, an
 }
 
 // TestFirstLoadOptionsLeaveTheDefaultAnswer is the compatibility control of the first-load options:
-// each of the fourteen default answers an option branches from (firstLoadDefaults), read
+// each of the thirteen default answers an option branches from (firstLoadDefaults), read
 // over the seed as the page reads it (Dispatch-Trees: 1, as alice), answers its committed
 // compatibility golden (testdata/first_load/<name>.json): its status, its ETag, and its body,
 // ordering, paging fields and display trees included, every value that varies by run held as
@@ -812,7 +811,6 @@ var firstLoadValidatorRows = []firstLoadValidatorRow{
 	{"results", firstLoadIssuePath("/results?check=" + firstLoadDrawn + "&results=none")},
 	{"issue", firstLoadIssuePath("?artifacts=brief")},
 	{"messages", firstLoadIssuePath("/messages?outline=true")},
-	{"agents", "/api/v1/agents?id=" + firstLoadPlanner + "&role=reviewer"},
 	{"asks", firstLoadIssuePath("/asks?state=all&words=none")},
 	{"coverage", firstLoadIssuePath("/coverage?words=none")},
 	{"decisions", firstLoadIssuePath("/decisions?outline=true")},
@@ -983,24 +981,12 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 		{name: "artifacts=brief", fixture: "issue.artifacts-brief", target: firstLoadIssuePath("?artifacts=brief"), check: firstLoadBriefIssue},
 		// The messages outline.
 		{name: "messages outline=true", fixture: "messages.outline", target: firstLoadIssuePath("/messages?outline=true"), check: firstLoadOutline},
-		// Named sessions and roles.
-		{name: "agents id=", fixture: "agents.id", target: "/api/v1/agents?id=" + firstLoadPlanner, check: firstLoadAgents(firstLoadPlanner)},
-		{name: "agents role=", fixture: "agents.role", target: "/api/v1/agents?role=implementer", check: firstLoadAgents(firstLoadImplementer, firstLoadStalled)},
-		{name: "agents id= and role=", fixture: "agents.id-role", target: "/api/v1/agents?id=" + firstLoadPlanner + "&role=reviewer", check: firstLoadAgents(firstLoadReviewer, firstLoadPlanner)},
-		{name: "agents two ids", target: "/api/v1/agents?id=" + firstLoadTester + "&id=" + firstLoadPlanner, check: firstLoadAgents(firstLoadTester, firstLoadPlanner)},
-		{name: "agents an id no session holds", target: "/api/v1/agents?id=ses-nobody", check: firstLoadAgents()},
-		{
-			name: "agents session= is the acting session beside id=", caller: firstLoadAgent,
-			target: "/api/v1/agents?session=" + firstLoadPlanner + "&id=" + firstLoadTester, check: firstLoadAgents(firstLoadTester),
-		},
-		{
-			name: "agents session= is the acting session beside role=", caller: firstLoadAgent,
-			target: "/api/v1/agents?session=" + firstLoadPlanner + "&role=tester", check: firstLoadAgents(firstLoadTester),
-		},
-		{name: "agents session= alone reads the whole list", caller: firstLoadAgent, target: "/api/v1/agents?session=" + firstLoadPlanner, check: firstLoadWholeAgents},
-		{name: "agents 100 ids and roles", target: "/api/v1/agents?" + firstLoadNamedSessions(99, 1).Encode(), check: firstLoadAgents(firstLoadPlanner, firstLoadStalled, firstLoadImplementer)},
-		{name: "agents 101 ids", target: "/api/v1/agents?" + firstLoadNamedSessions(101, 0).Encode(), check: firstLoadRefused},
-		{name: "agents 100 ids and a role", target: "/api/v1/agents?" + firstLoadNamedSessions(100, 1).Encode(), check: firstLoadRefused},
+		// States of the sessions and roles the page names, through the registry's shared route.
+		{name: "agent states id=", fixture: "agent-states.id", target: "/api/v1/agents/states?id=" + firstLoadPlanner, check: firstLoadAgentStates(firstLoadPlanner)},
+		{name: "agent states role=", fixture: "agent-states.role", target: "/api/v1/agents/states?role=implementer", check: firstLoadAgentStates(firstLoadImplementer, firstLoadStalled)},
+		{name: "agent states id= and role=", fixture: "agent-states.id-role", target: "/api/v1/agents/states?id=" + firstLoadPlanner + "&role=reviewer", check: firstLoadAgentStates(firstLoadPlanner, firstLoadReviewer)},
+		{name: "agent states two ids", target: "/api/v1/agents/states?id=" + firstLoadTester + "&id=" + firstLoadPlanner, check: firstLoadAgentStates(firstLoadPlanner, firstLoadTester)},
+		{name: "agent states an id no session holds", target: "/api/v1/agents/states?id=ses-nobody", check: firstLoadAgentStates()},
 		// Event marks.
 		{name: "events fields=marks", fixture: "events.fields-marks", target: firstLoadIssuePath("/events?limit=200&order=desc&fields=marks"), check: firstLoadEventMarks(firstLoadIssuePath("/events?limit=200&order=desc"))},
 		{name: "events head fields=marks", fixture: "events-head.fields-marks", target: firstLoadIssuePath("/events?limit=1&order=desc&fields=marks"), check: firstLoadEventMarks(firstLoadIssuePath("/events?limit=1&order=desc"))},
@@ -1054,8 +1040,6 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 		{"check= empty", results + "?check="},
 		{"artifacts=bogus", firstLoadIssuePath("?artifacts=bogus")},
 		{"outline=bogus", firstLoadIssuePath("/messages?outline=bogus")},
-		{"agents id= empty", "/api/v1/agents?id="},
-		{"agents role= empty", "/api/v1/agents?role="},
 		{"events fields=bogus", firstLoadIssuePath("/events?limit=200&order=desc&fields=bogus")},
 		{"events head fields=bogus", firstLoadIssuePath("/events?limit=1&order=desc&fields=bogus")},
 		{"comments thread page replies=bogus", firstLoadIssuePath("/comments?limit=20&person=in&order=activity&replies=bogus")},
@@ -1085,27 +1069,6 @@ func firstLoadRefused(t *testing.T, _ *firstLoadWorld, got firstLoadAnswer) {
 	if err := json.Unmarshal(got.body, &refusal); err != nil || refusal.Code != "INVALID_QUERY" {
 		t.Fatalf("answered 400 %s, want the code INVALID_QUERY", got.body)
 	}
-}
-
-// firstLoadNamedSessions is a query naming ids ids and roles roles: ses-planner first, then
-// sessions no listener holds, and the role implementer, then roles nobody holds.
-func firstLoadNamedSessions(ids, roles int) url.Values {
-	query := url.Values{}
-	for index := range ids {
-		if index == 0 {
-			query.Add("id", firstLoadPlanner)
-			continue
-		}
-		query.Add("id", fmt.Sprintf("ses-unknown-%03d", index))
-	}
-	for index := range roles {
-		if index == 0 {
-			query.Add("role", "implementer")
-			continue
-		}
-		query.Add("role", fmt.Sprintf("role-unknown-%03d", index))
-	}
-	return query
 }
 
 // firstLoadStandingFields are the standing fields a narrowed result keeps:
@@ -1700,47 +1663,40 @@ func firstLoadThreadRoot(t *testing.T, row any, key string) string {
 	return id
 }
 
-// firstLoadAgents checks the default list's rows of the named sessions alone, in the
-// default's order.
-func firstLoadAgents(sessions ...string) func(*testing.T, *firstLoadWorld, firstLoadAnswer) {
+// firstLoadAgentStates compares every states field with the full roster read, keeping its
+// naming and state fields and the unresponsive session's heartbeat.
+func firstLoadAgentStates(sessions ...string) func(*testing.T, *firstLoadWorld, firstLoadAnswer) {
 	return func(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
 		t.Helper()
 		if got.status != http.StatusOK {
 			t.Fatalf("answered %d %s, want 200", got.status, firstLoadAbbreviate(got.body))
 		}
 		want := []any{}
-		for _, row := range firstLoadArray(t, "the default agents", w.decoded(t, "/api/v1/agents")) {
-			if id, _ := firstLoadObject(t, "an agents row", row)["session_id"].(string); slices.Contains(sessions, id) {
-				want = append(want, row)
+		for _, value := range firstLoadArray(t, "the full agents list", w.decoded(t, "/api/v1/agents")) {
+			row := firstLoadObject(t, "an agents row", value)
+			if id, _ := row["session_id"].(string); !slices.Contains(sessions, id) {
+				continue
 			}
+			state := map[string]any{}
+			for _, field := range []string{"session_id", "title", "dir", "machine_id", "host", "roles", "capabilities", "state", "last_seen"} {
+				state[field] = row[field]
+			}
+			if state["state"] == "live" {
+				state["last_seen"] = nil
+			}
+			want = append(want, state)
 		}
+		sort.Slice(want, func(left, right int) bool {
+			return want[left].(map[string]any)["session_id"].(string) < want[right].(map[string]any)["session_id"].(string)
+		})
 		if len(want) != len(sessions) {
-			t.Fatalf("the default agents list holds %d of the sessions %v, want each", len(want), sessions)
+			t.Fatalf("the full agents list holds %d of %v, want each", len(want), sessions)
 		}
-		answer := firstLoadDecode(t, "the option's answer", got.body)
-		var answered, named []string
-		for _, row := range firstLoadArrayOr(answer) {
-			id, _ := firstLoadObject(t, "an agents row", row)["session_id"].(string)
-			answered = append(answered, id)
-		}
-		for _, row := range want {
-			id, _ := row.(map[string]any)["session_id"].(string)
-			named = append(named, id)
-		}
-		if !slices.Equal(answered, named) {
-			t.Fatalf("answers the sessions %v, want the named sessions and the holders of the named roles alone, %v", answered, named)
-		}
-		requireFirstLoadShape(t, answer, want)
+		requireFirstLoadShape(t, firstLoadDecode(t, "the states answer", got.body), map[string]any{
+			"items": want, "total": json.Number(strconv.Itoa(len(want))),
+			"limit": json.Number(strconv.Itoa(contracts.KnownSessionsMax)), "offset": json.Number("0"),
+		})
 	}
-}
-
-// firstLoadWholeAgents is the check of a read naming neither id nor role: the default list.
-func firstLoadWholeAgents(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
-	t.Helper()
-	if got.status != http.StatusOK {
-		t.Fatalf("answered %d %s, want 200", got.status, firstLoadAbbreviate(got.body))
-	}
-	requireFirstLoadShape(t, firstLoadDecode(t, "the option's answer", got.body), w.decoded(t, "/api/v1/agents"))
 }
 
 // firstLoadEventMarkFields are an event's fields fields=marks keeps, beside payload.id.
