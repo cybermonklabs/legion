@@ -3352,6 +3352,10 @@ linters:
       - path: ^internal/bus/bustest/narrow\.go$
         linters: [forbidigo]
         text: ^use of `[^`]*\.(JetStreamContext|StreamInfo|UpdateStream)`
+      # dispatch://INFRA-7058, dispatch://INFRA-7371
+      - path: ^internal/bus/bustest/provision\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(DeleteKeyValue|DeleteStream|JetStreamContext|StreamInfo)`
       # dispatch://INFRA-7058
       - path: ^internal/bus/client_state\.go$
         linters: [forbidigo]
@@ -3717,6 +3721,10 @@ linters:
       - path: ^internal/legionagents/store\.go$
         linters: [forbidigo]
         text: ^use of `[^`]*\.(EnsureKeyValue|JetStream|OpenKeyValue)`
+      # dispatch://INFRA-7058, dispatch://INFRA-8421
+      - path: ^internal/listenertest/listenertest\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/nats-io/(nats\.go)'
       # dispatch://INFRA-7058
       - path: ^internal/mcpbridge/bridge\.go$
         linters: [forbidigo]
@@ -3889,6 +3897,14 @@ linters:
       - path: ^presence/stop\.go$
         linters: [depguard]
         text: ^import 'github\.com/nats-io/(nats\.go|nats\.go/jetstream)'
+      # dispatch://INFRA-7058, dispatch://INFRA-7371
+      - path: ^testnatsstream/stream\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/(nats-io/nats\.go|sjawhar/envoy/internal/bus)'
+      # dispatch://INFRA-7058, dispatch://INFRA-7371
+      - path: ^testnatsstream/stream\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS|StreamInfo)`
       # dispatch://INFRA-7058
       - path: ^topology/fixed_infra-8632\.go$
         linters: [depguard]
