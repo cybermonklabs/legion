@@ -1405,18 +1405,14 @@ func meInboxTextOf(shape meInboxShape) *meInboxText {
 // lists read (meInboxPageRows), and only those rows' relations are read: the tuples between the
 // person's nodes and the nodes the rows are (meInboxPageEntries). A relation kind of which the
 // person's node holds no more tuples than the page has rows is read whole, once; any other is read
-// for each row. Out of the person that read is one probe of graph_tuples_current on the whole key,
-// a person node, kind and row. The row-comparison range keeps graph_tuples_current, where an
-// equality probe can instead read the person's other targets through graph_tuples_as_of_out.
-// Reading from the row's node instead reads every tuple pointing into the thread
-// (meInboxPageEntries gives the measurements). Into the person that read is
-// graph_tuples_as_of_out from the row's node, whose own tuples of a kind are few. It leaves out the
-// `to_kind <> 'value'` test, which every person node passes, so graph_tuples_as_of_in - keyed by
-// the person, which read all the person's tuples of a kind for each node it was asked about (the
-// scale check, c-p99: 8,002 probes, 71 s of 74, for the person whose history is a hundred times the
-// median) - is no index its plan can take. So the relations cost the state's rows and not the
-// person's history: every dismissal appends a dismissed tuple and every Mark all read a
-// read_through tuple for each thread it marks (api/read_marks.go), and a walk of every tuple read
+// for each row. At either end that read is one probe of graph_tuples_current on the whole key,
+// a person node, kind and row, however many versions the key holds. The row-comparison range
+// keeps graph_tuples_current, where an equality probe can instead read all the person's tuples of
+// a kind (meInboxPageEntries). The delivery kind into the person, which that index leaves out,
+// keeps its graph_tuples_as_of_out read from the row's node.
+// So the relations cost the state's rows and not the person's history: every dismissal appends a
+// dismissed tuple and every Mark all read a read_through tuple for each thread it marks
+// (api/read_marks.go), and a walk of every tuple read
 // all of them for every state. At 5,000 dismissed threads it read state=inbox in 71 ms and
 // state=unread in 93 ms, against 12 ms and 11 ms at 250, over the same rows in either state;
 // reading that walk and keeping the state's nodes left state=inbox at 89 ms, since the plan merged
@@ -1639,18 +1635,25 @@ func meInboxWalkedEntries(shape meInboxShape, atHorizon string, readKind func(st
 // ways (kind_reads). A kind of which the person's node holds no more tuples at that end than the
 // page has rows is read whole: every tuple of that kind at the person's node, the newest of each
 // relation (graphstore.CurrentTupleRead), into the node through graph_tuples_as_of_in and out of it
-// through an index led by the node. Any other kind is read for each row: the relation into the
-// person from the row's node through graph_tuples_as_of_out, with `kind = any(...)`
-// (kind_lists_in), and the relation out of the person by one probe of graph_tuples_current on the
-// whole key, a person node, kind and row (graphstore.CurrentRelationRead, kind_lists_out). The
-// count that chooses stops one tuple past the page's rows, so a whole read never reads more tuples
-// than the page has rows, and the person's history past that is read neither way. A whole read is
+// through an index led by the node. Any other kind is read for each row by one probe of
+// graph_tuples_current on the whole key (graphstore.CurrentRelationRead): into the person from
+// the row's node (kind_lists_in), and out of the person from the person's node.
+// The delivery kind into the person keeps graph_tuples_as_of_out because graph_tuples_current
+// excludes it, and a limit there would not preserve the newest-by-seq rule. The count that
+// chooses stops one tuple past the page's rows, so a whole read never reads more tuples than
+// the page has rows, and the person's history past that is read neither way. A whole read is
 // one index range where a read for each row is an index descent a row: on c-p99's corpus the heavy
 // history's page of 4,001 rows read its two kinds out of the person whole, in place of 8,002
 // probes, and its statement ran in 129.8 ms against 171.9 ms (execution p50, timing off). Every
 // read cuts the tuples above the horizon before taking the newest tuple of each relation, and keeps
 // only asserted answers after, so a retraction hides its relation rather than exposing an older
 // assertion.
+//
+// An outbound kind with no standing relation to any page row needs neither a count nor a whole
+// read. Its lazy materialized probes stop at the first standing relation before the count gate;
+// a per-row choice then consumes the same probes, so no key is probed twice. A whole choice
+// leaves the rest unevaluated. The probes apply the horizon before choosing the newest tuple
+// and then require its assertion, so a retraction or a later event cannot make the kind stand.
 //
 // Under the statistics autoanalyze left on the Dismissed view's browser fixture, the generic
 // plan estimated one tuple a node and chose graph_tuples_as_of_out for the outbound equalities,
@@ -1677,13 +1680,6 @@ func meInboxPageEntries(atHorizon string, readKind func(string) string) string {
 		return `(select count(*) from (select from graph_tuples t where ` + narrow + `
 		            limit s.entries + 1) held) <= s.entries`
 	}
-	lists := func(name, direction string) string {
-		return name + `(node_kind, node_id, kinds) as materialized (
-		select r.node_kind, r.node_id, array_agg(r.kind) from kind_reads r
-		where r.direction = '` + direction + `' and not r.whole
-		group by r.node_kind, r.node_id
-	),`
-	}
 	return `
 	visible_rows(node_kind, node_id, page, moment, agent_session, agent) as materialized (
 		select p.node_kind, p.node_id, p.page, p.moment, p.agent_session, p.agent
@@ -1693,19 +1689,43 @@ func meInboxPageEntries(atHorizon string, readKind func(string) string) string {
 	page_size(entries) as materialized (
 		select count(*) from visible_rows
 	),
-	kind_reads(node_kind, node_id, kind, direction, whole) as materialized (
+	kind_reads(node_kind, node_id, kind, direction, whole, probe_kinds, probe_ids, probe_ats) as materialized (
 		select k.node_kind, k.node_id, k.kind, '` + meInboxInbound + `',
-		       ` + whole(`t.to_kind = k.node_kind and t.to_id = k.node_id and t.kind = k.kind and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+		       ` + whole(`t.to_kind = k.node_kind and t.to_id = k.node_id and t.kind = k.kind and t.to_kind <> '`+graphstore.KindValue+`'`) + `,
+		       null::text[], null::text[], null::timestamptz[]
 		from kinds_in k cross join page_size s
 		where ` + readKind("k.kind") + `
 		union all
-		select k.node_kind, k.node_id, k.kind, '` + meInboxOutbound + `',
-		       ` + whole(`t.from_kind = k.node_kind and t.from_id = k.node_id and t.kind = k.kind`) + `
-		from kinds_out k cross join page_size s
-		where ` + readKind("k.kind") + `
+		select kk.node_kind, kk.node_id, kk.kind, '` + meInboxOutbound + `',
+		       picked.whole, picked.node_kinds, picked.node_ids, picked.ats
+		from kinds_out kk cross join page_size s
+		cross join lateral (
+			with probes as materialized (
+				select p.node_kind, p.node_id, stated.at
+				from visible_rows p
+				cross join lateral (` + graphstore.CurrentRelationRead(`kk.node_kind`, `kk.node_id`, `kk.kind`, `p.node_kind`, `p.node_id`, `t.at, t.asserted`, atHorizon) + `) stated
+				where stated.asserted
+			),
+			choice(whole) as materialized (
+				select ` + whole(`t.from_kind = kk.node_kind and t.from_id = kk.node_id and t.kind = kk.kind`) + `
+				where exists (select from probes)
+			)
+			select c.whole,
+			       case when not c.whole then array(select p.node_kind from probes p) end as node_kinds,
+			       case when not c.whole then array(select p.node_id from probes p) end as node_ids,
+			       case when not c.whole then array(select p.at from probes p) end as ats
+			from choice c
+		) picked
+		where ` + readKind("kk.kind") + `
 	),
-	` + lists("kind_lists_in", meInboxInbound) + `
-	` + lists("kind_lists_out", meInboxOutbound) + `
+	kind_lists_in(node_kind, node_id, kinds, delivered) as materialized (
+		select t.node_kind, t.node_id,
+		       array_agg(t.kind) filter (where ` + meInboxOutOfPerson + `),
+		       array_agg(t.kind) filter (where not (` + meInboxOutOfPerson + `))
+		from kind_reads t
+		where t.direction = '` + meInboxInbound + `' and not t.whole
+		group by t.node_kind, t.node_id
+	),
 	related(node_kind, node_id, kind, direction, at) as (
 		select stated.from_kind, stated.from_id, r.kind, r.direction, stated.at
 		from kind_reads r
@@ -1716,10 +1736,19 @@ func meInboxPageEntries(atHorizon string, readKind func(string) string) string {
 		select p.node_kind, p.node_id, stated.kind, '` + meInboxInbound + `', stated.at
 		from visible_rows p
 		cross join kind_lists_in k
-		cross join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind`, `t.kind, t.at, t.asserted`,
-		`t.from_kind = p.node_kind and t.from_id = p.node_id and t.kind = any(k.kinds)
-				and t.to_kind = k.node_kind and t.to_id = k.node_id and `+atHorizon) + `) stated
+		cross join lateral unnest(k.kinds) ki(kind)
+		cross join lateral (` + graphstore.CurrentRelationRead(`p.node_kind`, `p.node_id`, `ki.kind`, `k.node_kind`, `k.node_id`, `t.kind, t.at, t.asserted`, atHorizon) + `) stated
 		where stated.asserted
+		union all
+		-- graph_tuples_current excludes the delivery kind, and graph_tuples_as_of_out orders versions
+		-- by at, so a limit of one there would mistake a backfill for the newest tuple by seq.
+		select p.node_kind, p.node_id, stated.kind, '` + meInboxInbound + `', stated.at
+		from visible_rows p
+		cross join kind_lists_in k
+		cross join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind`, `t.kind, t.at, t.asserted`,
+		`t.from_kind = p.node_kind and t.from_id = p.node_id and t.kind = any(k.delivered)
+				and t.to_kind = k.node_kind and t.to_id = k.node_id and `+atHorizon) + `) stated
+		where k.delivered is not null and stated.asserted
 		union all
 		select stated.to_kind, stated.to_id, r.kind, r.direction, stated.at
 		from kind_reads r
@@ -1728,12 +1757,10 @@ func meInboxPageEntries(atHorizon string, readKind func(string) string) string {
 				and t.to_kind <> '`+graphstore.KindValue+`' and `+meInboxOutOfPerson+` and `+atHorizon) + `) stated
 		where r.direction = '` + meInboxOutbound + `' and r.whole and stated.asserted
 		union all
-		select p.node_kind, p.node_id, kk.kind, '` + meInboxOutbound + `', stated.at
-		from visible_rows p
-		cross join kind_lists_out k
-		cross join lateral unnest(k.kinds) kk(kind)
-		cross join lateral (` + graphstore.CurrentRelationRead(`k.node_kind`, `k.node_id`, `kk.kind`, `p.node_kind`, `p.node_id`, `t.at, t.asserted`, atHorizon) + `) stated
-		where stated.asserted
+		select p.node_kind, p.node_id, r.kind, r.direction, p.at
+		from kind_reads r
+		cross join lateral unnest(r.probe_kinds, r.probe_ids, r.probe_ats) p(node_kind, node_id, at)
+		where r.direction = '` + meInboxOutbound + `' and not r.whole
 	),
 	tied(node_kind, node_id, kinds, directions, ats) as (
 		select g.node_kind, g.node_id,

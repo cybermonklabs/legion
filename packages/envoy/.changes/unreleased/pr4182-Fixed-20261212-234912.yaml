@@ -5,6 +5,10 @@ body: |-
   rolling release switches between the Inbox and Replies routes. A refused answer or hand-on
   restores only its ask, preserving a concurrent thread dismissal and unread count. Project-only
   events refresh that project's open asks without refreshing another project's answers.
+  State-filtered Inbox reads bound whole-kind relation scans by the page size and group the
+  relations once for the page. Their per-row relation reads cost one probe a key however many
+  versions the key holds, and a kind out of the person with no relation to the page's rows
+  skips its count, so the Inbox's reads no longer grow with the dismissed history.
 
   Each pending graph-view migration preserves the previous build's store and lens edges.
   An older build's delete queues the exact mark generation it removes. Catch-up retracts only
