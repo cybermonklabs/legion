@@ -404,6 +404,10 @@ type overrides struct {
 	// on it, so a test reads what the daemon does with an event it missed. nil, in production,
 	// drops nothing.
 	dropConsumedEvent func(intake.Fact) bool
+	// beforeSubscriptionUpdate runs immediately before the workflow's JetStream update of the
+	// repositories GitHub intake hears (workflowRuntime.updateSubscription); its error is that
+	// update's refusal, so a test can refuse or hold one. nil, in production, runs nothing.
+	beforeSubscriptionUpdate func(context.Context, []ghrepo.Repository) error
 	// failOutboxFinish answers whether the workflow's outbox's finish of row fails (outbox.finish):
 	// an error is the finish's failure, as a finish whose transaction did not commit fails, so the
 	// row is left leased and runs again once its lease lapses (outbox.settle); nil lets the finish
@@ -747,6 +751,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		workflow.beforeSubscriptionUpdate = plan.beforeSubscriptionUpdate
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
 		}
@@ -1999,6 +2004,8 @@ type plan struct {
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
+	// beforeSubscriptionUpdate is the override of that name; nil runs nothing.
+	beforeSubscriptionUpdate func(context.Context, []ghrepo.Repository) error
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
 	// beforeDecision is overrides.beforeDecision; nil runs nothing.
@@ -2225,8 +2232,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
-		outboxLaneCount:         o.outboxLaneCount,
-		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
+		outboxLaneCount:          o.outboxLaneCount,
+		beforeSubscriptionUpdate: o.beforeSubscriptionUpdate,
+		afterSignOffStatusWrite:  o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, paneModes: paneModes,

@@ -2241,6 +2241,11 @@ func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Reposi
 // consumers it opened). It is called under no transaction of the pool: the call reaches JetStream
 // and, for a durable consumer that is missing, the pool itself (INFRA-3169).
 func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories []ghrepo.Repository) error {
+	if w.beforeSubscriptionUpdate != nil {
+		if err := w.beforeSubscriptionUpdate(ctx, repositories); err != nil {
+			return err
+		}
+	}
 	if w.setRepositories != nil {
 		return w.setRepositories(ctx, repositories)
 	}

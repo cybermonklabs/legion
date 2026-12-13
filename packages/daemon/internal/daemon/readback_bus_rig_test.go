@@ -98,7 +98,7 @@ func (r *busRig) bootOverrides() overrides {
 // runtime, as the package's other second boots do (personHandoverRig.restart): the durable
 // consumer hands the new daemon every event published while none ran, and the boot's catch-up
 // reads each root it holds again.
-func (r *busRig) restart(between func()) {
+func (r *busRig) restart(between func(), tune ...func(*overrides)) {
 	r.t.Helper()
 	r.d.stop()
 	if between != nil {
@@ -107,7 +107,7 @@ func (r *busRig) restart(between func()) {
 	rebindHeldPorts(r.t, &r.cfg)
 	r.rt, r.built = fake.NewRuntime(), &built{}
 	r.rt.InPod = true
-	r.boot()
+	r.boot(tune...)
 }
 
 // busArchitect is a root's architect as its agent holds it: the root, the session its
