@@ -250,7 +250,7 @@
       "wait": "project-documents",
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'project-artifacts:'"],
-      "frames": ["api.beginArtifactWrite", "api.storeArtifactIn"]
+      "frames": ["api.beginArtifactWrite", "api.openArtifactWrite", "api.storeArtifactIn"]
     },
     {
       "id": "agent-documents-lock",
@@ -611,6 +611,7 @@
       "api.invokeLensFrom",
       "api.markInboxReadThreads",
       "api.nameVersionIn",
+      "api.openArtifactWrite",
       "api.openAskPrepared",
       "api.patchPriorityAttempt",
       "api.patchProjectV2",
