@@ -79,6 +79,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-served-addresses.sh](docs/dispatch-served-addresses.md)
 
+## [dispatch-identifier-refusals.sh and dispatch-identifier-refusals-recovery.sh](docs/dispatch-identifier-refusals.md)
+
 ## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
 
 ## [markdown-writers-keep-lists.sh](docs/markdown-writers-keep-lists.md)
