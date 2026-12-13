@@ -2,12 +2,11 @@
   "kinds": {
     "daemon": false,
     "dispatch": true,
-    "edge-listener": false,
+    "edge-listener": true,
     "jsread": false,
     "listener": true,
     "measure": false,
     "operator": false,
-    "private-projects": false,
     "probe": false,
     "stepdown": false,
     "webhook-listener": true

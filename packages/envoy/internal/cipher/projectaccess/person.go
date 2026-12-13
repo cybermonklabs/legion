@@ -103,21 +103,9 @@ func cachedOnly(ctx context.Context) bool {
 // the broker's own account, a kind this broker does not know, an answer it cannot read, and a read
 // whose caller hung up (context.Canceled), which says nothing of Dispatch.
 func (c *Client) MemberKind(ctx context.Context, person string) (string, error) {
-	kind, _, err := c.MemberKindAsOf(ctx, person)
-	return kind, err
-}
-
-// MemberKindAsOf is MemberKind's answer with the moment it rests on, from which a caller that
-// holds the kind after the read ages it (natscallout's heldAccess): for an answer Dispatch gave,
-// from a call or from the cache, when the client asked the question, read before it was sent
-// (PersonAnswer.AskedAt); for a full member kind answered from what the client kept while
-// Dispatch cannot be asked (keptKind), the as_of of the kept answer, from which the client counts
-// KeptAnswerTTL. So a kind held no longer than KeptAnswerTTL from that moment is never held past
-// the bound the client serves a kept kind for. A failure carries the zero time.
-func (c *Client) MemberKindAsOf(ctx context.Context, person string) (string, time.Time, error) {
 	person = record.CanonicalLogin(person)
 	if person == "" {
-		return "", time.Time{}, errors.New("projectaccess: a member kind is asked of a person, and none was named")
+		return "", errors.New("projectaccess: a member kind is asked of a person, and none was named")
 	}
 	answer, err := c.personAnswer(ctx, person, func(cached cachedPerson) time.Duration {
 		if !knownKind(cached.kind) {
@@ -129,12 +117,12 @@ func (c *Client) MemberKindAsOf(ctx context.Context, person string) (string, tim
 		if c.kept != nil && Unanswered(err) {
 			return c.keptKind(ctx, person, err)
 		}
-		return "", time.Time{}, err
+		return "", err
 	}
 	if !knownKind(answer.kind) {
-		return "", time.Time{}, fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
+		return "", fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
 	}
-	return answer.kind, answer.at, nil
+	return answer.kind, nil
 }
 
 // knownKind reports whether kind is one of the three member kinds this broker knows.
