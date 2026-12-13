@@ -89,6 +89,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
 
+## [whole-text-input-production.sh](docs/whole-text-input-production.md)
+
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
 
 ## [leading-mark-reads.sh](docs/leading-mark-reads.md)
@@ -100,6 +102,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
+
+## [results-many-heads.sh](docs/results-many-heads.md)
 
 ## [typed-block-parity.sh](docs/typed-block-parity.md)
 
@@ -138,6 +142,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
+
+## [next-change-reasons.sh](docs/next-change-reasons.md)
+
+### [Released-image mode](docs/next-change-reasons.md#released-image-mode)
 
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
@@ -178,6 +186,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
 
 ## [step-records.sh](docs/step-records.md)
+
+## [plan-roles.sh](docs/plan-roles.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
 
@@ -328,6 +338,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 

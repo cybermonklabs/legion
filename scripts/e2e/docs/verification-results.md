@@ -323,12 +323,12 @@ DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" 
 
 - `k-explicit-trailer-ownership` keeps one fixed PR head on A while B precedes `Dispatch: A` in its title and body.
   Two prose edits have distinct source delivery IDs and timestamps.
-  Every edit checks the stored owner, unchanged move payloads, the API's result standing and actual `dispatch results`.
+  Every edit checks the stored owner, unchanged move payloads and the API's result standing, and prints actual `dispatch results` beside them.
   A complete GitHub refresh and the four delivery-row paths below must agree with that owner and standing result.
 
 - `k-attribution-move-explains-text` starts each trigger with A owning a fixed real PR head and a standing result.
   Only its body trailer changes to `Dispatch: B`.
-  The API and actual `dispatch results` must show A's result at another commit and B's result standing at the same fixed head.
+  The API must show A's result at another commit and B's result standing at the same fixed head, and the run prints actual `dispatch results` beside it.
   The shared `assertMove` checks both issues through the events API and actual `dispatch read --all-events`.
   Each side must hold exactly one A-to-B event with identical repo, number, URL, from, to, `title_body` source and the complete reason `the body's trailer "Dispatch: B"` with the real B key substituted.
   The same assertion runs for every trigger in the inventory below.
