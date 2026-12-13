@@ -26,6 +26,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -572,12 +573,13 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 // decisions; the issue, its listing, its results and checks and its references; the references
 // to the chain and to its block pinned to the version at the cut, with the display trees, the
 // reference targets, the spec's questions and asks; the keyword searches for a word of the versions
-// before the cut and one of the versions after it; and the project's related terms. Each is read
-// again at the cut: a route that answers as_of answers the version visible then, or 404 for one
-// written after it, and one that does not refuses it, which the manifest records alike.
-func (w *previousWorld) reads(t *testing.T) []versionRead {
+// before the cut and one of the versions after it; and the project's related terms. Those are the
+// reads at the present. Each of them whose route this build serves as of a cut (routesServedAsOf) is
+// read again at the cut, where it answers the version visible then, or 404 for one written after
+// it. A route that takes no as_of has no answer at a cut, only its refusal of the key, so it is read
+// at the present alone.
+func (w *previousWorld) reads(t *testing.T) (present, atCut []versionRead) {
 	t.Helper()
-	var present []versionRead
 	add := func(subject, route, target string, trees bool) {
 		present = append(present, versionRead{subject: subject, route: route, target: target, trees: trees})
 	}
@@ -629,14 +631,85 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 		"text":  {"The " + readBackEarlierWord + " and the " + readBackLaterWord + " of the chain."},
 	}.Encode(), false)
 
-	reads := slices.Clone(present)
+	servedAsOf := routesServedAsOf(t)
 	for _, read := range present {
-		atCut := read
-		atCut.subject = read.subject + " at the cut " + w.cut.String()
-		atCut.target = atTheCut(t, read.target, w.cut)
-		reads = append(reads, atCut)
+		takes, served := servedAsOf[read.route]
+		if !served {
+			t.Fatalf("%s reads %s, which is no operation of this build's documents", read.subject, read.route)
+		}
+		if !takes {
+			continue
+		}
+		cut := read
+		cut.subject = read.subject + " at the cut " + w.cut.String()
+		cut.target = atTheCut(t, read.target, w.cut)
+		atCut = append(atCut, cut)
 	}
-	return reads
+	return present, atCut
+}
+
+// routesServedAsOf answers, for each operation of this build's public documents ("GET <pattern>",
+// as a versionRead names its route), whether it takes the as_of query, which is whether it answers
+// as of a cut.
+func routesServedAsOf(t *testing.T) map[string]bool {
+	t.Helper()
+	files, err := api.RenderOpenAPI()
+	if err != nil {
+		t.Fatalf("render this build's OpenAPI documents: %v", err)
+	}
+	type parameter struct {
+		Name string `json:"name"`
+		In   string `json:"in"`
+	}
+	takesAsOf := func(parameters []parameter) bool {
+		return slices.ContainsFunc(parameters, func(p parameter) bool { return p.In == "query" && p.Name == "as_of" })
+	}
+	served := map[string]bool{}
+	for _, file := range files {
+		if file.Version == 0 {
+			// The test hooks' own document: no read of the read-back reaches a hook.
+			continue
+		}
+		var document struct {
+			Paths map[string]map[string]json.RawMessage `json:"paths"`
+		}
+		if err := json.Unmarshal(file.Bytes, &document); err != nil {
+			t.Fatalf("decode %s: %v", file.Path, err)
+		}
+		for pattern, item := range document.Paths {
+			var shared []parameter
+			if raw, present := item["parameters"]; present {
+				if err := json.Unmarshal(raw, &shared); err != nil {
+					t.Fatalf("decode the parameters of %s in %s: %v", pattern, file.Path, err)
+				}
+			}
+			for method, raw := range item {
+				if !slices.Contains([]string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}, method) {
+					continue
+				}
+				var operation struct {
+					Parameters []parameter `json:"parameters"`
+				}
+				if err := json.Unmarshal(raw, &operation); err != nil {
+					t.Fatalf("decode %s %s in %s: %v", method, pattern, file.Path, err)
+				}
+				served[strings.ToUpper(method)+" "+pattern] = takesAsOf(operation.Parameters) || takesAsOf(shared)
+			}
+		}
+	}
+	return served
+}
+
+// refusedAtTheCut names each read of atCut that reading answers 400. Each reads a route this build
+// serves as of a cut (routesServedAsOf), so its refusal is a build that answers no version there.
+func refusedAtTheCut(atCut []versionRead, reading versionManifest) []string {
+	var refused []string
+	for _, read := range atCut {
+		if answer := reading.answers[read.key()]; answer.status == http.StatusBadRequest {
+			refused = append(refused, read.subject+", "+read.String()+": 400 "+abbreviatedBody(answer.body))
+		}
+	}
+	return refused
 }
 
 // recordManifest reads every read through p until two readings in a row answer alike, and answers
@@ -666,10 +739,12 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // file version of a document artifact and two files. Once every pass its writes started has run
 // (awaitNothingOwed) and the keyword fill has reached the cut, the test records the manifest at the
 // previous build's schema, before this build's migrations: the answer of every read of the routes
-// that return version text (previousWorld.reads), each at the present and at the cut, which falls
-// strictly between the chain's versions 3 and 4; each version's id and raw SHA-256; and each
-// approval's content hash. The text at the cut must be the chain's version 3, and the manifest
-// must hold answers, versions and approvals, or the comparison would hold nothing.
+// that return version text (previousWorld.reads), each at the present and, where its route answers
+// as of a cut, at the cut, which falls strictly between the chain's versions 3 and 4; each version's
+// id and raw SHA-256; and each approval's content hash. The previous build refuses none of the reads
+// at the cut: each reads a route this build serves as of a cut, so a refusal is a build that answers
+// no version there. The text at the cut must be the chain's version 3, and the manifest must hold
+// answers, versions and approvals, or the comparison would hold nothing.
 //
 // Then this build starts beside the previous build, which runs its migrations, and once every pass
 // its boot started has run, every answer of this build equals the manifest: its status; every
@@ -687,7 +762,9 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // and the previous release can answer that one otherwise. Last, this build approves each version
 // the previous build approved, and its approval's content hash is the one the previous build's
 // holds. Each control first finds this build's answer to its read equal to the manifest's, then
-// changes one answer and must fail the comparison with a line naming that version and route.
+// changes one answer and must fail the comparison with a line naming that version and route; and a
+// read at the cut of a route that takes no as_of, through the previous build, is refused, and that
+// refusal fails the read-back, naming the read.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
@@ -696,8 +773,13 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	world := writePreviousWorld(t, builds)
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, 0)
-	reads := world.reads(t)
+	present, atCut := world.reads(t)
+	reads := slices.Concat(present, atCut)
 	manifest := recordManifest(t, previous, reads)
+	if refused := refusedAtTheCut(atCut, manifest); len(refused) > 0 {
+		t.Fatalf("the previous build refuses %d of the %d reads at the cut %s, each of a route this build serves as of a cut:\n%s",
+			len(refused), len(atCut), world.cut, strings.Join(refused, "\n"))
+	}
 
 	type versionFact struct {
 		document *servedDocument
@@ -738,19 +820,20 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		}
 	}
 
-	present, atCut := 0, 0
-	for index, read := range reads {
+	answeredNow, answeredAtCut := 0, 0
+	for _, read := range present {
 		if manifest.answers[read.key()].status == http.StatusOK {
-			if index < len(reads)/2 {
-				present++
-			} else {
-				atCut++
-			}
+			answeredNow++
 		}
 	}
-	if len(reads) == 0 || len(facts) == 0 || len(world.approvals) == 0 || present == 0 || atCut == 0 {
-		t.Fatalf("the manifest holds %d reads (%d answered 200 at the present, %d at the cut), %d versions and %d approvals; an empty manifest compares nothing",
-			len(reads), present, atCut, len(facts), len(world.approvals))
+	for _, read := range atCut {
+		if manifest.answers[read.key()].status == http.StatusOK {
+			answeredAtCut++
+		}
+	}
+	if len(reads) == 0 || len(facts) == 0 || len(world.approvals) == 0 || answeredNow == 0 || answeredAtCut == 0 {
+		t.Fatalf("the manifest holds %d reads (%d answered 200 at the present, %d of %d at the cut), %d versions and %d approvals; an empty manifest compares nothing",
+			len(reads), answeredNow, answeredAtCut, len(atCut), len(facts), len(world.approvals))
 	}
 	textAtTheCut := manifest.answers[versionRead{target: atTheCut(t, "/api/v1/artifacts/"+world.chain.id+"/text", world.cut)}.key()]
 	versionAtTheCut := manifest.answers[versionRead{target: "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(readBackChainAtTheCut)}.key()]
@@ -921,12 +1004,27 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		})
 	}
 
+	t.Run("control: a read at the cut of a route that takes no as_of is refused, and the refusal fails the read-back, naming the read", func(t *testing.T) {
+		servedAsOf := routesServedAsOf(t)
+		index := slices.IndexFunc(present, func(read versionRead) bool { return !servedAsOf[read.route] })
+		if index < 0 {
+			t.Fatal("the control needs a read of a route that takes no as_of, and the route of every read takes it")
+		}
+		read := present[index]
+		read.subject += " at the cut " + world.cut.String()
+		read.target = atTheCut(t, read.target, world.cut)
+		refused := refusedAtTheCut([]versionRead{read}, readEvery([]versionRead{read}, readThrough(t, previous)))
+		if len(refused) != 1 || !strings.HasPrefix(refused[0], read.subject+", "+read.String()+": 400 ") {
+			t.Errorf("the previous build's answer to %s, %s, a route that takes no as_of, read at the cut, fails the read-back with %q; want one refusal naming that read", read.subject, read, refused)
+		}
+	})
+
 	routes := map[string]bool{}
 	for _, read := range reads {
 		routes[read.route] = true
 	}
-	t.Logf("the previous build, commit %s, answered %d reads (%d answered 200 at the present, %d at the cut %s) of %d versions; the %s and the previous build beside it were held to them on these %d routes:\n%s",
-		builds.build.commit, len(reads), present, atCut, world.cut, len(facts), builds.currentName(), len(routes), strings.Join(slices.Sorted(maps.Keys(routes)), "\n"))
+	t.Logf("the previous build, commit %s, answered %d reads (%d answered 200 at the present, %d of %d at the cut %s) of %d versions; the %s and the previous build beside it were held to them on these %d routes:\n%s",
+		builds.build.commit, len(reads), answeredNow, answeredAtCut, len(atCut), world.cut, len(facts), builds.currentName(), len(routes), strings.Join(slices.Sorted(maps.Keys(routes)), "\n"))
 }
 
 // ───── each build reads every version the other writes ──────────────────────
