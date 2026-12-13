@@ -1262,7 +1262,9 @@ func otherDeclaredStreams() []string {
 // (OSSVFind's comment). OSSVFindConsumers, while its durable is absent, can create it as a push
 // consumer that hands each notification the durable's filters admit to a deliver subject it
 // chooses (OSSVFindConsumers' comment; Edge's comment, "What the lists do not hold back", says
-// which deliver subjects each nats-server version takes and what such a delivery reaches). Edge
+// which deliver subjects each nats-server version takes and what such a delivery reaches).
+// EventStore can do what OSSVFind and OSSVFindConsumers each can, through its durable's pull and,
+// while the durable is absent, its create (EventStore's comment). Edge
 // holds no DIRECT.GET of the buckets it writes, but can publish a notification and have it stored
 // elsewhere through its pull of any consumer, as Daemon can, and hand a record or a notification
 // on through a push consumer it creates (Edge's comment). A push consumer delivers only while some

@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -91,8 +93,8 @@ func TestStoreRestoredUnderARunningWriterIsReadBack(t *testing.T) {
 	}
 }
 
-// A restore can leave Keeper the deduplication token of the batch that first stored the rows it
-// took back; the read-back stores them again all the same.
+// A restore can leave Keeper the block of the batch that first stored the rows it took back; the
+// read-back stores them again all the same.
 func TestReadBackAfterARestoreThatKeepsBlockHistoryStoresTheRows(t *testing.T) {
 	url := testnats.URL(t)
 	nc := testnats.Connect(t, url)
@@ -162,6 +164,143 @@ func TestGapRolledBackKeepingBlockHistoryIsWrittenAgain(t *testing.T) {
 	})
 	if got := tables.gapList(); !slices.Equal(got, want) {
 		t.Fatalf("gaps = %v, want %v: the rollback took the gap row back and the range is still gone", got, want)
+	}
+}
+
+// A backup taken after the writer's newest checkpoint write and before a batch's insert is restored
+// under the running writer. Unless the writer writes a checkpoint after the insert, the restored
+// checkpoint is as new as its own, and the batch is lost with no gap.
+func TestBackupTakenAfterTheNewestCheckpointWriteIsReadBack(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "window")
+	tables := newFakeTables()
+	_, server := serveReplica(t, tables)
+	ctx := context.Background()
+	newWriter := func() writer {
+		return writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	}
+	w := newWriter()
+	if err := w.setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func() []*nats.Msg {
+		t.Helper()
+		msgs, err := sub.Fetch(1, nats.MaxWait(5*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msgs
+	}
+	publishAll(t, js, "notifications.legion.p.state", "a-1")
+	if err := w.insertAndAck(ctx, fetch()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.checkCoverage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	publishAll(t, js, "notifications.legion.p.state", "b-2")
+	// The coverage check sees b-2 pending and writes last_seen 2, so b-2's insert needs no
+	// checkpoint before it.
+	if err := w.checkCoverage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	backup := tables.copy()
+	if err := w.insertAndAck(ctx, fetch()); err != nil {
+		t.Fatal(err)
+	}
+	tables.restore(backup)
+	if err := w.checkCoverage(ctx); err != nil && !errors.Is(err, errStoreBehind) {
+		t.Fatal(err)
+	}
+	restarted := newWriter()
+	if err := restarted.setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tables.raws(), map[string]int{"a-1": 1, "b-2": 1}; !maps.Equal(got, want) {
+		t.Fatalf("stored rows = %v, want %v; gaps %v, coverage %d", got, want, tables.gapList(), tables.checkpoint().Covered)
+	}
+	if gaps := tables.gapList(); len(gaps) != 0 {
+		t.Fatalf("gaps = %v, want none: the stream holds b-2", gaps)
+	}
+}
+
+// A batch is inserted and never acknowledged, then the store is rolled back while Keeper keeps its
+// block history; the durable delivers the same batch again.
+func TestRedeliveredBatchAfterARestoreThatKeepsBlockHistoryIsStored(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "redelivery")
+	tables := newFakeTables()
+	_, server := serveReplica(t, tables)
+	ctx := context.Background()
+	newWriter := func() writer {
+		return writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	}
+	w := newWriter()
+	if err := w.setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(wait time.Duration) []*nats.Msg {
+		t.Helper()
+		msgs, err := sub.Fetch(1, nats.MaxWait(wait))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msgs
+	}
+	publishAll(t, js, "notifications.legion.p.state", "a-1")
+	if err := w.insertAndAck(ctx, fetch(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.checkCoverage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	backup := tables.copy()
+	publishAll(t, js, "notifications.legion.p.state", "x-2")
+	msgs := fetch(5 * time.Second)
+	meta, err := msgs[0].Metadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The writer dies after the insert returns and before it acknowledges.
+	if err := w.storeCheckpoint(ctx, w.covered, meta.Sequence.Stream, meta.Timestamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.insertRows(ctx, []busRow{{seq: meta.Sequence.Stream, subject: msgs[0].Subject, at: meta.Timestamp, raw: msgs[0].Data}}); err != nil {
+		t.Fatal(err)
+	}
+	tables.restoreKeepingBlockHistory(backup)
+	restarted := newWriter()
+	if err := restarted.setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.insertAndAck(ctx, fetch(20*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.checkCoverage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := tables.raws()["x-2"]; got != 1 {
+		t.Fatalf("x-2 stored %d times after its redelivery; gaps %v, coverage %d", got, tables.gapList(), tables.checkpoint().Covered)
 	}
 }
 

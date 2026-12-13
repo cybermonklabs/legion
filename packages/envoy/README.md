@@ -157,12 +157,13 @@ It stores every message under `notifications.legion.>`, `notifications.dispatch.
 the stream timestamp in Unix nanoseconds and the raw bytes, joined by newlines.
 Readers read with `FINAL`, so a message stored again after a retry, a replay or a restore is one
 row.
-The writer sends every insert with `insert_deduplicate=0` and no deduplication token: each table's
-key collapses a repeat, and a token Keeper keeps through a restore would drop an insert the writer
-must make again.
+The writer sends every insert with `deduplicate_insert=disable`, which on ClickHouse 26.8
+supersedes `insert_deduplicate`: each table's key collapses a repeat, and a block Keeper keeps
+through a restore would drop an insert the writer must make again.
 The checkpoint, keyed by the stream's persistent id, serves gap accounting only.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
 Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
+Each run prints a new directory, where it keeps one log file per case and the whole `go test` output.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they

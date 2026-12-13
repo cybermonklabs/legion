@@ -143,10 +143,11 @@ func (f *fakeTables) restoreRows(backup *fakeTables, tokens map[string]bool) {
 }
 
 // duplicate reports whether Keeper's block history drops this insert, and records it otherwise.
-// With deduplication on, ClickHouse knows an insert by its token, or by its bytes when it has none.
-// The caller holds f.mu.
+// ClickHouse 26.8 deduplicates every insert into a replicated table unless deduplicate_insert is
+// disable, which supersedes insert_deduplicate; it knows an insert by its token, or by its bytes
+// when it has none. The caller holds f.mu.
 func (f *fakeTables) duplicate(req *http.Request, query string, body []byte) bool {
-	if req.URL.Query().Get("insert_deduplicate") == "0" {
+	if req.URL.Query().Get("deduplicate_insert") == "disable" {
 		return false
 	}
 	block := req.URL.Query().Get("insert_deduplication_token")

@@ -1,4 +1,4 @@
-//go:build eventstorelive && unix
+//go:build eventstorelive
 
 package main
 
@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,6 +115,57 @@ func (p *acceptanceProxy) lastReplica() int {
 
 func (p *acceptanceProxy) replica(index int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p.serve(index, w, r) })
+}
+
+// caseOutput copies the writer processes' output to the test's own and to the file of the case
+// that runs, so a process that outlives its case logs into the next one. Write never fails, so no
+// process blocks on a full pipe.
+type caseOutput struct {
+	mu   sync.Mutex
+	file *os.File
+}
+
+func (o *caseOutput) Write(data []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = os.Stdout.Write(data)
+	if o.file != nil {
+		_, _ = o.file.Write(data)
+	}
+	return len(data), nil
+}
+
+// begin makes path the current case's file. The file must not exist: no run writes over a log.
+func (o *caseOutput) begin(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.file != nil {
+		_ = o.file.Close()
+	}
+	o.file = file
+	return nil
+}
+
+// note writes line to the current case's file alone.
+func (o *caseOutput) note(line string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.file != nil {
+		_, _ = fmt.Fprintln(o.file, line)
+	}
+}
+
+func (o *caseOutput) close() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.file != nil {
+		_ = o.file.Close()
+		o.file = nil
+	}
 }
 
 func (p *acceptanceProxy) serve(index int, w http.ResponseWriter, r *http.Request) {
@@ -252,6 +304,29 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Cleanup(fronts[i].Close)
 	}
 	t.Cleanup(func() { p.set("") })
+	// run-live.sh makes a directory for each run; each case keeps one log file there, with the writer
+	// processes' output while it runs and its outcome.
+	logDir := os.Getenv("EVENTSTORE_LOG_DIR")
+	if logDir == "" {
+		t.Fatal("EVENTSTORE_LOG_DIR is required")
+	}
+	output := &caseOutput{}
+	t.Cleanup(output.close)
+	cases := 0
+	beginCase := func(name string) time.Time {
+		t.Helper()
+		cases++
+		if err := output.begin(filepath.Join(logDir, fmt.Sprintf("%02d-%s.log", cases, name))); err != nil {
+			t.Fatal(err)
+		}
+		return time.Now()
+	}
+	caseLogf := func(format string, args ...any) {
+		t.Helper()
+		line := fmt.Sprintf(format, args...)
+		t.Log(line)
+		output.note(line)
+	}
 	var children []*exec.Cmd
 	startChild := func(mode string) *exec.Cmd {
 		t.Helper()
@@ -266,8 +341,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		cmd := exec.Command(exe, "-test.run="+pattern, "-test.v")
 		cmd.Env = append(os.Environ(), "EVENTSTORE_CHILD="+mode, "NATS_URLS="+server.URL(), "EVENTSTORE_NKEY_SEED="+seed,
 			"CLICKHOUSE_URLS="+fronts[0].URL+","+fronts[1].URL, "CLICKHOUSE_USER=eventstore_writer", "CLICKHOUSE_PASSWORD=writer")
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
+		cmd.Stdout, cmd.Stderr = output, output
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -357,7 +431,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	}
 
 	// The acknowledge-before-insert mutant loses the message the kill interrupts.
-	caseStart := time.Now()
+	caseStart := beginCase("mutant-control")
 	p.set("")
 	child := startChild("writer")
 	waitFor("durable consumer", 30*time.Second, func() bool { _, err := js.ConsumerInfo(streamName, natsgrant.EventStoreDurable); return err == nil })
@@ -373,12 +447,12 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := countWhere(replicas[0], "raw = 'mutant-control'"); got != "0" {
 		t.Fatalf("mutant control unexpectedly kept the acknowledged message: %s", got)
 	}
-	t.Logf("mutant control: one message published, zero stored; duration %s", time.Since(caseStart))
+	caseLogf("mutant control: one message published, zero stored; duration %s", time.Since(caseStart))
 	kill(child)
 
 	// Kill once after a batch is received and before its insert, once after the insert and before
 	// the acknowledgement.
-	caseStart = time.Now()
+	caseStart = beginCase("kills")
 	boundary = p.set("before")
 	child = startChild("writer")
 	publish(0, 1)
@@ -398,7 +472,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		return mustQuery(replicas[0], "SELECT count(), uniqExact(message_key), uniqExact(stream_seq), min(stream_seq), max(stream_seq) FROM events.bus FINAL FORMAT TabSeparated")
 	}
 	waitFor("1000 messages stored once", 90*time.Second, func() bool { return stored() == "1000\t1000\t1000\t2\t1001" })
-	t.Logf("after two kills: count, keys, sequences, first, last = %s; rows inserted before merges %s; duration %s", stored(), mustQuery(replicas[0], "SELECT count() FROM events.bus"), time.Since(caseStart))
+	caseLogf("after two kills: count, keys, sequences, first, last = %s; rows read without FINAL %s; duration %s", stored(), mustQuery(replicas[0], "SELECT count() FROM events.bus"), time.Since(caseStart))
 	if got := mustQuery(replicas[0], "SELECT countIf(subject='notifications.legion.test.state'),countIf(subject='notifications.legion.test.worker'),countIf(subject='notifications.legion.wake'),countIf(subject='notifications.dispatch.test'),countIf(subject='notifications.github.test') FROM events.bus FINAL FORMAT TabSeparated"); got != "200\t200\t200\t200\t200" {
 		t.Fatalf("Legion state, worker and wake, Dispatch and GitHub counts = %q, want 200 each", got)
 	}
@@ -406,7 +480,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if err != nil || lag >= 60000 {
 		t.Fatalf("maximum capture delay = %d ms (%v), want under 60000 ms", lag, err)
 	}
-	t.Logf("maximum capture delay: %d ms", lag)
+	caseLogf("maximum capture delay: %d ms", lag)
 	row := strings.Split(mustQuery(replicas[0], "SELECT message_key, subject, toString(toUnixTimestamp64Nano(published_at)), hex(raw) FROM events.bus FINAL WHERE stream_seq=6 FORMAT TabSeparated"), "\t")
 	if len(row) != 4 || row[3] != "00FF0A225C" {
 		t.Fatalf("binary message row: %q", row)
@@ -425,7 +499,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	}
 
 	// The Legion hand-off lane is captured; agents' and roles' direct messages are not.
-	caseStart = time.Now()
+	caseStart = beginCase("capture")
 	publishOn("notifications.agent.ses_1", "excluded-agent-message")
 	publishOn("notifications.role.architect", "excluded-role-message")
 	publishOn("notifications.legion.test.agents.ses_1", "legion-hand-off")
@@ -433,10 +507,10 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := countWhere(replicas[0], "raw IN ('excluded-agent-message','excluded-role-message')"); got != "0" {
 		t.Fatalf("direct messages were stored: %s", got)
 	}
-	t.Logf("capture: hand-off stored, agent and role messages not stored; duration %s", time.Since(caseStart))
+	caseLogf("capture: hand-off stored, agent and role messages not stored; duration %s", time.Since(caseStart))
 
 	// A caught-up writer writes no gap when only messages it does not capture expire.
-	caseStart = time.Now()
+	caseStart = beginCase("uncaptured-expiry")
 	for i := range 20 {
 		publishOn("notifications.agent.ses_1", fmt.Sprintf("uncaptured-%d", i))
 	}
@@ -466,10 +540,10 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := gapCount("1"); got != "0" {
 		t.Fatalf("gaps after only covered and uncaptured messages expired: %s", got)
 	}
-	t.Logf("uncaptured expiry: 20 uncaptured messages covered through %d and expired, no gap; duration %s", uncaptured, time.Since(caseStart))
+	caseLogf("uncaptured expiry: 20 uncaptured messages covered through %d and expired, no gap; duration %s", uncaptured, time.Since(caseStart))
 
 	// ClickHouse refuses inserts while 100 messages expire unread.
-	caseStart = time.Now()
+	caseStart = beginCase("expiry")
 	onBoth("REVOKE INSERT ON events.* FROM eventstore_writer")
 	refused := clickhouse{urls: []string{replicas[0]}, user: "eventstore_writer", password: "writer", client: client}
 	now := time.Now().UTC().Format(millisLayout)
@@ -498,7 +572,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Fatalf("expected one potential gap, got %s", got)
 	}
 	waitFor("writer pulling after the outage", 60*time.Second, settledAndPulling)
-	t.Logf("expiry: gap %s; duration %s", mustQuery(replicas[0], "SELECT first_seq, last_seq, reason FROM events.gaps FINAL FORMAT TabSeparated"), time.Since(caseStart))
+	caseLogf("expiry: gap %s; duration %s", mustQuery(replicas[0], "SELECT first_seq, last_seq, reason FROM events.gaps FINAL FORMAT TabSeparated"), time.Since(caseStart))
 
 	// The replica the writer writes to goes down: it fails over to the other and loses nothing.
 	compose := func(action, service string) {
@@ -508,7 +582,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 			t.Fatalf("compose %s %s: %v: %s", action, service, err, out)
 		}
 	}
-	caseStart = time.Now()
+	caseStart = beginCase("failover")
 	down := p.lastReplica()
 	up := 1 - down
 	before, err := strconv.Atoi(mustQuery(replicas[up], "SELECT count() FROM events.bus FINAL"))
@@ -541,10 +615,10 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := countWhere(replicas[down], "raw IN ("+quotedPayloads(1100, 100)+")"); got != "100" {
 		t.Fatalf("new rows on the restarted replica: %s", got)
 	}
-	t.Logf("failover: the writer's replica %s stopped; the %s replica stored the 100 messages and the restarted one holds %d rows; duration %s", services[down], services[up], before+100, time.Since(caseStart))
+	caseLogf("failover: the writer's replica %s stopped; the %s replica stored the 100 messages and the restarted one holds %d rows; duration %s", services[down], services[up], before+100, time.Since(caseStart))
 
 	// The durable is deleted under the running writer.
-	caseStart = time.Now()
+	caseStart = beginCase("deleted-durable")
 	if err := js.DeleteConsumer(streamName, natsgrant.EventStoreDurable); err != nil {
 		t.Fatal(err)
 	}
@@ -553,10 +627,10 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		v, e := query(replicas[0], "SELECT count() FROM events.bus FINAL WHERE raw = 'after-durable-delete'")
 		return e == nil && v == "1"
 	})
-	t.Logf("deleted durable: recreated and the next message stored; duration %s", time.Since(caseStart))
+	caseLogf("deleted durable: recreated and the next message stored; duration %s", time.Since(caseStart))
 
 	// GitHub's rename publisher copies an event to the former repository's subject with its id.
-	caseStart = time.Now()
+	caseStart = beginCase("rename-copy")
 	for _, repository := range []string{"current", "former"} {
 		subject := "notifications.github.org." + repository + ".pr.7"
 		publishOn(subject, fmt.Sprintf(`{"event_id":"evt-rename-copy","topic":%q,"payload":{"kind":"pr"}}`, subject))
@@ -565,20 +639,30 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		v, e := query(replicas[0], "SELECT count() FROM events.bus FINAL WHERE JSONExtractString(raw, 'event_id') = 'evt-rename-copy'")
 		return e == nil && v == "2"
 	})
-	t.Logf("rename copy: one event id on two subjects stored as two rows; duration %s", time.Since(caseStart))
+	caseLogf("rename copy: one event id on two subjects stored as two rows; duration %s", time.Since(caseStart))
+
+	// restartCovered starts the writer again once the running one acknowledged every message, so the
+	// new one's first coverage check, which the next runs a minute later, finds nothing pending and
+	// covers the whole stream.
+	restartCovered := func() uint64 {
+		t.Helper()
+		waitFor("the writer settled before its restart", 30*time.Second, settledAndPulling)
+		kill(child)
+		child = startChild("writer")
+		through := lastSeq()
+		waitFor("coverage through the stream", 30*time.Second, func() bool { return checkpoint(replicas[0], "covered_through") >= through })
+		return through
+	}
 
 	// ClickHouse is restored from a backup behind the durable's acknowledgement floor.
-	caseStart = time.Now()
-	kill(child)
-	child = startChild("writer")
-	covered := lastSeq()
-	waitFor("coverage before the backup", 30*time.Second, func() bool { return checkpoint(replicas[0], "covered_through") >= covered })
+	caseStart = beginCase("restored-behind-durable")
+	restartCovered()
 	tables := []string{"bus", "gaps", "writer_checkpoint"}
 	for _, table := range tables {
 		mustQuery(replicas[0], "SYSTEM SYNC REPLICA events."+table)
 	}
 	mustQuery(replicas[0], "BACKUP TABLE events.bus, TABLE events.gaps, TABLE events.writer_checkpoint TO Disk('backups', 'behind-the-durable')")
-	covered = checkpoint(replicas[0], "covered_through")
+	covered := checkpoint(replicas[0], "covered_through")
 	publishOn("notifications.legion.test.state", "lost-a")
 	publishOn("notifications.dispatch.test", "lost-b")
 	publishOn("notifications.github.test", "kept-c")
@@ -616,15 +700,12 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := gapCount(fmt.Sprintf("last_seq > %d", covered)); got != "1" {
 		t.Fatalf("gaps past the backup's coverage: %s, want only the purged sequences", got)
 	}
-	t.Logf("store restored behind the durable: kept-c and kept-d read back, gap %d..%d for the purged sequences only; duration %s", covered+1, covered+2, time.Since(caseStart))
+	caseLogf("store restored behind the durable: kept-c and kept-d read back, gap %d..%d for the purged sequences only; duration %s", covered+1, covered+2, time.Since(caseStart))
 
 	// ClickHouse is restored from a backup while the writer keeps running through a quiet stream,
 	// so the restore need fail none of its requests.
-	caseStart = time.Now()
-	kill(child)
-	child = startChild("writer")
-	covered = lastSeq()
-	waitFor("coverage before the second backup", 30*time.Second, func() bool { return checkpoint(replicas[0], "covered_through") >= covered })
+	caseStart = beginCase("restored-under-writer")
+	restartCovered()
 	for _, table := range tables {
 		mustQuery(replicas[0], "SYSTEM SYNC REPLICA events."+table)
 	}
@@ -655,15 +736,39 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := gapCount(fmt.Sprintf("last_seq > %d", covered)); got != "0" {
 		t.Fatalf("gaps past the backup's coverage: %s, want none: the stream holds every message", got)
 	}
-	t.Logf("store restored under the running writer: late-e and late-f read back, no gap; duration %s", time.Since(caseStart))
+	caseLogf("store restored under the running writer: late-e and late-f read back, no gap; duration %s", time.Since(caseStart))
+
+	// A batch is inserted and the writer dies before it acknowledges the batch; a mutation then rolls
+	// the store back and leaves Keeper's block history. The redelivered batch must be stored again.
+	// Coverage reaches the stream first, so the restarted writer reads nothing back and its first bus
+	// insert is the held batch.
+	caseStart = beginCase("held-batch-rolled-back")
+	restartCovered()
+	kill(child)
+	for _, payload := range []string{"held-1", "held-2", "held-3"} {
+		publishOn("notifications.legion.test.state", payload)
+	}
+	held := "raw IN ('held-1','held-2','held-3')"
+	boundary = p.set("after")
+	child = startChild("writer")
+	waitSignal(boundary)
+	if got := countWhere(replicas[0], held); got != "3" {
+		t.Fatalf("held batch: %s rows stored before the rollback, want 3", got)
+	}
+	kill(child)
+	mustQuery(replicas[0], "ALTER TABLE events.bus DELETE WHERE "+held+" SETTINGS mutations_sync = 2")
+	if got := countWhere(replicas[0], held); got != "0" {
+		t.Fatalf("rollback control: %s held rows left", got)
+	}
+	p.set("")
+	child = startChild("writer")
+	waitFor("the redelivered batch stored again", 60*time.Second, func() bool { return countWhere(replicas[0], held) == "3" })
+	caseLogf("held batch rolled back: the three redelivered messages stored once; duration %s", time.Since(caseStart))
 
 	// The stream is deleted and created again under a new id while a message is seen but unstored.
-	caseStart = time.Now()
+	caseStart = beginCase("recreation")
 	oldKey := checkpointKey("original")
-	kill(child)
-	child = startChild("writer")
-	covered = lastSeq()
-	waitFor("coverage before the recreation", 30*time.Second, func() bool { return checkpoint(replicas[0], "covered_through") >= covered })
+	covered = restartCovered()
 	p.set("refuse-bus")
 	publishOn("notifications.legion.test.state", "unread-before-recreation")
 	unread := lastSeq()
@@ -681,11 +786,11 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := gapCount(fmt.Sprintf("stream='%s' AND first_seq=%d AND last_seq=%d AND reason='%s'", oldKey, unread, unread, reasonRecreated)); got != "1" {
 		t.Fatalf("recreation gap count: %s", got)
 	}
-	t.Logf("recreation: gap %s %d..%d; duration %s", oldKey, unread, unread, time.Since(caseStart))
+	caseLogf("recreation: gap %s %d..%d; duration %s", oldKey, unread, unread, time.Since(caseStart))
 
 	// The stream is restored from a snapshot after messages were seen whose insert ClickHouse
 	// refused, and new messages pass the old last_seen before the writer starts again.
-	caseStart = time.Now()
+	caseStart = beginCase("stream-restore")
 	newKey := checkpointKey("replacement")
 	publishOn("notifications.legion.test.state", "original-3")
 	waitFor("original-3 stored", 30*time.Second, func() bool { return countWhere(replicas[0], "raw = 'original-3'") == "1" && settledAndPulling() })
@@ -724,17 +829,18 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := gapCount(fmt.Sprintf("stream='%s' AND first_seq=4 AND last_seq=5 AND reason='%s'", newKey, reasonRestored)); got != "1" {
 		t.Fatalf("restore gap count: %s", got)
 	}
-	t.Logf("stream restore: replayed messages once, new-4..6 stored once, gap %s 4..5 for the unstored messages; duration %s", newKey, time.Since(caseStart))
+	caseLogf("stream restore: replayed messages once, new-4..6 stored once, gap %s 4..5 for the unstored messages; duration %s", newKey, time.Since(caseStart))
 
 	// Every message every case published once is one row, under one key.
+	beginCase("exactly-once")
 	if got := mustQuery(replicas[0], "SELECT count() = uniqExact(message_key) AND count() = uniqExact(subject, raw) FROM events.bus FINAL"); got != "1" {
 		t.Fatalf("a message is stored under two keys: %s", mustQuery(replicas[0], "SELECT count(), uniqExact(message_key), uniqExact(subject, raw) FROM events.bus FINAL FORMAT TabSeparated"))
 	}
-	t.Logf("exactly once: rows, keys, messages = %s", mustQuery(replicas[0], "SELECT count(), uniqExact(message_key), uniqExact(subject, raw) FROM events.bus FINAL FORMAT TabSeparated"))
+	caseLogf("exactly once: rows, keys, messages = %s", mustQuery(replicas[0], "SELECT count(), uniqExact(message_key), uniqExact(subject, raw) FROM events.bus FINAL FORMAT TabSeparated"))
 
 	// The writer deduplicates no insert: each table's key collapses a repeated row. The case writes a
 	// checkpoint of its own, which the running writer would take for its own, so it stops first.
-	caseStart = time.Now()
+	caseStart = beginCase("repeats")
 	kill(child)
 	repeat := writer{stream: checkpointKey("repeat"), clickhouse: clickhouse{urls: []string{replicas[0]}, user: "eventstore_writer", password: "writer", client: client}}
 	repeated := busRow{seq: 1, subject: "notifications.legion.test.repeat", at: time.Now(), raw: []byte("repeat")}
@@ -753,8 +859,26 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := mustQuery(replicas[0], fmt.Sprintf(collapsed, "FINAL")); got != "1\t1\t1" {
 		t.Fatalf("bus, gaps and checkpoint rows read with FINAL after each was written twice: %q, want one each", got)
 	}
-	t.Logf("repeats: bus, gaps and checkpoint each written twice read as one row each; rows read without FINAL, which a merge may already have collapsed, %s; duration %s", mustQuery(replicas[0], fmt.Sprintf(collapsed, "")), time.Since(caseStart))
-	t.Logf("acceptance duration: %s", time.Since(start))
+	caseLogf("repeats: bus, gaps and checkpoint each written twice read as one row each; rows read without FINAL, which a merge may already have collapsed, %s; duration %s", mustQuery(replicas[0], fmt.Sprintf(collapsed, "")), time.Since(caseStart))
+
+	// Two byte-identical inserts through the writer's own insert both land in a table that collapses
+	// nothing, so no insert of the writer is deduplicated. The same two inserts with the server's
+	// default settings land once, so the count of two comes from the writer's settings.
+	caseStart = beginCase("deduplication-off")
+	for _, table := range []string{"dedup_writer", "dedup_default"} {
+		mustQuery(replicas[0], "CREATE TABLE events."+table+" (k String) ENGINE = ReplicatedMergeTree ORDER BY k")
+	}
+	for range 2 {
+		if err := repeat.clickhouse.insert(context.Background(), "dedup_writer", []byte(`{"k":"identical"}`+"\n")); err != nil {
+			t.Fatal(err)
+		}
+		mustQuery(replicas[0], `INSERT INTO events.dedup_default FORMAT JSONEachRow {"k":"identical"}`)
+	}
+	if got := mustQuery(replicas[0], "SELECT (SELECT count() FROM events.dedup_writer), (SELECT count() FROM events.dedup_default) FORMAT TabSeparated"); got != "2\t1" {
+		t.Fatalf("rows after two identical inserts, through the writer's insert and with default settings: %q, want 2 and 1", got)
+	}
+	caseLogf("deduplication off: two identical inserts through the writer's insert stored 2 rows; with default settings 1; duration %s", time.Since(caseStart))
+	caseLogf("acceptance duration: %s", time.Since(start))
 }
 
 // quotedPayloads lists the payloads publish gives messages from through from+count-1.

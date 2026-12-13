@@ -41,10 +41,11 @@ type clickhouse struct {
 
 // insert sends body to events.table with deduplication off. Every table's ReplacingMergeTree key
 // collapses a repeated row: bus by message_key, gaps by range and reason, the checkpoint by stream.
-// A deduplication token adds nothing to that, and after a rollback Keeper can still hold the token
-// of the insert the writer must make again, which it would then drop.
+// Deduplication adds nothing to that, and after a rollback Keeper can still hold the block of an
+// insert the writer must make again, which it would then drop. On ClickHouse 26.8
+// deduplicate_insert supersedes insert_deduplicate, which alone leaves deduplication on.
 func (c *clickhouse) insert(ctx context.Context, table string, body []byte) error {
-	params := url.Values{"query": {"INSERT INTO events." + table + " FORMAT JSONEachRow"}, "wait_end_of_query": {"1"}, "insert_deduplicate": {"0"}}
+	params := url.Values{"query": {"INSERT INTO events." + table + " FORMAT JSONEachRow"}, "wait_end_of_query": {"1"}, "deduplicate_insert": {"disable"}}
 	if _, err := c.post(ctx, params, body); err != nil {
 		return fmt.Errorf("clickhouse insert %s: %w", table, err)
 	}
@@ -206,6 +207,11 @@ func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 		}
 	}
 	if err := w.insertRows(ctx, rows); err != nil {
+		return err
+	}
+	// A backup taken after the newest checkpoint write and before this insert holds a checkpoint as
+	// new as the writer's. The write after the insert makes a restore of that backup show as older.
+	if err := w.storeCheckpoint(ctx, w.covered, w.lastSeen, w.lastSeenAt); err != nil {
 		return err
 	}
 	for _, msg := range messages {
