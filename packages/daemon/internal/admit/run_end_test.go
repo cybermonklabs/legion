@@ -87,7 +87,7 @@ func appliedFactKinds(t *testing.T) []string {
 		"../workflow/engine.go": `
 			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
-			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
+			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted DeferredListenerWake
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue DispatchResultChanged
 			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
@@ -538,7 +538,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		// An older issue's merge read, which names no issue here, so it moves nothing.
 		intake.MergeRead{},
-		intake.ForwardMergeComputed{},
+		intake.ForwardMergeComputed{}, intake.DeferredListenerWake{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},

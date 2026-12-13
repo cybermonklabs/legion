@@ -6149,22 +6149,34 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 // statement embedding the predicates takes: the lane rule is the lifecycle lane's alone.
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
-// lifecycleIndexKinds is the lifecycle lane's kinds, the list outbox_project_kind_due's predicate
-// names (20261211232919). It is laneKinds[LaneLifecycle] written out again because the claims
-// matcher (textcheck/claimwalk) reads no slice a map holds, and lifecycleKindInList is built from
-// it; TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds the two lists equal.
+// lifecycleIndexKinds is the lifecycle lane's kinds the partial index outbox_project_kind_due names
+// (20261211232919). It is written out because the claims matcher (textcheck/claimwalk) reads no
+// slice a map holds, and lifecycleKindInList is built from it.
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound}
 
-// lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the
+// lifecycleUnindexedKinds is every later lifecycle kind. Its migration fixes the partial index's
+// predicate, so HeldRows reads these kinds in a branch of their own that outbox_project_kind serves.
+var lifecycleUnindexedKinds = []OutboxKind{OutboxKindListenerWakeApply}
+
+// lifecycleKindInList is lifecycleIndexKinds as an SQL IN-list of literals, identical to the
 // partial index predicate of outbox_project_kind_due, so the generic plan can prove the predicate
-// and use that index. HeldRows embeds it in place of `kind = any($5::text[])`, prefixed with the
-// table alias. It is a builtSQL, a defined string type, set once at package initialization: the
-// claims matcher reads a package-level variable only of such a type.
+// and use that index. HeldRows' first branch embeds it. It is a builtSQL, a defined string type,
+// set once at package initialization: the claims matcher reads a package-level variable only of
+// such a type.
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))
 	for i, kind := range lifecycleIndexKinds {
+		names[i] = sqlText(string(kind))
+	}
+	return `(` + strings.Join(names, ", ") + `)`
+}())
+
+// lifecycleUnindexedKindInList is lifecycleUnindexedKinds as an SQL IN-list of literals.
+var lifecycleUnindexedKindInList = builtSQL(func() string {
+	names := make([]string, len(lifecycleUnindexedKinds))
+	for i, kind := range lifecycleUnindexedKinds {
 		names[i] = sqlText(string(kind))
 	}
 	return `(` + strings.Join(names, ", ") + `)`
@@ -6585,17 +6597,23 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 }
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
-// outboxLaneFree). The lifecycle-kind filter is written as an IN-list of SQL literals
-// (lifecycleKindInList), identical to the partial index predicate of outbox_project_kind_due, so the
-// generic plan can prove the predicate and use the index instead of a bitmap merge with
-// outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $5 as a
-// parameter: the outboxDueArgs position is unchanged.
-var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
-			where running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
+// outboxLaneFree). Its first branch writes the indexed lifecycle kinds as the literal predicate of
+// outbox_project_kind_due, so the generic plan can prove the predicate. The second branch reads the
+// kinds that index cannot name. Both wait on any running lifecycle row ($5).
+var heldRowsSQL builtSQL = `select ` + outboxColumns + `, ` + heldRowWaitsOn + `
 		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
 		and outbox.kind in ` + lifecycleKindInList + `
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
+	union all
+	select ` + outboxColumns + `, ` + heldRowWaitsOn + `
+		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
+		and outbox.kind in ` + lifecycleUnindexedKindInList + `
+		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`
+
+// heldRowWaitsOn is the oldest running lifecycle row of a held row's issue.
+const heldRowWaitsOn = `(select min(running.id) from outbox running
+			where running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1) as waits_on`
 
 // PauseHeldRows is every row of project's issues that the project's open pause holds at now
 // (outboxPauseFree negated) and that is due and under no live lease, by next_at then id: what the

@@ -891,47 +891,48 @@ func (p *PodRecords) ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue 
 	return supervise.Claim{}, false, nil
 }
 
-// ClaimInReleaseBySession is the live claim that holds session while a release of its issue's pod
-// has not ended, when that release was marked, and whether this daemon's project holds one. A
-// release stops a role's process before it records the claim as released, so a wake report that
-// comes in that gap finds this claim and no released one. Workflow's listenerWake reads this
-// first, and the claim of that session in any state (ClaimBySession) only when this finds none.
-func (p *PodRecords) ClaimInReleaseBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, time.Time, bool, error) {
+// ReleasingClaim names the release snapshot a listener report resolved before the role stop
+// recorded its claim as released. The release id distinguishes a later mark of the same issue.
+type ReleasingClaim struct {
+	Claim    supervise.Claim
+	Release  int64
+	MarkedAt time.Time
+}
+
+// ClaimInReleaseBySession is the live claim of session whose issue's release mark stands.
+func (p *PodRecords) ClaimInReleaseBySession(ctx context.Context, tx pgx.Tx, session string) (ReleasingClaim, bool, error) {
 	return claimInRelease(ctx, tx, `md5(c.session) = md5($2) and c.session = $2 and c.session <> ''`, p.project, session, "session")
 }
 
-// ClaimInReleaseByToken is ClaimInReleaseBySession for the claim whose token is token: the role
-// token a role message was published to.
-func (p *PodRecords) ClaimInReleaseByToken(ctx context.Context, tx pgx.Tx, token string) (supervise.Claim, time.Time, bool, error) {
+// ClaimInReleaseByToken is the live claim of token whose issue's release mark stands.
+func (p *PodRecords) ClaimInReleaseByToken(ctx context.Context, tx pgx.Tx, token string) (ReleasingClaim, bool, error) {
 	return claimInRelease(ctx, tx, `c.token = $2`, p.project, token, "role token")
 }
 
-// claimInRelease is the one claim of project that where selects, in a live state, whose issue's
-// release mark stands in issue_releases, with the mark's marked_at, and whether there is one. A
-// claim that is suspended, failed or retired is no release's to hold back: a released claim is a
-// wake's to take, and a claim another source suspended is that source's.
-func claimInRelease(ctx context.Context, tx pgx.Tx, where, project, value, what string) (supervise.Claim, time.Time, bool, error) {
+// A suspended, failed or retired claim is no release's to hold back: a released claim is a wake's
+// to take, and a claim another source suspended is that source's.
+func claimInRelease(ctx context.Context, tx pgx.Tx, where, project, value, what string) (ReleasingClaim, bool, error) {
 	if value == "" {
-		return supervise.Claim{}, time.Time{}, false, nil
+		return ReleasingClaim{}, false, nil
 	}
-	var c supervise.Claim
+	var held ReleasingClaim
+	c := &held.Claim
 	var generation int64
-	var marked time.Time
-	err := tx.QueryRow(ctx, `select c.token, c.project, c.tree, c.issue, c.role, c.session, c.serving_generation, c.state, r.marked_at
+	err := tx.QueryRow(ctx, `select c.token, c.project, c.tree, c.issue, c.role, c.session, c.serving_generation, c.state, r.id, r.marked_at
 		from claims c join issue_releases r on r.project = c.project and r.issue = c.issue
 		where c.project = $1 and c.state not in ('suspended', 'failed', 'retired') and `+where+`
 		order by c.token limit 1`, project, value).Scan(
-		&c.Token, &c.Project, &c.Tree, &c.Issue, &c.Role, &c.Session, &generation, &c.State, &marked)
+		&c.Token, &c.Project, &c.Tree, &c.Issue, &c.Role, &c.Session, &generation, &c.State, &held.Release, &held.MarkedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return supervise.Claim{}, time.Time{}, false, nil
+		return ReleasingClaim{}, false, nil
 	}
 	if err != nil {
-		return supervise.Claim{}, time.Time{}, false, fmt.Errorf("read the claim of %s %s in a release: %w", what, value, err)
+		return ReleasingClaim{}, false, fmt.Errorf("read the claim of %s %s in a release: %w", what, value, err)
 	}
 	if generation > 0 {
 		c.ServingGeneration = uint64(generation)
 	}
-	return c, marked, true, nil
+	return held, true, nil
 }
 
 // FirePodBackstop marks backstop id fired and answers whether this call was the one that fired

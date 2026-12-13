@@ -43,7 +43,7 @@ internal/store MarkClaimMessageTx 1 same token
 internal/store PodRecords.ClaimBySession 1 changed session
 internal/store PodRecords.ClaimByToken 1 same token
 internal/store PodRecords.ClaimInReleaseBySession 1 changed session
-internal/store PodRecords.ClaimInReleaseByToken 1 same token
+internal/store PodRecords.ClaimInReleaseByToken 1 changed token
 internal/store ReadPhaseCompletion 1 changed token
 internal/store ReleasedClaimsOf 1 same issue
 internal/store StoppingPauseTx 1 same issue

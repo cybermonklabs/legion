@@ -289,8 +289,8 @@ type ConsumerSpec struct {
 // daemon's preparations return one when a fact must wait for something outside the daemon, such
 // as GitHub's rate limit, a review App token GitHub has not yet accepted, or a repository mapping
 // that is being read again (internal/daemon's repositories.go, review_body.go and
-// review_permission.go). The workflow returns one, with Waiting set, when a listener's wake report
-// finds its claim in a release that has not ended (workflow's listenerWakeInRelease).
+// review_permission.go). The workflow returns one, with Waiting set, when a deferred listener wake
+// still finds its claim in a release; the outbox's executor of that row turns it into a routine wait.
 //
 // Waiting marks a retry that is expected rather than a failure: nakResolve logs it at INFO, and
 // every other retry at WARN. A wait that lasts minutes would otherwise write a WARN line each
@@ -333,7 +333,7 @@ type Consumers struct {
 	// the listener does not know which daemon owns a session, so each reads every report and
 	// acts only on a claim of its own. A role report of another project decodes to no fact
 	// (decodeListenerWake). A report that finds its own claim live in a release that has not
-	// ended is sent back and applied again after its delay (RetryLater, Waiting), and one
+	// ended is accepted with an outbox row that applies its wake after the release, and one
 	// that finds its claim released wakes it.
 	wake jetstream.Consumer
 

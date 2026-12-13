@@ -2252,6 +2252,8 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindCheckLook:  false,
 		record.OutboxKindCheckBound: false,
 		record.OutboxKindRetroBound: false,
+		// A deferred listener wake applies a fact; a start it queues is a supervise row.
+		record.OutboxKindListenerWakeApply: false,
 		// These write a status or a message on the Dispatch issue, not to a role.
 		record.OutboxKindDispatchStatus:  false,
 		record.OutboxKindDispatchMessage: false,

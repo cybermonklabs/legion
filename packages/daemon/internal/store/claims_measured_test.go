@@ -640,7 +640,11 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/store PodRecords.ClaimInReleaseBySession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, _, err := pods.ClaimInReleaseBySession(ctx, tx, "ses-l2")
+			_, _, err := pods.ClaimInReleaseBySession(ctx, tx, "ses-l2")
+			return err
+		}),
+		"internal/store PodRecords.ClaimInReleaseByToken 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := pods.ClaimInReleaseByToken(ctx, tx, "legion-alpha-alpha-1-implementer")
 			return err
 		}),
 		"internal/store Store.ClaimOfProjectTx 1": func() error { _, _, err := nowStore.ClaimOfProject(ctx, "alpha", token); return err },
