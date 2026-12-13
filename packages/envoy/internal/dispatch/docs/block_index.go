@@ -1339,6 +1339,15 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			"artifact", document.id, "version", version)
 		return false, false, nil
 	}
+	// A version another renderer stored that reads as this build's rendering is indexed in its own
+	// bytes, so the blocks' rows hold the sums of its slices and the next version's pass places
+	// them there (refs.PlanBlocks); a version whose read lists its blocks otherwise keeps this
+	// build's rendering.
+	if markdown != stored && len(blocks) > 0 {
+		if placed, ok := pmdoc.PlacedIn(stored, markdown, blocks); ok {
+			markdown, blocks = stored, placed
+		}
+	}
 	if settle != nil {
 		owes, err := refs.StillOwed(queued, tx, *settle)
 		if err != nil || !owes {

@@ -38,6 +38,8 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
+	// Read shares Tree; neither may be changed by a consumer of the read-back.
+	Read *VersionRead
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -154,8 +156,11 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 
 // readStored reads the exact text a write stores, using the stored-markdown parser.
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	back, err := ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
+	back, read, err := readVersion(markdown, markdown)
+	if err == nil {
+		EnsureBlockIDs(back)
+	}
+	return WrittenReadBack{Markdown: markdown, Tree: back, Read: read}, renderedNesting(doc, err)
 }
 
 // NewMisread names how after, which a write made from before, reads back otherwise where before
