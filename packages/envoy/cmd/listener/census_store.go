@@ -59,7 +59,7 @@ const censusGrantProbeInterval = 30 * time.Second
 // starts it, which main does once the listener's first bind of its own durable has succeeded. So a
 // listener whose bind fails makes no census call, the probe below included. Once started, the
 // store opens in the background only once the listener gives its sessions consumer delivery: a
-// session consumer call of the listener succeeded (sessionDelivery.consumerGrantHeld), or the
+// session consumer call of the listener succeeded (sessionDelivery.consumerGrantReady), or the
 // store's own bounded probe of that grant did (sessionDelivery.holdsConsumerGrant), which the
 // store makes at its start and again every censusGrantProbeInterval until one answers yes. The
 // server's answer to a session consumer call is the evidence that the NATS user holds a listener
@@ -171,7 +171,7 @@ func (c *censusStore) openOnceGranted() {
 // awaitConsumerGrant waits until delivery holds the session consumers' grant, as openOnceGranted
 // says, and reports whether it does; it answers false once ctx ends.
 func awaitConsumerGrant(ctx context.Context, delivery *sessionDelivery) bool {
-	granted := delivery.consumerGrantHeld()
+	granted := delivery.consumerGrantReady()
 	for {
 		probe, probed := context.WithTimeout(ctx, bus.RequestTimeout)
 		holds := delivery.holdsConsumerGrant(probe)

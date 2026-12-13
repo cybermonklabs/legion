@@ -186,7 +186,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261211-212232 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261212-072304 pin, jj's at its
 # 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -198,7 +198,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=c66e931af284ca2654c9bf424e6b1d3ca4fe72c670b30ac4788bb25e5adefd52
+ARG OMP_SHA256=9cdff773930a040180504985595fe1e27c2cf15148ccb0dca45e6b6e0b720ff8
 ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -233,7 +233,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v45
+ARG LEAK_CHECK_TAG=leak-check-v47
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -831,8 +831,7 @@ WORKDIR /src/packages/daemon
 # directory the go stage builds it in, `legion` in packages/daemon, `agent-secrets` in
 # packages/envoy and `legion-carry` in tools, all three under the root go.work this image copies,
 # so each list names the module versions its binary links (github.com/gorilla/websocket among them
-# at the version that go.work's replace holds:
-# .github/ci-notes/ci.md, "The gorilla/websocket hold").
+# at the version that go.work's replace holds, the one the pinned ygo fork requires).
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.
@@ -2345,7 +2344,10 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # the database — the non-superuser role `ensure` creates, not the cluster's own superuser, and the
 # database `ensure` creates with that role as its owner. Right after the first `ensure` the step
 # sets session_replication_role to replica as that login: only the SET grant `ensure` gives it
-# lets a non-superuser do that, so a script without the grant fails the build here.
+# lets a non-superuser do that, so a script without the grant fails the build here. In the
+# database it makes from template1 it checks that the login may name a TOAST table: only the
+# USAGE grant on pg_toast that `ensure` gives template1 lets it, so a script without that grant
+# fails the build here too.
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     scratch="$(mktemp -d)"; \
@@ -2392,6 +2394,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     test "$(psql -X -tAq "$probe_db_dsn" -c 'show pg_textsearch.compress_segments')" = off; \
     test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'pg_textsearch'")" = 1.5.1; \
     psql -X -q -v ON_ERROR_STOP=1 "$probe_db_dsn" -c 'create extension if not exists pg_textsearch'; \
+    test "$(psql -X -tAq "$probe_db_dsn" -c "select has_schema_privilege('pg_toast', 'USAGE')")" = t; \
     psql -X -q "$probe_dsn" -c 'drop database probe with (force)'; \
     LEGION_TESTPG_DIR="$scratch/testpg" legion-testpg stop; \
     chmod 000 "$scratch/testpg/server.log"; \
@@ -2500,7 +2503,7 @@ COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # leak guard over every other push.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
 # The push step beside the hook, root's in the same directory: for a push the leak check cleared
-# whose destination is on the deployment's trusted list, `legion leak-check pre-push` execs it with
+# whose destination is on the deployment's trusted list, `legion leak-check pre-push` runs it with
 # git's update lines, and it runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read
 # out of that commit, under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
 COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check
