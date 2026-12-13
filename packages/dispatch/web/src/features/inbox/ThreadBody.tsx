@@ -21,7 +21,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, use, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, issueQuery } from "../../api/queries";
+import { agentConversationQuery, agentMessagesQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
   CommentWithTrees,
@@ -682,19 +682,44 @@ function AgentThreadBody({
   const agent = live.data?.find((candidate) => candidate.session_id === sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
+  const listed = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
+  // The list is a window of the newest fifty conversations and the unread ones, so marking this
+  // conversation's replies read can leave its root out. That says nothing of the conversation,
+  // which is then read by its root.
+  const evicted = messages.isSuccess && listed === undefined;
+  const focused = useQuery({
+    ...agentConversationQuery(sessionId, thread.thread_id),
+    enabled: evicted,
+    // An answer kept from an earlier eviction is older than the list that held the root since.
+    staleTime: 0,
+  });
+  // The conversation as the last list answer that held it drew it, and when that answer came: it
+  // stays drawn while the read by root is out, and no answer by root older than it is drawn.
+  const held = useRef<{ readonly at: number; readonly read: MessageRead } | undefined>(undefined);
+  useEffect(() => {
+    if (listed !== undefined) held.current = { at: messages.dataUpdatedAt, read: listed };
+  }, [listed, messages.dataUpdatedAt]);
+  const last = held.current?.read.message.id === thread.thread_id ? held.current : undefined;
+  const since = last?.at ?? 0;
+  const answered = evicted && focused.isSuccess && focused.dataUpdatedAt >= since;
+  const refused = evicted && focused.isError && focused.errorUpdatedAt >= since;
+  const drawn = evicted ? (answered ? focused.data : undefined) : messages.data;
   // Read before the loading branches, because the mark below is a hook: the thread's own
-  // conversation among the session's, which is undefined until the read lands.
-  const read: MessageRead | undefined = messages.data?.find(
-    (candidate) => candidate.message.id === thread.thread_id
-  );
+  // conversation in the answer that draws it, which is undefined until that read lands.
+  const read: MessageRead | undefined =
+    evicted && !answered
+      ? last?.read
+      : drawn?.find((candidate) => candidate.message.id === thread.thread_id);
   useInboxOpenResult(
     timing.open,
-    messages.isSuccess && read !== undefined ? messages.data : undefined,
+    read !== undefined && (answered || (!evicted && messages.isSuccess)) ? drawn : undefined,
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
-  if (messages.isError) {
+  if (messages.isPending || (evicted && !answered && !refused && read === undefined)) {
+    return <LoadingSkeleton label="Opening the conversation" />;
+  }
+  if (messages.isError || refused) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);

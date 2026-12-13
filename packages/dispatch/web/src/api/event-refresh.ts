@@ -9,6 +9,7 @@ import { buildDispatchReference, parseNodeReference } from "../features/refs/rou
 import { issueProject } from "../lib/issue-key";
 import { commentThreadRefresh } from "./comment-thread-refresh";
 import {
+  agentConversationsKey,
   agentMessagesQuery,
   architectureSourcesQuery,
   inboxQuery,
@@ -751,6 +752,7 @@ function appendWithdrawalConversations(
 ): void {
   targets.push(
     { exact: true, queryKey: agentMessagesQuery(sessionId).queryKey },
+    { queryKey: agentConversationsKey(sessionId) },
     {
       queryKey: ["agents"],
       // A reply may be shown under a root aimed at another session. The receipt names
@@ -758,7 +760,7 @@ function appendWithdrawalConversations(
       when: (data, { queryKey }) => {
         const session = queryKey[1];
         if (
-          queryKey.length !== 3 ||
+          (queryKey.length !== 3 && !(queryKey.length === 5 && queryKey[3] === "root")) ||
           queryKey[2] !== "messages" ||
           typeof session !== "string" ||
           session === sessionId ||

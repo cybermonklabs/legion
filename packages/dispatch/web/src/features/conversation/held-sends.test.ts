@@ -197,6 +197,31 @@ test("a send that lands, with or without its answer, refreshes its session", asy
   }
 });
 
+test("a landed session reply refreshes its focused conversation after the composer left", async () => {
+  const client = signedIn();
+  const { held } = heldOf(keptTab(), client);
+  const answer = Promise.withResolvers<never>();
+  const send = spyOn(api, "createAgentMessage").mockReturnValue(answer.promise);
+  const observer = new QueryObserver(client, {
+    initialData: ["Root"],
+    queryFn: async () => ["Root", "My reply"],
+    queryKey: [...agentMessagesQuery("planner-session").queryKey, "root", "root-1"],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stop = observer.subscribe(() => {});
+  try {
+    held.send(agentKey, agentSend);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    answer.resolve({} as never);
+    await waitFor(() => expect(held.get(agentKey)).toBeUndefined());
+    expect(observer.getCurrentResult().data).toEqual(["Root", "My reply"]);
+  } finally {
+    stop();
+    send.mockRestore();
+    client.clear();
+  }
+});
+
 for (const kind of ["comment", "message"] as const) {
   test(`a held ${kind} reply refreshes its focused thread after its composer left`, async () => {
     const client = signedIn();

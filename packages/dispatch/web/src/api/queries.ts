@@ -333,6 +333,21 @@ export const agentMessagesQuery = (sessionId: string) =>
     queryFn: () => api.listAgentMessages(sessionId),
   });
 
+/** The prefix of every read of one of `sessionId`'s conversations by its root. It sits under the
+ *  session's list key, so a refresh of that list reaches each of them; a withdrawal refreshes the
+ *  list key exactly and names this prefix itself (`api/event-refresh.ts`). */
+export const agentConversationsKey = (sessionId: string) =>
+  ["agents", sessionId, "messages", "root"] as const;
+
+/** The conversation rooted at `rootId`, read as the session's list reads it for this reader
+ *  (`?root=`), whether or not the list's newest-50-plus-unread window holds it: the Inbox's Agent
+ *  thread reads it only while the session's list answer leaves that root out. */
+export const agentConversationQuery = (sessionId: string, rootId: string) =>
+  queryOptions({
+    queryKey: [...agentConversationsKey(sessionId), rootId],
+    queryFn: () => api.listAgentMessages(sessionId, undefined, rootId),
+  });
+
 /** A broadcast with each recipient's message, its delivery attempts and the replies, for where each
  *  of it got to. Keyed under ["broadcast"], the prefix every issue-less message event refreshes
  *  (`event-refresh`), so a recipient's delivery receipt or reply lands without a poll. The

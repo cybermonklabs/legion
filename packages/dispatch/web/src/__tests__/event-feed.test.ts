@@ -1776,6 +1776,13 @@ test.each([
     const reads = [
       { data: [], key: stopped, stale: true },
       { data: matching, key: reviewer, stale: true },
+      { data: [], key: [...stopped, "root", root.id], stale: true },
+      { data: matching, key: [...reviewer, "root", root.id], stale: true },
+      {
+        data: [{ message: { id: "unrelated", target: "session:other" } }],
+        key: ["agents", "other", "messages", "root", "unrelated"],
+        stale: false,
+      },
       {
         data: [{ message: { id: "unrelated", target: "session:other" } }],
         key: agentMessagesQuery("other").queryKey,

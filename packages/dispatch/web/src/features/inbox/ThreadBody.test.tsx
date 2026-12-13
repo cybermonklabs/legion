@@ -6,11 +6,14 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
 import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   Agent,
   Comment,
   CommentRead,
+  DispatchEvent,
   IssueDetails,
   Message,
   MessageRead,
@@ -305,6 +308,279 @@ test("an Agent row's card draws the message, the session's reply and the compose
   expect(within(turns[1] as HTMLElement).getByText("New")).toBeTruthy();
   await waitFor(() => expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
 });
+
+test("a selected Agent root outside the list window reads fresh turns after reply marks, withdrawal and rename", async () => {
+  const registry = spy("listAgents", [session]);
+  const root = message("message-1", "The old question");
+  const reply = message("reply-1", "Before reading", {
+    author: { id: "planner", kind: "session" },
+    in_reply_to: root.id,
+  });
+  let stage = 0;
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(
+    async (_session, _press, ...focused: unknown[]) => {
+      if (focused[0] !== root.id && stage !== 0) return [];
+      return [
+        {
+          message: root,
+          replies: [
+            {
+              ...reply,
+              body:
+                ["Before reading", "After reply marks", "After withdrawal", "After rename"][
+                  stage
+                ] ?? "",
+              deliveries:
+                stage < 2
+                  ? []
+                  : [
+                      {
+                        ...messageDeliveryFields(),
+                        accepted_as: "user_turn" as const,
+                        accepted_at: "2026-10-12T01:00:05Z",
+                        attempt: 1,
+                        created_at: "2026-10-12T01:00:01Z",
+                        delivery: "steer" as const,
+                        envelope_id: "envelope-1",
+                        error: null,
+                        message_id: reply.id,
+                        reply_id: null,
+                        session_id: "planner",
+                        state: "sent" as const,
+                        withdrawn_at: "2026-10-12T01:00:06Z",
+                      },
+                    ],
+            },
+          ],
+        },
+      ];
+    }
+  );
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  await screen.findByText("Before reading");
+  const box = await screen.findByRole("textbox", { name: "Comment" });
+  const user = userEvent.setup();
+  await user.click(box);
+  await user.paste("Keep this draft");
+  stage = 1;
+  await act(() => client.invalidateQueries({ queryKey: agentMessagesQuery("planner").queryKey }));
+  await screen.findByText("After reply marks");
+  expect(screen.queryByText("Before reading")).toBeNull();
+  expect(box).toHaveValue("Keep this draft");
+  expect(box).toHaveFocus();
+
+  stage = 2;
+  await act(async () =>
+    refreshQueries(
+      client,
+      eventRefreshTargets(
+        {
+          actor: { id: "planner", kind: "session" },
+          created_at: "2026-10-12T01:00:06Z",
+          id: 1,
+          issue_key: null,
+          notify: false,
+          payload: {
+            attempt: 1,
+            message_id: reply.id,
+            session_id: "planner",
+            target: "session:planner",
+            turn_id: "turn-1",
+          },
+          seq: 1,
+          type: "message.withdrawn",
+        } as DispatchEvent,
+        "alice"
+      )
+    )
+  );
+  await screen.findByText("After withdrawal");
+  expect(screen.getByTestId("agent-reply-withdrawn")).toBeInTheDocument();
+  expect(box).toHaveValue("Keep this draft");
+
+  stage = 3;
+  registry.mockResolvedValue([{ ...session, title: "Renamed planner" }]);
+  await act(() => client.invalidateQueries({ queryKey: ["agents"] }));
+  await screen.findByText("After rename");
+  expect(turnHeads(screen.getByTestId("inbox-thread-agent"))[1]).toMatch(/^Renamed planner · /);
+  expect(box).toHaveValue("Keep this draft");
+  expect(box).toHaveFocus();
+});
+
+/** The answer one session's reads give while the list holds `message-1`: its conversation, the
+ *  same whether the read is the list or the read by that root. */
+const listedOnce = (body: string): MessageRead[] => [
+  { message: message("message-1", body), replies: [] },
+];
+
+test("a selected Agent root the list holds draws from the list with no read by root", async () => {
+  spy("listAgents", [session]);
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async () =>
+    listedOnce("Listed words")
+  );
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  await screen.findByText("Listed words");
+  await act(() => client.invalidateQueries({ queryKey: agentMessagesQuery("planner").queryKey }));
+  await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+  expect(reads.mock.calls.map(([sessionId, , root]) => [sessionId, root])).toEqual([
+    ["planner", undefined],
+    ["planner", undefined],
+  ]);
+});
+
+for (const status of [403, 404, 500]) {
+  test(`a selected Agent root out of the list whose read by root answers ${status} hides the cached turns`, async () => {
+    spy("listAgents", [session]);
+    let evicted = false;
+    const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+      if (!evicted) return listedOnce("Old authorized words");
+      if (root === undefined) return [];
+      throw new ApiError(status, { code: "UNAVAILABLE", error: "Cannot read this conversation" });
+    });
+    restores.push(reads);
+    const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+    await screen.findByText("Old authorized words");
+    evicted = true;
+    await act(() => client.invalidateQueries({ queryKey: agentMessagesQuery("planner").queryKey }));
+    await screen.findByText("Could not load this conversation.");
+    expect(screen.queryByText("Old authorized words")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
+  });
+}
+
+test("a selected Agent root neither the list nor its read by root holds draws no cached turns or composer", async () => {
+  spy("listAgents", [session]);
+  let evicted = false;
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async () =>
+    evicted ? [] : listedOnce("Old authorized words")
+  );
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  await screen.findByText("Old authorized words");
+  evicted = true;
+  await act(() => client.invalidateQueries({ queryKey: agentMessagesQuery("planner").queryKey }));
+  await waitFor(() => expect(screen.queryByText("Old authorized words")).toBeNull());
+  expect(reads.mock.calls.some(([, , root]) => root === "message-1")).toBe(true);
+  expect(document.querySelectorAll("[data-inbox-thread-turn]")).toHaveLength(0);
+  expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
+});
+
+test("a selected Agent root out of the list draws its read by root's delete, not the list's old words", async () => {
+  spy("listAgents", [session]);
+  let evicted = false;
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    if (!evicted) return listedOnce("Old authorized words");
+    if (root === undefined) return [];
+    return [
+      {
+        message: message("message-1", "", {
+          deleted_at: "2026-10-12T01:00:00Z",
+          deleted_by: { id: "alice", kind: "user" },
+        }),
+        replies: [],
+      },
+    ];
+  });
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  await screen.findByText("Old authorized words");
+  evicted = true;
+  await act(() => client.invalidateQueries({ queryKey: agentMessagesQuery("planner").queryKey }));
+  await waitFor(() =>
+    expect(
+      document.querySelector('[data-inbox-thread-turn="message-1"] [data-post-deleted]')
+    ).toHaveTextContent("Deleted by")
+  );
+  expect(screen.queryByText("Old authorized words")).toBeNull();
+});
+
+// A read by root kept from an earlier eviction is older than a later list answer that held the
+// root, here a read of the list alone as another view of the session makes it. A second eviction
+// draws that list answer until its own read by root lands.
+test("a selected Agent root out of the list again never draws an answer older than the list that held it", async () => {
+  spy("listAgents", [session]);
+  let stage: "listed" | "evicted" | "listed again" | "evicted again" = "listed";
+  const fresh = Promise.withResolvers<MessageRead[]>();
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    switch (stage) {
+      case "listed":
+        return listedOnce("First words");
+      case "evicted":
+        return root === undefined ? [] : listedOnce("Evicted words");
+      case "listed again":
+        return listedOnce("Listed again");
+      case "evicted again":
+        return root === undefined ? [] : fresh.promise;
+    }
+  });
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const refresh = (next: typeof stage) => {
+    stage = next;
+    return act(() =>
+      client.invalidateQueries({ queryKey: agentMessagesQuery("planner").queryKey })
+    );
+  };
+  await screen.findByText("First words");
+  await refresh("evicted");
+  await screen.findByText("Evicted words");
+  stage = "listed again";
+  await act(() =>
+    client.refetchQueries({ exact: true, queryKey: agentMessagesQuery("planner").queryKey })
+  );
+  await screen.findByText("Listed again");
+  const before = reads.mock.calls.length;
+  await refresh("evicted again");
+  await waitFor(() =>
+    expect(reads.mock.calls.slice(before).some(([, , root]) => root === "message-1")).toBe(true)
+  );
+  expect(screen.getByText("Listed again")).toBeInTheDocument();
+  expect(screen.queryByText("Evicted words")).toBeNull();
+  await act(async () => fresh.resolve(listedOnce("Fresh words")));
+  await screen.findByText("Fresh words");
+  expect(screen.queryByText("Listed again")).toBeNull();
+});
+
+// While a release rolls, a build from before `root` answers a read by root with its window. The
+// pane draws the root's row where that window holds it, and the not-offered-yet refusal where it
+// does not, never an absent conversation.
+for (const served of ["holds", "lacks"] as const) {
+  test(`a selected Agent root out of the list, read from an old server's window that ${served} it, never draws absence`, async () => {
+    spy("listAgents", [session]);
+    const row = (id: string, body: string) => ({
+      message: message(id, body),
+      replies: [],
+      unread: false,
+    });
+    let evicted = false;
+    const requests: string[] = [];
+    const transport = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: RequestInfo | URL
+    ) => {
+      requests.push(String(input));
+      if (!evicted) return Response.json([row("message-1", "Listed words"), row("other", "Other")]);
+      const byRoot = new URL(String(input), "http://dispatch.test").searchParams.has("root");
+      return Response.json(
+        byRoot && served === "holds"
+          ? [row("other", "Other"), row("message-1", "Window words")]
+          : [row("other", "Other")]
+      );
+    }) as typeof fetch);
+    restores.push(transport);
+    const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+    await screen.findByText("Listed words");
+    evicted = true;
+    await act(() => client.invalidateQueries({ queryKey: agentMessagesQuery("planner").queryKey }));
+    await screen.findByText(
+      served === "holds" ? "Window words" : "Could not load this conversation."
+    );
+    expect(screen.queryByText("Listed words")).toBeNull();
+    expect(requests).toContain("/api/v1/agents/planner/messages?root=message-1");
+    expect(screen.queryByText("Other")).toBeNull();
+  });
+}
 
 function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
   spy("listAgents", [session]);
@@ -1208,10 +1484,12 @@ test("a focused comment answer keeps each reader's excerpts separate from reused
     client.setQueryData(["comments", "CORE-1"], ownerList);
     const response = Promise.withResolvers<Response>();
     const requests: string[] = [];
-    const transport = spyOn(globalThis, "fetch").mockImplementation(async (path) => {
-      requests.push(String(path));
+    const transport = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: RequestInfo | URL
+    ) => {
+      requests.push(String(input));
       return (await response.promise).clone();
-    });
+    }) as typeof fetch);
     restores.push(transport);
     renderCard(commentRow(), client);
     expect(client.getQueryData(["comment", root.id])).toBeUndefined();
@@ -1234,7 +1512,7 @@ test("a focused comment answer keeps each reader's excerpts separate from reused
     expect(
       client.getQueryData<CommentRead>(["comment", root.id])?.replies?.[0]?.reply_block?.text
     ).toBe(`${login}'s acting-reader excerpt`);
-    expect(client.getQueryData(["comments", "CORE-1"])).toEqual(ownerList);
+    expect(client.getQueryData<typeof ownerList>(["comments", "CORE-1"])).toEqual(ownerList);
     cleanup();
     renderCard(commentRow(), client);
     await screen.findByText("Focused reply");

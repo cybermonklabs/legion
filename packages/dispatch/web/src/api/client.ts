@@ -36,7 +36,11 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import type { BlockReadiness, CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  BlockReadiness,
+  CommentBodyInput,
+  CommentBodyV2,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -626,7 +630,9 @@ export function isNoRoute(error: unknown): boolean {
  *  the pages answered with the route's bare list, as one does while a release rolls out. A page of
  *  the issue list (`listIssuePage`) rejects the same way: this server and the release before it
  *  answer a request that names `limit` with the page object, so a bare list there is a wrong
- *  answer, which a caller would otherwise read as every issue. Built here alone, and recognised by
+ *  answer, which a caller would otherwise read as every issue. A read of one of a session's
+ *  conversations by its root (`listAgentMessages`) rejects the same way where a build from
+ *  before `root` answers its window without that root. Built here alone, and recognised by
  *  `isNotOfferedYet`. */
 export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
@@ -2121,13 +2127,22 @@ export class DispatchApiClient {
     return this.send(interruptRequest(sessionID, input), bounds);
   }
 
-  listAgentMessages(sessionID: string, press?: NamedPress) {
-    return this.#inboxRead(
+  /** One session's conversations, or with `root` only that conversation, outside the list's
+   *  window too. A build from before `root` ignores it and answers its window, which a row of
+   *  another root shows: the read keeps the root's row where that window holds it, and rejects
+   *  where it does not (`notOfferedYetError`), since a window's omission says nothing of the
+   *  conversation. */
+  async listAgentMessages(sessionID: string, press?: NamedPress, root?: string) {
+    const answer = await this.#inboxRead(
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
-      undefined,
+      root === undefined ? undefined : { root },
       press
     );
+    if (root === undefined || answer.every((read) => read.message.id === root)) return answer;
+    const held = answer.filter((read) => read.message.id === root);
+    if (held.length === 0) throw notOfferedYetError();
+    return held;
   }
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
