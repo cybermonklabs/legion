@@ -120,7 +120,7 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3411942ad33642dd992c79664e1ccaf3
 +            context
 +          )
 +          // A parser that caps how deep one pair of runs nests (the hook `attentionNestingCap`,
-+          // which only the document service's strict read sets) builds only the outermost levels
++          // which the document service's strict and display reads set) builds only the outermost levels
 +          // the cap allows. The markers of the innermost levels it leaves unbuilt are text next to
 +          // the inside, so a run of a million markers a side makes no event for most of its levels.
 +          const nestingCap = context.parser.constructs.attentionNestingCap
@@ -1179,6 +1179,70 @@ index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..d3461fc656e862ab288b6d78665676e8
  }
  
  /**
+diff --git a/dev/lib/thematic-break.js b/dev/lib/thematic-break.js
+index 355dd6a..87ad0d4 100644
+--- a/dev/lib/thematic-break.js
++++ b/dev/lib/thematic-break.js
+@@ -25,6 +25,7 @@ export const thematicBreak = {
+  * @type {Tokenizer}
+  */
+ function tokenizeThematicBreak(effects, ok, nok) {
++  const self = this
+   let size = 0
+   /** @type {NonNullable<Code>} */
+   let marker
+@@ -42,6 +43,10 @@ function tokenizeThematicBreak(effects, ok, nok) {
+    * @type {State}
+    */
+   function start(code) {
++    if (stopsInChunk(self, code)) {
++      return nok(code)
++    }
++
+     effects.enter(types.thematicBreak)
+     // To do: parse indent like `markdown-rs`.
+     return before(code)
+@@ -118,3 +123,40 @@ function tokenizeThematicBreak(effects, ok, nok) {
+       : atBreak(code)
+   }
+ }
++
++/**
++ * Whether the rest of the current string chunk, from `marker` on, holds a character other than
++ * `marker` and a space. The break's states stop at the first such character and refuse the line,
++ * so a line like that builds no sequence or whitespace tokens to unwind. A tab or a line ending
++ * ends a string chunk, and the states read on from there.
++ *
++ * @param {TokenizeContext} context
++ * @param {Code} marker
++ * @returns {boolean}
++ */
++function stopsInChunk(context, marker) {
++  const point = context.now()
++
++  if (point._bufferIndex < 0) {
++    return false
++  }
++
++  const rest = context.sliceStream({
++    start: point,
++    end: {...point, _index: point._index + 1, _bufferIndex: -1}
++  })[0]
++  assert(typeof rest === 'string', 'expected a string chunk')
++  let index = 0
++
++  while (index < rest.length) {
++    const code = rest.charCodeAt(index)
++
++    if (code !== marker && code !== codes.space) {
++      return true
++    }
++
++    index++
++  }
++
++  return false
++}
 diff --git a/lib/attention.js b/lib/attention.js
 index 1040eb0498e88cae2a24997296689f56add69a0c..cbd7cfe49e107ea3af869ed2fea3edc4af518f5e 100644
 --- a/lib/attention.js
@@ -1269,7 +1333,7 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..cbd7cfe49e107ea3af869ed2fea3edc4
 +          // events without walking, copying and splicing the growing span at every level.
 +          const inside = resolveAll(context.parser.constructs.insideSpan.null, events.slice(open + 1, index), context);
 +          // A parser that caps how deep one pair of runs nests (the hook `attentionNestingCap`,
-+          // which only the document service's strict read sets) builds only the outermost levels
++          // which the document service's strict and display reads set) builds only the outermost levels
 +          // the cap allows. The markers of the innermost levels it leaves unbuilt are text next to
 +          // the inside, so a run of a million markers a side makes no event for most of its levels.
 +          const nestingCap = context.parser.constructs.attentionNestingCap;
@@ -2183,3 +2247,65 @@ index dd3368ecbc8a1995cfdaab38b08738f01b4c02b1..b994a2c81df5ab4ac0b717b8f6788cbb
    }
  }
  
+diff --git a/lib/thematic-break.js b/lib/thematic-break.js
+index ba3fb19..03065dc 100644
+--- a/lib/thematic-break.js
++++ b/lib/thematic-break.js
+@@ -22,6 +22,7 @@ export const thematicBreak = {
+  * @type {Tokenizer}
+  */
+ function tokenizeThematicBreak(effects, ok, nok) {
++  const self = this;
+   let size = 0;
+   /** @type {NonNullable<Code>} */
+   let marker;
+@@ -38,6 +39,9 @@ function tokenizeThematicBreak(effects, ok, nok) {
+    * @type {State}
+    */
+   function start(code) {
++    if (stopsInChunk(self, code)) {
++      return nok(code);
++    }
+     effects.enter("thematicBreak");
+     // To do: parse indent like `markdown-rs`.
+     return before(code);
+@@ -99,4 +103,38 @@ function tokenizeThematicBreak(effects, ok, nok) {
+     effects.exit("thematicBreakSequence");
+     return markdownSpace(code) ? factorySpace(effects, atBreak, "whitespace")(code) : atBreak(code);
+   }
++}
++
++/**
++ * Whether the rest of the current string chunk, from `marker` on, holds a character other than
++ * `marker` and a space. The break's states stop at the first such character and refuse the line,
++ * so a line like that builds no sequence or whitespace tokens to unwind. A tab or a line ending
++ * ends a string chunk, and the states read on from there.
++ *
++ * @param {TokenizeContext} context
++ * @param {Code} marker
++ * @returns {boolean}
++ */
++function stopsInChunk(context, marker) {
++  const point = context.now();
++  if (point._bufferIndex < 0) {
++    return false;
++  }
++  const rest = context.sliceStream({
++    start: point,
++    end: {
++      ...point,
++      _index: point._index + 1,
++      _bufferIndex: -1
++    }
++  })[0];
++  let index = 0;
++  while (index < rest.length) {
++    const code = rest.charCodeAt(index);
++    if (code !== marker && code !== 32) {
++      return true;
++    }
++    index++;
++  }
++  return false;
+ }
+\ No newline at end of file

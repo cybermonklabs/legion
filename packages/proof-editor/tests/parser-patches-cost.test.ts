@@ -37,7 +37,8 @@ import { expect, test } from "bun:test";
 import process from "node:process";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import type { Effects, Point, TokenizeContext } from "micromark-util-types";
+import { thematicBreak } from "micromark-core-commonmark";
+import type { Construct, Effects, Point, TokenizeContext } from "micromark-util-types";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -487,6 +488,75 @@ test(
   },
   measuredRowCeilingMs
 );
+
+test("micromark-core-commonmark: rejected thematic breaks skip tokenizer consumption", () => {
+  const tokenize = thematicBreak.tokenize;
+  let consumed = 0;
+  thematicBreak.tokenize = function (effects, ok, nok) {
+    return tokenize.call(
+      this,
+      {
+        ...effects,
+        consume(code) {
+          if (code !== null) consumed++;
+          effects.consume(code);
+        },
+      },
+      ok,
+      nok
+    );
+  };
+  try {
+    const processor = unified().use(remarkParse);
+    const count = 512;
+    processor.parse(`${"- ".repeat(count)}x`);
+    expect(consumed).toBeLessThan(count);
+    consumed = 0;
+    const valid = processor.parse("***\n");
+    expect(consumed).toBeGreaterThanOrEqual(3);
+    expect(valid.children[0]?.type).toBe("thematicBreak");
+  } finally {
+    thematicBreak.tokenize = tokenize;
+  }
+});
+
+test("micromark-extension-gfm-autolink-literal: rejected email words skip tokenizer attempts", () => {
+  const processor = unified().use(remarkParse).use(remarkGfm).freeze();
+  const targets = new Set<Construct>();
+  for (const extension of (processor.data().micromarkExtensions ?? []).flat()) {
+    for (const constructs of Object.values(extension.text ?? {})) {
+      for (const construct of [constructs].flat()) {
+        if (construct?.name === "emailAutolink") targets.add(construct);
+      }
+    }
+  }
+  expect(targets.size).toBeGreaterThan(0);
+  let attempts = 0;
+  const original = new Map(
+    [...targets].map((construct) => [construct, construct.tokenize] as const)
+  );
+  for (const construct of targets) {
+    const tokenize = construct.tokenize;
+    construct.tokenize = function (effects, ok, nok) {
+      attempts++;
+      return tokenize.call(this, effects, ok, nok);
+    };
+  }
+  try {
+    const count = 512;
+    processor.parse(`${"<a b='".repeat(count)}\n\n'>`);
+    expect(attempts).toBeLessThan(count);
+    attempts = 0;
+    const address = processor.parse("a@b.test");
+    expect(attempts).toBeGreaterThan(0);
+    expect(address.children[0]).toMatchObject({
+      type: "paragraph",
+      children: [{ type: "link", url: "mailto:a@b.test" }],
+    });
+  } finally {
+    for (const [construct, tokenize] of original) construct.tokenize = tokenize;
+  }
+});
 
 test(
   "mdast-util-find-and-replace: a mebibyte paragraph of bare links replaces in place without spreading arguments",
