@@ -2347,8 +2347,16 @@ func TestApplyOperationReplaceSettlesTheBlocksItWrote(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("replace with %q wrote %q", test.with, markdown)
-			if markdown != test.want {
-				t.Fatalf("replace with %q = %q, want %q", test.with, markdown, test.want)
+			got, err := pmdoc.Parse(markdown)
+			if err != nil {
+				t.Fatalf("parse rendered %q: %v", markdown, err)
+			}
+			want, err := pmdoc.Parse(test.want)
+			if err != nil {
+				t.Fatalf("parse expected %q: %v", test.want, err)
+			}
+			if !next.Equal(want) || !got.Equal(want) {
+				t.Fatalf("replace with %q = %q, whose settled or read-back tree differs from %q", test.with, markdown, test.want)
 			}
 			// No markdown writes an empty half, so the text above says nothing about one: the
 			// tree is where it would stand, taking an id and reaching the next write.
