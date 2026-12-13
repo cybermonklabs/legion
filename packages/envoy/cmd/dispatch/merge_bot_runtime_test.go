@@ -38,7 +38,7 @@ var runtimeControls = map[string]runtimeControl{
 	"skip-member":                 {"group", "", "worker", []runtimeMutation{{runtimeWorker, "for _, member := range req.Members {\n\t\tvar options []string", "for index, member := range req.Members {\n\t\tif index == 1 { continue }\n\t\tvar options []string"}}},
 	"swap-members":                {"group", "", "worker", []runtimeMutation{{runtimeWorker, "tip := req.Base", "req.Members[0], req.Members[1] = req.Members[1], req.Members[0]\n\ttip := req.Base"}}},
 	"always-split":                {"red", "one", "server", []runtimeMutation{{runtimeBot + "cause.go", "if len(leave) > 0 {", "if len(leave) > 0 { return CauseSplits, nil }; if len(leave) > 0 {"}}},
-	"private-stacked":             {"group", "", "server", []runtimeMutation{{runtimeBot + "ready.go", "if pr.BaseRef != defaultBranch && slices.Contains(required, PrivateNamesCheck) {", "if false && pr.BaseRef != defaultBranch && slices.Contains(required, PrivateNamesCheck) {"}, {runtimeBot + "ready.go", "(name == PrivateNamesCheck && pr.BaseRef != defaultBranch)", "false"}}},
+	"private-stacked":             {"group", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/mergewindow/head_checks.go", `name == "private-names" && base != defaultBranch`, `name == "private-names" && false`}}},
 	"never-split":                 {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":              {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
 	"hold-ignored":                {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)", "out.Members = kept"}}},
@@ -51,6 +51,7 @@ var runtimeControls = map[string]runtimeControl{
 	"different-tree":              {"tree", "different", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if exact.Tree != \"\" && tree == exact.Tree {", "if exact.Tree != \"\" && tree != \"\" {"}}},
 	"earlier-success":             {"tree", "earlier", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "p.Conclusion, p.Title = \"failure\", \"an earlier part of a tested group: the last merge group lands it\"", "p.Conclusion, p.Title = \"success\", \"an earlier part of a tested group: the last merge group lands it\""}}},
 	"earlier-ci":                  {"tree", "earlier", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "c.Verdict, c.Staging = TreeEarlierPart, prefix.ID", "c.Verdict, c.Staging = TreeRunsCI, prefix.ID"}}},
+	"skip-queue":                  {"land", "", "server", []runtimeMutation{{runtimeBot + "landing.go", `if len(queue) > len(s.Members) {`, `if len(queue) >= 0 { return nil }; if len(queue) > len(s.Members) {`}}},
 	"repeat-dispatch":             {"tree", "restart", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if found {\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning", "if found {\n\t\t\t\t_ = b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String())\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning"}}},
 	"suffix-is-head":              {"tree", "same", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "staged[j] = Member{Number: m.Number, Head: m.Head}", "staged[j] = Member{Number: m.Number, Head: c.HeadRef[len(c.HeadRef)-40:]}"}}},
 	"missing-comment":             {"tell", "", "server", []runtimeMutation{{runtimeBot + "staging.go", "if b.Teller != nil {", "if false && b.Teller != nil {"}}},
@@ -128,11 +129,43 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 	for _, sub := range []struct {
 		name string
 		run  func(*testing.T)
-	}{{"group", runtimeGroup}, {"staging", runtimeStaging}, {"red", runtimeRed}, {"tree", runtimeTree}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}} {
+	}{{"group", runtimeGroup}, {"staging", runtimeStaging}, {"red", runtimeRed}, {"tree", runtimeTree}, {"land", runtimeLand}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}} {
 		if *mergeBotRuntimeControl != "" && runtimeControls[*mergeBotRuntimeControl].Subtest != sub.name {
 			continue
 		}
 		t.Run(sub.name, sub.run)
+	}
+}
+
+func runtimeLand(t *testing.T) {
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land", Members: 2}, false)
+	staging := h.awaitStaging("the two-member staging to pass", func(s mergebot.Staging) bool { return s.Verdict == mergebot.StagingPassed })
+	var queued []runtimeQueueEntry
+	testwait.Until(t, "both tested heads to be journalled in GitHub's queue", func() (withOutput[string], bool) {
+		h.mu.Lock()
+		queued = slices.Clone(h.queue)
+		h.mu.Unlock()
+		var confirmed int
+		err := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_queue_actions where repo=$1 and staging=$2 and action='enqueue' and confirmed_at is not null`, runtimeRepo, staging.ID).Scan(&confirmed)
+		return readWith(fmt.Sprintf("queue=%+v confirmed=%d error=%v", queued, confirmed, err), h.process.Output), err == nil && len(queued) == 2 && confirmed == 2
+	})
+	h.assert("two-tested-heads-confirmed", "c-writer", []string{"skip-queue"}, len(queued) == 2, queued)
+	for i, entry := range queued {
+		if entry.Number != h.pulls[i].Number || entry.Head != h.pulls[i].Head {
+			t.Fatalf("queue[%d]=%+v, want pull %+v", i, entry, h.pulls[i])
+		}
+	}
+	requests := 0
+	for _, call := range h.recorder.all() {
+		if call.Method == "POST" && call.URL == "/graphql" && strings.Contains(call.Body, "enqueuePullRequest") {
+			requests++
+			if !strings.Contains(call.Body, "expectedHeadOid") || call.Status != http.StatusOK {
+				t.Fatalf("queue mutation was not bound to its tested head: %+v", call)
+			}
+		}
+	}
+	if requests != 2 {
+		t.Fatalf("enqueue requests = %d, want exactly two", requests)
 	}
 }
 

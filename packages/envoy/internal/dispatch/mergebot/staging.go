@@ -244,7 +244,7 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	if b.Modes.Of(s.Repo) == ModeLand && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
-		return false, nil
+		return b.landStaging(ctx, s)
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
 	if moved {

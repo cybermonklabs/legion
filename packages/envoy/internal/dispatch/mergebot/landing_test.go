@@ -1,0 +1,384 @@
+package mergebot_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type landingGitHub struct {
+	*stagingReads
+	queue          []mergebot.QueueEntry
+	history        map[int]string
+	removals       map[int]mergebot.RemovalEvent
+	removalHistory map[int]string
+}
+
+func (g *landingGitHub) QueueSnapshot(context.Context, string) ([]mergebot.QueueEntry, error) {
+	return append([]mergebot.QueueEntry(nil), g.queue...), nil
+}
+func (g *landingGitHub) QueuePull(_ context.Context, _ string, number int) (string, string, string, bool, bool, error) {
+	p := g.pull[number]
+	return fmt.Sprintf("PR_%d", number), p.Head, "main", p.Closed, p.Merged, nil
+}
+func (g *landingGitHub) QueueHistory(_ context.Context, _ string, number int, _ time.Time) (string, time.Time, error) {
+	if g.history[number] == "unreadable" {
+		return "", time.Time{}, errors.New("incomplete timeline")
+	}
+	if state := g.history[number]; state != "" {
+		return state, time.Now().UTC(), nil
+	}
+	return "none", time.Time{}, nil
+}
+func (g *landingGitHub) QueueRemovalHistory(_ context.Context, _ string, number int, _ time.Time) (string, time.Time, error) {
+	if state := g.removalHistory[number]; state != "" {
+		return state, time.Now().UTC(), nil
+	}
+	return "none", time.Time{}, nil
+}
+func (g *landingGitHub) QueueRemovalObservation(_ context.Context, _ string, number int, _ time.Time) (mergebot.RemovalEvent, bool, error) {
+	event, found := g.removals[number]
+	return event, found, nil
+}
+
+type landingWrites struct {
+	*treeWrites
+	pool                                                          *store.Pool
+	github                                                        *landingGitHub
+	refuse, loseAnswer, wrongPosition, refuseDequeue, loseDequeue int
+	sends, dequeues                                               map[int]int
+}
+
+func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (int, error) {
+	id, err := strconv.ParseInt(intent, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	var persisted bool
+	if err := w.pool.QueryRow(ctx, `select confirmed_at is null from merge_bot_queue_actions where id=$1 and repo=$2 and head=$3 and action='enqueue'`, id, repo, head).Scan(&persisted); err != nil || !persisted {
+		return 0, fmt.Errorf("enqueue had no preceding durable intent: %v", err)
+	}
+	number, err := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
+	if err != nil {
+		return 0, err
+	}
+	w.sends[number]++
+	if w.refuse == number {
+		return 0, &mergebot.QueueRefusal{Reason: "GitHub refused entry"}
+	}
+	position := len(w.github.queue) + 1
+	w.github.queue = append(w.github.queue, mergebot.QueueEntry{Number: number, Head: head, Position: position})
+	if w.loseAnswer == number {
+		w.loseAnswer = 0
+		w.github.history[number] = "added"
+		return 0, errors.New("lost answer")
+	}
+	if w.wrongPosition == number {
+		return position + 1, nil
+	}
+	return position, nil
+}
+func (w *landingWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (int, error) {
+	id, err := strconv.ParseInt(intent, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	var persisted bool
+	if err := w.pool.QueryRow(ctx, `select confirmed_at is null from merge_bot_queue_actions where id=$1 and repo=$2 and head=$3 and action='dequeue'`, id, repo, head).Scan(&persisted); err != nil || !persisted {
+		return 0, fmt.Errorf("dequeue had no preceding durable intent: %v", err)
+	}
+	number, err := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
+	if err != nil {
+		return 0, err
+	}
+	w.dequeues[number]++
+	if w.refuseDequeue == number {
+		return 0, &mergebot.QueueRefusal{Reason: "GitHub refused removal"}
+	}
+	for i, entry := range w.github.queue {
+		if entry.Number == number && entry.Head == head {
+			w.github.queue = append(w.github.queue[:i], w.github.queue[i+1:]...)
+			for j := range w.github.queue {
+				w.github.queue[j].Position = j + 1
+			}
+			if w.loseDequeue == number {
+				w.loseDequeue = 0
+				w.github.removalHistory[number] = "removed"
+				return 0, errors.New("lost dequeue answer")
+			}
+			return entry.Position, nil
+		}
+	}
+	return 0, fmt.Errorf("entry not in queue")
+}
+
+func newLandingRig(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites) {
+	t.Helper()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	read := &landingGitHub{stagingReads: r.g, history: map[int]string{}, removals: map[int]mergebot.RemovalEvent{}, removalHistory: map[int]string{}}
+	gh := &treeGitHub{checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}}
+	for _, member := range r.group.Members {
+		r.g.pull[member.Number] = mergebot.PullRequestState{Head: member.Head}
+		gh.heads[member.Number] = member.Head
+	}
+	writes := &landingWrites{treeWrites: &treeWrites{gh: gh}, pool: r.p, github: read, sends: map[int]int{}, dequeues: map[int]int{}}
+	r.b.StagingGitHub, r.b.TreeGitHub, r.b.TreeChecks, r.b.Writes = read, gh, r.s, writes
+	r.b.QueueLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+		var callErr error
+		ran := duty.Exclusive(ctx, slog.Default(), r.p, "merge-window", time.Time{}, 0, func(ctx context.Context) { callErr = fn(ctx) })
+		return ran, callErr
+	}
+	r.step(t)
+	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
+		t.Fatalf("staging verdict = %s", got)
+	}
+	r.b.TreeStepForTest(t.Context(), stagingRepo)
+	return r, read, writes
+}
+
+func TestMergeBotLandingQueuesThePassedGroupAtTestedHeads(t *testing.T) {
+	r, read, _ := newLandingRig(t)
+	r.step(t)
+	if len(read.queue) != len(r.group.Members) {
+		t.Fatalf("queue = %+v, want all tested members", read.queue)
+	}
+	for i, entry := range read.queue {
+		want := r.group.Members[i]
+		if entry.Number != want.Number || entry.Head != want.Head || entry.Position != i+1 {
+			t.Fatalf("queue[%d] = %+v, want %+v", i, entry, want)
+		}
+	}
+}
+
+func TestMergeBotLandingRejectsChangedOrUnreadyMembersBeforeAnyEntry(t *testing.T) {
+	for _, kind := range []string{"moved", "private-names"} {
+		t.Run(kind, func(t *testing.T) {
+			r, read, _ := newLandingRig(t)
+			if kind == "moved" {
+				read.pull[2] = mergebot.PullRequestState{Head: "moved"}
+			} else {
+				r.readiness.Snapshot.RequiredChecks = append(r.readiness.Snapshot.RequiredChecks, "private-names")
+				r.readiness.Snapshot.PullRequests[1].SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
+			}
+			r.step(t)
+			if len(read.queue) != 0 || r.first(t).Verdict != mergebot.StagingNotReady {
+				t.Fatalf("unready group entered queue=%+v staging=%+v", read.queue, r.first(t))
+			}
+		})
+	}
+}
+
+func TestMergeBotLandingRollsBackAfterARefusal(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	writes.refuse = 2
+	r.step(t)
+	if len(read.queue) != 0 || r.first(t).Verdict != mergebot.StagingNotReady || writes.sends[1] != 1 || writes.sends[2] != 1 || writes.sends[3] != 0 {
+		t.Fatalf("refusal did not stop and roll back: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
+	}
+}
+
+func TestMergeBotLandingRecoversAcceptedEnqueueWithoutRepeatingIt(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	writes.loseAnswer = 1
+	r.step(t)
+	if len(read.queue) != 1 || writes.sends[1] != 1 {
+		t.Fatalf("lost-answer control did not enqueue once: %+v %v", read.queue, writes.sends)
+	}
+	r.step(t)
+	if len(read.queue) != len(r.group.Members) || writes.sends[1] != 1 {
+		t.Fatalf("recovery repeated or lost entry: %+v %v", read.queue, writes.sends)
+	}
+}
+
+func TestMergeBotLandingResendsOnlyWhenACompleteTimelineHasNoEntry(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	staging := r.first(t)
+	if _, err := r.s.IntendQueueAction(t.Context(), stagingRepo, staging.ID, 1, "head-1", "enqueue"); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if len(read.queue) != len(r.group.Members) || writes.sends[1] != 1 {
+		t.Fatalf("missing request was not sent exactly once: queue=%+v sends=%v", read.queue, writes.sends)
+	}
+}
+
+func TestMergeBotLandingStopsOnRemovedOrAmbiguousTimeline(t *testing.T) {
+	for _, state := range []string{"removed", "ambiguous", "unreadable"} {
+		t.Run(state, func(t *testing.T) {
+			r, read, writes := newLandingRig(t)
+			staging := r.first(t)
+			if _, err := r.s.IntendQueueAction(t.Context(), stagingRepo, staging.ID, 1, "head-1", "enqueue"); err != nil {
+				t.Fatal(err)
+			}
+			read.history[1] = state
+			if state == "removed" {
+				var at time.Time
+				if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
+					t.Fatal(err)
+				}
+				read.removals[1] = mergebot.RemovalEvent{Reason: "FAILED_CHECKS", At: at}
+			}
+			r.step(t)
+			if len(read.queue) != 0 || len(writes.sends) != 0 || r.first(t).Verdict != mergebot.StagingNotReady {
+				t.Fatalf("unsafe timeline continued landing: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
+			}
+			var reason string
+			if err := r.p.QueryRow(t.Context(), `select landing_failure from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, staging.ID).Scan(&reason); err != nil || reason == "" {
+				t.Fatalf("stopped landing has no recorded reason: %q %v", reason, err)
+			}
+		})
+	}
+}
+
+func TestMergeBotLandingNeverWritesWithoutTheWindowLease(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	r.b.QueueLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+	r.step(t)
+	if len(read.queue) != 0 || len(writes.sends) != 0 || r.first(t).Verdict != mergebot.StagingPassed {
+		t.Fatalf("landing ran without its lease: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
+	}
+}
+
+func TestMergeBotLandingNeverQueuesOutsideLandMode(t *testing.T) {
+	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage} {
+		t.Run(mode, func(t *testing.T) {
+			r, read, writes := newLandingRig(t)
+			r.b.Modes[stagingRepo] = mode
+			r.step(t)
+			if len(read.queue) != 0 || len(writes.sends) != 0 {
+				t.Fatalf("%s mode wrote a queue entry: queue=%+v sends=%v", mode, read.queue, writes.sends)
+			}
+		})
+	}
+}
+
+func TestMergeBotJournalsAnObservedNonManualRemoval(t *testing.T) {
+	r, read, _ := newLandingRig(t)
+	r.step(t)
+	if len(read.queue) != len(r.group.Members) {
+		t.Fatalf("group was not queued: %+v", read.queue)
+	}
+	var before, eventAt, after time.Time
+	if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	queueRead(t, r.p, stagingRepo, before, mergebot.QueueGroup{GroupSHA: "group-sha", Entries: []mergebot.QueueEntry{{Number: 1, Head: "head-1", Position: 1}}})
+	if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&eventAt); err != nil {
+		t.Fatal(err)
+	}
+	queueRead(t, r.p, stagingRepo, eventAt)
+	if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	gh := newFakeReads(t)
+	gh.pulls[1] = mergebot.PullRequestState{Head: "head-1"}
+	gh.removals["1/group-sha"] = mergebot.RemovalEvent{Reason: "failed_checks", At: eventAt}
+	r.b.GitHub = gh
+	r.b.Now = func() time.Time { return after }
+	r.b.OnPass(t.Context(), stagingRepo)
+	r.b.Step(t.Context())
+	var count int
+	var reason string
+	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(min(reason),'') from merge_bot_queue_actions where repo=$1 and number=1 and action='removed'`, stagingRepo).Scan(&count, &reason); err != nil || count != 1 || reason != "failed_checks" {
+		t.Fatalf("automatic removal was not journalled: count=%d reason=%q err=%v reads=%v logs=%s", count, reason, err, gh.reads(), r.logs.String())
+	}
+}
+
+func TestMergeBotKeepsOneStagingUntilTheWholeGroupLands(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	r.step(t)
+	if len(read.queue) != len(r.group.Members) {
+		t.Fatalf("group did not enter: %+v", read.queue)
+	}
+	first := r.g.pull[1]
+	first.Merged, first.Closed = true, true
+	r.g.pull[1] = first
+	read.queue = read.queue[1:]
+	for i := range read.queue {
+		read.queue[i].Position = i + 1
+	}
+	r.step(t)
+	if !r.first(t).EndedAt.IsZero() || r.first(t).Verdict != mergebot.StagingPassed || writes.sends[1] != 1 {
+		t.Fatalf("partial landing ended or retried its staging: %+v sends=%v", r.first(t), writes.sends)
+	}
+	for _, member := range r.group.Members {
+		p := r.g.pull[member.Number]
+		p.Merged, p.Closed = true, true
+		r.g.pull[member.Number] = p
+	}
+	read.queue = nil
+	r.step(t)
+	if r.first(t).EndedAt.IsZero() || r.first(t).Verdict != mergebot.StagingPassed {
+		t.Fatalf("fully landed staging did not finish: %+v", r.first(t))
+	}
+}
+
+func TestMergeBotJournalsAnAcceptedThenRemovedEntryAfterCrash(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	writes.loseAnswer = 1
+	r.step(t)
+	if len(read.queue) != 1 {
+		t.Fatalf("lost-answer control did not enter: %+v", read.queue)
+	}
+	var eventAt time.Time
+	if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&eventAt); err != nil {
+		t.Fatal(err)
+	}
+	read.queue = nil
+	read.history[1] = "removed"
+	read.removals[1] = mergebot.RemovalEvent{Reason: "FAILED_CHECKS", At: eventAt}
+	r.step(t)
+	var confirmed, removed int
+	if err := r.p.QueryRow(t.Context(), `select count(*) filter (where action='enqueue' and confirmed_at is not null),count(*) filter (where action='removed' and confirmed_at is not null) from merge_bot_queue_actions where repo=$1 and number=1`, stagingRepo).Scan(&confirmed, &removed); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed != 1 || removed != 1 || writes.sends[1] != 1 || r.first(t).Verdict != mergebot.StagingNotReady {
+		t.Fatalf("lost accepted entry was not recorded and stopped: confirmed=%d removed=%d sends=%v staging=%+v", confirmed, removed, writes.sends, r.first(t))
+	}
+}
+
+func TestMergeBotLandingRollsBackAnUnexpectedPosition(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	writes.wrongPosition = 2
+	r.step(t)
+	if len(read.queue) != 0 || r.first(t).Verdict != mergebot.StagingNotReady || writes.sends[1] != 1 || writes.sends[2] != 1 || writes.sends[3] != 0 {
+		t.Fatalf("unexpected position did not stop and roll back: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
+	}
+}
+
+func TestMergeBotLandingDoesNotRetryARefusedDequeue(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	writes.refuse, writes.refuseDequeue = 2, 1
+	r.step(t)
+	if len(read.queue) != 1 || writes.dequeues[1] != 1 {
+		t.Fatalf("refusal setup = queue=%+v dequeues=%v", read.queue, writes.dequeues)
+	}
+	r.step(t)
+	if len(read.queue) != 1 || writes.dequeues[1] != 1 {
+		t.Fatalf("a definite dequeue refusal was retried: queue=%+v dequeues=%v", read.queue, writes.dequeues)
+	}
+}
+
+func TestMergeBotLandingRecoversAcceptedDequeueWithoutRepeatingIt(t *testing.T) {
+	r, read, writes := newLandingRig(t)
+	writes.refuse, writes.loseDequeue = 2, 1
+	r.step(t)
+	if len(read.queue) != 0 || writes.dequeues[1] != 1 || r.first(t).Verdict != mergebot.StagingPassed {
+		t.Fatalf("lost dequeue setup: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, r.first(t))
+	}
+	r.step(t)
+	if len(read.queue) != 0 || writes.dequeues[1] != 1 || r.first(t).Verdict != mergebot.StagingNotReady {
+		t.Fatalf("dequeue recovery repeated or did not discard: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, r.first(t))
+	}
+}
