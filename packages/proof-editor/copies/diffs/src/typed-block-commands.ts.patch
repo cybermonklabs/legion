@@ -12,7 +12,7 @@
  
 -import type { BlockAttributeSchema, BlockSchema, BlockTypeSchema } from "./block-schema.js";
 +import {
-+  askReferenceProblem,
++  assertScalarReference,
 +  blockPointerRefusal,
 +  findBlock,
 +  otherIssueRefusal,
@@ -54,19 +54,14 @@
  function nodeType(state: EditorState, type: BlockTypeSchema): NodeType {
    const result = state.schema.nodes[type.name];
    if (!result)
-@@ -62,12 +88,24 @@ function validateValue(
+@@ -62,12 +88,19 @@ function validateValue(
            `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string`
          );
        return;
-+    case "ask": {
-+      const problem =
-+        typeof value === "string" ? askReferenceProblem(value) : "must be an ask reference";
-+      if (problem !== undefined)
-+        throw new Error(
-+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
-+        );
++    case "ask":
++    case "issue":
++      assertScalarReference(typeName, name, attribute.kind, value);
 +      return;
-+    }
      case "bool":
        if (typeof value !== "boolean")
          throw new Error(
@@ -79,7 +74,7 @@
      case "enum":
        if (typeof value !== "string" || !attribute.choices?.includes(value)) {
          throw new Error(
-@@ -81,10 +119,26 @@ function validateValue(
+@@ -81,10 +114,26 @@ function validateValue(
            `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string array`
          );
        }
@@ -106,7 +101,7 @@
    type: BlockTypeSchema,
    attrs: TypedBlockAttributes | undefined
  ): Record<string, TypedBlockAttributeValue> {
-@@ -100,21 +154,16 @@ function clientAttributes(
+@@ -100,21 +149,16 @@ function clientAttributes(
          `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} is server-owned`
        );
      validateValue(type.name, name, attribute, value);
@@ -133,7 +128,7 @@
  function selectedParagraph(state: EditorState): LocatedBlock | null {
    for (let depth = state.selection.$head.depth; depth > 0; depth -= 1) {
      const node = state.selection.$head.node(depth);
-@@ -126,6 +175,23 @@ function selectedParagraph(state: EditorState): LocatedBlock | null {
+@@ -126,6 +170,23 @@ function selectedParagraph(state: EditorState): LocatedBlock | null {
    return null;
  }
  
@@ -157,7 +152,7 @@
  function insert(
    context: TypedBlockCommandContext,
    schema: BlockSchema,
-@@ -133,17 +199,29 @@ function insert(
+@@ -133,17 +194,29 @@ function insert(
    attrs?: TypedBlockAttributes
  ): boolean {
    const state = context.getState();
@@ -190,7 +185,7 @@
  function retype(
    context: TypedBlockCommandContext,
    schema: BlockSchema,
-@@ -154,23 +232,27 @@ function retype(
+@@ -154,23 +227,27 @@ function retype(
    const state = context.getState();
    const source = findBlock(state.doc, blockId);
    if (source === null) return false;
@@ -227,7 +222,7 @@
    return true;
  }
  
-@@ -184,15 +266,19 @@ function setAttributes(
+@@ -184,32 +261,28 @@ function setAttributes(
    const located = findBlock(state.doc, blockId);
    if (located === null) return false;
    const type = findType(schema, located.node.type.name);
@@ -250,8 +245,14 @@
    );
    return true;
  }
-@@ -205,11 +291,8 @@ function canRetype(
- ): boolean {
+ 
+-function canRetype(
+-  state: EditorState,
+-  schema: BlockSchema,
+-  source: LocatedBlock,
+-  type: BlockTypeSchema
+-): boolean {
++function canRetype(state: EditorState, source: LocatedBlock, type: BlockTypeSchema): boolean {
    try {
      const typedNode = nodeType(state, type);
 -    const body = source.node.type.create(
@@ -264,7 +265,7 @@
      typedNode.createChecked({ [BLOCK_ID_ATTR]: blockIdOf(source.node) }, body);
      return true;
    } catch {
-@@ -245,13 +328,18 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
+@@ -245,14 +318,19 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
      },
      blockMenuItems() {
        const state = context.getState();
@@ -281,7 +282,9 @@
        const paragraph = selectedParagraph(state);
        if (paragraph === null) return items;
 -      for (const type of schema.types) {
+-        if (!canRetype(state, schema, paragraph, type)) continue;
 +      for (const type of types) {
-         if (!canRetype(state, schema, paragraph, type)) continue;
++        if (!canRetype(state, paragraph, type)) continue;
          const blockId = blockIdOf(paragraph.node);
          if (blockId === null) continue;
+         items.push({

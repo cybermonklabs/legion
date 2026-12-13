@@ -839,7 +839,7 @@ describe("executeDispatchTool", () => {
         "- --body is required (string)",
         "- unknown flag --message",
         "- in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)",
-        "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --clear-images, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
         "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'",
       ].join("\n")
     );
@@ -3943,9 +3943,9 @@ describe("executeDispatchTool", () => {
     expect(failed).toContain("the coverage read failed");
   });
 
-  test("dispatch_doc_read --blocks prints a typed block's pointers, and not a value that reads like one", async () => {
+  test("dispatch_doc_read --blocks prints typed pointers and the issue scalar, not strings resembling references", async () => {
     const task =
-      ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1"}\nSort the asks.\n:::';
+      ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1" issue="dispatch://DSP-9"}\nSort the asks.\n:::';
     // A check's run is the command a tester types, which may quote a reference. The schema
     // declares it a string, so the listing reads it as text: only what the schema declares
     // block[] is a pointer.
@@ -3999,6 +3999,7 @@ describe("executeDispatchTool", () => {
                   value: "dispatch://DSP-8/artifact/plan-md#b-t1",
                   kind: "block[]",
                 },
+                { name: "issue", value: "dispatch://DSP-9", kind: "issue" },
               ],
             },
             {
@@ -4038,6 +4039,7 @@ describe("executeDispatchTool", () => {
         't2 plan_task (sha256:t2; 0 comments, 0 asks): :::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="…',
         "  serves: dispatch://DSP-8/spec#b-r1",
         "  needs: dispatch://DSP-8/artifact/plan-md#b-t1",
+        "  issue: dispatch://DSP-9",
       ].join("\n")
     );
     // The check's own pointer is printed, and nothing else of it: the line after its serves is
@@ -20757,6 +20759,20 @@ describe("executeDispatchTool", () => {
               diff_truncated: false,
             },
           },
+          {
+            seq: 10,
+            type: "artifact.removed",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:10:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
+          {
+            seq: 11,
+            type: "artifact.restored",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:11:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -20785,6 +20801,8 @@ describe("executeDispatchTool", () => {
         "- #7 comment.anchor_refreshed · user sami · 2026-09-09T00:07:00Z · Anchor moved after the document edit.",
         `- #8 ask.anchor_refreshed · user sami · 2026-09-09T00:08:00Z · ${reopenQuestion}`,
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
+        "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
+        "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
       ].join("\n"),
       details: { issue: "DSP-42" },
     });

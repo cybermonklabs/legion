@@ -370,9 +370,10 @@ const (
 	sessionHeartbeat = 30 * time.Second
 )
 
-// sessionRig is the test's own NATS connection, the role-claim and session buckets it registers
-// sessions in, and the HTTP client it writes comments through, each write under writes, the shared
-// wait's context (testwait.Context), so a write a loaded machine answers late is waited for.
+// sessionRig is the test's own NATS connection, a fixture's (bustest.Connect), the role-claim and
+// session buckets it creates and registers sessions in, and the HTTP client it writes comments
+// through. Each comment write uses writes, the wait's context (testwait.Context), so a comment
+// write a loaded machine answers late is waited for.
 type sessionRig struct {
 	natsURL  string
 	conn     *natsgo.Conn
@@ -384,7 +385,7 @@ type sessionRig struct {
 
 func newSessionRig(t *testing.T, natsURL string) *sessionRig {
 	t.Helper()
-	conn := testnats.Connect(t, natsURL)
+	conn := bustest.Connect(t, natsURL)
 	t.Cleanup(conn.Close)
 	roles := listenertest.OpenRoleRegistry(t, conn)
 	sessions := listenertest.OpenSessionRegistry(t, conn)
@@ -990,6 +991,9 @@ func TestEveryProcessOfAPairReportsALostStream(t *testing.T) {
 	waitForBoth([]string{})
 	bustest.RemoveStream(t, js)
 	waitForBoth([]string{bus.Stream})
+	// The deleted stream was the account's last, and the health wait does not wait for the
+	// goroutine that removes the account's empty directories. The provision must not race it.
+	testnats.AwaitStreamDeleteCleanups(t)
 	bustest.ProvisionStream(t, []string{pair.nats}, testnatsstream.Settings{})
 	waitForBoth([]string{})
 }
@@ -5600,12 +5604,15 @@ func awaitDocument(editor *docstest.Peer, within time.Duration) error {
 // can report what it counted.
 func (p *dispatchProcess) reconnectEditor(t *testing.T, login, artifactID string) (*docstest.Peer, error) {
 	t.Helper()
+	version := strconv.Itoa(pmdoc.SchemaVersion())
 	var last error
 	for range 20 {
 		editor, err := dialEditor(t, p.documentURL(artifactID), login, artifactID)
 		if err == nil {
-			if err = awaitDocument(editor, 10*time.Second); err == nil {
-				return editor, nil
+			if _, err = editor.Authenticate(version, 10*time.Second); err == nil {
+				if err = awaitDocument(editor, 10*time.Second); err == nil {
+					return editor, nil
+				}
 			}
 			editor.Close()
 		}
@@ -6009,13 +6016,64 @@ func dialTabSocket(t *testing.T, process *dispatchProcess, artifactID, user stri
 		t.Fatalf("connect %s's document socket to the document: response=%#v err=%v", user, response, err)
 	}
 	t.Cleanup(func() { _ = socket.Close() })
+	auth := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString(artifactID)
+		e.WriteVarUint(2) // auth
+		e.WriteVarUint(0) // token
+		e.WriteVarString(strconv.Itoa(pmdoc.SchemaVersion()))
+	})
+	if err := socket.WriteMessage(gws.BinaryMessage, auth); err != nil {
+		t.Fatalf("authenticate %s's document socket: %v", user, err)
+	}
+	type authAnswer struct {
+		granted bool
+		text    string
+	}
+	answered := make(chan authAnswer, 1)
 	go func() {
+		defer close(answered)
+		gotAnswer := false
 		for {
-			if _, _, err := socket.ReadMessage(); err != nil {
+			_, message, err := socket.ReadMessage()
+			if err != nil {
 				return
+			}
+			if gotAnswer {
+				continue
+			}
+			decoder := encoding.NewDecoder(message)
+			if _, err := decoder.ReadVarString(); err != nil {
+				continue
+			}
+			if kind, err := decoder.ReadVarUint(); err != nil || kind != 2 {
+				continue
+			}
+			sub, err := decoder.ReadVarUint()
+			if err != nil {
+				continue
+			}
+			text, _ := decoder.ReadVarString()
+			switch sub {
+			case 2: // authenticated
+				answered <- authAnswer{granted: true, text: text}
+				gotAnswer = true
+			case 1: // permission denied
+				answered <- authAnswer{granted: false, text: text}
+				gotAnswer = true
 			}
 		}
 	}()
+	select {
+	case reply, ok := <-answered:
+		if !ok {
+			t.Fatalf("%s's document socket closed before the room answered its auth token", user)
+		}
+		if !reply.granted {
+			t.Fatalf("the room refused %s's document socket auth token: %s", user, reply.text)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s's document socket got no auth answer within 10s", user)
+	}
 	return socket
 }
 
