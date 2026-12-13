@@ -3,15 +3,16 @@ package pgplan
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // Scan is what one scan of the relation may read: the index it reads through, the key columns its
 // index condition must hold an equality on (`col = ...` or `col = ANY (...)`, an expression key
-// written as it is, `md5(session)`), a column whose range the condition must hold beside them
-// where it is named (the operator's page, `token >`), and the most rows of the relation one such
-// scan reads, its loops summed.
+// written as it is, `md5(session)`, or a pair of row comparisons that pins it, equalityOn), a
+// column whose range the condition must hold beside them where it is named (the operator's page,
+// `token >`), and the most rows of the relation one such scan reads, its loops summed.
 type Scan struct {
 	Index string
 	Key   []string
@@ -173,7 +174,9 @@ func scanOf(bound Bound, index string) (Scan, bool) {
 
 // equalityOn reports whether cond, an index condition as the plan writes it, holds an equality
 // on column: `column = ...` or `column = ANY (...)`, the column qualified or not, and an expression
-// key such as md5(session) the same, its column qualified or not.
+// key such as md5(session) the same, its column qualified or not; or a pair of row comparisons
+// that pins column, `ROW(column, b) >= ROW(x, y)` and `ROW(column, b) <= ROW(x, y)` with the same
+// rows, which is column = x and b = y.
 func equalityOn(cond, column string) bool {
 	var pattern string
 	if open := strings.IndexByte(column, '('); open > 0 && strings.HasSuffix(column, ")") {
@@ -182,7 +185,78 @@ func equalityOn(cond, column string) bool {
 	} else {
 		pattern = `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?\s*=[^=]`
 	}
-	return regexp.MustCompile(pattern).MatchString(cond)
+	return regexp.MustCompile(pattern).MatchString(cond) || rowPinned(cond, column)
+}
+
+// rowComparison is one `ROW(columns) operator ROW(values)` of an index condition, each row's list as
+// the plan writes it.
+type rowComparison struct {
+	columns, operator, values string
+}
+
+// rowPinned reports whether cond holds a `>=` and a `<=` row comparison with the same columns and
+// the same values, column among those columns, qualified or not.
+func rowPinned(cond, column string) bool {
+	comparisons := rowComparisons(cond)
+	for _, lower := range comparisons {
+		if lower.operator != ">=" || !slices.ContainsFunc(strings.Split(lower.columns, ","), func(c string) bool {
+			c = strings.TrimSpace(c)
+			return c == column || strings.HasSuffix(c, "."+column)
+		}) {
+			continue
+		}
+		if slices.Contains(comparisons, rowComparison{lower.columns, "<=", lower.values}) {
+			return true
+		}
+	}
+	return false
+}
+
+// rowComparisons is each `ROW(...) op ROW(...)` of cond, reading each row to its closing
+// parenthesis outside quotes.
+func rowComparisons(cond string) []rowComparison {
+	var found []rowComparison
+	for at := 0; ; {
+		start := strings.Index(cond[at:], "ROW(")
+		if start < 0 {
+			return found
+		}
+		at += start
+		columns, rest, ok := rowList(cond[at:])
+		if !ok {
+			return found
+		}
+		next := strings.TrimLeft(rest, " ")
+		operator, _, _ := strings.Cut(next, " ")
+		values, _, ok := rowList(strings.TrimLeft(strings.TrimPrefix(next, operator), " "))
+		if ok && (operator == ">=" || operator == "<=" || operator == ">" || operator == "<") {
+			found = append(found, rowComparison{columns, operator, values})
+		}
+		at += len("ROW(")
+	}
+}
+
+// rowList reads `ROW(list)` at the start of s and returns list and what follows it.
+func rowList(s string) (list, rest string, ok bool) {
+	if !strings.HasPrefix(s, "ROW(") {
+		return "", "", false
+	}
+	depth, quoted := 0, false
+	for i := len("ROW"); i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\'':
+			quoted = !quoted
+		case quoted:
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth == 0 {
+				return s[len("ROW("):i], s[i+1:], true
+			}
+		}
+	}
+	return "", "", false
 }
 
 // rangeOn reports whether cond, an index condition as the plan writes it, holds a range on column:
