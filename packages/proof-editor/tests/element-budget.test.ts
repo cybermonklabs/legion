@@ -12,13 +12,18 @@ test("a text weight stops reading at the first byte past its budget", () => {
     },
   });
   const text: SyntaxNode = { type: "text", from: 0, to: bytes.length };
-  const result = countElements(text, counted, {
-    remaining: 4,
-    server: 0,
-    limit: 65_536,
-    nodes: 0,
-    padding: 10_000,
-  });
+  const result = countElements(
+    text,
+    counted,
+    {
+      remaining: 4,
+      server: 0,
+      limit: 65_536,
+      nodes: 0,
+      padding: 10_000,
+    },
+    (node) => node
+  );
   expect(result.passedAt).toBe(3);
   expect(inspected).toBeLessThan(16);
 });
