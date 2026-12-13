@@ -22,8 +22,8 @@
  * - `remarkRawHtmlPolicy` before `remarkHtmlBlockParagraphs`, so an HTML comment that draws as
  *   nothing leaves no empty paragraph where it stood, and before the typed-block step, so raw HTML
  *   inside a typed block reads as raw HTML beside it (./raw-html.ts);
- * - `remarkInlineLinks` before `remarkHoistNestedLinks`, so a reference-style link inside a label
- *   is already the link that step hoists (./nested-links.ts);
+ * - `remarkInlineLinksWithSource` before `remarkHoistNestedLinks`, so a reference-style link inside
+ *   a label is already the positioned link that step hoists (./nested-links.ts);
  * - the typed-block step last, after the mark plugins, so a block-level mark span is a mark node
  *   when it checks a block's content against its rule (./typed-block-drawing.ts).
  *
@@ -35,7 +35,6 @@ import type { Schema } from "@milkdown/prose/model";
 import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
-import remarkInlineLinks from "remark-inline-links";
 import type { Pluggable, PluggableList, Processor } from "unified";
 import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
 import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
@@ -48,6 +47,7 @@ import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
+import { remarkInlineLinksWithSource } from "./reference-source.js";
 import { remarkServerRefusals, type ServerChecks } from "./server-checks.js";
 import {
   firstRefusedTypedDefinition,
@@ -306,7 +306,7 @@ const STEPS: readonly RemarkStep[] = [
     }),
   },
   { plugin: remarkHtmlBlockParagraphs },
-  { plugin: remarkInlineLinks },
+  { plugin: remarkInlineLinksWithSource },
   { plugin: remarkHoistNestedLinks },
   { plugin: remarkSoftBreakPolicy, fromPolicy: ({ softBreaks }) => ({ softBreaks }) },
   {
