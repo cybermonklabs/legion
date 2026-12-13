@@ -4960,6 +4960,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// whatever the issue's phase. A newer entry's start of another plan task is delivered too:
 		// it replaces the kept task rather than repeating its work (Delivery.SupersededByPlanTask).
 		held, gave := machine.Claim(), false
+		if held.State == supervise.StateLaunching && held.Locator == nil {
+			return claimWait(token, issue.Tree,
+				wait.Errorf("start of claim %s waits for its launch to start a process: %w", token, supervise.ErrLaunchWaits))
+		}
 		if task != nil && payload.RuleResume && payload.LevelResume() && !supervise.HoldsWork(held.Pending) {
 			// Read only the certificate and work revision: a retirement may have committed
 			// after its reply was lost. Compare them with the registered session in memory.

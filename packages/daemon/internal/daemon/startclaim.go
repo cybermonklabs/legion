@@ -112,10 +112,10 @@ func resumeOrWake(payload record.SuperviseRequest) bool {
 // acts otherwise. The wait is one for any change of the claim (errStepSuspensionResolves,
 // claimWait, record.WaitForClaim): that agent's start brings the claim back, clearing the mark, a
 // change the machine tells (supervise.Deps.ClaimChanged), which makes the row due at once. The
-// issue moving past that step is no change of the claim: a row whose wait that move ends runs at
-// its capped backoff (record.RoleWaitBackoff), at most five minutes after it. It reads the claim
-// once, and the outbox calls it below the fences that finish a start. finished is whether the row
-// is done; a wait is an error.
+// issue moving past that step also makes the old step's claim key due, in the transaction that
+// moves its phase or task's place (workflow's moveTask). It reads the claim once, and the outbox
+// calls it below the fences that finish a start. finished is whether the row is done; a wait is
+// an error.
 func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow, issue record.Issue,
 	payload record.SuperviseRequest, machine *supervise.Machine, found bool) (finished bool, err error) {
 	if !found || payload.Agent != "" {
@@ -141,12 +141,12 @@ func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow
 		return false, err
 	}
 	if standsInStep && stepRole == payload.Role && held.SessionOfAnotherAgent(stepAgent) {
-		r.log.Info("outbox start names no agent and must act on a claim the daemon suspended for the step the issue stands at; waiting for its step's agent start",
+		r.log.Debug("outbox start names no agent and must act on a claim the daemon suspended for the step the issue stands at; waiting for its step's agent start",
 			"row", row.ID, "issue", issue.Key, "role", payload.Role, "stepAgent", stepAgent)
 		return false, claimWait(held.Token, issue.Tree,
 			wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for the step's agent: %w", payload.Role, issue.Key, errStepSuspensionResolves))
 	}
-	r.log.Info("outbox start names no agent on a claim whose step suspension the issue has moved past; acting on it",
+	r.log.Debug("outbox start names no agent on a claim whose step suspension the issue has moved past; acting on it",
 		"row", row.ID, "issue", issue.Key, "role", payload.Role)
 	return false, nil
 }

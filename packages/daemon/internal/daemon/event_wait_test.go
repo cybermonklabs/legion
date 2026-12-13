@@ -50,6 +50,7 @@ type eventWaitRow struct {
 	clock  *heldClock
 	w      *workflowRuntime
 	id     int64
+	logs   *syncBuffer
 	// runs is every moment the row was run at, in order.
 	runs []time.Time
 }
@@ -175,6 +176,9 @@ func (d *eventWaitRow) release() {
 // moved to it.
 func (d *eventWaitRow) dueAtItsEvent(event func()) {
 	d.t.Helper()
+	if d.logs != nil {
+		wantListedWaitLogged(d.t, d.logs.String(), d.id)
+	}
 	d.forget()
 	event()
 	d.release()
@@ -191,6 +195,22 @@ func (d *eventWaitRow) dueAtItsEvent(event func()) {
 	d.drain()
 	if after := d.state(); after.queued && after.attempts != got.attempts+1 {
 		d.t.Fatalf("the first drain after its event left row %d at %d attempts, want %d: it did not run at its event", d.id, after.attempts, got.attempts+1)
+	}
+	if d.logs != nil {
+		ends := loggedMessages(d.t, d.logs.String(), wantWaitEndedLine)
+		count := 0
+		for _, line := range ends {
+			if line["row"] == float64(d.id) {
+				count++
+			}
+		}
+		want := 0
+		if !d.state().queued {
+			want = 1
+		}
+		if count != want {
+			d.t.Errorf("row %d logged %d wait ends, want %d:\n%s", d.id, count, want, d.logs.String())
+		}
 	}
 }
 
@@ -368,7 +388,7 @@ func (h *eventWaitHarness) lingering(key string) record.Issue {
 func (h *eventWaitHarness) queue(issue string, payload record.OutboxPayload, at time.Time) *eventWaitRow {
 	h.t.Helper()
 	id := queueRow(h.t, h.pool, h.records, mustOutboxRow(h.t, issue, payload, at))
-	return &eventWaitRow{t: h.t, runner: h.runner, pool: h.pool, clock: h.clock, w: h.w, id: id}
+	return &eventWaitRow{t: h.t, runner: h.runner, pool: h.pool, clock: h.clock, w: h.w, id: id, logs: h.logs}
 }
 
 // machine is the supervisor's machine of token.
@@ -424,12 +444,13 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 // which waits for that delivery's change alone (record.WaitForPendingDelivery) rather than for any
 // change of the claim, and E2 to E4, the design gate's waits, are no rows here: each has tests of
 // its own (the TestEventWaitPendingDelivery and TestEventWaitDesignGate tests).
-func TestEventWaitListed(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		test func(t *testing.T)
-	}{
+type listedEventWait struct {
+	name string
+	test func(t *testing.T)
+}
+
+func listedEventWaits() []listedEventWait {
+	return []listedEventWait{
 		{"E5 a start waits for its issue's claim still running in another tree", eventWaitStopElsewhere},
 		{"E6 a stop of a tree the issue left waits for the claim still running there", eventWaitStopInLeftTree},
 		{"E6b a stop of a tree the issue left waits for the machine of a stored claim that may still run there", eventWaitStopInLeftTreeMachine},
@@ -449,6 +470,7 @@ func TestEventWaitListed(t *testing.T) {
 		{"E16b a look retirement waits for the task on its way to the agent", eventWaitLookTaskSending},
 		{"E17 a start waits for the operator's hold to lift", eventWaitRuleHold},
 		{"E17b a start whose claim the operator holds by the time it records the start waits for the hold to lift", eventWaitRuleHoldAtTheStart},
+		{"E17c a start waits for the controller's hold to lift", eventWaitControllerHold},
 		{"E18 an update ask waits for its claim's machine lock", eventWaitMachineBusy},
 		{"E19 a notice waits behind an earlier notice to its architect", eventWaitEarlierNotice},
 		{"E19b three notices behind a held one drain in three runs once it ends", eventWaitEarlierNotices},
@@ -461,6 +483,7 @@ func TestEventWaitListed(t *testing.T) {
 		{"E25 a held message to a released reviewer whose launch waits for its spec's reads waits for the launch's retry", eventWaitReviewerLaunchWaits},
 		{"E26 a start of a step's agent waits for its claim to end another agent's turn", eventWaitStepTurnEnds},
 		{"E27 a start that names no agent waits for the start of its step's agent", eventWaitStepAgentStart},
+		{"E27b a start waits until its issue moves past the suspended step", eventWaitStepMovesPast},
 		{"E28 a start whose resume's launch waits for its spec's reads waits for the launch's retry", eventWaitStartLaunchWaits},
 		{"E29 an unconditional start of the merger waits for the launch its claim's sign-off mark is for", eventWaitMarkedMergerLaunch},
 		{"E30 a hook prompt to a released merger waits for its queued marked start", eventWaitDeliveryMarkedMergerStart},
@@ -474,7 +497,28 @@ func TestEventWaitListed(t *testing.T) {
 		{"O8 a task-branch start waits for a pod that can adopt its branch", eventWaitPodLacksTaskBranch},
 		{"O9 a next-change start waits for its last merged head", eventWaitNoMergedHead},
 		{"O10 an unconditional start of the merger runs at its moment behind a marked start that finishes without acting", eventWaitMarkedStartFinishedUnacted},
-	} {
+	}
+}
+
+func TestEventWaitListed(t *testing.T) {
+	t.Parallel()
+	runListedEventWaits(t, false)
+}
+
+// R4 (R6): every listed event wait, using the same rigs and assertions as TestEventWaitListed,
+// logs only its start (and its one 30-minute line if reached) while it waits through at least
+// three attempts. dueAtItsEvent also checks the wait's one end line where that run ends the row.
+func TestEventWaitLoggedOnlyAtItsStartAndEndForEachListedWait(t *testing.T) {
+	t.Parallel()
+	runListedEventWaits(t, true)
+}
+
+func runListedEventWaits(t *testing.T, eventsOnly bool) {
+	t.Helper()
+	for _, row := range listedEventWaits() {
+		if eventsOnly && !strings.HasPrefix(row.name, "E") {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			row.test(t)
@@ -671,6 +715,8 @@ func eventWaitWorkspaceCheck(t *testing.T) {
 	ctx := context.Background()
 	rig := newIdleRig(t)
 	clock := &heldClock{at: time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)}
+	logs := &syncBuffer{}
+	rig.runner.log = debugLogTo(logs)
 	rig.runner.now = clock.Now
 	rig.runner.trees = &releaseCheckFaults{outboxTrees: rig.st, checkErr: errors.New("the check authorization transaction is unavailable")}
 	rig.w.releaseIdlePods(ctx)
@@ -683,7 +729,7 @@ func eventWaitWorkspaceCheck(t *testing.T) {
 		select id from outbox where issue = $1 and kind = 'issue_release' and exists (select 1 from check_row)`, rig.issue.Key, checkAt).Scan(&teardown); err != nil {
 		t.Fatalf("hold the check an hour out and read the waiting teardown: %v", err)
 	}
-	row := &eventWaitRow{t: t, runner: rig.runner, pool: rig.pool, clock: clock, id: teardown}
+	row := &eventWaitRow{t: t, runner: rig.runner, pool: rig.pool, clock: clock, id: teardown, logs: logs}
 	if got := row.state(); got.key != record.WaitForWorkspaceCheck(rig.issue.Key) || got.step != 1 {
 		t.Fatalf("the teardown after its first run waits for %q at step %d, want %q at step 1", got.key, got.step, record.WaitForWorkspaceCheck(rig.issue.Key))
 	}
@@ -700,6 +746,8 @@ func eventWaitWorkspaceCheck(t *testing.T) {
 // due (admit's treeRunsAgain).
 func eventWaitTreeRuns(t *testing.T) {
 	rig := newChildArchitectRig(t)
+	logs := &syncBuffer{}
+	rig.runner.log = debugLogTo(logs)
 	parkTheRootBeforeTheChildsRowsRun(rig)
 	var id int64
 	if err := rig.pool.QueryRow(rig.ctx, `select id from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
@@ -708,7 +756,7 @@ func eventWaitTreeRuns(t *testing.T) {
 	}
 	clock := microClock()
 	rig.runner.now = clock.Now
-	start := &eventWaitRow{t: t, runner: rig.runner, pool: rig.pool, clock: clock, id: id}
+	start := &eventWaitRow{t: t, runner: rig.runner, pool: rig.pool, clock: clock, id: id, logs: logs}
 
 	start.waitsOnToTheCap(record.WaitForTreeRuns(doorRoot))
 	start.dueAtItsEvent(func() { reopenTheRoot(rig) })
@@ -720,12 +768,14 @@ func eventWaitBranch(t *testing.T) {
 	rig := newChildArchitectRig(t)
 	clock := microClock()
 	rig.runner.now = clock.Now
+	logs := &syncBuffer{}
+	rig.runner.log = debugLogTo(logs)
 	rig.put(rig.member(doorChild, doorRoot, phase.Planning, "in_progress", "V"))
 	id := queueRow(t, rig.pool, rig.records, mustOutboxRow(t, doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot,
 		Role: claim.RoleArchitect, Generation: 1}, clock.Now()))
 	branchAt := clock.Now().Add(time.Hour)
 	queueRow(t, rig.pool, rig.records, mustOutboxRow(t, doorChild, record.IssueBranch{Generation: 1}, branchAt))
-	start := &eventWaitRow{t: t, runner: rig.runner, pool: rig.pool, clock: clock, id: id}
+	start := &eventWaitRow{t: t, runner: rig.runner, pool: rig.pool, clock: clock, id: id, logs: logs}
 
 	start.waitsOnToTheCap(record.WaitForBranch(doorChild))
 	start.dueAtItsEvent(func() {
@@ -1010,19 +1060,28 @@ func eventWaitArchitectComing(t *testing.T) {
 	}
 }
 
-// E17: a start of a claim the operator suspended waits for the operator's resume
-// (supervise.ErrHeldByOperator), a change of the claim.
+// E17 and E17c: a start of a claim the operator or controller suspended waits for that holder's
+// resume (supervise.ErrHeldByOperator, supervise.ErrHeldByController), a change of the claim.
 func eventWaitRuleHold(t *testing.T) {
+	eventWaitHeldBy(t, supervise.SuspendedByOperator)
+}
+
+func eventWaitControllerHold(t *testing.T) {
+	eventWaitHeldBy(t, supervise.SuspendedByController)
+}
+
+func eventWaitHeldBy(t *testing.T, by supervise.SuspendSource) {
+	t.Helper()
 	h := newEventWaitHarness(t, "LEGION-208")
 	h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
-	implementer, machine := h.suspended("LEGION-208", claim.RoleImplementer, supervise.SuspendedByOperator)
+	implementer, machine := h.suspended("LEGION-208", claim.RoleImplementer, by)
 	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1,
 		Phase: phase.Implementing, Task: "Implement the plan."}, h.clock.Now())
 
 	start.waitsOnToTheCap(record.WaitForClaim(implementer))
 	start.dueAtItsEvent(func() {
-		if err := machine.Handle(h.ctx, supervise.RequestResume{Claim: implementer, By: supervise.SuspendedByOperator}); err != nil {
-			t.Fatalf("the operator's resume of %s: %v", implementer, err)
+		if err := machine.Handle(h.ctx, supervise.RequestResume{Claim: implementer, By: by}); err != nil {
+			t.Fatalf("the %s's resume of %s: %v", by, implementer, err)
 		}
 	})
 }
@@ -1609,6 +1668,46 @@ func eventWaitStepAgentStart(t *testing.T) {
 	start.dueAtItsEvent(func() { startStepAgent(h.ctx, t, machine, implementer) })
 }
 
+// E27b: moving the issue past the step also ends E27's wait, without changing its claim. Apply
+// the implementer's completion through the workflow, so the task's move and the expedite commit
+// together, and keep a different role's claim-key wait as a control for the key's scope.
+func eventWaitStepMovesPast(t *testing.T) {
+	h, start, implementer, machine := stepSuspendedRig(t)
+	if err := store.Transact(h.ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := h.records.MoveTask(ctx, tx, "LEGION-208", 1, "p",
+			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		return h.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
+			Repo: "acme/widgets", Number: 86, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("record the running step and its pull request: %v", err)
+	}
+	start.waitsOnToTheCap(record.WaitForClaim(implementer))
+	other := h.queue("LEGION-208", record.UpdateAsk{Role: claim.RoleReviewer, Round: "pod:uid-1", Pod: "pod-1", Text: "Finish the turn."},
+		h.clock.Now().Add(time.Hour))
+	otherKey := record.WaitForClaim(mustClaimToken(t, "LEGION-208", claim.RoleReviewer))
+	if _, err := h.pool.Exec(h.ctx, "update outbox set wait_for = $2, wait_step = 9 where id = $1", other.id, otherKey); err != nil {
+		t.Fatalf("record the other role's claim-key wait: %v", err)
+	}
+	otherBefore := other.state()
+	engine := workflow.New(h.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	start.dueAtItsEvent(func() {
+		applyFact(t, h.pool, "api", "implement-complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+			Role: claim.RoleImplementer, Claim: implementer, Summary: "implemented", Commit: "head",
+			HandoffRecord: "implement", HandoffVersion: 1}, engine)
+		if got := machine.Claim(); got.State != supervise.StateSuspended || !got.StepSuspended {
+			t.Fatalf("the issue's move changed the claim to %+v, want it still step-suspended: the move alone makes its row due", got)
+		}
+		if got := other.state(); got != otherBefore {
+			t.Fatalf("the issue's move changed the other role's wait from %+v to %+v, want it untouched", otherBefore, got)
+		}
+	})
+	if got := readIssue(t, h.pool, "LEGION-208"); got.Phase != phase.Reviewing {
+		t.Fatalf("after the implementer's completion the issue is in %s, want reviewing", got.Phase)
+	}
+}
+
 // startLaunchWaitsTask is the task of E28's start.
 const startLaunchWaitsTask = "Review the pull request."
 
@@ -1652,7 +1751,7 @@ func launchAnswers(t *testing.T, h *eventWaitHarness, machine *supervise.Machine
 func eventWaitStartLaunchWaits(t *testing.T) {
 	h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
 
-	start.waitsOn(record.WaitForClaim(reviewer), 1)
+	start.waitsOn(record.WaitForClaim(reviewer), 3)
 	if launched := len(h.rt.CallsOf("Resume")) + len(h.rt.CallsOf("Spawn")); launched != 0 {
 		t.Fatalf("while the reviewer's spec waited the runtime was asked for %d processes, want none", launched)
 	}
@@ -1744,7 +1843,7 @@ func eventWaitDeliveryMarkedMergerStart(t *testing.T) {
 	prompt := h.queue("LEGION-208", record.HookPrompt{Hook: "merge-check", Role: claim.RoleMerger, Claim: merger, From: phase.Merging,
 		To: phase.Retro, Count: 1, Counts: map[string]int{}, Prompt: "Read the merge finding."}, h.clock.Now())
 
-	prompt.waitsOnAtItsMoment(record.WaitForClaim(merger), deliveryWakeInRelease, 2)
+	prompt.waitsOnAtItsMoment(record.WaitForClaim(merger), deliveryWakeInRelease, 3)
 	if resumed := len(h.rt.CallsOf("Resume")); !machine.Claim().Released() || resumed != 0 {
 		t.Fatalf("while the message waited the merger is %+v and was resumed %d times, want it released and never resumed",
 			machine.Claim(), resumed)
@@ -1989,9 +2088,9 @@ func eventWaitNoMergedHead(t *testing.T) {
 // moment, deliveryWakeInRelease on, as E29's start does. The marked start's run changes the claim
 // where it acts, but where it finishes without acting, once the issue left the entry its sign-off
 // was for, its row leaves the outbox and no claim changes: its finish makes no row due
-// (finishedWaits), and the row's delete here stands in for it. Nothing makes the start due then; it
-// runs at its moment and goes past the wait. That end is why the wait keeps its moment, and
-// deliveryWake's wait for the same start (E30) keeps it for the same end.
+// (finishedWaits). The marked row finishes through the runner's real finish path here. Nothing
+// makes the start due then; it runs at its moment and goes past the wait. That end is why the
+// wait keeps its moment, and deliveryWake's wait for the same start (E30) keeps it for the same end.
 func eventWaitMarkedStartFinishedUnacted(t *testing.T) {
 	h := newEventWaitHarness(t, "LEGION-208")
 	h.issue("LEGION-208", phase.Merging, "in_progress", nil)
@@ -2003,8 +2102,27 @@ func eventWaitMarkedStartFinishedUnacted(t *testing.T) {
 	start.waitsOnAtItsMoment(record.WaitForClaim(merger), deliveryWakeInRelease, 2)
 	waiting := start.state()
 	start.forget()
-	if _, err := h.pool.Exec(h.ctx, "delete from outbox where id = $1", marked.id); err != nil {
-		t.Fatalf("finish the marked start row %d without acting: %v", marked.id, err)
+	var markedRow record.OutboxRow
+	if err := store.Transact(h.ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, claimed, err := h.records.ClaimRow(ctx, tx, marked.id, h.clock.Now().Add(24*time.Hour), time.Hour)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			return errors.New("the marked start could not be claimed")
+		}
+		// Its executor has finished without acting, as an obsolete phase or entry does.
+		// Finish outside this transaction below, using the lease a lane would hold.
+		markedRow = held
+		return nil
+	}); err != nil {
+		t.Fatalf("claim the marked start row %d: %v", marked.id, err)
+	}
+	if kept, err := h.runner.finish(h.ctx, markedRow); err != nil || kept {
+		t.Fatalf("finish the marked start row %d without acting = kept %t, %v; want it finished", marked.id, kept, err)
+	}
+	if marked.state().queued {
+		t.Fatal("the marked start is still queued after its finish")
 	}
 	start.release()
 	start.drain()
@@ -2292,6 +2410,7 @@ func TestEventWaitPendingDeliveryWaitsOutEveryOtherChangeOfItsClaim(t *testing.T
 		if got := start.run(); !got.queued || got.key != key {
 			t.Fatalf("after its run behind the pending task the start waits for %q (queued %t), want it waiting for %q", got.key, got.queued, key)
 		}
+		start.waitsOn(key, 2)
 		start.waitsOut(machine, key, "a ready the session sends again", func() { readySentAgain(t, machine) }, claimKey, readyKey)
 		start.takenByTheTurn(machine, task)
 	})

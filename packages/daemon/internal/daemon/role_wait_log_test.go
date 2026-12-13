@@ -181,6 +181,34 @@ func rowLines(t *testing.T, logs string, id int64) []map[string]any {
 	return lines
 }
 
+// wantListedWaitLogged checks the attempts before a listed wait's event. At least three attempts
+// must have waited, with only the first and, if reached, the one 30-minute line above Debug.
+// rowLines excludes the rig's setup and the other rows its drains may run.
+func wantListedWaitLogged(t *testing.T, logs string, id int64) {
+	t.Helper()
+	starts, long, attempts := 0, 0, 0
+	for _, line := range rowLines(t, logs, id) {
+		if line["msg"] == wantWaitStartLine || line["msg"] == wantWaitedLongLine {
+			attempts++
+		}
+		if line["level"] == slog.LevelDebug.String() {
+			continue
+		}
+		switch {
+		case line["msg"] == wantWaitStartLine && line["level"] == slog.LevelInfo.String():
+			starts++
+		case line["msg"] == wantWaitedLongLine && line["level"] == slog.LevelWarn.String():
+			long++
+		default:
+			t.Fatalf("row %d logged above Debug while waiting: %v; want only its wait's start and one 30-minute line:\n%s", id, line, logs)
+		}
+	}
+	if starts != 1 || long > 1 || attempts < 3 {
+		t.Fatalf("row %d logged %d wait starts and %d 30-minute lines over %d waiting attempts, want one start, at most one 30-minute line and at least three attempts:\n%s",
+			id, starts, long, attempts, logs)
+	}
+}
+
 // wantWaitLogged fails the test unless the lines above Debug that name row id are its wait's
 // alone, in order: one Info line when the wait started, one line at want.level when it had waited
 // 30 minutes, and, where it ended, the executor's own line of how a run ended it and one Info line

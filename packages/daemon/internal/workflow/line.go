@@ -395,8 +395,13 @@ func orderRank(p phase.Phase) int {
 // rows has no task to move: its copy's phase is to, as it always was, and its one running step
 // stands at to (record.RunningOf). A move to where the task already stands writes nothing. s's copy
 // and walk are moved together, so no move of a task is written on a bare issue.
+//
+// Leaving a named agent's step also ends a no-agent start's wait on that step's suspension
+// (the daemon's startOnStepSuspension). Make the old role's claim key due in this transaction,
+// rather than waiting for that row's capped backoff; no claim itself changes at this move.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
+	before, stood := standingStep(*w, *issue)
 	if !w.Stored {
 		issue.Phase = to
 		issue.Running = record.RunningOf(unheld(*issue), false, nil)
@@ -421,6 +426,16 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		return err
 	}
 	issue.Running = running
+	after, stands := standingStep(*w, unheld(*issue))
+	if stood && before.agent != "" && (!stands || before.role != after.role || before.agent != after.agent) {
+		token, err := stepClaim(*issue, issue.Key, claim.Role(before.role))
+		if err != nil {
+			return err
+		}
+		if _, err := e.store.ExpediteWaits(ctx, tx, []string{record.WaitForClaim(token)}, e.now()); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
