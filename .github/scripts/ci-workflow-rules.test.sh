@@ -1083,6 +1083,87 @@ check "exits 0" "$(is "$status" 0)"
 check "and the save does name the lookup's output" \
   "$(contains "$(<"$root/.github/workflows/ci-caches.yaml")" 'key: \${{ steps.go-app.outputs.cache-primary-key }}')"
 
+cache_template_pairs() {
+  cache_workflow "$1"
+  save_key "$1" '${{ steps.go-app.outputs.cache-primary-key }}'
+  replace "$1/.github/workflows/ci.yaml" 'key: go-app-${{ runner.os }}' \
+    'key: go-app-${{ runner.os }}-${{ env.SOURCE_COMMIT }}'
+  replace "$1/.github/workflows/ci-caches.yaml" 'key: go-app-${{ runner.os }}' \
+    'key: go-app-${{ runner.os }}-${{ env.SOURCE_COMMIT }}'
+  replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
+    $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /cache/pinned\n          key: go-app-${{ runner.os }}-${{ env.PINNED_COMMIT }}\n      - name: Test the app'
+  cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
+      - id: go-pinned
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /cache/pinned
+          key: go-app-${{ runner.os }}-${{ env.PINNED_COMMIT }}
+          lookup-only: true
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /cache/pinned
+          key: ${{ steps.go-pinned.outputs.cache-primary-key }}
+YAML
+}
+
+echo "case: each of two cache key templates in one family has its own matching paths and reader"
+root=$(fixture cache-template-pairs)
+cache_template_pairs "$root"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: a second cache template's unmatched reader cannot borrow the first template's fill"
+root=$(fixture cache-template-reader-drift)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" 'env.PINNED_COMMIT' 'env.MISSING_COMMIT'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the unmatched reader and its key" \
+  "$(contains "$out" 'job app of .github/workflows/ci.yaml restores it under .*MISSING_COMMIT')"
+
+echo "case: a third cache template with no CI reader cannot borrow either matched pair"
+root=$(fixture cache-template-unread-save)
+cache_template_pairs "$root"
+cat >> "$root/.github/workflows/ci-caches.yaml" <<'YAML'
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /cache/orphan
+          key: go-app-${{ runner.os }}-${{ env.ORPHAN_COMMIT }}
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the unread save's key" \
+  "$(contains "$out" 'job fill saves family go-app under key .*ORPHAN_COMMIT.*, but job app')"
+
+echo "case: a cache template's path drift is refused beside another complete pair"
+root=$(fixture cache-template-path-drift)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" 'path: /cache/pinned' 'path: /cache/missing'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the paths of the matching key template" \
+  "$(contains "$out" 'job fill saves family go-app from /cache/pinned, but job app of .github/workflows/ci.yaml restores it into /cache/missing')"
+
+echo "case: an unread template's own fill lookup is no substitute for a CI reader"
+root=$(fixture cache-template-self-read)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" \
+  $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /cache/pinned\n          key: go-app-${{ runner.os }}-${{ env.PINNED_COMMIT }}\n' ''
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the save that only its own lookup reads" \
+  "$(contains "$out" 'job fill saves family go-app under key .*PINNED_COMMIT.*, but job app')"
+
+echo "case: a third restore template cannot borrow either complete cache pair"
+root=$(fixture cache-template-unsaved-reader)
+cache_template_pairs "$root"
+replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \
+  $'      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /cache/missing\n          key: go-app-${{ runner.os }}-${{ env.MISSING_COMMIT }}\n      - name: Test the app'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the reader no fill serves beside the two served readers" \
+  "$(contains "$out" 'job app of .github/workflows/ci.yaml restores it under .*MISSING_COMMIT')"
+
 echo "case: a save of ci-caches.yaml under the computed key of a step that is no restore of its job"
 root=$(fixture cache-computed-key-unknown)
 cache_workflow "$root"
