@@ -46,6 +46,7 @@ go_test(
         "confirmation_live_test.go",
         "control_live_test.go",
         "copy_live_test.go",
+        "delivery_live_test.go",
         "fence_live_test.go",
         "ids_live_test.go",
         "readers_live_test.go",

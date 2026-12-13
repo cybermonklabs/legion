@@ -30,6 +30,7 @@ go_library(
 go_test(
     name = "router_test",
     srcs = [
+        "restore_live_test.go",
         "rig_live_test.go",
         "router_live_test.go",
     ],

@@ -142,6 +142,7 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 	for _, fence := range fenceKinds {
 		others[fence.name] = w.requireVersions(t, fence.stream, fence.subject(1), 1)
 	}
+	roleCopy := w.roleCopy(t, w.roleService(t, 1), "role-copy:fence-cleanup")
 
 	below := map[string]uint64{}
 	for _, fence := range fenceKinds {
@@ -160,6 +161,7 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 			t.Fatalf("partition 1's %s holds %+v, want its one version at %d untouched", fence.name, got, others[fence.name][0].seq)
 		}
 	}
+	w.requireStored(t, native.MailboxStream, "the role copy", roleCopy)
 
 	stale := a.MailboxFence().Seq
 	w.recreate(t, native.MailboxStream)
