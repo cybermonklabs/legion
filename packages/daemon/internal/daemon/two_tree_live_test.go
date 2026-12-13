@@ -518,18 +518,36 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 	return pane
 }
 
+// descendants is pid and every process below it, read from each process's parent in
+// /proc/<pid>/stat. A thread's children file lists only the children that thread forked, and a Go
+// shim or a Node host forks from whichever thread runs the call.
 func (h *twoTreeHarness) descendants(pid int) []int {
-	found := []int{pid}
-	for i := 0; i < len(found); i++ {
-		body, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", found[i], found[i]))
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	children := map[int][]int{}
+	for _, entry := range entries {
+		child, err := strconv.Atoi(entry.Name())
 		if err != nil {
 			continue
 		}
-		for _, word := range strings.Fields(string(body)) {
-			if child, err := strconv.Atoi(word); err == nil {
-				found = append(found, child)
-			}
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child))
+		if err != nil {
+			continue
 		}
+		// The command name in parentheses can hold spaces; the parent follows the state after it.
+		fields := strings.Fields(string(stat)[strings.LastIndexByte(string(stat), ')')+1:])
+		if len(fields) < 2 {
+			continue
+		}
+		if parent, err := strconv.Atoi(fields[1]); err == nil {
+			children[parent] = append(children[parent], child)
+		}
+	}
+	found := []int{pid}
+	for i := 0; i < len(found); i++ {
+		found = append(found, children[found[i]]...)
 	}
 	return found
 }
