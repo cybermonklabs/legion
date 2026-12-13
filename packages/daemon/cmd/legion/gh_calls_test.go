@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -466,6 +468,10 @@ func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 
 // In-process guard reads belong to the enclosing call even without a hand-over file.
 // Their attempts stay in guard_rest, and their outcomes share the call's totals and routes.
+//
+// The call log is under the state home (xdgstate.StateHome): a call told no XDG_STATE_HOME, or a
+// relative one, under a HOME keeps its call log under `$HOME/.local/state` and makes nothing
+// beside its working directory.
 func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 	t.Parallel()
 	write := []string{"pr", "comment", "1", "-R", "acme/widgets", "--body", "a plain comment"}
@@ -473,12 +479,16 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 		name          string
 		args          []string
 		noState       bool
+		relativeState string
+		home          bool
 		guard, source string
 		guardREST     int
 	}{
 		{name: "a write guarded whole", args: write, guard: ghGuardWhole, source: "github", guardREST: 1},
 		{name: "a read the check alone cleared", args: []string{"pr", "view", "1", "-R", "acme/widgets"}, guard: ghCheckedOnlyVisibility},
 		{name: "a write with no state directory", args: write, noState: true, guard: ghGuardWhole, source: "github", guardREST: 1},
+		{name: "a write with no XDG_STATE_HOME, under a HOME", args: write, noState: true, home: true, guard: ghGuardWhole, source: "github", guardREST: 1},
+		{name: "a write with a relative XDG_STATE_HOME, under a HOME", args: write, relativeState: "state", home: true, guard: ghGuardWhole, source: "github", guardREST: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -487,7 +497,15 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 			if tc.noState {
 				delete(env, "XDG_STATE_HOME")
 			}
-			_, wait := ghShim(t, t.TempDir(), "", env, "", tc.args...)
+			if tc.relativeState != "" {
+				env["XDG_STATE_HOME"] = tc.relativeState
+			}
+			home := t.TempDir()
+			if tc.home {
+				env["HOME"] = home
+			}
+			dir := t.TempDir()
+			_, wait := ghShim(t, dir, "", env, "", tc.args...)
 			run := wait()
 			if run.code != 7 {
 				t.Fatalf("legion gh %q = exit %d, stderr %q; want gh's exit 7", tc.args, run.code, run.stderr)
@@ -513,6 +531,17 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 			}
 			if number(line, "rest") != 2 || number(line, "charged") != 2+tc.guardREST {
 				t.Errorf("guard and caller outcomes are not counted once: %v", line)
+			}
+			if !tc.home {
+				return
+			}
+			if log := filepath.Join(home, ".local", "state", "legion-gh", "calls.log"); !strings.Contains(readRecord(t, log), `path="pr comment"`) {
+				t.Errorf("the call log %s holds no line of the call", log)
+			}
+			if tc.relativeState != "" {
+				if _, err := os.Lstat(filepath.Join(dir, tc.relativeState)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("the call made %s beside its working directory (%v), want nothing there: a relative XDG_STATE_HOME is no state home", tc.relativeState, err)
+				}
 			}
 		})
 	}
@@ -627,7 +656,7 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "gh")
 	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
 		"acme": ghconfig.Render("ghs_acme_write", "implement", time.Now().Add(time.Hour)),
-	}}); err != nil {
+	}}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()

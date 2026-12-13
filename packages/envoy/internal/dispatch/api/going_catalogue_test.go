@@ -27,9 +27,9 @@ import (
 
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
 // performs. Nearly all of them are the catalogue's gap and this tree's follow-up work: an
-// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names are not,
-// nor are the document header's review route and the command bar's own report of an opened hit,
-// and their rows say why.
+// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names,
+// dispatch_api aside, are not, nor are the document header's review route and the command bar's
+// own report of an opened hit, and their rows say why.
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
@@ -56,6 +56,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	// holds, and the loop that proposes operations on Dispatch's graph must never propose that.
 	// Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+	// dispatch_artifact_rename's rename. goingToolRoutes gives it no row on purpose, for the reason
+	// goingToolsLeftOut gives. Keep it here; never give it a row.
 	"PATCH /api/v1/artifacts/{id}",
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
@@ -79,9 +81,12 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/asks/{id}/decline",
 	"POST /api/v1/asks/{id}/rewrites",
 	"POST /api/v1/broadcasts",
+	// dispatch_accept_suggestion's accept, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/accept",
 	"POST /api/v1/comments/{id}/deliveries",
+	// dispatch_reject_suggestion's reject, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/reject",
+	// dispatch_reopen_comment's reopen, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/reopen",
 	"POST /api/v1/comments/{id}/reply",
 	"POST /api/v1/credential-grants/{id}/revoke",

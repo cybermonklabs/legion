@@ -408,6 +408,7 @@ function NotArchitecturalRow({
           surface="not-architectural-reason"
           tree={issue.reason_tree}
           variant="inline"
+          wholeText
         />
       </p>
       <RowError error={write.error} />
