@@ -34,7 +34,7 @@ async function failSmoke(mode: "bazel" | "standalone" | "bad-destination") {
   const stack = join(directory, "stack");
   mkdirSync(outer);
   mkdirSync(stack);
-  for (const name of ["natsd", "listener"]) {
+  for (const name of ["natsd", "fixturebuckets", "listener"]) {
     const file = join(stack, name);
     writeFileSync(file, "must not run\n");
     chmodSync(file, 0o700);

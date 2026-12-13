@@ -74,7 +74,7 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 		if key != tc.want || source != tc.from {
 			t.Errorf("%s: resolved %q from %q, want %q from %q", tc.name, key, source, tc.want, tc.from)
 		}
-		inputs := unrenamed().attributionInputsFrom(facts)
+		inputs := NewAttributor().attributionInputsFrom(facts)
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: facts.Repo, Number: tc.number, Title: facts.Title, URL: facts.URL,
 			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &inputs,
@@ -82,14 +82,14 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 			t.Fatalf("%s: store #%d: %v", tc.name, tc.number, err)
 		}
 	}
-	if _, err := unrenamed().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	pulls := []PullRequestKey{}
 	for _, tc := range cases {
 		pulls = append(pulls, PullRequestKey{Repo: "acme/widgets", Number: tc.number})
 	}
-	resolved, err := unrenamed().ResolvedCandidates(ctx, pool, pulls)
+	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, pulls)
 	if err != nil {
 		t.Fatalf("read the stored rows' candidates: %v", err)
 	}
