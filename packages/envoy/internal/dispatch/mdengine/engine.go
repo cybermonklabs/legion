@@ -183,6 +183,14 @@ type AskBlock struct {
 	CopiedFrom string `json:"copiedFrom"`
 }
 
+// WriteLimits bounds an intermediate writing in UTF-16 units and a second writing's final Markdown
+// in UTF-8 bytes. Cap is checked before reading that writing to decide whether to keep it.
+// A zero field sets no bound.
+type WriteLimits struct {
+	Ceiling int
+	Cap     int
+}
+
 // WriteResult is what a write answers.
 type WriteResult struct {
 	Markdown string `json:"markdown"`

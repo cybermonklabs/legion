@@ -15,13 +15,14 @@ var markdownParseHookPaths = []string{"/api/v1/markdown/_test/parse", "/api/v2/_
 // The parse hook answers the tree the server's parse makes of a text before an upload takes
 // anything off it: an anchor span reads as the comment mark it is, which an upload strips. The text
 // is read with line feeds alone, as an upload reads it, so an ask block written with CRLF line
-// endings, which an upload takes, is an ask block here too. A text the parse refuses is refused as
-// an upload of it is, in status and code.
+// endings, which an upload takes, is an ask block here too, and the CRLF inside its question reads
+// as a space with no carriage return left in the text. A text the parse refuses is refused as an
+// upload of it is, in status and code.
 func TestTheParseHookAnswersTheParseBeforeTheUploadStripsIt(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithTestHooks(t)
 	const anchored = "before <span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:alice\">marked</span> after\n"
-	const crlfAsk = ":::ask{urgency=\"med\"}\r\nWhich transport?\r\n\r\n- REST: own\r\n- gRPC: streaming\r\n:::\r\n"
+	const crlfAsk = ":::ask{urgency=\"med\"}\r\nWhich\r\ntransport?\r\n\r\n- REST: own\r\n- gRPC: streaming\r\n:::\r\n"
 	const refused = "<div>\nblock HTML\n</div>\n"
 	upload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{"markdown": refused}, "alice")
 	uploadRefusal := decodeBody[apiErrorBody](t, upload)
@@ -51,8 +52,11 @@ func TestTheParseHookAnswersTheParseBeforeTheUploadStripsIt(t *testing.T) {
 			if _, quote, found := pmdoc.FindMark(parse(t, path, anchored), "proofComment", "c1"); !found || quote != "marked" {
 				t.Errorf("the hook's doc holds proofComment c1 %t over %q, want it over \"marked\": the anchor span was stripped", found, quote)
 			}
-			if ask := parse(t, path, crlfAsk); len(ask.Children) != 1 || ask.Children[0].Type != "ask" {
+			ask := parse(t, path, crlfAsk)
+			if len(ask.Children) != 1 || ask.Children[0].Type != "ask" {
 				t.Errorf("the hook read the CRLF ask block as %+v, want one ask block", ask.Children)
+			} else if blocks := ask.Children[0].Children; len(blocks) == 0 || len(blocks[0].Children) != 1 || blocks[0].Children[0].Text != "Which transport?" {
+				t.Errorf("the hook read the CRLF ask block's blocks as %+v, want a question of the text \"Which transport?\"", blocks)
 			}
 
 			refusal := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{"markdown": refused}, "alice")

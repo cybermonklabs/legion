@@ -30,10 +30,11 @@ type engineRendered struct {
 // engineWriting says what a writing is for: a whole document (Render and its variants), or a
 // window of a document's top-level blocks that Splice writes. A document holding only an empty
 // paragraph is written as nothing and lists no block, which holds for a whole document alone. A
-// positive ceiling holds the serializer's writing to that many UTF-16 units (engineWriteWithin).
+// positive ceiling holds each intermediate writing to that many UTF-16 units; cap limits a second
+// writing's final UTF-8 bytes before the writer reads it to choose whether to keep it.
 type engineWriting struct {
 	validate, layout, window bool
-	ceiling                  int
+	ceiling, cap             int
 }
 
 // renderViaEngine writes doc through the editor's serializer. Go keeps the steps on the tree that
@@ -77,7 +78,7 @@ func renderViaEngine(doc *Node, cells int, writing engineWriting) (rendered *eng
 	}
 	var result mdengine.WriteResult
 	if writing.ceiling > 0 {
-		result, err = engineWriteWithin(written, writing.ceiling)
+		result, err = engineWriteWithin(written, mdengine.WriteLimits{Ceiling: writing.ceiling, Cap: writing.cap})
 	} else {
 		result, err = engineWrite(written)
 	}

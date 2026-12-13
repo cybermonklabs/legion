@@ -36,7 +36,7 @@ import { closeUnchecked, type ParserStackLike, readRefusal, setWithin } from "./
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
 import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
-import { PastTheCeiling } from "./writing-ceiling.js";
+import { PastTheCeiling, underTheLimits, writingCeiling } from "./writing-ceiling.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
 const SYNTAX_READ = Symbol("syntax read");
@@ -76,7 +76,12 @@ export type EngineRequest =
       readonly policy: ReadPolicy;
       readonly syntax?: boolean;
     }
-  | { readonly op: "write"; readonly doc: DocumentJSON; readonly ceiling?: number }
+  | {
+      readonly op: "write";
+      readonly doc: DocumentJSON;
+      readonly ceiling?: number;
+      readonly cap?: number;
+    }
   | {
       readonly op: "writeAttributes";
       readonly name: string;
@@ -366,9 +371,9 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     };
   };
 
-  /** A write given a ceiling holds each writing the serializer makes to it (`WritingBound`), and
-   *  answers a refusal of the kind `ceiling` in place of a writing that passes it. */
-  const write = (json: DocumentJSON, ceiling: number | undefined): EngineAnswer => {
+  /** The construction ceiling bounds each writing in UTF-16 units. The byte cap excludes a second
+   *  writing before its read-back; it does not replace the Go caller's check of the kept writing. */
+  const write = (json: DocumentJSON, ceiling?: number, cap?: number): EngineAnswer => {
     const engine = assembly("strict", true);
     // The tolerant rebuild every reader of another reader's document uses (./document-json.ts):
     // `Node.fromJSON` refuses attributes both readers write, such as an image's null title.
@@ -377,7 +382,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     tracer.write = trace;
     let markdown: string;
     try {
-      markdown = engine.serializeMarkdown(doc);
+      markdown = underTheLimits(cap, json, () => engine.serializeMarkdown(doc));
     } catch (error) {
       if (error instanceof PastTheCeiling) {
         return { refusal: { message: error.message, kind: "ceiling" } };
@@ -441,7 +446,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           case "read":
             return read(request.markdown, request.policy, request.syntax === true);
           case "write":
-            return write(request.doc, request.ceiling);
+            return write(request.doc, request.ceiling, request.cap);
           case "writeAttributes":
             return writeAttributes(request.name, request.attributes);
           case "install":
@@ -1148,7 +1153,8 @@ class WriteTrace {
   watch(state: State): void {
     const handlers: Record<string, Handle> = state.handlers;
     for (const [type, handle] of Object.entries(handlers)) handlers[type] = this.#placing(handle);
-    const bound = this.ceiling === undefined ? undefined : new WritingBound(this.ceiling);
+    const ceiling = writingCeiling(this.ceiling);
+    const bound = ceiling === undefined ? undefined : new WritingBound(ceiling);
     bound?.install(state);
     const phrasing = state.containerPhrasing;
     state.containerPhrasing = (parent, info) => {
