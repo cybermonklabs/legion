@@ -145,7 +145,9 @@ func (s *renewalGet) Get(key string) (nats.KeyValueEntry, error) {
 	return s.KeyValue.Get(key)
 }
 
-func blockedRenewal(t *testing.T, renewalErr error) (*clocktest.Fake, *lease.Lease, *renewalGet) {
+// leaseOver is the "first" lease over a new state bucket, read and written through the handles
+// legacy and watch make of the bucket's legacy and jetstream ones.
+func leaseOver(t *testing.T, legacy func(nats.KeyValue) nats.KeyValue, watch func(jetstream.KeyValue) jetstream.KeyValue) (*clocktest.Fake, *lease.Lease) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	kv := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.IntakeStateBucket, Storage: nats.FileStorage})
@@ -153,60 +155,148 @@ func blockedRenewal(t *testing.T, renewalErr error) (*clocktest.Fake, *lease.Lea
 	require.NoError(t, err)
 	watchKV, err := js.KeyValue(t.Context(), bus.IntakeStateBucket)
 	require.NoError(t, err)
-	state := &renewalGet{KeyValue: kv, entered: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{}), err: renewalErr}
-	t.Cleanup(func() { state.unblock.Do(func() { close(state.release) }) })
 	clk := clocktest.New(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
-	held, err := lease.New(lease.Config{State: bus.NewKeyValue(state, watchKV, js), Name: "sweep.app.example", Holder: "first", Term: time.Minute, Clock: clk})
+	held, err := lease.New(lease.Config{State: bus.NewKeyValue(legacy(kv), watch(watchKV), js), Name: "sweep.app.example", Holder: "first", Term: time.Minute, Clock: clk})
 	require.NoError(t, err)
+	return clk, held
+}
+
+func blockedRenewal(t *testing.T, renewalErr error) (*clocktest.Fake, *lease.Lease, *renewalGet) {
+	t.Helper()
+	state := &renewalGet{entered: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{}), err: renewalErr}
+	t.Cleanup(func() { state.unblock.Do(func() { close(state.release) }) })
+	clk, held := leaseOver(t, func(kv nats.KeyValue) nats.KeyValue { state.KeyValue = kv; return state }, func(kv jetstream.KeyValue) jetstream.KeyValue { return kv })
 	return clk, held, state
 }
 
+// renewalWrite holds the renewal's write, the first update through the bucket's jetstream handle
+// (bus.KeyValue.UpdateWithin; the take before it creates the lease), in flight. It answers err once
+// release closes, and otherwise its context's end once that context ends, as nats.go's request
+// does when the context the bus sends it under ends.
+type renewalWrite struct {
+	jetstream.KeyValue
+	updates atomic.Int64
+	entered chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (w *renewalWrite) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if w.updates.Add(1) != 1 {
+		return w.KeyValue.Update(ctx, key, value, revision)
+	}
+	close(w.entered)
+	select {
+	case <-w.release:
+		return 0, w.err
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func heldRenewalWrite(t *testing.T, answer error) (*clocktest.Fake, *lease.Lease, *renewalWrite) {
+	t.Helper()
+	write := &renewalWrite{entered: make(chan struct{}), release: make(chan struct{}), err: answer}
+	clk, held := leaseOver(t, func(kv nats.KeyValue) nats.KeyValue { return kv }, func(kv jetstream.KeyValue) jetstream.KeyValue { write.KeyValue = kv; return write })
+	return clk, held, write
+}
+
+// runToRenewal runs work under held, on a goroutine of its own, and moves clk to work's first
+// renewal. Work returns workErr once finish closes or its context ends; done carries Run's result,
+// with an error of its own beside it when work took no lease.
+func runToRenewal(t *testing.T, ctx context.Context, clk *clocktest.Fake, held *lease.Lease, workErr error) (chan struct{}, chan error) {
+	t.Helper()
+	started, finish := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		taken, err := held.Run(ctx, func(ctx context.Context) error {
+			close(started)
+			select {
+			case <-finish:
+			case <-ctx.Done():
+			}
+			return workErr
+		})
+		if !taken {
+			err = errors.Join(err, errors.New("work took no lease"))
+		}
+		done <- err
+	}()
+	testwait.Receive(t, "work entered under the lease", started)
+	next := clk.Now().Add(time.Minute / 3)
+	clk.AwaitArmedAt(t, "the renewal", next)
+	clk.Set(next)
+	return finish, done
+}
+
+// Completion, work returning, cancels the renewal in flight and adds nothing to work's result,
+// whether the renewal is reading the lease or writing it. A write that completion cancels answers
+// context.Canceled, which Bounded can hand on as the write's answer rather than as the end of its
+// wait. The renewal write's own answer, given while work still runs, is a renewal failure, and Run
+// returns it, context.Canceled among them.
 func TestLeaseCompletionDoesNotManufactureRenewalFailure(t *testing.T) {
 	t.Parallel()
 	workErr := errors.New("work failed")
+	storageErr := errors.New("renewal storage failed")
 	for _, row := range []struct {
 		name   string
 		work   error
 		cancel bool
+		// write holds the renewal's write in flight, and its read otherwise.
+		write bool
+		// answer is the held write's own answer, given while work still runs.
+		answer error
 	}{
 		{name: "successful work"},
 		{name: "failed work", work: workErr},
 		{name: "caller cancellation", cancel: true},
 		{name: "caller cancellation and failed work", work: workErr, cancel: true},
+		{name: "successful work during the renewal write", write: true},
+		{name: "failed work during the renewal write", work: workErr, write: true},
+		{name: "caller cancellation during the renewal write", cancel: true, write: true},
+		{name: "caller cancellation and failed work during the renewal write", work: workErr, cancel: true, write: true},
+		{name: "the renewal write's own cancellation answer", write: true, answer: context.Canceled},
+		{name: "the renewal write's own storage failure beside failed work", work: workErr, write: true, answer: storageErr},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			clk, held, state := blockedRenewal(t, nil)
-			ctx, cancel := context.WithCancel(t.Context())
+			// Run's context carries the test's give-up deadline, so the bus sends the renewal write
+			// under a context of its own derived from Run's (writtenWithin): completion ends it just
+			// after the context Bounded waits on, and the write's answer can be ready before Bounded
+			// reads the end of its wait.
+			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
-			started, finish := make(chan struct{}), make(chan struct{})
-			done := make(chan error, 1)
-			go func() {
-				taken, err := held.Run(ctx, func(ctx context.Context) error {
-					close(started)
-					select {
-					case <-finish:
-					case <-ctx.Done():
+			var err error
+			if row.write {
+				clk, held, write := heldRenewalWrite(t, row.answer)
+				finish, done := runToRenewal(t, ctx, clk, held, row.work)
+				testwait.Receive(t, "the renewal write is in flight", write.entered)
+				if row.answer != nil {
+					close(write.release)
+					err = testwait.Receive(t, "the renewal write's own answer cancels work and Run returns", done)
+					require.ErrorIs(t, err, row.answer, "completion hid the renewal write's own answer")
+					if row.work != nil {
+						require.ErrorIs(t, err, row.work, "renewal failure discarded the work error")
 					}
-					return row.work
-				})
-				if !taken {
-					err = errors.Join(err, errors.New("work took no lease"))
+					return
 				}
-				done <- err
-			}()
-			testwait.Receive(t, "work entered under the lease", started)
-			next := clk.Now().Add(time.Minute / 3)
-			clk.AwaitArmedAt(t, "the renewal", next)
-			clk.Set(next)
-			testwait.Receive(t, "the renewal Get is blocked", state.entered)
-			if row.cancel {
-				cancel()
+				if row.cancel {
+					cancel()
+				}
+				close(finish)
+				err = testwait.Receive(t, "Run returns once completion ends the renewal write", done)
+			} else {
+				clk, held, state := blockedRenewal(t, nil)
+				finish, done := runToRenewal(t, ctx, clk, held, row.work)
+				testwait.Receive(t, "the renewal Get is blocked", state.entered)
+				if row.cancel {
+					cancel()
+				}
+				close(finish)
+				err = testwait.Receive(t, "Run returns while the renewal Get remains blocked", done)
+				state.unblock.Do(func() { close(state.release) })
+				testwait.Receive(t, "the abandoned Get returns", state.returned)
 			}
-			close(finish)
-			err := testwait.Receive(t, "Run returns while the renewal Get remains blocked", done)
-			state.unblock.Do(func() { close(state.release) })
-			testwait.Receive(t, "the abandoned Get returns", state.returned)
 			if row.work != nil {
 				require.ErrorIs(t, err, row.work)
 			}

@@ -99,9 +99,11 @@ func (l *Lease) take(ctx context.Context, renewing bool) (bool, error) {
 			return 0, cancellationError(ctx, err)
 		}
 		if last == 0 {
-			return l.config.State.CreateWithin(ctx, Key(l.config.Name), data)
+			written, err := l.config.State.CreateWithin(ctx, Key(l.config.Name), data)
+			return written, cancellationError(ctx, err)
 		}
-		return l.config.State.UpdateWithin(ctx, Key(l.config.Name), data, last)
+		written, err := l.config.State.UpdateWithin(ctx, Key(l.config.Name), data, last)
+		return written, cancellationError(ctx, err)
 	})
 	if !answered {
 		return false, cancellationError(ctx, err)
@@ -119,8 +121,13 @@ func (l *Lease) take(ctx context.Context, renewing bool) (bool, error) {
 
 var errWorkFinished = errors.New("intake lease: work finished")
 
-// Only context-generated cancellations carry completion's marker. An answered
-// storage call's error, even context.Canceled, must never pass through here.
+// Only context-generated cancellations carry completion's marker: ctx's error as
+// the lease reads it, and a write's answer read against ctx on the write's own
+// goroutine as the write returns it, before Bounded can hand it on. The bus
+// sends that write under ctx and answers a send whose context ended with that
+// context's bare error, so such an answer, once ctx has ended, is the write's
+// report of ctx's end. Any other answered storage error, even context.Canceled
+// given while ctx was live, must never pass through here.
 func cancellationError(ctx context.Context, err error) error {
 	if err == context.Canceled && context.Cause(ctx) == errWorkFinished {
 		return errWorkFinished
