@@ -91,6 +91,38 @@ func TestParseRefusesMarkdownNestedPastTheBound(t *testing.T) {
 	}
 }
 
+func TestAnEarlierDirectiveNestingRefusalWinsOverALaterContainer(t *testing.T) {
+	t.Parallel()
+	deepest := strings.Repeat("> ", expectedMaxNesting)
+	for _, prefix := range []struct {
+		text string
+		line int
+	}{{"", 1}, {"Lead.\n\n", 3}} {
+		for name, later := range map[string]string{
+			"quote": deepest + "> x\n",
+			"list":  strings.Repeat("> ", expectedMaxNesting-1) + "- x\n",
+		} {
+			for _, reader := range blockMarkdownReaders() {
+				t.Run(fmt.Sprintf("%s/line=%d/%s", name, prefix.line, reader.name), func(t *testing.T) {
+					for _, row := range []struct {
+						first string
+						line  int
+					}{
+						{deepest + ":::callout{#deep}\n\n", prefix.line},
+						{deepest + "ordinary\n\n", prefix.line + 2},
+					} {
+						_, err := reader.parse(prefix.text + row.first + later)
+						want := fmt.Sprintf("line %d opens a block inside %d blocks", row.line, expectedMaxNesting)
+						if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), want) {
+							t.Errorf("first line %q: %v, want ErrSchema saying %q", row.first, err, want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 // The bound counts the blocks a new block would open inside, and only blocks a parser opens: the
 // next block after 100 nested quotes stands at the document's level, and text in the deepest quote
 // that a container's parser is offered but does not open - `-x`, `1x`, a link, an emoji shortcode
