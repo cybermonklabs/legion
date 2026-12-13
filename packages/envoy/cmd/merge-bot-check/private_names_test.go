@@ -249,3 +249,17 @@ func TestPrivateNamesHelpAndDayValidation(t *testing.T) {
 		t.Errorf("invalid day exit %d: %s%s", code, &stdout, &stderr)
 	}
 }
+
+func TestPrivateNamesUnstartedNewerRunIsNotAnOldSuccess(t *testing.T) {
+	for _, status := range []string{"queued", "requested", "waiting", "pending"} {
+		t.Run(status, func(t *testing.T) {
+			record := readFixture[privateNamesRecord](t, "private-names", "rerun-after-success")
+			runs := record.CheckRuns[strings.Repeat("c", 40)]
+			runs[1].Status = status
+			wrong, err := privateNamesWrong(runs, record.Groups[0].PassAt)
+			if err != nil || wrong {
+				t.Fatalf("unstarted %s run = wrong %t, error %v; want no wrong row", status, wrong, err)
+			}
+		})
+	}
+}

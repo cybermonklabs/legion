@@ -218,7 +218,7 @@ func privateNamesWrong(runs []privateNamesCheckRun, pass time.Time) (bool, error
 		if run.ID <= 0 || run.Status == "" {
 			return false, fmt.Errorf("check run lacks id or status")
 		}
-		if run.StartedAt == nil && run.Status != "queued" {
+		if run.StartedAt == nil && run.Status != "queued" && run.Status != "requested" && run.Status != "waiting" && run.Status != "pending" {
 			return false, fmt.Errorf("check run %d has no start time", run.ID)
 		}
 		if run.StartedAt != nil && run.StartedAt.After(pass) {
