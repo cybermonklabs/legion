@@ -168,7 +168,13 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 			t.Fatalf("the session's %s subject: %v", verb, err)
 		}
 		types := listenerwire.CatchupVerbTypes[verb]
-		cases = append(cases, endpointCase{subject, session, types[0], types[1]})
+		answer := ""
+		switch verb {
+		case listenerwire.CatchupVerbRegister, listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbUnfollow, listenerwire.CatchupVerbRetire:
+		default:
+			answer = types[1]
+		}
+		cases = append(cases, endpointCase{subject, session, types[0], answer})
 	}
 	read, err := native.DaemonReadSubject(token)
 	if err != nil {
@@ -189,7 +195,7 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 				t.Fatalf("no decoder of %s, the request type of %s", c.request, c.subject)
 			}
 			decodeAnswer, ok := decoders[c.answer]
-			if !ok {
+			if c.answer != "" && !ok {
 				t.Fatalf("no decoder of %s, the answer type of %s", c.answer, c.subject)
 			}
 			if decodeRequest(ackBody) == nil {
@@ -212,6 +218,13 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 			msg, err = c.conn.RequestWithContext(testnats.Context(t), c.subject, namedBody)
 			if err != nil {
 				t.Fatalf("send the acknowledgement body with a request id to %s: %v", c.subject, err)
+			}
+			if c.answer == "" {
+				if code, description := msg.Header.Get(micro.ErrorCodeHeader), msg.Header.Get(micro.ErrorHeader); code != "400" || description != string(listenerwire.CatchupRefusalBadRequest) || len(msg.Data) != 0 {
+					t.Errorf("%s answered the malformed context request with error code %q, description %q and body %q, want NATS Services' error answer 400 %s with no body",
+						c.subject, code, description, msg.Data, listenerwire.CatchupRefusalBadRequest)
+				}
+				return
 			}
 			if err := decodeAnswer(msg.Data); err != nil {
 				t.Fatalf("%s answered the acknowledgement body with a request id %q, which does not decode as %s: %v", c.subject, msg.Data, c.answer, err)
@@ -261,13 +274,9 @@ var decoders = map[string]func([]byte) error{
 	"CatchupInheritedRequest":  decodes[listenerwire.CatchupInheritedRequest],
 	"CatchupInheritedAnswer":   decodes[listenerwire.CatchupInheritedAnswer],
 	"CatchupRegisterRequest":   decodes[listenerwire.CatchupRegisterRequest],
-	"CatchupRegisterAnswer":    decodes[listenerwire.CatchupRegisterAnswer],
 	"CatchupFollowRequest":     decodes[listenerwire.CatchupFollowRequest],
-	"CatchupFollowAnswer":      decodes[listenerwire.CatchupFollowAnswer],
 	"CatchupUnfollowRequest":   decodes[listenerwire.CatchupUnfollowRequest],
-	"CatchupUnfollowAnswer":    decodes[listenerwire.CatchupUnfollowAnswer],
 	"CatchupRetireRequest":     decodes[listenerwire.CatchupRetireRequest],
-	"CatchupRetireAnswer":      decodes[listenerwire.CatchupRetireAnswer],
 	"CatchupDeadLetterRequest": decodes[listenerwire.CatchupDeadLetterRequest],
 	"CatchupDeadLetterAnswer":  decodes[listenerwire.CatchupDeadLetterAnswer],
 	"CatchupReserveRequest":    decodes[listenerwire.CatchupReserveRequest],
