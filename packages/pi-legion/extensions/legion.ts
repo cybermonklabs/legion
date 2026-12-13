@@ -997,7 +997,7 @@ export default function legionExtension(pi: PiApi): void {
   // Envoy card attributed to an agent starts its run with a wake: Oh My Pi calls
   // `before_agent_start` with reason "wake" and an empty prompt, ignores a `message` the handler
   // returns, and runs no recovery of a historical failed turn, which only the prompt route runs
-  // (`#prepareTriggeredTurn`, `agent-session.ts:15714-15733` at the pinned tag). On a card's run,
+  // (`#prepareTriggeredTurn`, `agent-session.ts:15710-15729` at the pinned tag). On a card's run,
   // the handler finds the copy `session_start` saved on the branch and returns nothing.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
@@ -1186,7 +1186,7 @@ export default function legionExtension(pi: PiApi): void {
   //   `session_stop` below, it sets its mark in this map, which names its run, so that the run's
   //   `agent_end` sends nothing. Where that pass hands the host the phase reminder as its
   //   continuation and the host then runs no turn on it (it takes no continuation, or takes it
-  //   and the hidden turn starts no run, `agent-session.ts:9040-9059`), the run's terminal
+  //   and the hidden turn starts no run, `agent-session.ts:9041-9060`), the run's terminal
   //   `agent_end` still finds the mark, and the phase reminder's own `agent_end` handler, below,
   //   arms the next reminder and reports its wake (`continuationDropped`).
   // - A turn the host closes with no pass, whose pass was aborted, or whose pass the runner stopped
