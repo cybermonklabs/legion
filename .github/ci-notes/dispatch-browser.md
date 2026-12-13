@@ -82,7 +82,7 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 
 The browser jobs run their existing native selections as Bazel targets, including ask-card.
 Setup-Bazel follows the native preparations; the non-shard jobs also publish and verify the declared Bun checkout before collecting runtime inputs.
-"Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
+"Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 The execution-job ceilings below stay fixed on every event; the dashboard producer's guard is derived separately.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.

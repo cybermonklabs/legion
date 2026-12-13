@@ -123,8 +123,8 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   An undeclared workspace `node_modules` is also refused.
   A workflow can run `bazel run --config=ci //bazel/tools:publish_bun_checkout` to publish or verify the checkout before later steps consume the declared install.
   That entry delegates to the same `publish` command for the checkout it runs from and applies the same refusal rules.
-  In cache-enabled build/test jobs, `setup-bazel` offers `publish-bun-checkout: 'true'` to run that entry after cache restores and before its one runner identity computation.
-  The input defaults to `'false'`; setting either restore flag to `'false'` skips publication even when requested.
+  `setup-bazel` offers `publish-bun-checkout: 'true'` to run that entry after cache restores and before its one runner identity computation, even without a remote cache.
+  The input defaults to `'false'`; `restore-cache: 'false'` skips publication even when requested.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
@@ -187,7 +187,7 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles before it executes the test.
 Tool declaration alone does not install or start a service.
 The CI configuration accepts `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs.
-`setup-bazel` writes the runner identity with the one Go runtime-input writer.
+In jobs using the remote cache or explicitly requesting runtime preparation, `setup-bazel` writes the runner identity with the one Go runtime-input writer.
 The configured `bazel-test` action has no named-service identity inputs; forwarding prepared service identities through it remains pending.
 Direct callers can use the same Go writer for service identities, either as assignments or with `services --bazelrc <absolute-path>`.
 The latter writes `test:ci --test_env=NAME=value` lines atomically; pass the file with `bazel --bazelrc=<absolute-path> test --config=ci`.

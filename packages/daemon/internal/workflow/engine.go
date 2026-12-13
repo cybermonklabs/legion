@@ -568,6 +568,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if issue == nil {
+		// An unrecorded issue's event at or below the newest issue fact of it the daemon applied
+		// records no child (intake.DispatchIssue.OutdatedBy): it would record the issue as that older
+		// event showed it. Its cue above ran, as a recorded issue's older event's does before the
+		// record's own fence below.
+		if fact.OutdatedBy != 0 {
+			return intake.Result{}, nil
+		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
 	// The record's repository is Dispatch's fact, so an event resolving the issue to another moves
