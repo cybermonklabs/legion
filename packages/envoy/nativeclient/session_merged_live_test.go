@@ -503,7 +503,7 @@ func TestLibsVMergedViewTheMoveToTheLegacyPathHandsTheHostNoNativeSourcePosition
 	r.released(s, r.ctx, "O retired")
 
 	report := endedWell(t, testwait.Receive(t, "the session's end, the move to the legacy path", endOf(t, s)))
-	if len(report.Retirements) != 1 || report.Retirements[0].Context != n || report.Retirements[0].Answer.Result == nil {
+	if len(report.Retirements) != 1 || report.Retirements[0].Context != n || report.Retirements[0].Result == nil {
 		t.Fatalf("the end reported %+v, want N's retirement", report.Retirements)
 	}
 	seqs, streams := []uint64{po.sourceSeq, pn.sourceSeq}, []string{po.source, pn.source}

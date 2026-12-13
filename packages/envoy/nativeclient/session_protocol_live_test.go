@@ -485,16 +485,33 @@ func TestLibsVProtocolRetiredAndUnknownTailAnswersRegisterAgainWithTheirGaps(t *
 	}
 }
 
-// registrationAnswers is each answer the server delivered to the session under its reply prefix
-// that names registration id, decoded, in the order it came.
-func registrationAnswers(all []carried, prefix, id string) []listenerwire.CatchupRegisterAnswer {
-	var answers []listenerwire.CatchupRegisterAnswer
+// registrationAnswer is one bare answer a registration attempt was sent on its reply subject.
+type registrationAnswer struct {
+	Result  *listenerwire.CatchupRegisterResult
+	Refusal *native.ContextRefusal
+}
+
+// registrationAnswers is each bare answer the server delivered on the reply subject of
+// registration attempt id, decoded, in the order it came.
+func registrationAnswers(all []carried, prefix, id string) []registrationAnswer {
+	var reply string
+	for _, m := range messagesOf(all, true) {
+		if req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](m.body); err == nil && req.RequestID == id {
+			reply = m.reply
+		}
+	}
+	if !strings.HasPrefix(reply, prefix+".") {
+		return nil
+	}
+	var answers []registrationAnswer
 	for _, m := range messagesOf(all, false) {
-		if !strings.HasPrefix(m.subject, prefix+".") || !bytes.Contains(m.body, []byte(id)) {
+		if m.subject != reply {
 			continue
 		}
-		if a, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterAnswer](m.body); err == nil && a.RequestID == id {
-			answers = append(answers, a)
+		if refusal, err := native.DecodeContextRefusal(m.body); err == nil {
+			answers = append(answers, registrationAnswer{Refusal: &refusal})
+		} else if result, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](m.body); err == nil {
+			answers = append(answers, registrationAnswer{Result: &result})
 		}
 	}
 	return answers
@@ -544,17 +561,17 @@ func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalT
 	}
 	attempt := registration
 	for pending := 1; pending <= 2; pending++ {
-		answer := awaitRecorded(t, fmt.Sprintf("answer %d of the registration", pending), tap.carried, func(all []carried) (listenerwire.CatchupRegisterAnswer, bool) {
+		answer := awaitRecorded(t, fmt.Sprintf("answer %d of the registration", pending), tap.carried, func(all []carried) (registrationAnswer, bool) {
 			answers := registrationAnswers(all, prefix, attempt.RequestID)
 			if len(answers) == 0 {
-				return listenerwire.CatchupRegisterAnswer{}, false
+				return registrationAnswer{}, false
 			}
 			return answers[0], true
 		})
-		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalTransferPending || answer.Refusal.RetryAfterMs == nil {
+		if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalTransferPending || answer.Refusal.RetryAfterMs == 0 {
 			t.Fatalf("answer %d of the registration is %+v, want transfer_pending with its retry_after_ms", pending, answer)
 		}
-		interval := time.Duration(*answer.Refusal.RetryAfterMs) * time.Millisecond
+		interval := time.Duration(answer.Refusal.RetryAfterMs) * time.Millisecond
 		var due []time.Time
 		testwait.Until(t, fmt.Sprintf("the registration's retry armed one retry_after_ms (%s) after its answer", interval), func() ([]time.Time, bool) {
 			due = armedBetween(r.clock.Armed(), before.Add(interval), r.clock.Now().Add(interval))

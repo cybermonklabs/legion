@@ -3,9 +3,13 @@ package nativeclient_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -53,11 +57,16 @@ func (r *sessionRig) answerTopic(p published, verb listenerwire.CatchupVerb, ref
 			Watermark: native.ContextWatermark{Seq: 3, At: r.clock.Now()},
 		}
 	}
-	if verb == listenerwire.CatchupVerbUnfollow {
-		answerOn(r, p, listenerwire.CatchupUnfollowAnswer{RequestID: req.RequestID, Result: commit, Refusal: ref}, listenerwire.EncodeCatchup[listenerwire.CatchupUnfollowAnswer])
+	if ref != nil {
+		switch ref.Code {
+		case listenerwire.CatchupRefusalBadRequest, "private_subject", listenerwire.CatchupRefusalRestrictedLane:
+			p.link.in <- &nats.Msg{Subject: p.msg.Reply, Header: nats.Header{"Nats-Service-Error-Code": {"400"}, "Nats-Service-Error": {string(ref.Code)}}}
+		default:
+			answerOn(r, p, *nativeRefusal(req.Change, ref), native.EncodeContextRefusal)
+		}
 		return
 	}
-	answerOn(r, p, listenerwire.CatchupFollowAnswer{RequestID: req.RequestID, Result: commit, Refusal: ref}, listenerwire.EncodeCatchup[listenerwire.CatchupFollowAnswer])
+	answerOn(r, p, *commit, native.EncodeContextCommitAnswer)
 }
 
 // pendingTopic fails t when the change of done has already returned.
@@ -232,9 +241,9 @@ func TestSessionEndEndsAPendingFollowAndRegistersNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answerOn(r, retire, listenerwire.CatchupRetireAnswer{RequestID: req.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	answerOn(r, retire, native.ContextRefusal{Change: req.Change, Refused: native.ContextRefusalUnknown}, native.EncodeContextRefusal)
 	report := endedWell(t, testwait.Receive(t, "the session's end", ended))
-	if len(report.Retirements) != 1 || report.Retirements[0].Answer.Refusal == nil || report.Retirements[0].Answer.Refusal.Code != listenerwire.CatchupRefusalUnknown {
+	if len(report.Retirements) != 1 || report.Retirements[0].Refusal == nil || report.Retirements[0].Refusal.Refused != native.ContextRefusalUnknown {
 		t.Fatalf("the end reported %+v, want the one unknown refusal", report.Retirements)
 	}
 	register, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRegister), session, r.ctx)
@@ -245,5 +254,113 @@ func TestSessionEndEndsAPendingFollowAndRegistersNothing(t *testing.T) {
 		if p.msg.Subject == register {
 			t.Fatal("the ending session registered its context")
 		}
+	}
+}
+
+func TestSessionLargeTopicChangesStageAndRecover(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []listenerwire.CatchupVerb{listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbUnfollow} {
+		t.Run(string(verb), func(t *testing.T) {
+			t.Parallel()
+			r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+			r.connect(3)
+			r.readDone()
+			topics := make([]string, 256)
+			for i := range topics {
+				prefix := fmt.Sprintf("notifications.%03d.", i)
+				topics[i] = prefix + strings.Repeat(`"`, listenerwire.CatchupTopicMaxBytes-len(prefix))
+			}
+			done := topicCall(func() error {
+				if verb == listenerwire.CatchupVerbFollow {
+					return r.s.Follow(testwait.Context(t), r.ctx, topics)
+				}
+				return r.s.Unfollow(testwait.Context(t), r.ctx, topics)
+			})
+			var change string
+			sent := 0
+			next := func() published {
+				t.Helper()
+				sent++
+				p := r.requestOf(verb, sent)
+				if len(p.msg.Data) > native.ContextPartRequestMaxBytes {
+					t.Fatalf("change request has %d bytes, bound %d", len(p.msg.Data), native.ContextPartRequestMaxBytes)
+				}
+				return p
+			}
+			stage := func(first published) published {
+				t.Helper()
+				texts := make(map[string]bool)
+				p := first
+				for {
+					part, err := native.DecodeContextPartRequest(p.msg.Data)
+					if err != nil {
+						manifest, err := native.DecodeContextManifest(p.msg.Data)
+						if err != nil {
+							t.Fatalf("oversized change sent neither a part nor its final manifest: %v", err)
+						}
+						kind := native.ContextChangeFollow
+						if verb == listenerwire.CatchupVerbUnfollow {
+							kind = native.ContextChangeUnfollow
+						}
+						if manifest.Change != change || manifest.Kind != kind || len(manifest.Topics) != len(topics) || len(texts) != len(topics) {
+							t.Fatalf("manifest before exact topic staging: %+v, staged %d", manifest, len(texts))
+						}
+						for _, topic := range topics {
+							digest, err := native.TopicDigest(topic)
+							if err != nil || !texts[topic] || !slices.Contains(manifest.Topics, native.ContextManifestTopic{Digest: digest, Follows: verb == listenerwire.CatchupVerbFollow}) {
+								t.Fatalf("manifest lost topic %q", topic[:32])
+							}
+						}
+						return p
+					}
+					if change == "" {
+						change = part.Change
+					}
+					if part.Change != change {
+						t.Fatalf("retry changed id: got %s, want %s", part.Change, change)
+					}
+					for _, item := range part.Items {
+						text, err := listenerwire.DecodeCatchupTopicText(item.Bytes)
+						if err != nil || item.Kind != native.ContextPartTopicText {
+							t.Fatalf("topic part: %+v: %v", item, err)
+						}
+						texts[text] = true
+					}
+					answerOn(r, p, native.ContextPartAnswer{Change: change, Stored: uint64(len(part.Items))}, native.EncodeContextPartAnswer)
+					p = next()
+				}
+			}
+			first := next()
+			part, err := native.DecodeContextPartRequest(first.msg.Data)
+			if err != nil {
+				t.Fatalf("whole oversized request was sent: %v", err)
+			}
+			change = part.Change
+			r.clock.Advance(sessionPeriods.CatchupAnswer)
+			retry := next()
+			if !slices.Equal(retry.msg.Data, first.msg.Data) {
+				t.Fatal("lost part answer did not retry the same part under the same change id")
+			}
+			commit := stage(retry)
+			r.clock.Advance(sessionPeriods.CatchupAnswer)
+			commit = next()
+			if manifest, err := native.DecodeContextManifest(commit.msg.Data); err != nil || manifest.Change != change {
+				commit = stage(commit)
+			}
+			for _, word := range []string{native.ContextRefusalTextMissing, native.ContextRefusalAuthorityMissing} {
+				answerOn(r, commit, native.ContextRefusal{Change: change, Refused: word}, native.EncodeContextRefusal)
+				commit = stage(next())
+				pendingTopic(t, "missing staging recovery", done)
+			}
+			answerOn(r, commit, *commitOfChange(change, registrationSeq+1), native.EncodeContextCommitAnswer)
+			committedTopic(t, "the staged change", done)
+			view, err := r.s.View(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if verb == listenerwire.CatchupVerbFollow && !slices.Equal(view.Topics, append([]string{originTopic}, topics...)) {
+				t.Fatalf("committed follows differ: got %d, want %d", len(view.Topics), len(topics)+1)
+			}
+		})
 	}
 }

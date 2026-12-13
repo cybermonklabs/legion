@@ -41,21 +41,32 @@ func commitOfChange(change string, seq uint64) *native.ContextCommitAnswer {
 // followAnswer answers follow req with its commit, or with ref when it is not nil.
 func (r *rig) followAnswer(req nativeclient.SendFollow, ref *listenerwire.CatchupRefusal) []nativeclient.Effect {
 	r.t.Helper()
-	ans := listenerwire.CatchupFollowAnswer{RequestID: req.Request.RequestID, Refusal: ref}
+	ans := nativeclient.FollowAnswer{Now: r.now, Context: req.Context, RequestID: req.Request.RequestID, Refusal: nativeRefusal(req.Request.Change, ref)}
 	if ref == nil {
 		ans.Result = commitOfChange(req.Request.Change, registrationSeq+1)
 	}
-	return r.step(nativeclient.FollowAnswer{Now: r.now, Context: req.Context, Answer: ans})
+	return r.step(ans)
 }
 
 // unfollowAnswer answers unfollow req with its commit, or with ref when it is not nil.
 func (r *rig) unfollowAnswer(req nativeclient.SendUnfollow, ref *listenerwire.CatchupRefusal) []nativeclient.Effect {
 	r.t.Helper()
-	ans := listenerwire.CatchupUnfollowAnswer{RequestID: req.Request.RequestID, Refusal: ref}
+	ans := nativeclient.UnfollowAnswer{Now: r.now, Context: req.Context, RequestID: req.Request.RequestID, Refusal: nativeRefusal(req.Request.Change, ref)}
 	if ref == nil {
 		ans.Result = commitOfChange(req.Request.Change, registrationSeq+1)
 	}
-	return r.step(nativeclient.UnfollowAnswer{Now: r.now, Context: req.Context, Answer: ans})
+	return r.step(ans)
+}
+
+func nativeRefusal(change string, ref *listenerwire.CatchupRefusal) *native.ContextRefusal {
+	if ref == nil {
+		return nil
+	}
+	result := &native.ContextRefusal{Change: change, Refused: string(ref.Code)}
+	if ref.RetryAfterMs != nil {
+		result.RetryAfterMs = *ref.RetryAfterMs
+	}
+	return result
 }
 
 // refusalOf is catch-up's refusal code; a retired one names the retirement record at 71.
@@ -77,10 +88,10 @@ func (r *rig) tailRefusedAs(cid, id string, ref *listenerwire.CatchupRefusal) []
 // registered answers registration req of context cid with its commit, its record at seq.
 func (r *rig) registered(cid string, req nativeclient.SendRegistration, seq uint64) []nativeclient.Effect {
 	r.t.Helper()
-	return r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: cid, Answer: listenerwire.CatchupRegisterAnswer{
+	return r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: cid,
 		RequestID: req.Request.RequestID,
 		Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(req.Request, seq, 3, r.now), MailboxStreamID: streamA, AccountedSeq: 3, AccountedAt: r.now},
-	}})
+	})
 }
 
 // wantGap requires gap g to be the gap a tail answered with ref reports: context_retired from the
@@ -319,10 +330,10 @@ func TestAFinalRefusalEndsTheChangeAndKeepsTheHeldFollows(t *testing.T) {
 	r.settle()
 	first := one[nativeclient.SendFollow](t, r.follow(r.ctx, 1, extraTopic))
 	none[nativeclient.SendFollow](t, r.follow(r.ctx, 2, "notifications.topic.INFRA.next"))
-	effects := r.followAnswer(first, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalPrivateSubject, Subject: extraTopic})
+	effects := r.followAnswer(first, &listenerwire.CatchupRefusal{Code: "private_subject", Subject: extraTopic})
 	ended := one[nativeclient.TopicsChanged](t, effects)
 	var refused *nativeclient.TopicsRefused
-	if ended.Ticket != 1 || !errors.As(ended.Err, &refused) || refused.Refusal.Code != listenerwire.CatchupRefusalPrivateSubject {
+	if ended.Ticket != 1 || !errors.As(ended.Err, &refused) || refused.Refusal.Code != "private_subject" {
 		t.Fatalf("the refused change ended as %+v", ended)
 	}
 	if got := r.view().Topics; !slices.Equal(got, []string{originTopic}) {

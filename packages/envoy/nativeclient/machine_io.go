@@ -68,9 +68,12 @@ type CatchupAnswer struct {
 
 // RegistrationAnswer is the answer to a SendRegistration request.
 type RegistrationAnswer struct {
-	Now     time.Time
-	Context string
-	Answer  listenerwire.CatchupRegisterAnswer
+	Now       time.Time
+	Context   string
+	RequestID string
+	Result    *listenerwire.CatchupRegisterResult
+	Refusal   *native.ContextRefusal
+	Err       error
 }
 
 // RequestFailed is a request the driver could not send, or that ended with no answer on the
@@ -152,9 +155,12 @@ type DeadLetterAnswer struct {
 
 // RetirementAnswer is the answer to a SendRetirement request.
 type RetirementAnswer struct {
-	Now     time.Time
-	Context string
-	Answer  listenerwire.CatchupRetireAnswer
+	Now       time.Time
+	Context   string
+	RequestID string
+	Result    *native.ContextCommitAnswer
+	Refusal   *native.ContextRefusal
+	Err       error
 }
 
 // ChangeTopics is a follow (Verb listenerwire.CatchupVerbFollow) or an unfollow
@@ -171,16 +177,31 @@ type ChangeTopics struct {
 
 // FollowAnswer is the answer to a SendFollow request.
 type FollowAnswer struct {
-	Now     time.Time
-	Context string
-	Answer  listenerwire.CatchupFollowAnswer
+	Now       time.Time
+	Context   string
+	RequestID string
+	Result    *native.ContextCommitAnswer
+	Refusal   *native.ContextRefusal
+	Err       error
 }
 
 // UnfollowAnswer is the answer to a SendUnfollow request.
 type UnfollowAnswer struct {
-	Now     time.Time
-	Context string
-	Answer  listenerwire.CatchupUnfollowAnswer
+	Now       time.Time
+	Context   string
+	RequestID string
+	Result    *native.ContextCommitAnswer
+	Refusal   *native.ContextRefusal
+	Err       error
+}
+
+// ContextPartStored refreshes a logical change's answer wait after one staged request completes.
+// RequestID is the machine-local attempt, not a field of the part answer.
+type ContextPartStored struct {
+	Now       time.Time
+	Context   string
+	RequestID string
+	Verb      listenerwire.CatchupVerb
 }
 
 // ChangeScope moves the session from its context From to the new context To, in the order of a
@@ -242,6 +263,7 @@ func (in RetirementAnswer) contextID() string    { return in.Context }
 func (in ChangeTopics) contextID() string        { return in.Context }
 func (in FollowAnswer) contextID() string        { return in.Context }
 func (in UnfollowAnswer) contextID() string      { return in.Context }
+func (in ContextPartStored) contextID() string   { return in.Context }
 func (in ChangeScope) contextID() string         { return in.From }
 func (in EndSession) contextID() string          { return "" }
 func (in Suspend) contextID() string             { return "" }
@@ -266,6 +288,7 @@ func (in RetirementAnswer) when() time.Time    { return in.Now }
 func (in ChangeTopics) when() time.Time        { return in.Now }
 func (in FollowAnswer) when() time.Time        { return in.Now }
 func (in UnfollowAnswer) when() time.Time      { return in.Now }
+func (in ContextPartStored) when() time.Time     { return in.Now }
 func (in ChangeScope) when() time.Time         { return in.Now }
 func (in EndSession) when() time.Time          { return in.Now }
 func (in Suspend) when() time.Time             { return in.Now }
@@ -392,7 +415,9 @@ type RetirementReport struct {
 	Context    string
 	SentAt     time.Time
 	AnsweredAt time.Time
-	Answer     listenerwire.CatchupRetireAnswer
+	Result     *native.ContextCommitAnswer
+	Refusal    *native.ContextRefusal
+	Err        error
 }
 
 // Close closes a connection: with Context "", the session's, at its end after the EndReport or at

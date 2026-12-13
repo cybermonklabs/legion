@@ -319,6 +319,7 @@ type registration struct {
 	change  string
 	id      string
 	pending bool
+	failed  error
 }
 
 // attempt is one catch-up attempt: its request id, its chain head (its start cursor, then its
@@ -603,15 +604,17 @@ func (m *Machine) Step(in Input) []Effect {
 	case CatchupAnswer:
 		m.catchupAnswer(c, now, in.Answer)
 	case RegistrationAnswer:
-		m.registrationAnswer(c, now, in.Answer)
+		m.registrationAnswer(c, now, in)
 	case DeadLetterAnswer:
 		m.deadLetterAnswer(c, now, in.Answer)
 	case RetirementAnswer:
-		m.retirementAnswer(c, now, in.Answer)
+		m.retirementAnswer(c, now, in)
 	case FollowAnswer:
-		m.topicsAnswer(c, now, listenerwire.CatchupVerbFollow, in.Answer.RequestID, in.Answer.Result, in.Answer.Refusal)
+		m.topicsAnswer(c, now, listenerwire.CatchupVerbFollow, in.RequestID, in.Result, contextRefusal(in.Refusal), in.Err)
 	case UnfollowAnswer:
-		m.topicsAnswer(c, now, listenerwire.CatchupVerbUnfollow, in.Answer.RequestID, in.Answer.Result, in.Answer.Refusal)
+		m.topicsAnswer(c, now, listenerwire.CatchupVerbUnfollow, in.RequestID, in.Result, contextRefusal(in.Refusal), in.Err)
+	case ContextPartStored:
+		m.partStored(c, now, in)
 	case RequestFailed:
 		m.requestFailed(c, now, in.Verb, in.RequestID)
 	case HostAnswer:

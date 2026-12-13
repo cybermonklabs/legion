@@ -304,20 +304,20 @@ func TestEndSessionReportsEachRetirementAnswerAndCloses(t *testing.T) {
 	ended := endOf(t, r.s)
 	first := r.requestOf(listenerwire.CatchupVerbRetire, 1)
 	retry := uint64(1000)
-	answerOn(r, first, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(first).RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	answerOn(r, first, native.ContextRefusal{Change: r.retireRequest(first).Change, Refused: native.ContextRefusalUnavailable, RetryAfterMs: retry}, native.EncodeContextRefusal)
 	r.clock.AwaitArmedAt(t, "the retirement's retry", t0.Add(time.Second))
 	r.clock.Advance(time.Second)
 	second := r.requestOf(listenerwire.CatchupVerbRetire, 2)
 	if a, b := r.retireRequest(first), r.retireRequest(second); a.Change != b.Change || a.RequestID == b.RequestID {
 		t.Fatalf("the retirement went as %+v, then as %+v; want its change id again under a new request id", a, b)
 	}
-	answerOn(r, second, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(second).RequestID, Result: retiredBy(r.retireRequest(second))}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	answerOn(r, second, *retiredBy(r.retireRequest(second)), native.EncodeContextCommitAnswer)
 	got := testwait.Receive(t, "the session's end", ended)
 	if got.err != nil {
 		t.Fatalf("EndSession: %v", got.err)
 	}
 	reports := got.report.Retirements
-	if len(reports) != 2 || reports[0].Answer.Refusal == nil || reports[1].Answer.Result == nil ||
+	if len(reports) != 2 || reports[0].Refusal == nil || reports[1].Result == nil ||
 		!reports[0].SentAt.Equal(t0) || !reports[1].SentAt.Equal(t0.Add(time.Second)) || !reports[1].AnsweredAt.Equal(t0.Add(time.Second)) {
 		t.Fatalf("the end reported %+v, want the unavailable answer to the retirement sent at t0, then the result of the one sent a second later", reports)
 	}
@@ -390,10 +390,8 @@ func TestARegistrationKeepsItsChangeIDAndItsCommitAnswerIsTheFirstWrite(t *testi
 	}
 	accountedAt := t0.Add(-time.Minute)
 	answered := func(p published) {
-		answerOn(r, p, listenerwire.CatchupRegisterAnswer{
-			RequestID: r.registerRequest(p).RequestID,
-			Result:    &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: streamA, AccountedSeq: 18, AccountedAt: accountedAt},
-		}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterAnswer])
+		answerOn(r, p, listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: streamA, AccountedSeq: 18, AccountedAt: accountedAt},
+			listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
 	}
 	answered(first)
 	r.countOf(nativeclient.CountReplyUnmatched, 1)
@@ -426,16 +424,13 @@ func TestARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing
 		t.Fatalf("the host was first shown %+v, want the context_unknown gap", r.hostCall(1))
 	}
 	accountedAt := t0.Add(30 * time.Second)
-	answerOn(r, reg, listenerwire.CatchupRegisterAnswer{
-		RequestID: r.registerRequest(reg).RequestID,
-		Result: &listenerwire.CatchupRegisterResult{
+	answerOn(r, reg, listenerwire.CatchupRegisterResult{
 			Commit: native.ContextCommitAnswer{
 				Change: r.registerRequest(reg).Change, Seq: registrationSeq, RegistrationSeq: registrationSeq, RegistrationStream: restoredStream,
 				Watermark: native.ContextWatermark{Seq: 40, At: t0},
 			},
 			MailboxStreamID: streamA, AccountedSeq: 35, AccountedAt: accountedAt,
-		},
-	}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterAnswer])
+	}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
 	want := *start
 	want.RegistrationStream, want.ReadSeq, want.AccountedSeq, want.AccountedAt, want.Outcome = restoredStream, 0, 35, accountedAt, native.OutcomeRegistered
 	// The start's confirmation is the first store, the registration's write the second.
@@ -864,7 +859,7 @@ func TestEndSessionRetiresEveryContextAtOnceAndAReconnectCarriesOnlyItsRetiremen
 		t.Fatal("the old context's retirement did not go on the connection its reconnect dialled")
 	}
 	for _, p := range []published{first, oldRetire} {
-		answerOn(r, p, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(p).RequestID, Result: retiredBy(r.retireRequest(p))}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+		answerOn(r, p, *retiredBy(r.retireRequest(p)), native.EncodeContextCommitAnswer)
 	}
 	got := testwait.Receive(t, "the session's end", ended)
 	if got.err != nil || len(got.report.Retirements) != 2 {

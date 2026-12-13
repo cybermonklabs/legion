@@ -267,6 +267,9 @@ func (m *Machine) register(c *contextState, now time.Time) {
 		c.reg = &registration{}
 	}
 	g := c.reg
+	if g.failed != nil {
+		return
+	}
 	g.pending = false
 	if !c.subscribed {
 		return
@@ -303,7 +306,7 @@ func (m *Machine) changeID(c *contextState, drawn string) (string, bool) {
 	return change, true
 }
 
-func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listenerwire.CatchupRegisterAnswer) {
+func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans RegistrationAnswer) {
 	g := c.reg
 	if g == nil || !g.pending || ans.RequestID != g.id {
 		m.count(c, CountStaleAnswer, string(listenerwire.CatchupVerbRegister))
@@ -311,7 +314,13 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 	}
 	g.pending = false
 	m.disarm(c, TimerRegistration)
-	ref, r := ans.Refusal, ans.Result
+	if ans.Err != nil {
+		m.count(c, CountRefusal, ans.Err.Error())
+		g.failed = ans.Err
+		m.endChanges(c, ans.Err)
+		return
+	}
+	ref, r := contextRefusal(ans.Refusal), ans.Result
 	if ref != nil || r == nil {
 		// transfer_pending and unavailable ask for the same registration again after their
 		// interval, with no gap and no delivery.

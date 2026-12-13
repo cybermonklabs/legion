@@ -24,6 +24,15 @@ func (e *TopicsRefused) Error() string {
 	return fmt.Sprintf("nativeclient: the catch-up service refused the topic change: %s", e.Refusal.Code)
 }
 
+// ServiceRefused is a terminal NATS Services 400 answer to registration or retirement.
+type ServiceRefused struct {
+	Code string
+}
+
+func (e *ServiceRefused) Error() string {
+	return "nativeclient: the catch-up service refused the context change: " + e.Code
+}
+
 type topicChange struct {
 	ticket uint64
 	verb   listenerwire.CatchupVerb
@@ -41,6 +50,8 @@ func (m *Machine) takeTopics(now time.Time, in ChangeTopics) {
 	switch {
 	case c == nil:
 		err = fmt.Errorf("nativeclient: the session holds no context %s", in.Context)
+	case c.reg != nil && c.reg.failed != nil:
+		err = c.reg.failed
 	case m.ending:
 		err = ErrEnding
 	case c.leaving():
@@ -81,7 +92,7 @@ func (m *Machine) sendChange(c *contextState, now time.Time) {
 	m.arm(c, TimerChange, now.Add(m.periods.CatchupAnswer))
 }
 
-func (m *Machine) topicsAnswer(c *contextState, now time.Time, verb listenerwire.CatchupVerb, requestID string, commit *native.ContextCommitAnswer, ref *listenerwire.CatchupRefusal) {
+func (m *Machine) topicsAnswer(c *contextState, now time.Time, verb listenerwire.CatchupVerb, requestID string, commit *native.ContextCommitAnswer, ref *listenerwire.CatchupRefusal, err error) {
 	var ch *topicChange
 	if len(c.changes) > 0 {
 		ch = c.changes[0]
@@ -93,6 +104,8 @@ func (m *Machine) topicsAnswer(c *contextState, now time.Time, verb listenerwire
 	ch.id = ""
 	m.disarm(c, TimerChange)
 	switch {
+	case err != nil:
+		m.endChange(c, nil, err)
 	case ref == nil && commit != nil:
 		c.topics = appliedTopics(c.topics, ch)
 		m.endChange(c, commit, nil)
@@ -164,4 +177,30 @@ func (m *Machine) recheckGone(c *contextState) {
 	if len(c.changes) > 0 {
 		c.changes[0].recheck = false
 	}
+}
+
+func contextRefusal(ref *native.ContextRefusal) *listenerwire.CatchupRefusal {
+	if ref == nil {
+		return nil
+	}
+	return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalCode(ref.Refused), RetryAfterMs: &ref.RetryAfterMs}
+}
+
+func (m *Machine) partStored(c *contextState, now time.Time, in ContextPartStored) {
+	var timer TimerKind
+	switch in.Verb {
+	case listenerwire.CatchupVerbRegister:
+		if c.reg == nil || !c.reg.pending || c.reg.id != in.RequestID {
+			return
+		}
+		timer = TimerRegistration
+	case listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbUnfollow:
+		if len(c.changes) == 0 || c.changes[0].id != in.RequestID || c.changes[0].verb != in.Verb {
+			return
+		}
+		timer = TimerChange
+	default:
+		return
+	}
+	m.arm(c, timer, now.Add(m.periods.CatchupAnswer))
 }

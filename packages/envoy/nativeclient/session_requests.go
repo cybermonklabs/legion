@@ -59,6 +59,8 @@ type pendingRequest struct {
 	roleRead  native.RoleCatchupRequest
 	attempt   uint64
 	receipt   native.RoleReceiptRequest
+	change    string
+	staged    *stagedChange
 }
 
 // what names the request in a count's detail: its catch-up verb, "role", "receipt" or "lease".
@@ -136,12 +138,19 @@ func (s *Session) request(c *contextLink, e Effect) {
 	default:
 		panic(fmt.Sprintf("nativeclient: %T is no request", e))
 	}
+	if err == nil {
+		body, err = s.prepareChange(c, p, e, body)
+	}
 	if err != nil {
 		s.unsent(c, p, err)
 		return
 	}
 	if c.link == nil {
 		s.unsent(c, p, errNotConnected)
+		return
+	}
+	if p.staged != nil {
+		s.publishRequest(c, p, body)
 		return
 	}
 	token := id.New()
@@ -196,6 +205,25 @@ func (s *Session) reply(c *contextLink, msg *nats.Msg) {
 		}
 		return
 	}
+	if p.change != "" && msg.Header.Get("Nats-Service-Error-Code") == "400" {
+		word := listenerwire.CatchupRefusalCode(msg.Header.Get("Nats-Service-Error"))
+		switch word {
+		case listenerwire.CatchupRefusalBadRequest, "private_subject", listenerwire.CatchupRefusalRestrictedLane:
+			c.endRequest(token, p)
+			var err error = &ServiceRefused{Code: string(word)}
+			if p.slot.kind == requestFollow || p.slot.kind == requestUnfollow {
+				err = &TopicsRefused{Refusal: listenerwire.CatchupRefusal{Code: word}}
+			}
+			s.step(s.contextInput(c, p, nil, nil, nil, err))
+			return
+		}
+	}
+	if handled, err := s.stagedAnswer(c, p, msg.Data); handled || err != nil {
+		if err != nil {
+			s.count(c.id, CountReplyRefused, p.what()+": "+err.Error())
+		}
+		return
+	}
 	in, err := s.answer(c, p, msg.Data)
 	if err != nil {
 		s.count(c.id, CountReplyRefused, p.what()+": "+err.Error())
@@ -231,36 +259,14 @@ func (s *Session) answer(c *contextLink, p *pendingRequest, data []byte) (Input,
 			err = named(a.RequestID)
 		}
 		return CatchupAnswer{Now: now, Context: c.id, Answer: a}, err
-	case requestRegister:
-		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterAnswer](data)
-		if err == nil {
-			err = named(a.RequestID)
-		}
-		return RegistrationAnswer{Now: now, Context: c.id, Answer: a}, err
+	case requestRegister, requestRetire, requestFollow, requestUnfollow:
+		return s.contextAnswer(c, p, data)
 	case requestDeadLetter:
 		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterAnswer](data)
 		if err == nil {
 			err = named(a.RequestID)
 		}
 		return DeadLetterAnswer{Now: now, Context: c.id, Answer: a}, err
-	case requestRetire:
-		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupRetireAnswer](data)
-		if err == nil {
-			err = named(a.RequestID)
-		}
-		return RetirementAnswer{Now: now, Context: c.id, Answer: a}, err
-	case requestFollow:
-		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupFollowAnswer](data)
-		if err == nil {
-			err = named(a.RequestID)
-		}
-		return FollowAnswer{Now: now, Context: c.id, Answer: a}, err
-	case requestUnfollow:
-		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupUnfollowAnswer](data)
-		if err == nil {
-			err = named(a.RequestID)
-		}
-		return UnfollowAnswer{Now: now, Context: c.id, Answer: a}, err
 	case requestRoleCatchup:
 		a, err := native.DecodeRoleCatchupAnswer(data, p.roleRead)
 		return RoleCatchupAnswer{Now: now, Context: c.id, Answer: a}, err

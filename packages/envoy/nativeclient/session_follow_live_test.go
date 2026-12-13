@@ -193,14 +193,17 @@ func (r *liveRig) registerElsewhere(ctx string) {
 		if err != nil {
 			r.t.Fatalf("register context %s elsewhere: %v", ctx, err)
 		}
-		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterAnswer](reply.Data)
-		if err != nil {
-			r.t.Fatalf("the answer of the registration elsewhere: %v", err)
+		if refusal, err := native.DecodeContextRefusal(reply.Data); err == nil {
+			if refusal.Change != request.Change || refusal.Refused != native.ContextRefusalUnavailable {
+				r.t.Fatalf("the registration elsewhere was refused %+v", refusal)
+			}
+			return struct{}{}, false
 		}
-		if ref := answer.Refusal; ref != nil && ref.Code != listenerwire.CatchupRefusalUnavailable {
-			r.t.Fatalf("the registration elsewhere was refused %+v", ref)
+		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](reply.Data)
+		if err != nil || answer.Commit.Change != request.Change {
+			r.t.Fatalf("the answer of the registration elsewhere: %+v: %v", answer, err)
 		}
-		return struct{}{}, answer.Result != nil
+		return struct{}{}, true
 	})
 }
 
@@ -434,8 +437,8 @@ func TestLibsVProtocolARunningRetirementRefusedUnknownRecoversButTheEndDoesNot(t
 			if ending {
 				report := endedWell(t, testwait.Receive(t, "the session's end", reports))
 				for _, rt := range report.Retirements {
-					if rt.Context == r.ctx && (rt.Answer.Refusal == nil || rt.Answer.Refusal.Code != listenerwire.CatchupRefusalUnknown) {
-						t.Fatalf("the end reported the old context's retirement as %+v, want its unknown refusal", rt.Answer)
+					if rt.Context == r.ctx && (rt.Refusal == nil || rt.Refusal.Refused != native.ContextRefusalUnknown) {
+						t.Fatalf("the end reported the old context's retirement as %+v, want its unknown refusal", rt)
 					}
 				}
 				if n := len(sentOn(tap.carried.all(), register)); n != 0 {

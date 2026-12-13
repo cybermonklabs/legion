@@ -62,11 +62,11 @@ func sessionOf(t *testing.T, scopes ...string) (*rig, []string) {
 func (r *rig) retirementAnswer(s nativeclient.SendRetirement, refusal *listenerwire.CatchupRefusal) []nativeclient.Effect {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)
-	ans := listenerwire.CatchupRetireAnswer{RequestID: s.Request.RequestID, Refusal: refusal}
+	ans := nativeclient.RetirementAnswer{Now: r.now, Context: s.Context, RequestID: s.Request.RequestID, Refusal: nativeRefusal(s.Request.Change, refusal)}
 	if refusal == nil {
 		ans.Result = retiredBy(s.Request)
 	}
-	return r.step(nativeclient.RetirementAnswer{Now: r.now, Context: s.Context, Answer: ans})
+	return r.step(ans)
 }
 
 func contextsOf(rets []nativeclient.SendRetirement) []string {
@@ -136,12 +136,12 @@ func TestAScopeChangeRegistersStopsReadsAndRetiresInOrder(t *testing.T) {
 		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
 		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 12, TailAt: r.now},
 	}}))
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupRegisterAnswer{
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n,
 		RequestID: reg.Request.RequestID,
 		Result: &listenerwire.CatchupRegisterResult{
 			Commit: commitOf(reg.Request, 20, 12, r.now), MailboxStreamID: streamA, AccountedSeq: 12, AccountedAt: r.now,
 		},
-	}})
+	})
 	// N's registration is in force: N writes its position from it on, a new context's, under its
 	// own key.
 	nw := one[nativeclient.WritePosition](t, effects)
@@ -219,10 +219,10 @@ func TestAScopeChangeRetiresTheOldContextOnlyOnceTheNewRegistrationIsInForce(t *
 		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
 		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now},
 	}})
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupRegisterAnswer{
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n,
 		RequestID: reg.RequestID,
 		Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 8, 3, r.now), MailboxStreamID: streamA},
-	}})
+	})
 	retire := one[nativeclient.SendRetirement](t, effects)
 	w := one[nativeclient.WritePosition](t, effects)
 	if c := one[nativeclient.SendCatchup](t, r.step(nativeclient.PositionWritten{Now: r.now, Context: n, Write: w.Write})); c.Context != n {
@@ -258,10 +258,10 @@ func TestARetirementKeepsItsChangeIDAcrossEveryRetry(t *testing.T) {
 		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
 		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now},
 	}})
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupRegisterAnswer{
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n,
 		RequestID: reg.RequestID,
 		Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 8, 3, r.now), MailboxStreamID: streamA},
-	}})
+	})
 	first := one[nativeclient.SendRetirement](t, effects)
 	if first.Context != o || first.Request.Change != drawnChange(2) || reg.Change != drawnChange(1) {
 		t.Fatalf("N's registration under change %s and O's retirement %+v, want changes %s and %s, each its own draw", reg.Change, first, drawnChange(1), drawnChange(2))
@@ -327,9 +327,7 @@ func TestTheSessionEndRetiresEveryContextAtOnceAndReportsEachAnswer(t *testing.T
 	var want []nativeclient.RetirementReport
 	for i, s := range rets {
 		effects = r.retirementAnswer(s, nil)
-		want = append(want, nativeclient.RetirementReport{Context: s.Context, SentAt: ended, AnsweredAt: r.now, Answer: listenerwire.CatchupRetireAnswer{
-			RequestID: s.Request.RequestID, Result: retiredBy(s.Request),
-		}})
+		want = append(want, nativeclient.RetirementReport{Context: s.Context, SentAt: ended, AnsweredAt: r.now, Result: retiredBy(s.Request)})
 		if i < len(rets)-1 {
 			none[nativeclient.EndReport](t, effects)
 			none[nativeclient.Close](t, effects)
@@ -350,9 +348,9 @@ func TestTheSessionEndRetiresEveryContextAtOnceAndReportsEachAnswer(t *testing.T
 func reportsEqual(got, want []nativeclient.RetirementReport) bool {
 	return slices.EqualFunc(got, want, func(a, b nativeclient.RetirementReport) bool {
 		return a.Context == b.Context && a.SentAt.Equal(b.SentAt) && a.AnsweredAt.Equal(b.AnsweredAt) &&
-			a.Answer.RequestID == b.Answer.RequestID &&
-			(a.Answer.Result == nil) == (b.Answer.Result == nil) && (a.Answer.Result == nil || *a.Answer.Result == *b.Answer.Result) &&
-			(a.Answer.Refusal == nil) == (b.Answer.Refusal == nil) && (a.Answer.Refusal == nil || a.Answer.Refusal.Code == b.Answer.Refusal.Code)
+			(a.Result == nil) == (b.Result == nil) && (a.Result == nil || *a.Result == *b.Result) &&
+			(a.Refusal == nil) == (b.Refusal == nil) && (a.Refusal == nil || *a.Refusal == *b.Refusal) &&
+			(a.Err == nil) == (b.Err == nil)
 	})
 }
 
@@ -387,9 +385,9 @@ func TestTheSessionEndReportsAnUnavailableRetirementAndItsRetry(t *testing.T) {
 	}
 	report := wantEnd(t, r.retirementAnswer(again, nil))
 	want := []nativeclient.RetirementReport{
-		{Context: rets[0].Context, SentAt: ended, AnsweredAt: refused, Answer: listenerwire.CatchupRetireAnswer{RequestID: rets[0].Request.RequestID, Refusal: unavailable}},
-		{Context: rets[1].Context, SentAt: ended, AnsweredAt: other, Answer: listenerwire.CatchupRetireAnswer{RequestID: rets[1].Request.RequestID, Result: retiredBy(rets[1].Request)}},
-		{Context: rets[0].Context, SentAt: at, AnsweredAt: r.now, Answer: listenerwire.CatchupRetireAnswer{RequestID: again.Request.RequestID, Result: retiredBy(again.Request)}},
+		{Context: rets[0].Context, SentAt: ended, AnsweredAt: refused, Refusal: nativeRefusal(rets[0].Request.Change, unavailable)},
+		{Context: rets[1].Context, SentAt: ended, AnsweredAt: other, Result: retiredBy(rets[1].Request)},
+		{Context: rets[0].Context, SentAt: at, AnsweredAt: r.now, Result: retiredBy(again.Request)},
 	}
 	if !reportsEqual(report.Retirements, want) {
 		t.Fatalf("report %+v, want %+v", report.Retirements, want)
@@ -412,7 +410,7 @@ func TestTheSessionEndReportsAFailedRetirementAndItsContextStaysRegistered(t *te
 	none[nativeclient.EndReport](t, r.retirementAnswer(rets[0], nil))
 	report := wantEnd(t, r.retirementAnswer(rets[2], nil))
 	if len(report.Retirements) != 3 || report.Retirements[0].Context != failed.Context ||
-		report.Retirements[0].Answer.Refusal == nil || report.Retirements[0].Answer.Refusal.Code != listenerwire.CatchupRefusalBadRequest {
+		report.Retirements[0].Refusal == nil || report.Retirements[0].Refusal.Refused != string(listenerwire.CatchupRefusalBadRequest) {
 		t.Fatalf("report %+v, want the failure first among three answers", report.Retirements)
 	}
 	if v, _ := r.m.View(failed.Context); !v.Registered {

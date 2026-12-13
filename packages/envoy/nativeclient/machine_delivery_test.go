@@ -123,12 +123,12 @@ func TestOnlyTheMarkerOfTheRegistrationInForceActivatesTheContext(t *testing.T) 
 	}
 	none[nativeclient.SendCatchup](t, r.tailOK(tail, streamA, 25))
 
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
 		RequestID: reg.RequestID,
 		Result: &listenerwire.CatchupRegisterResult{
 			Commit: commitOf(reg, 9, 20, r.now), MailboxStreamID: streamA, AccountedSeq: 20, AccountedAt: r.now,
 		},
-	}})
+	})
 	read := one[nativeclient.SendCatchup](t, r.written(one[nativeclient.WritePosition](t, effects).Write))
 	if read.Request.ReadSeq == nil || *read.Request.ReadSeq != 0 || read.Request.MailboxStreamID != streamA {
 		t.Fatalf("catch-up %+v, want the merged view from read_seq 0", read.Request)

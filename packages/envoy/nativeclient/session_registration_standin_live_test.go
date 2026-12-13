@@ -227,9 +227,9 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 			commits[req.Change] = commit
 		}
 		s.requests.add(req)
-		return listenerwire.EncodeCatchup(listenerwire.CatchupRegisterAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupRegisterResult{
+		return listenerwire.EncodeCatchup(listenerwire.CatchupRegisterResult{
 			Commit: commit, MailboxStreamID: identity, AccountedSeq: commit.Watermark.Seq, AccountedAt: commit.Watermark.At,
-		}})
+		})
 	})
 
 	serve(listenerwire.CatchupVerbCatchup, func(msg *nats.Msg) ([]byte, error) {
