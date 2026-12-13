@@ -44,7 +44,13 @@ func codeSpanCostTemplate(place string) string {
 // codeSpanCostValue builds the most complete lines in budget. The generated lines have at most
 // one ASCII space of indentation, so neither a list item nor a footnote takes an indentation
 // prefix on later lines. The first line's container syntax is charged by codeSpanCostInput.
+//
+// A shape ending in "+html50" is that shape with every fiftieth later line led by an HTML tag,
+// which Go writes behind the containers' prefix. Each such line is counted with 5 bytes more, the
+// most prefix the typed places write before it. many-writings, built from fewer than 50 lines,
+// has no such line.
 func codeSpanCostValue(shape, ending string, budget int) (string, int) {
+	shape, periodic := strings.CutSuffix(shape, "+html50")
 	line := func(n int) string {
 		switch shape {
 		case "list":
@@ -84,13 +90,17 @@ func codeSpanCostValue(shape, ending string, budget int) (string, int) {
 		}
 	}
 	var b strings.Builder
-	count := 0
+	count, tagPrefixes := 0, 0
 	add := func(s string) bool {
-		width := len(s)
+		extra := 0
+		if periodic && count > 0 && count%50 == 0 {
+			s, extra = "<b>"+s, 5
+		}
+		width := len(s) + extra
 		if count > 0 {
 			width += len(ending)
 		}
-		if b.Len()+width > budget {
+		if b.Len()+tagPrefixes+width > budget {
 			return false
 		}
 		if count > 0 {
@@ -98,6 +108,7 @@ func codeSpanCostValue(shape, ending string, budget int) (string, int) {
 		}
 		b.WriteString(s)
 		count++
+		tagPrefixes += extra
 		return true
 	}
 	if shape == "many-writings" {
@@ -132,11 +143,15 @@ func codeSpanCostValue(shape, ending string, budget int) (string, int) {
 		// back, so it walks every one of those lines before the reads reach B. Each tag line is
 		// counted with 5 bytes more, the most prefix the typed places write before it.
 		for b.Len()+len(ending)+len("<b>") <= budget/50 {
-			add("<b>")
+			if !add("<b>") {
+				break
+			}
 		}
 		reserve := 5 * count
 		for n := 0; b.Len()+len(ending)+1+reserve <= budget; n++ {
-			add([]string{"=", "x"}[n%2])
+			if !add([]string{"=", "x"}[n%2]) {
+				break
+			}
 		}
 		return b.String(), count
 	}
@@ -155,7 +170,9 @@ func codeSpanCostValue(shape, ending string, budget int) (string, int) {
 			if b.Len()+len(ending)+len(s)+reserve+extra > budget {
 				break
 			}
-			add(s)
+			if !add(s) {
+				break
+			}
 			reserve += extra
 		}
 		return b.String(), count
