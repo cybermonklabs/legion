@@ -337,6 +337,57 @@ It compares a copy with the origin record only because that same incarnation sti
 For a copy of an earlier origin incarnation it would prove no byte equality, so such a copy is not counted.
 This adds no epoch-transition, origin-restore, restored-destination mutation or loss-mark replacement account, and no prior-epoch completion proof; those routes get no exception to the existing refusal rules.
 
+### The source-closure proof
+
+`proveSourceClosed` (`sourceclose.go`) proves, after a step has removed a kept destination's source and the hub answered the removal, that no original member of the destination's Raft group still runs a source handler for it.
+No command calls it: it is the check a source-transition step makes between removing a source and attaching the next one.
+It changes nothing.
+It takes the destination's row and the step's record from before the removal: the stream's Raft group and every original member of that group, each by its pod and `server_name`.
+
+It reads each member's HTTP monitoring port through the hold's `Host`: `KubeHub` reaches it through the API server's port-forward, as every other monitoring read of the hold does.
+It reads only under the operator's own Kubernetes identity, a `KubeHub` made with the in-cluster configuration of the operator's Job.
+Outside a cluster `openOperator` falls back to KUBECONFIG's configuration; a `KubeHub` made with it leaves the proof no route, UNKNOWN before any read, as the serving broker's read (above) has none.
+A person's own login is evidence of the person's, never the operator's.
+
+Each reading below is made on every original member before the next one starts:
+
+1. `/varz`: `server_id`, `server_name`, `version` and `start`, the `server_name` the recorded member's; and the member's incarnation, for `KubeHub` its pod's UID and its `nats` container's id and restart count, read with the get on the hub's pods the operator already holds.
+   They open a bracket the last reading closes.
+
+2. `/raftz?group=_meta_`'s `committed`; the greatest is the boundary.
+   The meta leader committed the removal before the hub answered it; on the clustered hub, whose three servers each hold every three-copy stream, that leader is a member, so the boundary is at or past the removal.
+   On any hub, each member's `/jsz` below is what shows the removal installed.
+   No `applied` index read before the boundary serves: nats-server answers an update before its `applied` index moves past it.
+
+3. `/raftz?group=_meta_`'s `applied`, which must reach the boundary.
+   Then `/healthz?js-meta-only=true`, which must answer `ok`: nats-server answers it only once the meta layer has left recovery, has a leader and is current with it.
+   While it recovers, the meta layer stages each update and still moves `applied`; it installs what it staged before recovery ends, so this read after `applied` shows the boundary installed, not only staged.
+   Then `/jsz?acc=$G&streams=true&config=true&raft=true`, which must show the destination with no source in the configuration the member runs (`config.sources`) and in the recorded group (`stream_raft_group`).
+   Then `/raftz?acc=$G&group=<group>`, whose members, the server and its `peers`, must be the recorded ones exactly, with no membership change pending (`known`).
+   Last, the members must agree which server each node of the group is.
+
+4. `/ipqueuesz?all=true`, one unfiltered answer, which must not hold `[ACC:$G] stream sources '<stream>' msgs`, looked up by that exact name.
+   That is the one queue the stream's leader holds for every source's messages while it runs any source; the leader drops what it holds and unregisters it at its next 10 s source check once it runs none, and as it stops leading.
+   The same answer must hold the stream's own queues, `[ACC:$G] stream '<stream>' messages` and `[ACC:$G] RAFT '<group>' committedEntry`, which every member holding the stream registers: without them the answer shows nothing of the stream.
+   Without `all=true` nats-server leaves out every idle queue, and its `queues` filter keeps only the names holding its text, so the proof sends neither.
+   A missing, filtered, idle, partial or error answer is UNKNOWN, never absence.
+
+5. The group's `/raftz` and the meta group's again, each with the same node and peers, the meta group's indexes no lower; then `/varz`, with the same `server_id`, `server_name`, `version` and `start`, and the same incarnation.
+   A changed process, incarnation, group, peer set or metadata history refuses.
+
+A finding refuses and an answer that is not whole is UNKNOWN, each naming the member and what failed.
+A pass returns a certificate of every reading: the boundary, the queues looked up, and each member's `/varz`, incarnation, meta `committed` and `applied`, and both groups' node and peers.
+A destination of one copy has no Raft group, so its proof is UNKNOWN.
+
+The queue's absence shows that no member's handler can take another message from the source.
+It does not cover a message the handler had already handed to the destination's group as a proposal, which can still commit after the queue is gone.
+So the attach step's check that the next source's copy landed at the destination's leader, and the final enumeration of every copy through the final boundary, stay required.
+
+The queue names and their lifecycle are nats-server internals, read from 2.15.1 and 2.15.3 (`stream.go`'s `newStream`, `setupSourceConsumer` and `processAllSourceMsgs`, `raft.go`'s `startRaftNode`); a pin upgrade reads them again.
+`TestSourceClosureProof` runs the proof on the real answers of a three-member hub, in `writerhold_test` linked to 2.15.3 and through `run_2151_race.sh` linked to 2.15.1: it refuses while the destination runs its source and on the leader's real source queue, and passes once the source is removed.
+Its other rows each plant one fault in one member's real answers and must refuse or be UNKNOWN.
+The KUBECONFIG identity's refusal is `TestSourceClosureReadsOnlyThroughTheInClusterIdentity`'s, on a fake API server.
+
 ### Every exit after an intent writes its stop
 
 Every command's exit after its intent, an UNKNOWN included, writes the command's stop, which ends
@@ -712,7 +763,7 @@ That limit is not a measured timing or capacity result.
 The writer-hold group covers the `writerhold`, `buckets` and `internal/restoreverify` subtrees, except `holddriver_test`.
 It runs `writerhold_test` (linked to nats-server 2.15.3) and `writerhold_buckets_2151_race_test` (2.15.1) in four shards each.
 `writerhold_test` uses the rules_go shard runner, which assigns each top-level test to one shard.
-`run_2151_race.sh` lists the top-level tests of `./writerhold/`, `./buckets/` and `./internal/restoreverify/` with the same temporary module, server version, replacement and race flags that it runs.
+`run_2151_race.sh` lists the top-level tests of `./writerhold/`, `./buckets/`, `./internal/restoreverify/` and `./streams/` with the same temporary module, server version, replacement and race flags that it runs.
 It sorts the names, assigns each one to one shard and acknowledges Bazel's shard status file.
 Each shard also runs the two heldstore verification-failure controls and refuses a missing run.
 A skipped test in the run fails the target.

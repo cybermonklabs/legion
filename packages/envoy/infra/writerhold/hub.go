@@ -300,16 +300,13 @@ func NewOperator(h HubFlags, host Host) *Operator {
 }
 
 // openOperator opens a real run's reach of the hub h names (NewOperator): its Kubernetes objects
-// through KubeHub, with the in-cluster configuration (the operator's Job) or KUBECONFIG's, the
-// Compute API for its disks (ComputeDisks), and the same Kubernetes client as the Operator's own
-// (Operator.Kube).
+// through KubeHub, with the in-cluster configuration (the operator's Job) or KUBECONFIG's
+// (operatorConfig), the Compute API for its disks (ComputeDisks), and the same Kubernetes client as
+// the Operator's own (Operator.Kube).
 func openOperator(ctx context.Context, h HubFlags) (*Operator, error) {
-	config, err := rest.InClusterConfig()
+	config, inCluster, err := operatorConfig()
 	if err != nil {
-		config, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(clientcmd.NewDefaultClientConfigLoadingRules(), &clientcmd.ConfigOverrides{}).ClientConfig()
-		if err != nil {
-			return nil, fmt.Errorf("no Kubernetes configuration, in the cluster or in KUBECONFIG: %w", err)
-		}
+		return nil, err
 	}
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
@@ -320,7 +317,22 @@ func openOperator(ctx context.Context, h HubFlags) (*Operator, error) {
 		return nil, fmt.Errorf("open the Compute API: %w", err)
 	}
 	op := NewOperator(h, KubeHub{Client: client, Namespace: h.Namespace, StatefulSet: h.StatefulSet, ConfigMap: h.ConfigMap,
-		Forward: APIForwarder{Config: config}, Disks: ComputeDisks{Service: computeService}})
+		Forward: APIForwarder{Config: config}, Disks: ComputeDisks{Service: computeService}, inCluster: inCluster})
 	op.Kube = client
 	return op, nil
+}
+
+// operatorConfig is the Kubernetes configuration a real run reaches the hub with: the in-cluster
+// one, the operator's Job's own ServiceAccount, with inCluster true; else KUBECONFIG's, with
+// inCluster false, which the source-closure proof does not read through (KubeHub.operatorIdentity).
+func operatorConfig() (config *rest.Config, inCluster bool, err error) {
+	config, err = rest.InClusterConfig()
+	if err == nil {
+		return config, true, nil
+	}
+	config, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(clientcmd.NewDefaultClientConfigLoadingRules(), &clientcmd.ConfigOverrides{}).ClientConfig()
+	if err != nil {
+		return nil, false, fmt.Errorf("no Kubernetes configuration, in the cluster or in KUBECONFIG: %w", err)
+	}
+	return config, false, nil
 }

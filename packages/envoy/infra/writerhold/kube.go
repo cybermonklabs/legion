@@ -79,6 +79,10 @@ type KubeHub struct {
 	Disks Disks
 	// Retry is the pause between two evictions the disruption budget refused, 5 s when zero.
 	Retry time.Duration
+	// inCluster is true when Client and Forward are the in-cluster configuration's, the operator's
+	// Job's own ServiceAccount (openOperator, operatorConfig), and false for KUBECONFIG's. The
+	// source-closure proof reads only through a KubeHub that is (operatorIdentity).
+	inCluster bool
 }
 
 // KubeHub is a Host whose stores are persistent disks and that runs the recovery mode's
@@ -89,6 +93,10 @@ var (
 	_ DiskHost     = KubeHub{}
 	_ RecoveryHost = KubeHub{}
 )
+
+// KubeHub is the source-closure proof's reach of a real run's hub, under the in-cluster identity
+// alone.
+var _ closureHost = KubeHub{}
 
 // Servers are the declared servers: the StatefulSet's pods by its own spec (statefulSetPods). A
 // StatefulSet that cannot be read, or that declares no replica count, is UNKNOWN.
@@ -135,6 +143,38 @@ func (h KubeHub) Reach(ctx context.Context, pod string, port int) (string, func(
 
 // PersistentDisks are the disks behind the hub's claims (Disks), which makes KubeHub a DiskHost.
 func (h KubeHub) PersistentDisks() Disks { return h.Disks }
+
+// operatorIdentity is nil when h reaches the hub through the in-cluster configuration, the
+// operator's Job's own ServiceAccount, and otherwise says that it reaches it through KUBECONFIG's:
+// a person's own login is evidence of the person's, never the operator's, as with the serving
+// broker's read (BrokerRoute).
+func (h KubeHub) operatorIdentity() error {
+	if !h.inCluster {
+		return errors.New("the hub's Kubernetes client is KUBECONFIG's, not the in-cluster configuration of the operator's Job")
+	}
+	return nil
+}
+
+// incarnation reads pod's incarnation with the get on the hub's pods the deployment grants the
+// operator: the pod's UID, and its nats container's id and restart count, which a new pod, a new
+// container and a container restarted in place each change. A pod that cannot be read, or whose
+// nats container is not running or reports no container id, is its error.
+func (h KubeHub) incarnation(ctx context.Context, pod string) (serverIncarnation, error) {
+	p, err := h.Client.CoreV1().Pods(h.Namespace).Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		return serverIncarnation{}, fmt.Errorf("read pod %s/%s: %w", h.Namespace, pod, err)
+	}
+	for _, s := range p.Status.ContainerStatuses {
+		if s.Name != natsContainer {
+			continue
+		}
+		if s.State.Running == nil || s.ContainerID == "" {
+			return serverIncarnation{}, fmt.Errorf("pod %s's nats container is not running with a container id (container id %q)", pod, s.ContainerID)
+		}
+		return serverIncarnation{PodUID: string(p.UID), ContainerID: s.ContainerID, RestartCount: s.RestartCount}, nil
+	}
+	return serverIncarnation{}, fmt.Errorf("pod %s reports no status of its nats container", pod)
+}
 
 // Source reads the configuration the hub's pods run from the hub's own records: the ConfigMap the
 // nats container mounts and the StatefulSet that says how each pod starts, through h.Client, the

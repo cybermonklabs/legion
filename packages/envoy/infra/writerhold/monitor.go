@@ -77,6 +77,9 @@ type Varz struct {
 	ConfigDigest string `json:"config_digest"`
 	// AuthTimeout is the server's authorization timeout, in seconds.
 	AuthTimeout float64 `json:"auth_timeout"`
+	// Start is when the server's process started (nats-server's s.start): the same for the
+	// process's life, and new at each start.
+	Start time.Time `json:"start"`
 }
 
 // Route is one route of a server's /routez.
@@ -124,9 +127,10 @@ type Connz struct {
 	Connections []ConnInfo `json:"connections"`
 }
 
-// Jsz is the part of a server's /jsz?accounts=true&streams=true the recovery mode reads
-// (nats-server v2.15.3 server/monitor.go, JSInfo): the server's id, its JetStream meta group as the
-// server sees it, and each account's streams the server holds a copy of.
+// Jsz is the part of a server's /jsz the recovery mode (accounts=true&streams=true) and the
+// source-closure proof (acc=$G&streams=true&config=true&raft=true) read (nats-server v2.15.3
+// server/monitor.go, JSInfo): the server's id, its JetStream meta group as the server sees it, and
+// each account's streams the server holds a copy of.
 type Jsz struct {
 	ServerID string       `json:"server_id"`
 	Meta     *JszMeta     `json:"meta_cluster"`
@@ -146,10 +150,26 @@ type JszAccount struct {
 }
 
 // JszStream is one stream of an account's stream_detail: its name and its group as this server sees
-// it.
+// it, and, with raft=true and config=true, its Raft group's name and its configuration.
 type JszStream struct {
-	Name    string     `json:"name"`
-	Cluster JszCluster `json:"cluster"`
+	Name      string     `json:"name"`
+	Cluster   JszCluster `json:"cluster"`
+	RaftGroup string     `json:"stream_raft_group"`
+	// Config is the configuration this server runs the stream with: nats-server answers the
+	// stream's own (stream.config()), with only its placement and retention taken from the meta
+	// layer's assignment (targetStreamConfig), so a member that has not installed an update still
+	// shows its old sources here.
+	Config *JszStreamConfig `json:"config"`
+}
+
+// JszStreamConfig is the part of a stream's running configuration the hold reads.
+type JszStreamConfig struct {
+	Sources []JszStreamSource `json:"sources"`
+}
+
+// JszStreamSource is one source of a stream's running configuration, by the stream it reads.
+type JszStreamSource struct {
+	Name string `json:"name"`
 }
 
 // JszCluster is the part of a stream's cluster the recovery mode reads: its group's leader, by
@@ -158,11 +178,41 @@ type JszCluster struct {
 	Leader string `json:"leader"`
 }
 
-// RaftzGroup is the part of one raft group of /raftz the hold reads.
+// RaftzGroup is the part of one raft group of /raftz the hold reads. ID, Leader and each key of
+// Peers are node ids, ID this server's own.
 type RaftzGroup struct {
-	Term   uint64 `json:"term"`
-	Leader string `json:"leader"`
+	ID        string `json:"id"`
+	Term      uint64 `json:"term"`
+	Leader    string `json:"leader"`
+	Committed uint64 `json:"committed"`
+	Applied   uint64 `json:"applied"`
+	// Peers are the group's other members: /raftz leaves this server out.
+	Peers map[string]RaftzPeer `json:"peers"`
+}
+
+// RaftzPeer is one other member of a raft group as this server sees it: its server name, and Known
+// false while a membership change of it is pending.
+type RaftzPeer struct {
+	Name  string `json:"name"`
+	Known bool   `json:"known"`
 }
 
 // Raftz is /raftz: each account's raft groups, by group name.
 type Raftz map[string]map[string]RaftzGroup
+
+// IPQueuez is /ipqueuesz: the server's internal queues, by name. With all=true it lists every
+// registered queue, an idle one included; without, only those holding work. Its queues filter keeps
+// only the names holding the filter's text.
+type IPQueuez map[string]IPQueue
+
+// IPQueue is one internal queue of /ipqueuesz.
+type IPQueue struct {
+	Pending    int `json:"pending"`
+	InProgress int `json:"in_progress"`
+}
+
+// Healthz is the part of a server's /healthz answer the hold reads.
+type Healthz struct {
+	Status string `json:"status"`
+	Error  string `json:"error"`
+}
