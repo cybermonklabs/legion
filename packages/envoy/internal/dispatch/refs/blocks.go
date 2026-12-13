@@ -1320,8 +1320,8 @@ type blockState struct {
 // behind it), so a bounded window statement rewrites one row retaining a vector. The window arm's
 // prewrites are sized by it and its last statement refuses past it. A rewritten row that keeps its
 // vector is a graph search and insert into each HNSW index of its kind (WindowHNSWInserts): on a
-// cold index one row's inserts read 1,314 to 2,735 index blocks in two diagnostic runs, and nothing
-// ends them early, since pgvector checks for no interrupt and PostgreSQL reads each page
+// cold index one row's statement read 1,018 to 2,735 blocks in two diagnostic runs, and nothing
+// ends its inserts early, since pgvector checks for no interrupt and PostgreSQL reads each page
 // synchronously inside a critical section. So one row is the floor of a statement, and the
 // server's statement_timeout of a window transaction (windowWorkTimeout, internal/dispatch/docs)
 // ends its other parts, lock waits and the coverage triggers' statements, and decides its outcome.

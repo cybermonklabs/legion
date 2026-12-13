@@ -798,8 +798,8 @@ func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID s
 // statements run under, what is left of it from the transaction's start (windowTransaction), and
 // the bound of the wait for its owner's lock. A statement past it that rewrites a row holding a
 // vector ends only once that row's HNSW inserts end, since pgvector checks for no interrupt and
-// PostgreSQL reads each index page synchronously inside a critical section (one cold row's inserts
-// read 1,314 to 2,735 index blocks in two diagnostic runs): so a statement rewrites one such row,
+// PostgreSQL reads each index page synchronously inside a critical section (one cold row's
+// statement read 1,018 to 2,735 blocks in two diagnostic runs): so a statement rewrites one such row,
 // and the bound ends the parts that do check, lock waits and the coverage triggers' statements, and
 // makes PostgreSQL decide the outcome. windowClientDeadline is the client's deadline, past
 // windowWorkTimeout so that PostgreSQL's answer comes first and the outcome is known, and

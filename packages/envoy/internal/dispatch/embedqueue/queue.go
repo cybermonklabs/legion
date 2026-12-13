@@ -1133,9 +1133,9 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 // into every index whose predicate it meets: a row that holds a vector, a commit's new one or the
 // stale one a pending row keeps, is a graph search and insert into each HNSW index that holds its
 // kind (hnswInserts). On an index whose pages are not in memory the search reads the graph from
-// storage: in two diagnostic runs on a cold index, one row's inserts read 1,314 to 2,735 index
+// storage: in two diagnostic runs on a cold index, one row's statement read 1,018 to 2,735
 // blocks, which at production's aggregate 0.687 ms a block read (shared_blk_read_time over
-// shared_blks_read between two snapshots of the commit statement's pg_stat_statements row) is 0.9
+// shared_blks_read between two snapshots of the commit statement's pg_stat_statements row) is 0.7
 // to 1.9 s, and took 2.5 to 3.0 s on slower storage under I/O load. Nothing ends those inserts
 // early (statementBound says why), so one row is the floor of a statement, and the server's bound
 // ends the statement's other parts and decides its outcome.
