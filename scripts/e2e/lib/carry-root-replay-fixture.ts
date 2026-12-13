@@ -40,7 +40,6 @@ export function batchSlots(batch: string): string[] {
   ];
 }
 
-/** Writes text to path, making its directory first. */
 export function put(path: string, text: string) {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, text);

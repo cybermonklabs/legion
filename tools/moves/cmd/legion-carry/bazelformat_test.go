@@ -308,11 +308,6 @@ func TestBazelFormatHandwritten(t *testing.T) {
 	c.requireGazelleClean(t)
 }
 
-// A move to a directory with another last element renames the targets bazel_renames lists:
-// buildozer sets each name, keeping each `# keep` attribute, the kept `of` reference of the
-// handwritten go_test_part and each label of another package follow, and the whole tree is as
-// Gazelle writes it. A map that leaves the library's rename out, or names the binary wrongly, is
-// refused, because the carried rules differ from those of a fresh native Gazelle run.
 func TestBazelFormatRename(t *testing.T) {
 	c := newNative(t)
 	const old, moved = "packages/envoy/cmd/listener", "packages/envoy/cmd/stream"
@@ -322,54 +317,125 @@ func TestBazelFormatRename(t *testing.T) {
 		Sources: []string{old}, Destinations: []string{moved},
 		NonGoTargets: []string{"**/BUILD.bazel", "**/*.bzl"},
 		Writes:       []string{"**/*.go", "**/BUILD.bazel", "**/*.bzl"}, BazelFormat: true}
+	t.Run("rule-level keeps", func(t *testing.T) {
+		t.Cleanup(func() {
+			testrepo.Git(t, c.dir, "reset", "-q", "--hard", base)
+		})
+		c.replace(t, old+"/BUILD.bazel", `visibility = ["//packages/envoy/scripts:__pkg__"],  # keep`, `visibility = ["//packages/envoy/scripts:__pkg__"],`)
+		for _, target := range []struct {
+			kind, name, renamed string
+		}{
+			{"go_library", "listener_lib", "stream_lib"},
+			{"go_binary", "listener", "stream"},
+			{"go_test", "listener_test", "stream_test"},
+		} {
+			c.tool(t, "buildozer", "set name "+target.renamed, "//"+old+":"+target.name)
+			c.tool(t, "buildozer", "set visibility //packages/envoy:__subpackages__", "//"+old+":"+target.renamed)
+			c.replace(t, old+"/BUILD.bazel", target.kind+"(\n", "# keep\n"+target.kind+"(\n")
+		}
+		for range 2 {
+			c.replace(t, old+"/BUILD.bazel", `embed = [":listener_lib"],`, `embed = [":stream_lib"],`)
+		}
+		c.replace(t, old+"/BUILD.bazel", `of = "listener_test",`, `of = "stream_test",`)
+		references := strings.NewReplacer(
+			`"//`+old+`:listener_lib"`, `"//`+old+`:stream_lib"`,
+			`"//`+old+`:listener_test"`, `"//`+old+`:stream_test"`,
+			`"//`+old+`:listener"`, `"//`+old+`:stream"`,
+			`"//`+old+`"`, `"//`+old+`:stream"`,
+		)
+		for _, file := range strings.Fields(testrepo.Git(t, c.dir, "ls-files", "--", ":(glob)**/BUILD.bazel", ":(glob)**/*.bzl")) {
+			before := testrepo.Read(t, c.dir, file)
+			if after := references.Replace(before); after != before {
+				testrepo.Write(t, c.dir, map[string]string{file: after})
+			}
+		}
+		testrepo.Commit(t, c.dir, nil, nil, "correctly named rule-level-kept Go targets")
+		c.move(t, m)
+		build := testrepo.Read(t, c.dir, moved+"/BUILD.bazel")
+		for _, target := range []struct {
+			kind, name string
+		}{
+			{"go_library", "stream_lib"},
+			{"go_binary", "stream"},
+			{"go_test", "stream_test"},
+		} {
+			if want := "# keep\n" + target.kind + "(\n    name = \"" + target.name + "\","; !strings.Contains(build, want) {
+				t.Errorf("%s/BUILD.bazel lost the rule-level-kept %s %s:\n%s", moved, target.kind, target.name, build)
+			}
+			if got := c.print(t, "//"+moved+":"+target.name, "visibility"); got != "[//packages/envoy:__subpackages__]" {
+				t.Errorf("%s's rule-level-kept visibility is %s", target.name, got)
+			}
+		}
+		if got := lines(c.print(t, "//"+moved+":all", "kind name"), "go_"); !slices.Equal(got, []string{"go_library stream_lib", "go_binary stream", "go_test stream_test", "go_test_part listener_group1_test"}) {
+			t.Errorf("the moved kept rules are %q", got)
+		}
+		for _, want := range []string{`of = "stream_test",`, `timeout = "eternal",  # keep`, `],  # keep`, `embed = [":stream_lib"],`} {
+			if !strings.Contains(build, want) {
+				t.Errorf("%s/BUILD.bazel holds no %q:\n%s", moved, want, build)
+			}
+		}
+		if got := testrepo.Read(t, c.dir, "packages/envoy/scripts/BUILD.bazel"); !strings.Contains(got, `"//`+moved+`:stream_test"`) {
+			t.Errorf("packages/envoy/scripts/BUILD.bazel does not name the kept test")
+		}
+		if got := testrepo.Read(t, c.dir, "packages/envoy/BUILD.bazel"); !strings.Contains(got, `deps = ["//`+moved+`"],`) {
+			t.Errorf("packages/envoy/BUILD.bazel does not name the kept binary by its package")
+		}
+		c.requireGazelleClean(t)
+	})
 	for _, bad := range []struct {
 		name, label, renamed, carried string
 	}{
 		{"library rename left out", "//" + moved + ":listener_lib", "", "go_library listener_lib"},
 		{"wrong binary name", "//" + moved + ":listener", "streamer", "go_binary streamer"},
+		{"test rename left out", "//" + moved + ":listener_test", "", "go_test listener_test"},
+		{"wrong test name", "//" + moved + ":listener_test", "streamer_test", "go_test streamer_test"},
 	} {
-		m.BazelRenames = map[string]string{}
-		for label, renamed := range renames {
-			if label != bad.label {
-				m.BazelRenames[label] = renamed
-			} else if bad.renamed != "" {
-				m.BazelRenames[label] = bad.renamed
+		t.Run(bad.name, func(t *testing.T) {
+			m.BazelRenames = map[string]string{}
+			for label, renamed := range renames {
+				if label != bad.label {
+					m.BazelRenames[label] = renamed
+				} else if bad.renamed != "" {
+					m.BazelRenames[label] = bad.renamed
+				}
+			}
+			c.commitMap(t, m, nil, bad.name)
+			out := patchCLI(t, c.dir, c.bin, 1, "apply", "-C", c.dir, m.ID)
+			for _, want := range []string{"REFUSED [bad-move-map]: \"" + moved + "\"", bad.carried, "go_binary stream", "go_library stream_lib", "go_test stream_test"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("%s: the refusal does not name %q:\n%s", bad.name, want, out)
+				}
+			}
+			testrepo.Git(t, c.dir, "reset", "-q", "--hard", base)
+		})
+	}
+	t.Run("renamed attributes and references", func(t *testing.T) {
+		m.BazelRenames = renames
+		c.move(t, m)
+		build := testrepo.Read(t, c.dir, moved+"/BUILD.bazel")
+		if got := lines(c.print(t, "//"+moved+":all", "kind name"), "go_"); !slices.Equal(got, []string{"go_library stream_lib", "go_binary stream", "go_test stream_test", "go_test_part listener_group1_test"}) {
+			t.Errorf("the moved rules are %q", got)
+		}
+		for _, want := range []string{`of = "stream_test",`, `timeout = "eternal",  # keep`, `visibility = ["//packages/envoy/scripts:__pkg__"],  # keep`, `],  # keep`, `embed = [":stream_lib"],`} {
+			if !strings.Contains(build, want) {
+				t.Errorf("%s/BUILD.bazel holds no %q:\n%s", moved, want, build)
 			}
 		}
-		c.commitMap(t, m, nil, bad.name)
-		out := patchCLI(t, c.dir, c.bin, 1, "apply", "-C", c.dir, m.ID)
-		for _, want := range []string{"REFUSED [bad-move-map]: \"" + moved + "\"", bad.carried, "go_binary stream", "go_library stream_lib", "go_test stream_test"} {
-			if !strings.Contains(out, want) {
-				t.Errorf("%s: the refusal does not name %q:\n%s", bad.name, want, out)
-			}
+		if got := testrepo.Read(t, c.dir, "packages/envoy/scripts/BUILD.bazel"); !strings.Contains(got, `"//`+moved+`:stream_test"`) {
+			t.Errorf("packages/envoy/scripts/BUILD.bazel does not name the renamed test")
 		}
-		testrepo.Git(t, c.dir, "reset", "-q", "--hard", base)
-	}
-	m.BazelRenames = renames
-	c.move(t, m)
-	build := testrepo.Read(t, c.dir, moved+"/BUILD.bazel")
-	if got := lines(c.print(t, "//"+moved+":all", "kind name"), "go_"); !slices.Equal(got, []string{"go_library stream_lib", "go_binary stream", "go_test stream_test", "go_test_part listener_group1_test"}) {
-		t.Errorf("the moved rules are %q", got)
-	}
-	for _, want := range []string{`of = "stream_test",`, `timeout = "eternal",  # keep`, `visibility = ["//packages/envoy/scripts:__pkg__"],  # keep`, `],  # keep`, `embed = [":stream_lib"],`} {
-		if !strings.Contains(build, want) {
-			t.Errorf("%s/BUILD.bazel holds no %q:\n%s", moved, want, build)
+		if got := testrepo.Read(t, c.dir, "packages/envoy/BUILD.bazel"); !strings.Contains(got, `deps = ["//`+moved+`"],`) {
+			t.Errorf("packages/envoy/BUILD.bazel does not name the renamed binary by its package")
 		}
-	}
-	if got := testrepo.Read(t, c.dir, "packages/envoy/scripts/BUILD.bazel"); !strings.Contains(got, `"//`+moved+`:stream_test"`) {
-		t.Errorf("packages/envoy/scripts/BUILD.bazel does not name the renamed test")
-	}
-	if got := testrepo.Read(t, c.dir, "packages/envoy/BUILD.bazel"); !strings.Contains(got, `deps = ["//`+moved+`"],`) {
-		t.Errorf("packages/envoy/BUILD.bazel does not name the renamed binary by its package")
-	}
-	switch code, stdout, stderr := nativeRun(c.dir, "git", "grep", "-n", "-E", `//packages/envoy/cmd/listener\b|cmd/stream:listener(_lib|_test)?["']`, "--", ":(glob)**/BUILD.bazel", ":(glob)**/*.bzl"); code {
-	case 1: // git grep matched no line
-	case 0:
-		t.Errorf("a Bazel file still names an old target:\n%s", stdout)
-	default:
-		t.Errorf("git grep for an old target: exit %d\n%s", code, stderr)
-	}
-	c.requireGazelleClean(t)
+		switch code, stdout, stderr := nativeRun(c.dir, "git", "grep", "-n", "-E", `//packages/envoy/cmd/listener\b|cmd/stream:listener(_lib|_test)?["']`, "--", ":(glob)**/BUILD.bazel", ":(glob)**/*.bzl"); code {
+		case 1: // git grep matched no line
+		case 0:
+			t.Errorf("a Bazel file still names an old target:\n%s", stdout)
+		default:
+			t.Errorf("git grep for an old target: exit %d\n%s", code, stderr)
+		}
+		c.requireGazelleClean(t)
+	})
 }
 
 // The declaration extraction of live frames into the new package packages/envoy/dispatchwire/live,

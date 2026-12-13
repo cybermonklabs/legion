@@ -501,7 +501,7 @@ The formatter checks out the transformed tree in a scratch directory and makes t
 4. Buildifier formats each changed `BUILD.bazel` or `.bzl` file.
    Only those Bazel files are read back into the tree.
    For each moved package whose last path element changed, native Gazelle also generates a fresh `BUILD.bazel` in scratch.
-   Buildozer's `print kind name` lists its Go rules and the carried file's.
+   Buildozer's `print kind name` lists all Go rules in each file, including rule-level-kept rules: keep markers protect edits, not exemption from this read-only name comparison.
    Different lists refuse the map with `bad-move-map`, naming the package and both lists: Gazelle's ordinary update and diff keep a library name matched by `importpath`, so those modes alone cannot detect a missing rename.
    The scratch checkout and its Bazel server/output base are removed afterwards.
 
@@ -715,8 +715,7 @@ When both units are selected, two physical standard runners run instead of one.
 The conservative ceiling is 64 ARM runner-minutes instead of 32.
 At the observed gross rate of USD 0.005/minute, that is USD 0.320 instead of USD 0.160 per caller execution, a ceiling rather than a prediction.
 For observed live-only, native-only and both-unit attempts `L`, `N` and `B`, runner attempts go from `L+N+B` to `L+N+2B`.
-The parallel layout's timing, cost and workflow wait are not measured yet.
-Its first execution is one sample, not a p90 or a worst-runner margin.
+One execution is a sample, not a p90 or a worst-runner margin.
 Run this compute-bearing scenario in CI only, never in an issue pod or a builds Job.
 
 

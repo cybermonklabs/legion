@@ -324,26 +324,19 @@ func renameTargets(ctx context.Context, tools bazelTools, scratch string, m mani
 }
 
 // compareFreshNames refuses the map where a moved package whose last path element changed holds
-// Gazelle Go rules (buildozer's `print kind name`, less the rules a `# keep` on the rule keeps)
-// other than those Gazelle writes for it fresh, in the scratch checkout of the formatted tree
-// with that package's BUILD.bazel removed. Gazelle's update keeps a name it matches by importpath,
-// so this is what shows a rename that bazel_renames leaves out or names wrongly.
+// Gazelle Go rules (buildozer's `print kind name`) other than those Gazelle writes for it fresh,
+// in the scratch checkout of the formatted tree with that package's BUILD.bazel removed.
+// Gazelle's update keeps a name it matches by importpath, so this is what shows a rename that
+// bazel_renames leaves out or names wrongly. A `# keep` protects a rule from edits, not its name
+// from this comparison.
 func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m manifest.Manifest, moved []movedPackage, formatted map[string][]byte, gazelle func([]string) error) error {
 	carried := map[string][]string{}
 	for _, p := range moved {
-		file := path.Join(p.dir, buildFile)
-		if path.Base(p.old) == path.Base(p.dir) || formatted[file] == nil {
+		if path.Base(p.old) == path.Base(p.dir) || formatted[path.Join(p.dir, buildFile)] == nil {
 			continue
 		}
-		f, err := build.ParseBuild(file, formatted[file])
-		if err != nil {
-			return err
-		}
-		kept := map[string]bool{}
-		for _, rl := range f.Rules("") {
-			kept[rl.Name()] = rule.ShouldKeep(rl.Call)
-		}
-		if carried[p.dir], err = goRules(ctx, tools, scratch, p.dir, kept); err != nil {
+		var err error
+		if carried[p.dir], err = goRules(ctx, tools, scratch, p.dir); err != nil {
 			return err
 		}
 	}
@@ -360,7 +353,7 @@ func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m 
 		return err
 	}
 	for _, d := range renamed {
-		fresh, err := goRules(ctx, tools, scratch, d, nil)
+		fresh, err := goRules(ctx, tools, scratch, d)
 		if err != nil {
 			return err
 		}
@@ -374,9 +367,8 @@ func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m 
 	return nil
 }
 
-// goRules is buildozer's `print kind name` of the rules of package d of a Gazelle Go kind, less
-// those kept names, sorted.
-func goRules(ctx context.Context, tools bazelTools, scratch, d string, kept map[string]bool) ([]string, error) {
+// goRules is buildozer's `print kind name` of the rules of package d of a Gazelle Go kind, sorted.
+func goRules(ctx context.Context, tools bazelTools, scratch, d string) ([]string, error) {
 	printed, err := tools.run(ctx, scratch, "buildozer", nil, "print kind name", bazelLabel(d, "all"))
 	if err != nil {
 		return nil, err
@@ -384,7 +376,7 @@ func goRules(ctx context.Context, tools bazelTools, scratch, d string, kept map[
 	var listed []string
 	for line := range strings.Lines(string(printed)) {
 		kind, name, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if goRuleKinds[kind] && !kept[name] {
+		if goRuleKinds[kind] {
 			listed = append(listed, kind+" "+name)
 		}
 	}
@@ -410,7 +402,6 @@ func scratchBazelFiles(scratch string) (map[string][]byte, error) {
 	return files, err
 }
 
-// packageDir is the directory of package pkg: "." for the root package "".
 func packageDir(pkg string) string {
 	if pkg == "" {
 		return "."
@@ -418,7 +409,6 @@ func packageDir(pkg string) string {
 	return pkg
 }
 
-// bazelLabel is the label of target name in the package of directory d.
 func bazelLabel(d, name string) string {
 	if d == "." {
 		d = ""
@@ -426,7 +416,6 @@ func bazelLabel(d, name string) string {
 	return "//" + d + ":" + name
 }
 
-// bazelTools are the paths of the programs bazel_format runs, each found on PATH.
 type bazelTools map[string]string
 
 func lookBazelTools(m manifest.Manifest) (bazelTools, error) {

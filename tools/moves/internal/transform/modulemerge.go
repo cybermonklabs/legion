@@ -273,7 +273,6 @@ func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Man
 	return args, nil
 }
 
-// mergeGo runs go in dir and returns its standard output.
 func mergeGo(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir

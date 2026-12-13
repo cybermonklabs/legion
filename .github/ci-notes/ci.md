@@ -2918,8 +2918,7 @@ Each call that runs both rows takes two physical standard runners instead of one
 The native target is `external` (`bazel/sh/defs.bzl#test_tags` adds it to a no-sandbox test) and its environment carries a per-run head and deadline, so no cached result stands in for it: the native row runs in full on every such call.
 The conservative ceiling is 64 ARM runner-minutes per call instead of 32.
 At the observed gross rate of USD 0.005/minute, that is USD 0.320 instead of USD 0.160 per caller execution, a ceiling rather than a prediction.
-The parallel layout's timing, cost and workflow wait are not measured yet.
-Its first execution is one sample, not a p90 or a worst-runner margin.
+One execution is a sample, not a p90 or a worst-runner margin.
 This compute-bearing execution is CI-only, not work for an issue pod or a builds Job.
 
 
