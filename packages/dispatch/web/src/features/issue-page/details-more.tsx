@@ -1,5 +1,6 @@
 import {
   type FocusEvent,
+  memo,
   type ReactNode,
   type Ref,
   useCallback,
@@ -85,6 +86,23 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   const { pathname } = useLocation();
   const following = useFollowing();
   const opensCollaborators = parseIssuePath(pathname)?.kind === "collaborators";
+  const collaboratorsFollowing = opensCollaborators ? following : undefined;
+  return <PeopleRows collaboratorsFollowing={collaboratorsFollowing} issue={issue} />;
+}
+
+/**
+ * The People rows of `DetailsPeople` for the issue. The address reaches them only as the
+ * following of the collaborators' address the reader is at (`collaboratorsFollowing`), so an
+ * address that opens no collaborators - a press of the view row - draws them no more.
+ */
+const PeopleRows = memo(function PeopleRows({
+  collaboratorsFollowing,
+  issue,
+}: {
+  /** The following of `/issues/<key>/collaborators` the reader is at, else undefined. */
+  readonly collaboratorsFollowing: string | undefined;
+  readonly issue: IssueDetails;
+}): ReactNode {
   const subscribers = useIssueSubscribers(issue.key);
   // The session the last Unsubscribe was for: where Dispatch refused it, Retry sends it again.
   const refused = subscribers.unsubscribe.variables;
@@ -93,10 +111,9 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   // answered; a refusal that repeats is counted anew (`useSaidFailure`).
   const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [collaboratorsOpen, setCollaboratorsOpen] = useState(opensCollaborators);
+  const [collaboratorsOpen, setCollaboratorsOpen] = useState(collaboratorsFollowing !== undefined);
   // Each following of the address opens the list, as it opens Details (`DetailsHistory`). Closing
   // it again is the reader's until the next, so this only ever opens.
-  const collaboratorsFollowing = opensCollaborators ? following : undefined;
   useEffect(() => {
     if (collaboratorsFollowing !== undefined) setCollaboratorsOpen(true);
   }, [collaboratorsFollowing]);
@@ -263,7 +280,7 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
       </WideRow>
     </>
   );
-}
+});
 
 /**
  * The facts of the row the reader's focus is on, between Details' sections and Pinned, with the
