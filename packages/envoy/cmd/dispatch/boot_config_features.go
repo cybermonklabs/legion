@@ -39,6 +39,12 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
 	}
@@ -155,10 +161,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		}
 	}
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
-	// leave a deployment that meant to refuse these writes taking them.
-	if boot.LegionStatusScope, err = strictOnOffSetting(env, "DISPATCH_LEGION_STATUS_SCOPE"); err != nil {
-		return bootConfig{}, err
-	}
+	// leave a deployment that meant to refuse issue creation taking it.
 	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
 		return bootConfig{}, err
 	}

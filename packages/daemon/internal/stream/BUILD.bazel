@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/fleetalert",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
     ] + select({
@@ -42,6 +43,7 @@ go_test(
         "lockoutreport_test.go",
         "lockoutsilence_test.go",
         "outcome_test.go",
+        "paneuser_test.go",
     ],
     data = [
         "//packages/daemon:legion_go_srcs",  # keep
@@ -51,6 +53,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
@@ -58,12 +61,15 @@ go_test(
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/fleetalert",
+        "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
     ] + select({
         "@rules_go//go/platform:android": [
