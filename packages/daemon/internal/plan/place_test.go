@@ -295,7 +295,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 			refused: []Refusal{
 				{Task: "b", Reason: "task b needs dispatch://ACME-1/spec#b-t1, which names no task of this plan."},
 				{Task: "b", Reason: "task b needs dispatch://ACME-2/artifact/plan-md#b-t1, which names another issue, ACME-2: " +
-					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two."}},
+					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes."}},
 			check: func(t *testing.T, p Plan) {
 				unresolved, outside := []string{"dispatch://ACME-1/spec#b-t1"}, []string{"dispatch://ACME-2/artifact/plan-md#b-t1"}
 				at := slices.IndexFunc(p.Tasks, func(task Task) bool { return task.ID == "b" })
