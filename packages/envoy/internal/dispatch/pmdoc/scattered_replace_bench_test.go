@@ -27,6 +27,7 @@ func BenchmarkUpdateReplacingEveryOtherBlock(b *testing.B) {
 						if err != nil {
 							b.Fatal(err)
 						}
+						scatteredKeptIDs(b, fragment, want)
 						b.StartTimer()
 						err = replaceScattered(doc, fragment, want)
 						if err != nil {
@@ -66,6 +67,27 @@ func scatteredSeed(markdown string) (*crdt.Doc, *crdt.YXmlFragment, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment("prosemirror")
 	return doc, fragment, updateDocument(doc, fragment, tree)
+}
+
+// The independently parsed target has fresh ids, but an upload leaves the kept paragraphs'
+// identities unchanged. Use each iteration's own seed so those rewrites are not measured.
+func scatteredKeptIDs(t testing.TB, fragment *crdt.YXmlFragment, want ValidDocument) {
+	t.Helper()
+	children := fragment.Children()
+	if len(children) != len(want.Node().Children) {
+		t.Fatalf("seed has %d blocks, replacement has %d", len(children), len(want.Node().Children))
+	}
+	for index := 1; index < len(children); index += 2 {
+		paragraph, ok := children[index].(*crdt.YXmlElement)
+		if !ok || paragraph.NodeName != "paragraph" || want.Node().Children[index].Type != "paragraph" {
+			t.Fatalf("kept block %d is not a paragraph in both trees", index)
+		}
+		id, ok := paragraph.GetAttribute(BlockIDAttr)
+		if !ok || id == "" {
+			t.Fatalf("kept paragraph %d has no block id", index)
+		}
+		want.Node().Children[index].SetID(id)
+	}
 }
 
 func scatteredReplacement(t testing.TB, markdown string) ValidDocument {
