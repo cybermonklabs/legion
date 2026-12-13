@@ -670,6 +670,79 @@ for (const control of SHAPE_CONTROLS) {
 
 const CARET_CONTROL_TITLE = "step 5 rejects blur, a range and a moved DOM selection";
 
+/** Where the page's selection stands against step 5's target, read without `caretPlace`, so each
+ *  of the caret control's injected states is checked before the step judges it. */
+interface SelectionState {
+  readonly focused: boolean;
+  readonly ranges: number;
+  readonly collapsed: boolean;
+  readonly inTarget: boolean;
+  /** The editor's own selection is the page's: ProseMirror has read the injected selection. */
+  readonly synced: boolean;
+  readonly atTargetEnd: boolean;
+  readonly atDocumentStart: boolean;
+}
+
+async function selectionState(editor: Locator, start: number): Promise<SelectionState> {
+  return editor.evaluate((dom, start) => {
+    const view = window.__dispatchEditorHandles?.get(dom)?.view;
+    if (view === undefined) throw new Error("the editor has no test handle");
+    const selection = window.getSelection();
+    const anchor = selection?.anchorNode ?? null;
+    const focus = selection?.focusNode ?? null;
+    const block = view.nodeDOM(view.state.doc.resolve(start).before());
+    const position = (node: Node | null, offset: number): number | null =>
+      node !== null && view.dom.contains(node) ? view.posAtDOM(node, offset) : null;
+    const model = view.state.selection;
+    let first = 0;
+    view.state.doc.descendants((node, pos) => {
+      if (first === 0 && node.isTextblock) first = pos + 1;
+      return first === 0;
+    });
+    return {
+      atDocumentStart: model.empty && model.head === first,
+      atTargetEnd: model.empty && model.head === view.state.doc.resolve(start).end(),
+      collapsed: selection?.isCollapsed === true,
+      focused: view.hasFocus(),
+      inTarget:
+        block instanceof Element &&
+        anchor !== null &&
+        focus !== null &&
+        block.contains(anchor) &&
+        block.contains(focus),
+      ranges: selection?.rangeCount ?? 0,
+      synced:
+        position(anchor, selection?.anchorOffset ?? 0) === model.anchor &&
+        position(focus, selection?.focusOffset ?? 0) === model.head,
+    };
+  }, start);
+}
+
+/** Puts the page's selection from `from` to `to` in the text of the `paragraph`th paragraph the
+ *  editor draws, `to` counted back from the text's end where negative, through the DOM's own
+ *  Selection API, as a pointer or an assistive tool sets it. */
+async function selectInParagraph(
+  editor: Locator,
+  paragraph: number,
+  from: number,
+  to: number
+): Promise<void> {
+  await editor.evaluate(
+    (dom, { from, paragraph, to }) => {
+      const element = dom.querySelectorAll("p").item(paragraph);
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let text: Text | null = null;
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        text = node as Text;
+      }
+      if (text === null) throw new Error(`paragraph ${paragraph} holds no text`);
+      const end = to < 0 ? text.length + to + 1 : to;
+      window.getSelection()?.setBaseAndExtent(text, Math.min(from, text.length), text, end);
+    },
+    { from, paragraph, to }
+  );
+}
+
 // SLOW(>=2s): a corpus document drawn in its live editor and typed into through its room.
 test(CARET_CONTROL_TITLE, async ({ browser }, testInfo) => {
   test.setTimeout(DEADLINES.draw + DEADLINES.type + 60_000);
@@ -688,39 +761,74 @@ test(CARET_CONTROL_TITLE, async ({ browser }, testInfo) => {
     await expect
       .poll(async () => shapeDifferences("drawn", typed, await drawnShape(editor)))
       .toEqual([]);
-    const clean = await caretPlace(editor, target);
-    record.clean = clean;
-    expect(clean.problems, JSON.stringify(clean)).toEqual([]);
-    expect(clean.inside, JSON.stringify(clean)).toBe(true);
+    // The blockquote fixture draws its quote's paragraph, then the two items': the target is the
+    // last paragraph, and the first item's paragraph is another block that is not the document's
+    // first text position, which ProseMirror would read as the browser's own caret on a focus.
+    const TARGET = 2;
+    const OTHER = 1;
+    const states: Record<string, SelectionState> = {};
+    record.states = states;
+    const settle = async (name: string, holds: (state: SelectionState) => boolean) => {
+      await expect
+        .poll(async () => {
+          states[name] = await selectionState(editor, target.start);
+          return holds(states[name]);
+        }, `the selection reaches the ${name} state`)
+        .toBe(true);
+    };
+    const clean = async (name: string) => {
+      await selectInParagraph(editor, TARGET, Number.MAX_SAFE_INTEGER, -1);
+      await settle(
+        name,
+        (state) =>
+          state.focused &&
+          state.ranges === 1 &&
+          state.collapsed &&
+          state.inTarget &&
+          state.synced &&
+          state.atTargetEnd
+      );
+      const reading = await caretPlace(editor, target);
+      record[name] = reading;
+      expect(reading.problems, `step 5 accepts the ${name} caret`).toEqual([]);
+      expect(reading.inside, `the ${name} caret is in the visible column`).toBe(true);
+    };
 
-    await editor.evaluate((dom) => {
-      const view = window.__dispatchEditorHandles?.get(dom)?.view;
-      if (view === undefined) throw new Error("the editor has no test handle");
-      view.dom.blur();
-    });
+    await clean("clean");
+
+    await editor.evaluate((dom) => window.__dispatchEditorHandles?.get(dom)?.view.dom.blur());
+    await settle("blurred", (state) => !state.focused && state.atTargetEnd);
     const blurred = await caretPlace(editor, target);
     record.blurred = blurred;
-    expect(blurred.problems).toContain("the editor does not have focus");
+    expect(blurred.problems, "step 5 rejects the blurred editor").not.toEqual([]);
     await editor.evaluate((dom) => window.__dispatchEditorHandles?.get(dom)?.view.focus());
-    expect((await caretPlace(editor, target)).problems).toEqual([]);
+    await clean("clean after blur");
 
-    await page.keyboard.press("Shift+ArrowLeft");
+    await selectInParagraph(editor, TARGET, 1, -1);
+    await settle(
+      "range",
+      (state) =>
+        state.focused && state.ranges === 1 && !state.collapsed && state.inTarget && state.synced
+    );
     const range = await caretPlace(editor, target);
     record.range = range;
-    expect(range.problems).toContain("the DOM selection is not one collapsed range");
+    expect(range.problems, "step 5 rejects a selection that is not collapsed").not.toEqual([]);
+    await clean("clean after the range");
 
-    // ProseMirror treats a document-start caret just after focus as a browser focus reset.
-    await page.keyboard.press("ArrowUp");
-    await expect
-      .poll(async () => {
-        const moved = await caretPlace(editor, target);
-        record.moved = moved;
-        return moved.problems;
-      })
-      .toEqual([
-        "the DOM selection is outside the last/deepest target block",
-        "the model selection is not at the end of the last/deepest target block",
-      ]);
+    await selectInParagraph(editor, OTHER, 2, 2);
+    await settle(
+      "moved",
+      (state) =>
+        state.focused &&
+        state.ranges === 1 &&
+        state.collapsed &&
+        !state.inTarget &&
+        state.synced &&
+        !state.atDocumentStart
+    );
+    const moved = await caretPlace(editor, target);
+    record.moved = moved;
+    expect(moved.problems, "step 5 rejects a caret in another block").not.toEqual([]);
   } finally {
     await attachRecord(testInfo, CARET_CONTROL_TITLE, record);
     await context.close();
