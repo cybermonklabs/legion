@@ -630,7 +630,9 @@ jobs:
     uses: ./.github/workflows/ci-job-envoy-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      round-trips: ${{ inputs.round-trips }}
+      # The train runs as a merge-group run, which names no round-trips. This job runs on a
+      # train even when changes fails, so the train is read from the run's own context.
+      round-trips: ${{ !(github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && inputs.round-trips || '' }}
 
   # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
   envoy-infra-go:

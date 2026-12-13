@@ -19,6 +19,7 @@ from workflow_expressions import Evaluator, interpolate, text_of
 CI = Path(__file__).resolve().parent.parent / "workflows/ci.yaml"
 MASKS = ("lint", "priority_conflicts", "pr_title", "test", "envoy_go", "envoy_go_race_docs")
 # The owner's merge train dispatches ci.yaml on a force-march/ branch as one of these actors.
+# GITHUB_ACTOR stays the first attempt's account on a re-run; TRIGGERING_ACTOR is this attempt's.
 TRAIN_ACTORS = ("sjawhar", "sjawhar-agent[bot]")
 
 
@@ -39,8 +40,9 @@ def needs_closure(jobs, job):
 def scope_of(document):
     event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
     dispatch = event == "workflow_dispatch"
-    train = (dispatch and ref.lower().startswith("refs/heads/force-march/")
-             and os.environ.get("TRIGGERING_ACTOR", "").lower() in TRAIN_ACTORS)
+    force_march = dispatch and ref.lower().startswith("refs/heads/force-march/")
+    train = force_march and os.environ.get("TRIGGERING_ACTOR", "").lower() in TRAIN_ACTORS
+    foreign_rerun = force_march and not train and os.environ.get("GITHUB_ACTOR", "").lower() in TRAIN_ACTORS
     main = os.environ.get("IS_MAIN") == "true"
     job = os.environ.get("JOB", "") if dispatch and not train else ""
     release = bool(os.environ.get("TWO_BUILDS_PREVIOUS")) and dispatch and not train
@@ -48,7 +50,9 @@ def scope_of(document):
     refusal = ""
     classified = None
     if dispatch:
-        if main and (job or release):
+        if foreign_rerun:
+            refusal = "a re-run of the owner's merge train started by another account is refused"
+        elif main and (job or release):
             refusal = "main dispatches accept neither job nor two-builds-previous"
         elif job and release:
             refusal = "job and two-builds-previous cannot be given together"

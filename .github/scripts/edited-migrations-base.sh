@@ -32,7 +32,11 @@
 #     failed, and this is what makes that safe
 #     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
-#   * a workflow_dispatch that names migration-base: that commit. The bypass check
+#   * the owner's merge train, a workflow_dispatch on a force-march/ branch that sjawhar or
+#     sjawhar-agent[bot] started or re-ran: the merge base of HEAD with main, whatever
+#     migration-base it names. ci.yaml runs the train as a merge-group run, which compares with
+#     the main commit beneath its branch.
+#   * any other workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
 #     that push.
@@ -55,6 +59,8 @@
 #                      the HEAD of the repository it fetched at the group's head before
 #                      merge-group-entries.sh runs this script there.
 #   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
+#   GITHUB_TRIGGERING_ACTOR  workflow_dispatch only: the account that started this attempt, as
+#                      Actions sets it; with GITHUB_REF it tells the owner's merge train.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
 # Stdout holds the base's sha and nothing else. Every message goes to stderr: the line that names
@@ -118,8 +124,9 @@ if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   exit 0
 fi
 
-# A merge group, and a dispatch of a branch that names no migration-base, take the merge base of
-# HEAD with main, below; run, why and remedy name the run in what the script prints there.
+# A merge group, the owner's merge train, and a dispatch of a branch that names no migration-base
+# take the merge base of HEAD with main, below; run, why and remedy name the run in what the
+# script prints there.
 if [ "$event" = merge_group ]; then
   run="this merge_group run"
   why="a merge group lands onto main, and from there it checks every entry ahead of it in the queue too"
@@ -129,6 +136,14 @@ else
   run="this workflow_dispatch run on $ref"
   why="$run names no migration-base, and a branch lands onto main"
   remedy="; name one with -f migration-base=<commit>"
+fi
+actor=${GITHUB_TRIGGERING_ACTOR:-}
+if [ "$event" = workflow_dispatch ] && [[ ${ref,,} == refs/heads/force-march/* ]] &&
+  [[ ${actor,,} == sjawhar || ${actor,,} == 'sjawhar-agent[bot]' ]]; then
+  [ -z "${MIGRATION_BASE:-}" ] || echo "edited-migrations base: $run is the owner's merge train, which ignores migration-base $MIGRATION_BASE" >&2
+  MIGRATION_BASE=
+  why="$run is the owner's merge train, which lands onto main as a merge group does"
+  remedy=
 fi
 if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
