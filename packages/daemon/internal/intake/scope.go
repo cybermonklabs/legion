@@ -93,9 +93,11 @@ func typeScope(fact Fact) treelock.Scope {
 	case PullRequestReviewRequests:
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestMerged:
-		// Its handler tells every open pull request based on the merged branch, of any tree, of the
-		// merge (workflow's tellBaseMerged), reading them across the project.
-		return treelock.Exclusive()
+		// Its handler tells the open pull requests based on the merged branch of the merge
+		// (workflow's tellBaseMerged) and opens the checks of those whose stacked check waits on it
+		// (openStackedChecks): it holds their trees, read before its take, and may read the pull
+		// requests on that branch (treelock.ForMergedPullRequest).
+		return treelock.ForMergedPullRequest(f.Repo, f.Number, f.Base)
 	case PullRequestClosed:
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestDequeued:

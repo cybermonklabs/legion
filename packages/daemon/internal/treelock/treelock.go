@@ -71,6 +71,10 @@ type Scope struct {
 	// also holds the tree of each claim whose standing delivery carries news of that tree, read
 	// before the take (ProjectReadOfNews refuses a credit of a tree it does not hold).
 	NewsOfIssues []string
+	// Merged is a merged pull request whose merge the write records (ForMergedPullRequest): the
+	// take also holds, read before it, the trees of the pull requests the merge's reads touch
+	// (withMergedTrees), and its base is the merged pull request's branch.
+	Merged *MergedRef
 	// Projects are projects whose barriers the take holds beside its own and those of the trees
 	// it resolves: the projects an earlier attempt of the same write resolved (spec R2), and for
 	// an exclusive take every project whose barrier it takes, in exclusive mode.
@@ -133,6 +137,24 @@ func ForOwnIssueIfRecorded(issue string) Scope {
 // read leads to on a pull request of another tree trips the write fence.
 func ForPullRequestHead(repo, branch, baseRepo string) Scope {
 	return Scope{Kind: KindTrees, Heads: []HeadRef{{Repo: repo, Branch: branch}}, Base: &BaseRef{Repo: baseRepo, Branch: branch}}
+}
+
+// MergedRef names the merge of pull request Number of Repo into Base, as the merge's fact names it.
+type MergedRef struct {
+	Repo   string
+	Number int
+	Base   string
+}
+
+// ForMergedPullRequest is the scope of the merge of pull request number of repo into base (workflow's
+// merged): the tree of that pull request, or LGT03 where it is not recorded, and, read in the
+// write's transaction before the take, the trees of the pull requests the merge's reads touch
+// (withMergedTrees). Its base is the merged pull request's branch, so the merge may read the pull
+// requests on that branch (ProjectReadOfBase); one that joins them after the read before the take
+// is of a tree the take does not hold, and a write the merge makes to it trips the write fence.
+func ForMergedPullRequest(repo string, number int, base string) Scope {
+	return Scope{Kind: KindTrees, PullRequests: []PullRequestRef{{Repo: repo, Number: number}},
+		Merged: &MergedRef{Repo: repo, Number: number, Base: base}}
 }
 
 // SharedUnfencedForTests is the shared barrier with no tree key, no write fence and no read
@@ -326,6 +348,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return err
 		}
 	}
+	if scope.Merged != nil {
+		if scope, err = withMergedTrees(ctx, tx, scope); err != nil {
+			return err
+		}
+	}
 	if scope.OwnProjectOnly {
 		scope.OptionalIssues = slices.DeleteFunc(slices.Clone(scope.OptionalIssues), func(issue string) bool {
 			project, _, _ := strings.Cut(issue, "-")
@@ -430,6 +457,44 @@ func withNewsTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 		return scope, fmt.Errorf("read the trees whose deliveries carry news of %v: %w", scope.NewsOfIssues, err)
 	}
 	scope.Trees = append(slices.Clone(scope.Trees), trees...)
+	return scope, nil
+}
+
+// mergedTrees is, for pull request $2 of repository $1 (compared without case), its repository as
+// the record holds it, its branch, and the trees of the pull requests a merge of it reads
+// (workflow's merged): the open ones based on its branch (tellBaseMerged's OpenPullRequestsOnBase,
+// by the record's repository exactly), the ones whose stacked check waits on its branch
+// (openStackedChecks' StackedCheckWaits), and the ones whose branch is its recorded base or the
+// base $3 the merge names (stackedMergePath's rows of the base). No row is a pull request the
+// record does not hold.
+const mergedTrees = `select m.repo, m.branch, coalesce((select array_agg(distinct i.tree order by i.tree)
+	from pull_requests p join issues i on i.key = p.issue
+	where (p.repo = m.repo and p.base = m.branch and p.state = 'open')
+	   or (lower(p.repo) = lower(m.repo) and p.stacked_check_base = m.branch and p.stacked_check_base <> '')
+	   or (lower(p.repo) = lower(m.repo) and p.branch <> '' and p.branch in (m.base, $3))), '{}')
+	from pull_requests m where lower(m.repo) = lower($1) and m.number = $2`
+
+// withMergedTrees is scope holding, beside the merged pull request's tree, the trees of the pull
+// requests its merge reads (mergedTrees), read before the take, with the merged pull request's
+// branch as its base, which those reads read across trees (ProjectReadOfBase). A merged pull
+// request the record does not hold leaves scope as it is, and the take raises LGT03. A pull request
+// that joins the read's rows between this read and the take is of a tree the take does not hold:
+// a merge's write to it trips the write fence, and the merge runs again exclusive.
+func withMergedTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
+	merged := scope.Merged
+	var repo, branch string
+	var trees []string
+	err := tx.QueryRow(ctx, mergedTrees, merged.Repo, merged.Number, merged.Base).Scan(&repo, &branch, &trees)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return scope, nil
+	}
+	if err != nil {
+		return scope, fmt.Errorf("read the trees a merge of %s#%d reads: %w", merged.Repo, merged.Number, err)
+	}
+	scope.Trees = append(slices.Clone(scope.Trees), trees...)
+	if branch != "" {
+		scope.Base = &BaseRef{Repo: repo, Branch: branch}
+	}
 	return scope, nil
 }
 

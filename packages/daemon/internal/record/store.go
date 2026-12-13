@@ -2591,8 +2591,12 @@ func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue 
 	return nil
 }
 
+// StackedCheckWaits reads the pull requests of project whose stacked check waits on branch of
+// repo. It reads across trees, so a fact may make it only where its scope's base names that branch
+// (treelock.ProjectReadOfBase: a merge's scope, ForMergedPullRequest, holds the trees of those
+// pull requests, read before its take), and under the exclusive barrier.
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+	if err := treelock.ProjectReadOfBase(ctx, repo, branch); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after from pull_requests pr

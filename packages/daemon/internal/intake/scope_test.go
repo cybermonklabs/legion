@@ -57,8 +57,9 @@ func wantScopes() map[string][]scopeCase {
 		"PullRequestMergeability":     one(PullRequestMergeability{Repo: scopeRepo, Number: 7}, pr),
 		"PullRequestMergeStateUnread": one(PullRequestMergeStateUnread{Repo: scopeRepo, Number: 7}, pr),
 		"PullRequestReviewRequests":   one(PullRequestReviewRequests{Repo: scopeRepo, Number: 7}, pr),
-		// A merge tells the open pull requests based on its branch, of any tree (exclusive).
-		"PullRequestMerged": one(PullRequestMerged{Repo: scopeRepo, Number: 7}, exclusive),
+		// A merge holds its pull request's tree and those of the pull requests its reads touch,
+		// read before its take; its base is the merged branch (treelock.ForMergedPullRequest).
+		"PullRequestMerged": one(PullRequestMerged{Repo: scopeRepo, Number: 7, Base: "main"}, treelock.ForMergedPullRequest(scopeRepo, 7, "main")),
 		// A close and a dequeue take their pull request's tree; an unrecorded one raises LGT03 and
 		// runs exclusive (INFRA-6726's architect, until the replay of an unrecorded pull request's
 		// facts lands).
