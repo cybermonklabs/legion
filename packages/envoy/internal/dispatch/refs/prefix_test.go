@@ -346,14 +346,14 @@ func TestResolvePrefixReadsTheBlocksOfTheDocumentVersionNamed(t *testing.T) {
 	insertPrefixBlock(t, tx, notesID, notes, "bbbb11111", "The notes block.", 1)
 	wantSpec := Candidate{
 		Kind: "block", ID: "bbbb11110", Ref: "dispatch://CORE-1/spec#b-bbbb11110",
-		IssueKey: "CORE-1", FirstLine: "The spec block.",
+		IssueKey: "CORE-1", FirstLine: "The spec block.", FirstLinePiece: true,
 	}
 	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, "bbbb1111", Viewer{Human: true}); !reflect.DeepEqual(got, wantSpec) {
 		t.Fatalf("the block of the spec = %#v, want %#v", got, wantSpec)
 	}
 	wantNotes := Candidate{
 		Kind: "block", ID: "bbbb11111", Ref: "dispatch://CORE-1/artifact/notes#b-bbbb11111",
-		IssueKey: "CORE-1", FirstLine: "The notes block.",
+		IssueKey: "CORE-1", FirstLine: "The notes block.", FirstLinePiece: true,
 	}
 	if got := resolvedPrefix(t, tx, "block", Scope{Document: notes}, "bbbb1111", Viewer{Human: true}); !reflect.DeepEqual(got, wantNotes) {
 		t.Fatalf("the block of the notes = %#v, want %#v", got, wantNotes)
@@ -377,7 +377,7 @@ func TestResolvePrefixReadsTheBlocksOfTheDocumentVersionNamed(t *testing.T) {
 	insertPrefixBlockText(t, tx, notesID, "cccc11111", 1, &notesOne)
 	wantPinned := Candidate{
 		Kind: "block", ID: "cccc11110", Ref: "dispatch://CORE-1/spec#b-cccc11110",
-		IssueKey: "CORE-1", FirstLine: one,
+		IssueKey: "CORE-1", FirstLine: one, FirstLinePiece: true,
 	}
 	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec, Version: 1}, "cccc1111", Viewer{Human: true}); !reflect.DeepEqual(got, wantPinned) {
 		t.Fatalf("the block of the spec at version 1 = %#v, want %#v", got, wantPinned)
@@ -415,11 +415,11 @@ func TestResolvePrefixNamesTheBlockWrittenExactlyAsThePrefix(t *testing.T) {
 	for _, want := range []Candidate{
 		{
 			Kind: "block", ID: "deadbeef", Ref: "dispatch://CORE-1/spec#b-deadbeef",
-			IssueKey: "CORE-1", FirstLine: "The lowercase block.",
+			IssueKey: "CORE-1", FirstLine: "The lowercase block.", FirstLinePiece: true,
 		},
 		{
 			Kind: "block", ID: "Deadbeef", Ref: "dispatch://CORE-1/spec#b-Deadbeef",
-			IssueKey: "CORE-1", FirstLine: "The capitalised block.",
+			IssueKey: "CORE-1", FirstLine: "The capitalised block.", FirstLinePiece: true,
 		},
 	} {
 		if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, want.ID, Viewer{Human: true}); !reflect.DeepEqual(got, want) {
@@ -654,7 +654,7 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	insertPrefixBlockText(t, tx, planID, "cccc11110", 4, &rewritten)
 	wantGone := Candidate{
 		Kind: "block", ID: "eeee11110", Ref: "dispatch://CORE-1/artifact/plan#b-eeee11110",
-		IssueKey: "CORE-1", FirstLine: gone,
+		IssueKey: "CORE-1", FirstLine: gone, FirstLinePiece: true,
 	}
 	if got := resolvedPrefix(t, tx, "block", Scope{Document: plan, Version: 1}, "eeee1111", Viewer{}); !reflect.DeepEqual(got, wantGone) {
 		t.Fatalf("the block of the plan at version 1 = %#v, want %#v", got, wantGone)

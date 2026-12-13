@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Dispatch cross-build builder installs archived workspace dependencies without lifecycle scripts and keeps its explicit contract generation and build steps.
+time: 2026-12-08T18:33:32Z
+custom:
+  Issue: pr8173

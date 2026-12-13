@@ -9,6 +9,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -34,7 +35,7 @@ Check the head.
 		t.Fatalf("retype the paragraph with JSON check attributes: %v", err)
 	}
 	wantServes := []string{"dispatch://ACME-1/spec#b-r2", "dispatch://ACME-1/spec#b-r1"}
-	want := model.CheckBlock{
+	want := displaymodel.CheckBlock{
 		BlockID: "check-1", Run: "Run the merge test.", NegativeControl: "Use a stale head.",
 		Surface: "cli", When: "default_branch", CICheck: "merge-test", Subject: "production", Program: "dispatch",
 	}

@@ -8,7 +8,6 @@
 package cipherclient
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
@@ -17,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // accessField is the JSON field a token service names its access token in, built from parts so no
@@ -88,7 +89,7 @@ func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariabl
 					"issued_token_type": "urn:ietf:params:oauth:token-type:access_token", "expires_in": 3600,
 				}
 			})
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: pool, Log: slog.New(slog.NewTextHandler(&logged, nil)), HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatal(err)

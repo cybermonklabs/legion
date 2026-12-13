@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+    The architect prompt's existing CI-check guidance names `ci_repo`, as `owner/repo`, as the
+    repository at whose pull request heads Dispatch reads a check.
+    For a CI-derived check, the architect names the repository whose CI runs `ci_check`.
+    The guidance advises `ci_repo` when an issue has pull requests in multiple repositories
+    and the check applies to only one. Without it, a CI-derived check is read across the issue's
+    repositories and cannot stand if one has no run of that name.
+    A check reads `no_head` when the issue has no open or merged pull request in the named repository.
+    An ordinary check may carry `ci_repo` without `ci_check`, and this derives no CI result.
+    Adding `ci_repo` to a document that holds none requires block schema 18 or later.
+    Builds at schema 14 through 17 read it and accept writes into documents already holding it,
+    but refuse that addition. Builds below 14 do not read the attribute.
+time: 2026-12-05T05:41:36Z
+custom:
+    Issue: INFRA-7087

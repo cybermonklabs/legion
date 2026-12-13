@@ -1,27 +1,26 @@
 kind: Added
 body: |-
-    The block schema is version 16 (above version 15), and `GET /api/v1/schema/blocks`
-    serves it. This release creates the `check` type's `ci_repo`, which version 14 reads and
-    version 16 creates: a write that adds `ci_repo` to a document that does not already hold it
-    is taken, where a release at version 14 or 15 refuses it with
+    The block schema is version 18 (above version 17), and `GET /api/v1/schema/blocks` serves it.
+    This release creates the `check` type's `ci_repo`, which version 14 reads and version 18 creates.
+    A write may add `ci_repo` to a document that holds none. Builds at versions 14 through 17
+    refuse that addition with
     `this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`.
-    It holds the two rules of `ci_repo` for every check block a write adds or changes: a write
-    that leaves a check holding `ci_repo` with no `ci_check`, or a `ci_repo` that is not one
-    `owner/repo`, is refused `400 INVALID_CI_CHECK` with `check <id> (ci_repo "<value>"): <rule>`
-    and stores nothing.
-    The raise of the version also moves the `plan_role` block from being created from version 16
-    to being created from version 17, since this change does not write it, so this release creates
-    no `plan_role` either; it reads it as the release before does. Store migration
-    `20261205050631_graph_supertags_check_ci_repo_creatable` moves every block type from 15 to 16
-    and `plan_role`'s `creatable_since` from 16 to 17, keeps `waits_on_person: true` on `ask`, and
-    leaves the `check/ci_repo` attribute node and the nodes of `decision`, `reading`, `decision`'s
-    attributes and `ask`'s `shaped` as they are; it runs after
-    `20261201193844_graph_supertags_version_15`, which moves every block type to 15, and
-    `20261203111020_graph_supertags_ask_waits_on_person`, which marks `ask` as waiting on a person.
+    They continue to accept writes into documents already holding it.
+    `ci_repo` names the repository at whose pull request heads Dispatch reads the check.
+    For a CI-derived check, it names the repository whose CI runs `ci_check`.
+    An ordinary check may carry `ci_repo` without `ci_check`, and this derives no CI result.
+    A `ci_repo` that is not one valid `owner/repo` is refused with `400 INVALID_CI_CHECK`,
+    `check <id> (ci_repo "<value>"): <rule>`, and stores nothing.
 
-    Before this release, apply the prerequisite release described in the
-    `appliedBeforeLaterMigrations` comment in `cmd/dispatch/supertag_nodes_test.go`;
-    that comment holds the release inventory and census reasoning.
+    Migration `20261213213500_graph_supertags_check_ci_repo_creatable` follows
+    `20261211210457_graph_supertags_plan_task_issue` and requires it to be applied first.
+    It moves all eight block types from version 17 to 18 and defers creation of `plan_role`
+    and `plan_task.issue` from 18 to 19, retaining their read versions of 13 and 17.
+    It leaves `check/ci_repo` at read version 14 and creation version 18.
+    Every other schema field stays unchanged, including `ask.waits_on_person`, the task attributes
+    `size`, `skills` and `docs`, and the kind and position of `plan_task.issue`.
+    Its literal bounded writes update the nine schema nodes by primary key and append their tuples.
+    It reads and rewrites no application row.
 time: 2026-12-05T05:06:31Z
 custom:
     Issue: INFRA-7087

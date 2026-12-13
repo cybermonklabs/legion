@@ -105,6 +105,82 @@ func TestForcedOrderAnAcknowledgementIsAppliedAfterItReachesTheServer(t *testing
 	awaitAcknowledged(t, js, seq)
 }
 
+// ackProcessed is the hooked server's point the row below holds (testdata/hooked/v<version>/
+// server.patch): the acknowledgement ackProcess reports, once processAck has returned (nats-server
+// v2.15.1 server/consumer.go:5328, v2.15.3 consumer.go:5496, v2.10.29 consumer.go:3924) and before
+// processInboundAcks takes the next one. The goroutine holds no lock there either: processAck's
+// handlers take the consumer's lock to apply the acknowledgement and let go of it before
+// processAck returns. So while it is held the server still stores publishes, delivers messages
+// again and answers ConsumerInfo, and only the consumer's later acknowledgements wait.
+const ackProcessed = testnats.Point("ack.processed")
+
+// A nak is applied by the time the hooked server reports it processed (ackProcessed). nats-server
+// v2.15.1's processInboundAcks applies each acknowledgement it takes off the consumer's ack queue
+// through processAck (server/consumer.go:5328), which hands a nak to processNak (:2863-2864);
+// processNak puts the message on the consumer's redelivery queue and signals the consumer's
+// delivery loop (:3320-3323), whose own goroutine (loopAndGatherMsgs, :5389) delivers it again,
+// and returns before the hook reports ackProcessed. nats-server v2.10.29 orders them the same way
+// (consumer.go:3924, 2118-2119, 2466-2469 and 3984), and so does v2.15.3 (consumer.go:5496,
+// 2913-2914, 3418-3421 and 5557). The forced-order hand-over row of cmd/listener,
+// TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStreamOrder, rests on
+// this: it releases the next owner's pull request once the server reports every hand-over nak
+// processed, so no nak is still on its way to the consumer then.
+//
+// The row reads a push durable of heldStream's stream, made as the row above makes it. The control
+// first: a message delivered and naked, delivered again, and that delivery acknowledged; the
+// durable then reads the message acknowledged. Then the nak of a second message, whose report is
+// held at ackProcessed: the server delivers the message again while the hold holds, so the nak was
+// applied before the report. The acknowledgement of that delivery reaches the server (the flush
+// answers) and the durable reads the message still outstanding and its ack floor below it, so the
+// consumer applies no later acknowledgement while the report is held. Released, the durable reads
+// the message acknowledged.
+func TestForcedOrderANakIsAppliedWhenTheServerReportsItProcessed(t *testing.T) {
+	srv, hooks, conn, js := heldStream(t)
+	sub, err := conn.SubscribeSync(natsgo.NewInbox())
+	if err != nil {
+		t.Fatalf("subscribe the durable's deliver subject: %v", err)
+	}
+	if _, err := js.AddConsumer(ackStream, &natsgo.ConsumerConfig{
+		Durable: ackDurable, DeliverSubject: sub.Subject, FilterSubject: ackSubject,
+		AckPolicy: natsgo.AckExplicitPolicy, AckWait: time.Hour,
+	}); err != nil {
+		t.Fatalf("create the durable %s: %v", ackDurable, err)
+	}
+
+	// Control: no hold, so the naked message is delivered again and the acknowledgement of that
+	// delivery is applied.
+	msg, seq := publishAndDeliver(t, js, sub, "the unheld message")
+	nak(t, msg, "the unheld nak")
+	ackAndFlush(t, conn, redelivered(t, sub, seq, "the unheld message"), "the acknowledgement of the unheld redelivery")
+	awaitAcknowledged(t, js, seq)
+
+	// Held: the report of the second message's nak, parked once the consumer has applied the nak.
+	msg, seq = publishAndDeliver(t, js, sub, "the message whose nak's report is held")
+	hold := hooks.Hold(ackProcessed, testnats.OnServer(srv), testnats.Stream(ackStream), testnats.Subject(msg.Reply))
+	nak(t, msg, "the nak whose report is held")
+	reached := hold.Reached(t)
+	t.Logf("held %s", reached)
+	if reached.Seq != seq {
+		t.Fatalf("held %s, want the nak of the message at stream sequence %d", reached, seq)
+	}
+	// The nak was applied before its report: the server delivers the message again while the
+	// hold holds.
+	again := redelivered(t, sub, seq, "the message whose nak's report is held")
+	// The flush returns with the hold unreleased: the acknowledgement of that delivery reaches the
+	// server and waits on the consumer's ack queue behind the held report.
+	ackAndFlush(t, conn, again, "the acknowledgement of the held nak's redelivery")
+	info, err := js.ConsumerInfo(ackStream, ackDurable)
+	if err != nil {
+		t.Fatalf("read the durable %s while the nak's report is held: %v", ackDurable, err)
+	}
+	if info.NumAckPending != 1 || info.AckFloor.Stream >= seq {
+		t.Fatalf("while the report of the nak of the message at stream sequence %d is held, durable %s reads %s, want that message outstanding and its ack floor below it: the consumer applied an acknowledgement behind the held report",
+			seq, ackDurable, position(info))
+	}
+	hold.Release()
+	awaitAcknowledged(t, js, seq)
+}
+
 // publishAndDeliver publishes one message on ackSubject and receives it on sub, the durable's
 // subscriber, and answers it with its stream sequence, the one the publish was answered with.
 func publishAndDeliver(t *testing.T, js natsgo.JetStreamContext, sub *natsgo.Subscription, what string) (*natsgo.Msg, uint64) {
@@ -153,4 +229,27 @@ func awaitAcknowledged(t *testing.T, js natsgo.JetStreamContext, seq uint64) {
 		}
 		return position(info), info.AckFloor.Stream == seq && info.NumAckPending == 0
 	})
+}
+
+// nak gives msg back to the durable that delivered it, a publish of a nak to its reply subject
+// that asks for no answer.
+func nak(t *testing.T, msg *natsgo.Msg, what string) {
+	t.Helper()
+	if err := msg.Nak(); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+// redelivered receives the durable's next delivery on sub and answers it, failing t unless it is
+// the second delivery of the message at stream sequence seq, which what names.
+func redelivered(t *testing.T, sub *natsgo.Subscription, seq uint64, what string) *natsgo.Msg {
+	t.Helper()
+	msg, err := sub.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("%s was not delivered again after its nak: %v", what, err)
+	}
+	if meta, err := msg.Metadata(); err != nil || meta.Sequence.Stream != seq || meta.NumDelivered != 2 {
+		t.Fatalf("durable %s delivered %+v (%v) after the nak of %s, want its second delivery of the message at stream sequence %d", ackDurable, meta, err, what, seq)
+	}
+	return msg
 }

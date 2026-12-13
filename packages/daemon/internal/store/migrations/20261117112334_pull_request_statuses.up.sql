@@ -27,18 +27,13 @@
 -- (its clearGeneration does not touch this column), and the kept list then still carries the stamp
 -- of the head checked_head names. After the roll-forward the texts name each status of that list
 -- until a newer status of its context arrives, though the earlier release applied settlements it
--- never read the statuses of. The way back below, run before the roll-forward, clears the list.
+-- never read the statuses of. The way back that closes this header, run before the roll-forward,
+-- clears the list.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
--- .down.sql file exists — so the way back is the one transaction below, run with the daemon
--- stopped:
---
---   psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   alter table pull_requests drop column if exists statuses;
---   delete from schema_version where version = 20261117112334;
---   commit;
---   SQL
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its
+-- last paragraph (migrations.WayBack), run with the daemon stopped through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 --
 -- The drop and the delete of this migration's row go together. The release before this one needs
 -- neither, since it never names the column: the column would stand there unread. Both are owed to
@@ -48,4 +43,9 @@
 --
 -- What the drop costs is the kept statuses: after the roll-forward each pull request holds none
 -- until the next settlement of its head, and until then no text names one.
+--
+-- begin;
+-- alter table pull_requests drop column if exists statuses;
+-- delete from schema_version where version = 20261117112334;
+-- commit;
 alter table pull_requests add column statuses jsonb not null default '[]'::jsonb;

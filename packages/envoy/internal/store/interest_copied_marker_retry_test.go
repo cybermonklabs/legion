@@ -47,11 +47,12 @@ func (kv *countedUpdates) fences() []uint64 {
 // ErrInterestTopicsNotMerged, and the planned write with ErrInterestPlanConflict, after its
 // attempts.
 func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -62,13 +63,14 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 	counted := &countedUpdates{KeyValue: kv}
 	useKV(t, reg, counted)
 	for _, write := range rowWrites {
+		// Sequential: both writes use the parent's registry and counted bucket handle.
 		t.Run(write.name, func(t *testing.T) {
 			victim := "ses_copied_marker_retry_" + write.suffix
 			source := victim + "_source"
 			if _, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
 				t.Fatalf("register %s: %v", victim, err)
 			}
-			putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}})
+			putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}}, reg.now)
 			if err := kv.Delete(source); err != nil {
 				t.Fatalf("delete %s: %v", source, err)
 			}

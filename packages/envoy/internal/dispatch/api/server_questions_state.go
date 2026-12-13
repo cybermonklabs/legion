@@ -11,6 +11,11 @@ type serverQuestionsState struct {
 	// refs.DefaultQuestionBlocksCache(), the process's own, or a test's own that isolates one
 	// server's cache counters.
 	questionBlocksCache *refs.QuestionBlocksCache
+	// owedVersionTexts holds the block texts of the versions the references reads of a block of a
+	// document whose block index is owed parsed (owedBlockText), for the life of the process. Its
+	// zero value holds none, so every server, each test's own among them, starts with an empty
+	// one of its own.
+	owedVersionTexts refs.VersionTexts
 	// questionMapHooks holds test-only synchronization hooks inside readSourceQuestionMap; nil in
 	// production.
 	questionMapHooks *questionMapReadHooks

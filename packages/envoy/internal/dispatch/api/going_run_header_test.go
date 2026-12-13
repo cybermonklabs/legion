@@ -103,10 +103,9 @@ type runReads struct {
 // her words cut at 240 runes and no frame. The issue's count moves alike for both, since each
 // tuple points away from the node the run changed, her person node's count is one more for her,
 // its authored_by, and bob reads nothing of the run anywhere. Last, under the same run, she
-// removes an untouched document an earlier run of hers made, which holds that earlier run's
-// changed_by_run, and a document is made again under its title with no run header, which takes
-// the removed document's node: neither document's references hold a changed_by_run, to either
-// run.
+// deletes a document an earlier run of hers made, which holds that earlier run's changed_by_run,
+// and restores it: neither write makes a node statement, so after each the document's node is
+// live and holds the earlier run's changed_by_run alone, and none to her run.
 func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -393,52 +392,50 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	// She then removes, under the same run, an untouched document an earlier run of hers made:
-	// that run, recorded after every read above, makes a document on the issue under its own
-	// header, whose node then holds that run's changed_by_run. The removal is a write made for
-	// her run, which the run's window, moved an hour ahead, still admits after its terminal frame
-	// (withinGoingRun reads now() < ends_at, whatever frames the run holds). A document made again
-	// under the same title with no run header takes the removed one's node, and neither
-	// document's references hold a changed_by_run, to either run: the removal retracted the
-	// earlier run's and appended none of its own, and the remake holds none.
+	// She then deletes, under the same run, a document an earlier run of hers made: that run,
+	// recorded after every read above, makes a document on the issue under its own header, whose
+	// node then holds that run's changed_by_run. The delete, and the restore after it, are writes
+	// made for her run, which the run's window, moved an hour ahead, still admits after its
+	// terminal frame (withinGoingRun reads now() < ends_at, whatever frames the run holds). Each
+	// keeps the document's row and makes no node statement, so after each
+	// the document's references hold the earlier run's changed_by_run, which neither retracts, and
+	// none to her run, which neither appends: neither changed the document's node.
 	earlier, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's earlier run: %v", err)
 	}
-	const notes = "run-notes.md"
-	made := requestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": notes}, alice, earlier.ID)
+	made := requestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": "run-notes.md"}, alice, earlier.ID)
 	if made.Code != http.StatusCreated {
 		t.Fatalf("make the document under the earlier run %s's header: status=%d body=%s", earlier.ID, made.Code, made.Body.String())
 	}
-	removed := decodeBody[uploadedArtifact](t, made).Artifact
+	notes := decodeBody[uploadedArtifact](t, made).Artifact
 	documents := runDocumentRig{handler: handler, database: database, issue: issue, run: earlier.ID}
-	if got, want := documents.outOfDocument(t, "before the removal", removed.ID), []string{graphstore.KindInteraction + "/" + earlier.ID}; !slices.Equal(got, want) {
-		t.Fatalf("before the removal alice's references of the document %s (node artifact/%s) hold the changed_by_run %v, want %v, to the earlier run %s",
-			removed.ID, removed.RefKey, got, want, earlier.ID)
-	}
-	if state, held := documents.storedNode(t, "before the removal", removed.RefKey); state != graphstore.StateLive || len(held) != 1 ||
-		held[0].ToKind != graphstore.KindInteraction || held[0].ToID != earlier.ID {
-		t.Fatalf("before the removal the node artifact/%s is %s and states the changed_by_run %+v, want it live and stating one, to the earlier run %s",
-			removed.RefKey, state, held, earlier.ID)
-	}
-	removal := requestForRun(t, handler, http.MethodDelete, "/api/v1/artifacts/"+removed.ID, nil, alice, run.ID)
-	if removal.Code != http.StatusNoContent {
-		t.Fatalf("remove the document %s under run %s's header: status=%d body=%s, want 204", removed.ID, run.ID, removal.Code, removal.Body.String())
-	}
-	again := emptyDocument(t, handler, issue, notes)
-	if again.RefKey != removed.RefKey || again.ID == removed.ID {
-		t.Fatalf("the document made again is %s at %s, want a new document at the removed one's %s, so it is the same node",
-			again.ID, again.RefKey, removed.RefKey)
-	}
-	for _, document := range []struct{ what, id string }{{"removed document", removed.ID}, {"document made again under its title", again.ID}} {
-		if held := documents.outOfDocument(t, "after the removal and the remake", document.id); len(held) != 0 {
-			t.Errorf("alice's references of the %s %s (node artifact/%s) hold the changed_by_run %v, want none, to run %s or to the earlier run %s",
-				document.what, document.id, removed.RefKey, held, run.ID, earlier.ID)
+	requireTheEarlierRunsAlone := func(when string) {
+		t.Helper()
+		if got, want := documents.outOfDocument(t, when, notes.ID), []string{graphstore.KindInteraction + "/" + earlier.ID}; !slices.Equal(got, want) {
+			t.Errorf("%s alice's references of the document %s (node artifact/%s) hold the changed_by_run %v, want %v, to the earlier run %s alone and none to run %s",
+				when, notes.ID, notes.RefKey, got, want, earlier.ID, run.ID)
+		}
+		if state, held := documents.storedNode(t, when, notes.RefKey); state != graphstore.StateLive || len(held) != 1 ||
+			held[0].ToKind != graphstore.KindInteraction || held[0].ToID != earlier.ID {
+			t.Errorf("%s the node artifact/%s is %s and states the changed_by_run %+v, want it live and stating one, to the earlier run %s",
+				when, notes.RefKey, state, held, earlier.ID)
 		}
 	}
-	if state, held := documents.storedNode(t, "after the removal and the remake", again.RefKey); state != graphstore.StateLive || len(held) != 0 {
-		t.Errorf("the node artifact/%s of the document made again is %s and states the changed_by_run %+v, want it live and stating none, to run %s or to the earlier run %s",
-			again.RefKey, state, held, run.ID, earlier.ID)
+	requireTheEarlierRunsAlone("before the delete,")
+	for _, write := range []struct {
+		what, method, target string
+		status               int
+	}{
+		{"delete", http.MethodDelete, "/api/v1/artifacts/" + notes.ID, http.StatusNoContent},
+		{"restore", http.MethodPost, "/api/v1/artifacts/" + notes.ID + "/restores", http.StatusOK},
+	} {
+		response := requestForRun(t, handler, write.method, write.target, nil, alice, run.ID)
+		if response.Code != write.status {
+			t.Fatalf("the %s of the document %s under run %s's header: status=%d body=%s, want %d",
+				write.what, notes.ID, run.ID, response.Code, response.Body.String(), write.status)
+		}
+		requireTheEarlierRunsAlone("after the " + write.what + ",")
 	}
 }
 

@@ -68,8 +68,18 @@ func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
 		if seen[removed.Name] {
 			t.Errorf("%s is both a settings row and a removed setting", removed.Name)
 		}
+		seen[removed.Name] = true
 		if !name.MatchString(removed.Name) || removed.Replacement == "" {
 			t.Errorf("removed setting %+v, want a variable name and what replaced it", removed)
+		}
+	}
+	for _, retired := range retiredSettings {
+		if seen[retired.Name] {
+			t.Errorf("%s is retired and already listed in the settings table or removed settings", retired.Name)
+		}
+		seen[retired.Name] = true
+		if !name.MatchString(retired.Name) || retired.Replacement == "" {
+			t.Errorf("retired setting %+v, want a variable name and what replaced it", retired)
 		}
 	}
 }
@@ -679,14 +689,20 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	// Not parallel: its cases replace the process's default logger (logtest.SetDefault) and set
 	// environment variables for the whole process (t.Setenv).
 	cases := maps.Clone(settingReaderCases)
-	for _, row := range settings() {
-		test, ok := cases[row.Name]
+	runCase := func(name string) {
+		test, ok := cases[name]
 		if !ok {
-			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", row.Name)
-			continue
+			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", name)
+			return
 		}
-		t.Run(row.Name, test)
-		delete(cases, row.Name)
+		t.Run(name, test)
+		delete(cases, name)
+	}
+	for _, row := range settings() {
+		runCase(row.Name)
+	}
+	for _, retired := range retiredSettings {
+		runCase(retired.Name)
 	}
 	for name := range cases {
 		t.Errorf("a case for %s, which the settings table does not list", name)

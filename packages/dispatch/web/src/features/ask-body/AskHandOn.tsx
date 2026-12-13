@@ -26,6 +26,7 @@ import {
   badgeSelectTrigger,
   badgeSelectWrapper,
 } from "../issue/badge-select";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { Timestamp } from "../refs/Timestamp";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
@@ -152,7 +153,13 @@ function HandOnControl({
   write: AskHandOnWrite;
 }): ReactNode {
   const [wanted, setWanted] = useState(false);
-  const people = useQuery({ ...usersQuery(), enabled: wanted });
+  // A card far off the screen in a long list (`ReferenceReadsHeld`) follows the people list no
+  // more than it reads it, until it comes near.
+  const people = useQuery({
+    ...usersQuery(),
+    enabled: wanted,
+    subscribed: !useContext(ReferenceReadsHeld),
+  });
   const [open, setOpen] = useState(false);
   const page = usePageWords();
   // The trigger is held (`aria-disabled`, which keeps the focus on it) from the pick until the

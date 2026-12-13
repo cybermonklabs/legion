@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base": {
+      "type": "string"
+    },
+    "conflict_merges": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "forward_merge_only": {
+      "type": "boolean"
+    },
+    "from": {
+      "type": "string"
+    },
+    "read": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "read",
+    "base",
+    "from",
+    "to",
+    "forward_merge_only",
+    "conflict_merges"
+  ],
+  "type": "object"
+}

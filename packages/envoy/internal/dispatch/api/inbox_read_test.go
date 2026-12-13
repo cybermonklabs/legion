@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -172,7 +173,7 @@ func seedInboxReadOn(t *testing.T, options testServerOptions) inboxReadSeed {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	options.envoyURL = listener.URL
 	handler, database, _ := newTestServer(t, options)
 	seed := inboxReadSeed{handler: handler, database: database}
@@ -548,7 +549,7 @@ func markAllOnPlan(t *testing.T, deps Deps, plan storetest.Plan) http.Handler {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	served.inboxStatementBound = pastTheRun
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux
 }
 
@@ -720,7 +721,7 @@ func beginGateHold(t *testing.T, database *store.Store, what string) gateHold {
 		t.Fatalf("begin the transaction holding %s: %v", what, err)
 	}
 	hold := gateHold{tx: held, ended: &sync.Once{}}
-	t.Cleanup(hold.release)
+	testcleanup.Add(t, hold.release)
 	return hold
 }
 
