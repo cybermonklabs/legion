@@ -33,9 +33,8 @@ func PersonSeesProjectSQL(personExpr, memberExpr, projectAlias string) string {
 
 // PersonSeesProjectSQLIn is PersonSeesProjectSQL with every table it reads named under schema: ""
 // in a statement, which names its tables as the rest of the statement does, and "public." in a
-// function's body (access: sessionContentFunctionBody, projectMadePrivateFunctionBody), which runs
-// under its caller's search_path and so names each table by its schema, as session_clause_visible
-// does, rather than setting one.
+// function's body (access: sessionContentFunctionBody, projectMadePrivateFunctionBody), so its
+// table names cannot resolve to another schema.
 func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string) string {
 	return fmt.Sprintf(`/* project access: PersonSeesProjectSQL */ (%[3]s.owner = %[1]s
 		or exists (

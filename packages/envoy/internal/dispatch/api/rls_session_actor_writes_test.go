@@ -1466,9 +1466,24 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	both(http.MethodPost, "/issues", sessionActorWrite{setup: func(_ *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{body: map[string]any{"project": sweep.project, "title": fmt.Sprintf("An issue the sweep's session files %d", sweep.next()), "force": true}}
 	}})
-	both(http.MethodPatch, "/issues/{key}", onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
-		return map[string]any{"title": "The sweep's session renamed this issue"}
-	}))
+	both(http.MethodPatch, "/issues/{key}", sessionActorWrite{
+		setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+			issue, removed, added := sweep.issue(t), sweep.issue(t), sweep.issue(t)
+			sweep.as(t, session, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+				map[string]any{"blocked_by": []string{removed.Key}}, http.StatusOK)
+			return actorRequest{path: map[string]string{"key": issue.Key}, body: map[string]any{
+				"title": "The sweep's session renamed this issue", "needs_add": []string{added.Key}, "needs_remove": []string{removed.Key},
+			}, made: map[string]string{"added": added.Key, "removed": removed.Key}}
+		},
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			added, removed := sent.request.made["added"], sent.request.made["removed"]
+			requireBlockerChange(t, "the caller's blocker merge", decodeBody[blockerChangeAnswer](t, sent.response),
+				[]string{added}, []string{added}, []string{removed})
+			if stored := readTestIssue(t, sweep.handler, sent.request.path["key"]); !slices.Equal(stored.BlockedBy, []string{added}) {
+				t.Errorf("the caller's blocker merge stored %v, want [%s]", stored.BlockedBy, added)
+			}
+		},
+	})
 	claim := onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any { return map[string]any{} })
 	v1(http.MethodPost, "/issues/{key}/claim", claim)
 	v2(http.MethodPut, "/issues/{key}/claim", claim)

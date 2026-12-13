@@ -160,13 +160,21 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
 		allPublished(t, rig.database, private, public)
-		privateTopic := "notifications.dispatch.issue.PRIV-1.message.created"
-		item := onlyIn(t, rig.client, privateTopic, inPrivate(privateTopic), bus.ForwardMsgID(dispatchKey(private), inPrivate(privateTopic)))
-		if item.Topic != privateTopic {
-			t.Fatalf("the private copy's envelope names topic %q, want %q: the subject alone takes the form", item.Topic, privateTopic)
+		for _, privateTopic := range []string{
+			"notifications.dispatch.issue.PRIV-1.message.created",
+			"notifications.dispatch.issue.PRIV.PRIV-1.message.created",
+		} {
+			item := onlyIn(t, rig.client, privateTopic, inPrivate(privateTopic), bus.ForwardMsgID(dispatchKey(private), inPrivate(privateTopic)))
+			if item.Topic != privateTopic {
+				t.Fatalf("the private copy's envelope names topic %q, want %q: the subject alone takes the form", item.Topic, privateTopic)
+			}
 		}
-		publicTopic := "notifications.dispatch.issue.PUB-1.message.created"
-		onlyIn(t, rig.client, publicTopic, publicTopic, bus.ForwardMsgID(dispatchKey(public), publicTopic))
+		for _, publicTopic := range []string{
+			"notifications.dispatch.issue.PUB-1.message.created",
+			"notifications.dispatch.issue.PUB.PUB-1.message.created",
+		} {
+			onlyIn(t, rig.client, publicTopic, publicTopic, bus.ForwardMsgID(dispatchKey(public), publicTopic))
+		}
 	})
 
 	t.Run("document_event", func(t *testing.T) {
@@ -400,6 +408,7 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		destinations, _ := publishedDestinations(t, rig.database, event.ID)
 		want := []string{
 			"notifications.dispatch.issue.PRIV-1.message.created",
+			"notifications.dispatch.issue.PRIV.PRIV-1.message.created",
 			contracts.RoleTopicPrefix + role,
 			contracts.LegacyAgentSubject(claimant),
 		}
@@ -408,8 +417,8 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		if !slices.Equal(destinations, want) {
 			t.Fatalf("published_destinations = %v, want each public S: %v", destinations, want)
 		}
-		if copies := storedCopies(t, rig.client, contracts.PrivateSubject("PRIV", ">")); copies != 3 {
-			t.Fatalf("the stream holds %d messages in PRIV's form, want the topic copy, the forward and the claimant's copy", copies)
+		if copies := storedCopies(t, rig.client, contracts.PrivateSubject("PRIV", ">")); copies != 4 {
+			t.Fatalf("the stream holds %d messages in PRIV's form, want both topic copies, the forward and the claimant's copy", copies)
 		}
 	})
 
@@ -428,9 +437,13 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
 		allPublished(t, rig.database, event)
-		topic := "notifications.dispatch.issue.SWITCH-1.message.created"
-		private := contracts.PrivateSubject("SWITCH", topic)
-		onlyIn(t, rig.client, topic, private, bus.ForwardMsgID(dispatchKey(event), private))
+		for _, topic := range []string{
+			"notifications.dispatch.issue.SWITCH-1.message.created",
+			"notifications.dispatch.issue.SWITCH.SWITCH-1.message.created",
+		} {
+			private := contracts.PrivateSubject("SWITCH", topic)
+			onlyIn(t, rig.client, topic, private, bus.ForwardMsgID(dispatchKey(event), private))
+		}
 	})
 
 	t.Run("retry_keeps_id", func(t *testing.T) {
@@ -451,11 +464,15 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		}
 
 		allPublished(t, rig.database, event)
-		if sent := publisher.keeps.Load(); sent != 2 {
-			t.Fatalf("the outbox made %d stored publishes, want the lost one and its retry", sent)
+		if sent := publisher.keeps.Load(); sent != 3 {
+			t.Fatalf("the outbox made %d stored publishes, want both issue subjects and the lost copy's retry", sent)
 		}
-		topic := "notifications.dispatch.issue.PRIV-1.message.created"
-		onlyIn(t, rig.client, topic, inPrivate(topic), bus.ForwardMsgID(dispatchKey(event), inPrivate(topic)))
+		for _, topic := range []string{
+			"notifications.dispatch.issue.PRIV-1.message.created",
+			"notifications.dispatch.issue.PRIV.PRIV-1.message.created",
+		} {
+			onlyIn(t, rig.client, topic, inPrivate(topic), bus.ForwardMsgID(dispatchKey(event), inPrivate(topic)))
+		}
 	})
 
 	t.Run("expiry_notice_read", func(t *testing.T) {
@@ -519,10 +536,14 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
 		allPublished(t, rig.database, event)
-		topic := "notifications.dispatch.issue.CLOSE-1.message.created"
-		private := contracts.PrivateSubject("CLOSE", topic)
-		if item := onlyIn(t, rig.client, topic, private, bus.ForwardMsgID(dispatchKey(event), private)); item.Topic != topic {
-			t.Fatalf("the closing project's copy names topic %q, want %q", item.Topic, topic)
+		for _, topic := range []string{
+			"notifications.dispatch.issue.CLOSE-1.message.created",
+			"notifications.dispatch.issue.CLOSE.CLOSE-1.message.created",
+		} {
+			private := contracts.PrivateSubject("CLOSE", topic)
+			if item := onlyIn(t, rig.client, topic, private, bus.ForwardMsgID(dispatchKey(event), private)); item.Topic != topic {
+				t.Fatalf("the closing project's copy names topic %q, want %q", item.Topic, topic)
+			}
 		}
 	})
 }

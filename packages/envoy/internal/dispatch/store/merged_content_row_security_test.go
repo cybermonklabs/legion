@@ -70,3 +70,46 @@ func TestMergedContentTablesKeepTheirOwnersSight(t *testing.T) {
 		}
 	}
 }
+
+func TestThePlanTaskIssueSchemaIsReadableUnderTheRequestRole(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	system := openMigratedTestStore(t, latestVersion)
+	request, err := OpenRequestPoolForTest(ctx, system.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(request.Close)
+	const schemaStatement = `
+		select to_jsonb(n)::text, coalesce((
+			select jsonb_agg(to_jsonb(t) order by t.seq)::text
+			from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id
+		), '[]')
+		from graph_nodes n where n.kind = 'attribute' and n.id = 'plan_task/issue'`
+	var wantNode, wantTuples string
+	if err := system.Pool.QueryRow(ctx, schemaStatement).Scan(&wantNode, &wantTuples); err != nil {
+		t.Fatalf("read the shared plan_task.issue schema as owner: %v", err)
+	}
+	if wantTuples == "[]" {
+		t.Fatal("the owner's plan_task.issue schema has no tuples to compare")
+	}
+	for _, reader := range []struct {
+		name   string
+		viewer model.Viewer
+	}{
+		{"no viewer identity", model.Viewer{AnyPrivate: true}},
+		{"limited member", model.Viewer{Person: "alice@example.com", Restricted: true, AnyPrivate: true}},
+		{"open member", model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true}},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			var node, tuples string
+			if err := request.QueryRow(WithViewer(ctx, reader.viewer), schemaStatement).Scan(&node, &tuples); err != nil {
+				t.Fatalf("read the shared plan_task.issue schema: %v", err)
+			}
+			if node != wantNode || tuples != wantTuples {
+				t.Errorf("request-role plan_task.issue schema differs from the owner's:\nnode: %s\nwant: %s\ntuples: %s\nwant: %s",
+					node, wantNode, tuples, wantTuples)
+			}
+		})
+	}
+}

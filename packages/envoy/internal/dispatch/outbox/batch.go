@@ -76,10 +76,10 @@ type destination struct {
 
 const ownerTopicKey = "owner"
 
-// destinationKey names the subject family a session receives subject on, which is what the order
-// of an owner's events is kept on (planChains). Every subject an owner's events go to under
-// notifications.dispatch. - an issue's, a document's or a project's, one per event type - is one
-// family, the owner's topic family. Each notifications.agent.<session> subject is one, whichever
+// destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
+// events in order within each family. All subjects under notifications.dispatch. belong to that
+// owner's topic family, including both forms of an issue's subject and every event type.
+// Each notifications.agent.<session> subject is one family, whichever
 // route reaches it: the issue's session route, an author or follower route, a previous claimant's
 // notice. A role route's key is its holder's (destination.key). The topic family is the one key
 // that reaches sessions the outbox does not name, every session that follows the owner, so a send
