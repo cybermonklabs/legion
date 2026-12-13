@@ -94,6 +94,7 @@ The `start=` line gives that moment and the token's expiry, and each later `logi
 At its end the run closes its clients and the proxy, prints `closed` and `run_end`, waits 2 minutes, then reads the instance's log over `Start` to the end.
 It prints every `connection authorized` and `Credentials authentication failed` line of the login, the count of the second, each backend each client ran on with its birth set against setup and the windows, each client's first backend after each window, the distinct backends at the end of setup, which gate nothing, and the largest gap between a transaction's end and its backend's later record.
 A log that the run cannot read after its end prints `outcome=log-unreadable`: the run ended normally, its log conditions are decided from the independent read below, and its other conditions from its printed lines, each by the binary's rules.
+The backend report then comes from the independent read and the printed transaction lines by the same rules.
 
 ## The procedure
 

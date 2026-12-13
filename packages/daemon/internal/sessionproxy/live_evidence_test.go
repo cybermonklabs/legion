@@ -30,7 +30,7 @@ var liveWindows = [2]liveWindow{{70 * time.Minute, 80 * time.Minute}, {130 * tim
 type liveSchedule struct {
 	clients int
 	// setupStart opens the first client and setupSpan spreads the openings; setupCheck is the
-	// minute whose samples are followed by the setup-backend check, and end the last sample.
+	// minute that starts with the setup-backend check, and end the last sample.
 	setupStart, setupSpan, setupCheck, end time.Duration
 }
 
@@ -154,8 +154,9 @@ func liveBirth(births map[int32][]time.Time, pid int32, by time.Time) (time.Time
 	return born, !born.IsZero()
 }
 
-// liveSkew is how far after a sample's end its backend's record may be dated: the record is the
-// instance's clock and the sample's end the pod's. No PID is given again that soon.
+// liveSkew is how far the instance's clock, which dates each record, may be from the pod's, which
+// dates each sample and setup: a backend's record may come this far after the end of a sample it
+// served, and setup reaches this far past each end. No PID is given again that soon.
 const liveSkew = 2 * time.Second
 
 // birthOf is the birth of the backend pid that served a sample which ended at ended.
