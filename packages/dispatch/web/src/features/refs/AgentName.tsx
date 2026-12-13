@@ -6,7 +6,7 @@ import type { Actor, AskResolution } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
-import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
+import { type AgentState, useAgentTitles, useRegistryTitles } from "./agent-registry";
 import {
   AGENT_SPAN_CLASS,
   type AgentRef,
@@ -171,6 +171,16 @@ function agentInitials(name: string): string {
 }
 
 export interface AgentText {
+  /** The same session labels from the client's registry, without holding a name or starting a
+   *  read (`useCachedAgentText`). Candidate lists use these before filtering; drawn and addressed
+   *  parties hold their own names. */
+  readonly cached: Pick<AgentText, "author" | "label" | "sessionShown" | "sessionText">;
+  /** The naming generation the other methods hold names in, compared by identity: a new value at
+   *  each change of `useAgentText`'s sources or of `DraftNaming` and at each route change, and the
+   *  same across the registry's polls. A memo that keeps a method across polls depends on it, so
+   *  what it keeps calls the method again in each generation, which holds its names in the page's
+   *  set again (`one-line.ts`'s `useNamedActorsAuthor`). */
+  readonly generation: unknown;
   /** Who wrote a thing, as the new issue page names an author.
    *  Inside `NoTooltips`: a session as `sessionShown` names it there (by its registry title, else
    *  the title stamped on its write, else the page's word for an agent nothing names, and never by
@@ -213,7 +223,7 @@ export function actorLabelText(actor: Actor): string {
 /** `AgentText.author` inside `NoTooltips`: a session as `drawnSessionName` names it there, a
  *  person as `personAuthor` does, and no actor by the page's words for an author nobody
  *  recorded. */
-function authorName(actor: Actor | undefined, registry: AgentRegistry, words: PageWords): string {
+function authorName(actor: Actor | undefined, registry: RegistryTitles, words: PageWords): string {
   if (actor === undefined) return words.CONTROL_LABELS.unknown_author;
   if (!isSessionActor(actor)) {
     const { login, through } = personAuthor(actor, words);
@@ -272,30 +282,84 @@ function markedPersonName(
  * byline, chip, heading or sentence: that is `AgentName`. `label`, `part` and `sessionText` spell
  * a name by the rule `AgentName` draws by outside `NoTooltips`, on every surface, so text that is
  * stored or sent names the same session wherever it was written; `sessionShown` and `author` say
- * what `AgentName` draws on the surface they are read on. Reads the registry titles the cache
- * already holds and fetches nothing itself.
+ * what `AgentName` draws on the surface they are read on. Each source is a stable input to the
+ * text that names agents, compared by identity like a memo dependency. A changed source starts a
+ * naming generation, so removed names release their holds and memoized text recollects once.
+ * Use primitive values or stable query answers, never a fresh container on every render.
+ *
+ * Reads the registry titles the client already holds and fetches nothing itself; each session a
+ * name resolves goes into the page's set after commit (`useAgentTitles`), so its title stays
+ * current. `cached` formats candidates and event-time labels without registering them; a caller
+ * that reads `cached` alone takes `useCachedAgentText`, which makes no naming generation.
  */
-export function useAgentText(): AgentText {
-  const registry = useAgentRegistry(false);
-  const page = usePageWords();
+export function useAgentText(...sources: readonly [unknown, ...unknown[]]): AgentText {
+  const { name, registry } = useAgentTitles(...sources);
+  const cached = useCachedLabels(registry);
+  // Each method names in this generation what it resolves, then answers by the rule `cached`
+  // answers by (`labelText` for a label of any reference), so each label has its one rule.
   return useMemo(() => {
-    const label = (ref: AgentRef) => labelText(ref, registry);
+    const nameRef = (ref: AgentRef) => {
+      if (!("actor" in ref)) name(ref.sessionId);
+      else if (isSessionActor(ref.actor)) name(ref.actor.id);
+    };
+    const label = (ref: AgentRef) => {
+      nameRef(ref);
+      return labelText(ref, registry);
+    };
     return {
-      author: (actor: Actor | undefined) =>
-        page !== null
-          ? authorName(actor, registry, page)
-          : actor === undefined
-            ? ""
-            : label({ actor }),
-      initials: (actor: Actor) => agentInitials(resolveAgent({ actor }, registry).name),
+      cached,
+      generation: name,
+      author: (actor: Actor | undefined) => {
+        if (actor !== undefined) nameRef({ actor });
+        return cached.author(actor);
+      },
+      initials: (actor: Actor) => {
+        nameRef({ actor });
+        return agentInitials(resolveAgent({ actor }, registry).name);
+      },
       label: (actor: Actor) => label({ actor }),
       part: (part: AgentPart) => (typeof part === "string" ? part : label(part)),
-      sessionShown: (sessionId: string, storedTitle: string | undefined) =>
-        drawnSessionName({ sessionId, storedTitle }, registry, page).name,
-      sessionText: (sessionId: string, storedTitle: string | undefined) =>
-        resolveAgent({ sessionId, storedTitle }, registry).name,
+      sessionShown: (sessionId: string, storedTitle: string | undefined) => {
+        name(sessionId);
+        return cached.sessionShown(sessionId, storedTitle);
+      },
+      sessionText: (sessionId: string, storedTitle: string | undefined) => {
+        name(sessionId);
+        return cached.sessionText(sessionId, storedTitle);
+      },
     };
-  }, [page, registry]);
+  }, [cached, name, registry]);
+}
+
+/**
+ * `AgentText.cached` alone, for a caller that labels candidates or event-time parties and draws
+ * none of them as a name it keeps current: it reads the page's titles (`useRegistryTitles`) and
+ * makes no naming generation, so it holds no name in the page's set, starts no read, and gives a
+ * route change no reader to wait for.
+ */
+export function useCachedAgentText(): AgentText["cached"] {
+  return useCachedLabels(useRegistryTitles());
+}
+
+/** `AgentText.cached` by the titles `registry` holds, in the words of the page it is drawn on. */
+function useCachedLabels(registry: RegistryTitles): AgentText["cached"] {
+  const page = usePageWords();
+  return useMemo<AgentText["cached"]>(
+    () => ({
+      author: (actor) =>
+        page === null
+          ? actor === undefined
+            ? ""
+            : labelText({ actor }, registry)
+          : authorName(actor, registry, page),
+      label: (actor) => labelText({ actor }, registry),
+      sessionShown: (sessionId, storedTitle) =>
+        drawnSessionName({ sessionId, storedTitle }, registry, page).name,
+      sessionText: (sessionId, storedTitle) =>
+        resolveAgent({ sessionId, storedTitle }, registry).name,
+    }),
+    [page, registry]
+  );
 }
 
 /** The text before and after a resolution's actor. A withdrawal is the close of the ask's issue,

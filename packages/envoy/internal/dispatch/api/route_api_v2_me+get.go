@@ -39,7 +39,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"list read after those scopes. " +
 			"cut is their past read time in UTC, or null when there is no cut; this route reports the cut rather than " +
 			"reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"], the " +
-			"scope that proves it for its step records, its plans and its role-holder publications. sign_in_required " +
+			"scope that proves it for its step records, its plans and its role-holder publications. A project " +
+			"controller's own broker token, whose account entry the broker's BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS " +
+			"marks, answers [\"issue-create\"]: with DISPATCH_ISSUE_CREATE_SCOPE on, it creates issues only in the " +
+			"one project it names. sign_in_required " +
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +
@@ -52,12 +55,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"is system:serviceaccount:<namespace>:<name> for a pod, <repository>/<workflow path>@<ref> for a workflow, " +
 			"or the Google account's address. If the CLI cannot read origins, or origins is absent, it recognizes " +
 			"dashboard links only at its configured address. Older builds can omit sign_in_required. " +
-			"A browser session's scopes are [\"person\", \"approve\", \"p0\"]. A personal token returns its stored " +
+			"A browser session's scopes are [\"person\", \"approve\", \"p0\", \"issue-create\"]. A personal token returns its stored " +
 			"scopes. A confirmed box sign-in returns [\"person\", \"approve\"], in that order. An ordinary broker " +
 			"token acting for a person without approve returns [\"person\"]. A Dispatch sign-in returns its " +
 			"approved scopes in sorted order: [\"p0\", \"person\"], [\"person\"], [\"p0\"] or []. The shared and " +
 			"service-account tokens return []. Other admitted broker tokens return [], except for the daemon's " +
-			"legion-status scope and a read-only token's added read. An approve-only token is refused with " +
+			"legion-status scope, the project controller's issue-create scope and a read-only token's added read. An approve-only token is refused with " +
 			"403 APPROVE_ONLY_TOKEN. A read-only token may call read routes and marked caller-introspection routes " +
 			"only. This route reports its cut, not historical data. Historical reads use that cut. " +
 			"Marked caller-introspection routes answer without a cut. Other reads refuse a cut token with " +
