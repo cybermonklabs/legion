@@ -566,6 +566,8 @@ function createLink(): SessionLink {
 
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {
     switch (request.call) {
+      case "session.context":
+        return await writer.writeContext(engine, request.args)
       case "session.message": {
         const { eventId } = request.args
         const writing =

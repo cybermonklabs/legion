@@ -149,7 +149,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		issue := rig.issue(idleRigHeldStop)
 		session := rig.session(issue)
 		rig.awaitResumed(issue, 2)
-		rig.awaitTask(issue, "The wake is a message somebody sent to your session ("+session+")")
+		rig.awaitContext(issue, "The wake is a message somebody sent to your session ("+session+")")
 		// The daemon logged the wait, with an error that names the session and the issue whose
 		// release the wake waited for (workflow's listenerWakeInRelease).
 		if waited := rig.loggedWhere("an intake fact waits and is applied again after its delay", func(entry map[string]any) bool {
@@ -191,9 +191,8 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigDeliveredOnce(t, rig, issue, idleRigHeldStopMessage)
 		// The two reports are one wake: the take of one of them leaves the other nothing to
 		// take, since the role is coming back by then.
-		if prompts := rig.agents.prompts(issue.key, string(issue.role))[heldPrompts:]; len(prompts) != 1 || !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
-			t.Errorf("%s's woken role was given %v, want exactly one task that says its pod was released and brought back",
-				issue.key, idleRigTexts(prompts))
+		if prompts := rig.agents.prompts(issue.key, string(issue.role))[heldPrompts:]; len(prompts) != 0 {
+			t.Errorf("%s's ordinary message wake produced active prompts: %v", issue.key, idleRigTexts(prompts))
 		}
 		if started := rig.pods.starts(issue.pod); started != 2 {
 			t.Errorf("%s's pod was started %d times, want twice: once at the rig's start and once for the wake", issue.key, started)
@@ -210,6 +209,13 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	t.Run("EachWokenRoleGetsItsTaskOnceNamingTheWake", func(t *testing.T) {
 		for _, wake := range idleRigWakes(rig) {
 			prompts := rig.newPrompts(wake.issue)
+			if wake.issue.name == idleRigRoleWake || wake.issue.name == idleRigAgentWake {
+				contexts := rig.agents.role(wake.issue.key, string(wake.issue.role)).Contexts
+				if len(prompts) != 0 || len(contexts) != 1 || !strings.Contains(contexts[0].Text, wake.task) {
+					t.Errorf("%s's ordinary message wake has prompts=%v contexts=%v, want only one saved explanation", wake.issue.name, prompts, contexts)
+				}
+				continue
+			}
 			if len(prompts) != 1 {
 				t.Errorf("%s's woken role was given %d tasks, want exactly one: %v", wake.issue.name, len(prompts), idleRigTexts(prompts))
 				continue
@@ -280,9 +286,13 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// brought is on the record by now.
 	t.Run("ATaskWithNoPhaseReachesItsRoleWithNoAdoption", func(t *testing.T) {
 		for _, wake := range idleRigWakes(rig) {
-			if idleRigCount(rig.newPrompts(wake.issue), wake.task) == 0 {
-				t.Errorf("%s's woken role was never given its wake's task %q", wake.issue.name, wake.task)
-				continue
+			if wake.issue.name != idleRigRoleWake && wake.issue.name != idleRigAgentWake {
+				if idleRigCount(rig.newPrompts(wake.issue), wake.task) == 0 {
+					t.Errorf("%s's woken role was never given its wake's task %q", wake.issue.name, wake.task)
+					continue
+				}
+			} else if len(rig.newPrompts(wake.issue)) != 0 {
+				t.Errorf("%s's explanation became an active task", wake.issue.name)
 			}
 			if frames := rig.newAdoptions(wake.issue); len(frames) != 0 {
 				t.Errorf("%s's woken role was sent %d adopt-working-copy frames since its release, want none: its wake's task names no phase: %+v",
@@ -333,9 +343,9 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		})
 		idleRigKeptNothing(t, status, body, idleRigRoleLapsed)
 		rig.awaitResumed(issue, 2)
-		rig.awaitTask(issue, "The wake is a message somebody published to your role topic ("+token+")")
-		if prompts := rig.newPrompts(issue); len(prompts) != 1 {
-			t.Fatalf("the woken role was given %v, want exactly one task", idleRigTexts(prompts))
+		rig.awaitContext(issue, "The wake is a message somebody published to your role topic ("+token+")")
+		if prompts := rig.newPrompts(issue); len(prompts) != 0 {
+			t.Fatalf("the unavailable original produced active explanation prompts: %v", idleRigTexts(prompts))
 		}
 		// Nothing was kept, so the woken session is given nothing until the sender tries again;
 		// its next attempt reaches it, once.
@@ -476,22 +486,17 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		// The resume is the claim's; the task reaches its agent once the replacement pod is up and
 		// the delivery's own retry has found it, which is a few seconds later. Either wake may be
 		// the one that took it, so this waits for the task rather than for one wake's wording.
-		idleRigEventually(t, "the task the wake gave "+issue.key+"'s woken role", func() bool {
-			return len(rig.newPrompts(issue)) > 0
+		idleRigEventually(t, "the saved wake context of "+issue.key, func() bool {
+			return len(rig.agents.role(issue.key, string(issue.role)).Contexts) > 0
 		})
-		prompts := rig.newPrompts(issue)
-		if len(prompts) != 1 {
-			t.Fatalf("the woken role of %s was given %d tasks after the restart, want exactly one: %v",
-				issue.key, len(prompts), idleRigTexts(prompts))
+		contexts := rig.agents.role(issue.key, string(issue.role)).Contexts
+		if len(contexts) != 1 || len(rig.newPrompts(issue)) != 0 {
+			t.Fatalf("the restarted wake has contexts=%v prompts=%v, want one context and no explanation prompt", contexts, rig.newPrompts(issue))
 		}
 		role := "The wake is a message somebody published to your role topic (" + token + ")"
 		agent := "The wake is a message somebody sent to your session (" + session + ")"
-		if !strings.Contains(prompts[0].Text, role) && !strings.Contains(prompts[0].Text, agent) {
-			t.Errorf("the woken role of %s was given %q, want a task naming the role message or the direct message",
-				issue.key, prompts[0].Text)
-		}
-		if !strings.Contains(prompts[0].Text, idleRigWakePreamble) {
-			t.Errorf("%s's task does not say its pod was released and brought back: %q", issue.key, prompts[0].Text)
+		if !strings.Contains(contexts[0].Text, role) && !strings.Contains(contexts[0].Text, agent) {
+			t.Errorf("wake context names neither original wake: %q", contexts[0].Text)
 		}
 		// The role message was kept for the role's next holder, so the claim the wake's own pod
 		// makes is what hands it over (drainKeptRole) and it reaches the woken session once:
@@ -596,7 +601,11 @@ func idleRigWakeAll(t *testing.T, rig *idleWakeRig) {
 	// (outbox's start executor). A wake's task therefore reaches its woken role strictly after
 	// the resume above, so every wake waits for its own task as well.
 	for _, wake := range idleRigWakes(rig) {
-		rig.awaitTask(wake.issue, wake.task)
+		if wake.issue.name == idleRigRoleWake || wake.issue.name == idleRigAgentWake {
+			rig.awaitContext(wake.issue, wake.task)
+		} else {
+			rig.awaitTask(wake.issue, wake.task)
+		}
 	}
 	for _, issue := range []idleRigIssue{delivery, checks, role, agent, backstop} {
 		// A second pod was made for the wake. Whether one stands now is not asserted: a woken pod
@@ -709,9 +718,9 @@ func idleRigKeptWakesAndReaches(t *testing.T, rig *idleWakeRig, issue idleRigIss
 	})
 	idleRigKept(t, status, body, reason)
 	rig.awaitResumed(issue, 2)
-	rig.awaitTask(issue, "The wake is a message somebody published to your role topic ("+token+")")
-	if prompts := rig.newPrompts(issue); len(prompts) != 1 {
-		t.Fatalf("the woken role of %s was given %v, want exactly one task", issue.key, idleRigTexts(prompts))
+	rig.awaitContext(issue, "The wake is a message somebody published to your role topic ("+token+")")
+	if prompts := rig.newPrompts(issue); len(prompts) != 0 {
+		t.Fatalf("the ordinary role-message wake produced active prompts: %v", idleRigTexts(prompts))
 	}
 	idleRigDeliveredOnce(t, rig, issue, message)
 }
@@ -912,7 +921,7 @@ func (r *idleWakeRig) awaitFollowedTopicWake(t *testing.T, issue idleRigIssue, t
 		t.Fatalf("the topic publish answered %d %s, want it taken", status, body)
 	}
 	r.awaitResumed(issue, 2)
-	r.awaitTask(issue, "The wake is a message published on a topic your session follows (`"+topic+"`)")
+	r.awaitContext(issue, "The wake is a message published on a topic your session follows (`"+topic+"`)")
 	idleRigDeliveredOnce(t, r, issue, message)
 	var followed int
 	resumes := r.resumesOf(issue)
@@ -989,6 +998,13 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 	r.t.Helper()
 	idleRigEventually(r.t, "the woken role of "+issue.key+" given its wake's task", func() bool {
 		return idleRigCount(r.newPrompts(issue), want) >= 1
+	})
+}
+
+func (r *idleWakeRig) awaitContext(issue idleRigIssue, want string) {
+	r.t.Helper()
+	idleRigEventually(r.t, "the saved wake context of "+issue.key, func() bool {
+		return idleRigCount(r.agents.role(issue.key, string(issue.role)).Contexts, want) >= 1
 	})
 }
 

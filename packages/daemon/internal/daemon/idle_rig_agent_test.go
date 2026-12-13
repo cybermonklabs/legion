@@ -63,6 +63,10 @@ type idleRigRole struct {
 	Prompts     []idleRigMessage
 	Messages    []idleRigMessage
 	Adoptions   []idleRigAdoption
+	Contexts    []idleRigMessage
+	ContextAcks int
+	Turns       []idleRigTurn
+	Discarded   []idleRigMessage
 }
 
 // idleRigMessage is one message a role process recorded, with the moment it arrived. Delivery is
@@ -72,7 +76,14 @@ type idleRigMessage struct {
 	ID       string
 	Delivery string
 	Text     string
+	EventID  string
+	WakeKind string
 	At       time.Time
+}
+
+type idleRigTurn struct {
+	ID, Cause, EventID string
+	StartedAt, EndedAt time.Time
 }
 
 // idleRigAdoption is one adopt-working-copy frame a role process was sent, recorded before the
@@ -136,6 +147,12 @@ type idleRigPlan struct {
 	StopDelaySeconds            int      `json:"stopDelaySeconds"`
 	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
 	HoldsBeforeEnvoy            bool     `json:"holdsBeforeEnvoy"`
+	TakeEventTurns             bool     `json:"takeEventTurns"`
+	HoldEventReceipt           bool     `json:"holdEventReceipt"`
+	HoldEventTurn              bool     `json:"holdEventTurn"`
+	HoldWakeContext            bool     `json:"holdWakeContext"`
+	SkipEvent                  bool     `json:"skipEvent"`
+	EventExpired               bool     `json:"eventExpired"`
 }
 
 // idleRigAgents is the rig's own service: it hands each role process the boot token its pod's
@@ -214,6 +231,9 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 	copied.Prompts = append([]idleRigMessage(nil), seen.Prompts...)
 	copied.Messages = append([]idleRigMessage(nil), seen.Messages...)
 	copied.Adoptions = append([]idleRigAdoption(nil), seen.Adoptions...)
+	copied.Contexts = append([]idleRigMessage(nil), seen.Contexts...)
+	copied.Turns = append([]idleRigTurn(nil), seen.Turns...)
+	copied.Discarded = append([]idleRigMessage(nil), seen.Discarded...)
 	return copied
 }
 
@@ -316,7 +336,7 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 // under Messages would read as one the session was given, which is the list
 // ARoleMessageThatKeepsNothingStillWakesTheRole reads for a woken session that was given nothing.
 func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Kind, ID, Delivery, Text, Identity string }
+	var request struct{ Pod, Role, Kind, ID, Delivery, Text, Identity, Cause, EventID, WakeKind string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -328,10 +348,26 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 		seen = &idleRigRole{}
 		a.roles[key] = seen
 	}
-	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Text: request.Text, At: time.Now().UTC()}
+	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Text: request.Text, EventID: request.EventID, WakeKind: request.WakeKind, At: time.Now().UTC()}
 	switch request.Kind {
 	case "prompt":
 		seen.Prompts = append(seen.Prompts, message)
+	case "event-skipped", "event-expired":
+		seen.Discarded = append(seen.Discarded, message)
+	case "context":
+		if !slices.ContainsFunc(seen.Contexts, func(old idleRigMessage) bool { return old.ID == message.ID }) {
+			seen.Contexts = append(seen.Contexts, message)
+		}
+	case "context-ack":
+		seen.ContextAcks++
+	case "turn-start":
+		seen.Turns = append(seen.Turns, idleRigTurn{ID: request.ID, Cause: request.Cause, EventID: request.EventID, StartedAt: message.At})
+	case "turn-end":
+		for i := range seen.Turns {
+			if seen.Turns[i].ID == request.ID {
+				seen.Turns[i].EndedAt = message.At
+			}
+		}
 	case "adopt":
 		seen.Adoptions = append(seen.Adoptions, idleRigAdoption{ID: request.ID, Identity: request.Identity, Ahead: len(seen.Prompts)})
 	default:
@@ -518,6 +554,9 @@ type idleRigRoleProcess struct {
 	// refresh in flight, so its last registration lands before the daemon dates the stop.
 	refreshMu sync.Mutex
 	stopped   bool
+	turnMu sync.Mutex
+	busyMu sync.Mutex
+	busy   bool
 }
 
 // newIdleRigRoleProcess builds the role process from its pod's environment and from argv, the
@@ -621,6 +660,7 @@ func (p *idleRigRoleProcess) run() error {
 	if err := p.reportActivity(); err != nil {
 		return err
 	}
+	go p.watchWakeContext()
 	go p.watchActivity()
 	// Once the process ends, the listener holds what the daemon's clean stop of a role's session
 	// leaves (notify's DeleteSession, DELETE /v1/sessions/<id>): the session's record gone and its
@@ -828,6 +868,33 @@ func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
 			fmt.Fprintf(os.Stderr, "idle rig role process: record a message for %s: %v\n", p.session, err)
 			return
 		}
+		plan, err := p.plan()
+		if err != nil {
+			return
+		}
+		if plan.TakeEventTurns && (plan.SkipEvent || plan.EventExpired) {
+			kind := "event-skipped"
+			if plan.EventExpired {
+				kind = "event-expired"
+			}
+			if err := p.post(p.rig+"/agent/record", map[string]any{"pod": p.pod, "role": p.role,
+				"kind": kind, "id": item.EventID, "text": item.text()}, nil); err != nil {
+				return
+			}
+		}
+		if plan.TakeEventTurns && !plan.SkipEvent && !plan.EventExpired {
+			for plan.HoldEventReceipt {
+				time.Sleep(idleRigPoll)
+				plan, err = p.plan()
+				if err != nil {
+					return
+				}
+			}
+			if err := p.takeTurn("event", item.EventID, "", ""); err != nil {
+				fmt.Fprintf(os.Stderr, "idle rig role process: event turn: %v\n", err)
+				return
+			}
+		}
 	}
 	p.reply(msg, idleRigRelayDone)
 }
@@ -1000,7 +1067,7 @@ func (p *idleRigRoleProcess) serve() error {
 				return err
 			}
 		case shimwire.GetState:
-			streaming := false
+			streaming := p.streaming()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			if err := p.writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}); err != nil {
 				return err
@@ -1050,6 +1117,9 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 	}, nil); err != nil {
 		return err
 	}
+	if p.streaming() {
+		return p.writer.WriteFrame(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: "busy", Code: shimwire.CodeSessionBusy})
+	}
 	if err := p.writer.WriteFrame(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true}); err != nil {
 		return err
 	}
@@ -1058,13 +1128,7 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		return err
 	}
 	if plan.TakeTurn {
-		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
-			return err
-		}
-		if err := p.writer.WriteFrame(shimwire.AgentEnd{}); err != nil {
-			return err
-		}
-		if err := p.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true}); err != nil {
+		if err := p.takeTurn("prompt", "", prompt.DeliveryID, prompt.ID); err != nil {
 			return err
 		}
 	}
@@ -1072,6 +1136,101 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 	// releases no pod whose session has said nothing since its last turn, and a task
 	// acknowledged is a turn as far as that rule reads it (claim.ReadSessionWork).
 	return p.reportActivity()
+}
+
+func (p *idleRigRoleProcess) streaming() bool {
+	p.busyMu.Lock()
+	defer p.busyMu.Unlock()
+	return p.busy
+}
+
+func (p *idleRigRoleProcess) takeTurn(cause, eventID, delivery, promptID string) error {
+	p.turnMu.Lock()
+	defer p.turnMu.Unlock()
+	p.busyMu.Lock()
+	p.busy = true
+	p.busyMu.Unlock()
+	defer func() {
+		p.busyMu.Lock()
+		p.busy = false
+		p.busyMu.Unlock()
+	}()
+	id := fmt.Sprintf("%s/%s/%d", p.epoch, cause, time.Now().UnixNano())
+	record := func(kind string) error {
+		return p.post(p.rig+"/agent/record", map[string]any{"pod": p.pod, "role": p.role,
+			"kind": kind, "id": id, "cause": cause, "eventID": eventID, "delivery": delivery}, nil)
+	}
+	if err := record("turn-start"); err != nil {
+		return err
+	}
+	if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
+		return err
+	}
+	if cause == "event" {
+		for {
+			plan, err := p.plan()
+			if err != nil {
+				return err
+			}
+			if !plan.HoldEventTurn {
+				break
+			}
+			time.Sleep(idleRigPoll)
+		}
+	}
+	if err := p.writer.WriteFrame(shimwire.AgentEnd{}); err != nil {
+		return err
+	}
+	if promptID != "" {
+		if err := p.writer.WriteFrame(shimwire.PromptResult{ID: promptID, AgentInvoked: true}); err != nil {
+			return err
+		}
+	}
+	if err := p.reportActivity(); err != nil {
+		return err
+	}
+	return record("turn-end")
+}
+
+func (p *idleRigRoleProcess) watchWakeContext() {
+	for {
+		if err := p.readWakeContext(); err != nil {
+			fmt.Fprintf(os.Stderr, "idle rig role process: wake context: %v\n", err)
+		}
+		time.Sleep(idleRigPoll)
+	}
+}
+
+func (p *idleRigRoleProcess) readWakeContext() error {
+	plan, err := p.plan()
+	if err != nil || plan.HoldWakeContext {
+		return err
+	}
+	body := map[string]any{"claimToken": string(p.claimToken), "sessionId": p.session, "secret": p.secret}
+	var answer struct {
+		Contexts []struct {
+			ID, Content, WakeKind, EventID string
+		} `json:"contexts"`
+	}
+	if err := p.postDaemon(p.daemon+"/legion/v1/claims/context", body, &answer); err != nil {
+		return err
+	}
+	saved := make([]string, 0, len(answer.Contexts))
+	for _, row := range answer.Contexts {
+		if err := p.post(p.rig+"/agent/record", map[string]any{"pod": p.pod, "role": p.role,
+			"kind": "context", "id": row.ID, "text": row.Content, "wakeKind": row.WakeKind, "eventID": row.EventID}, nil); err != nil {
+			return err
+		}
+		saved = append(saved, row.ID)
+	}
+	if len(saved) == 0 {
+		return nil
+	}
+	body["saved"] = saved
+	if err := p.postDaemon(p.daemon+"/legion/v1/claims/context", body, nil); err != nil {
+		return err
+	}
+	return p.post(p.rig+"/agent/record", map[string]any{"pod": p.pod, "role": p.role, "kind": "context-ack"}, nil)
 }
 
 // next is the daemon's next frame on the worker stream, read with no deadline, as the shim reads

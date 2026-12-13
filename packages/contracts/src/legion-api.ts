@@ -2533,6 +2533,29 @@ export const LegionOwedResponse = z
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
 
+const wakeContextId = z.string().regex(/^[1-9][0-9]*(?![\s\S])/);
+
+/** Stable outbox identity lets a host journal a repeated read without duplicating its context. */
+export const LegionWakeContext = z.object({
+  id: wakeContextId,
+  content: nonEmptyString,
+  wakeKind: nonEmptyString,
+  eventId: nonEmptyString.optional(),
+});
+
+/** `POST /legion/v1/claims/context` acknowledges only durable host context.
+ * It cannot confirm a task, change serving state or mark losses told. */
+export const LegionContextRequest = z.strictObject({
+  claimToken: nonEmptyString,
+  sessionId: nonEmptyString,
+  secret: nonEmptyString,
+  saved: z.array(wakeContextId).optional(),
+});
+
+export const LegionContextResponse = z.object({
+  contexts: z.array(LegionWakeContext),
+});
+
 /** `api.ReleaseRecord` — one issue pod the daemon released: the run it released, the roles whose
  * claims it suspended (sorted, as the store holds them), when the release completed, and the size
  * of the git bundle of unpushed work it saved, zero when the workspace held none. `roles` is
@@ -4022,4 +4045,11 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   // the work it gives by `work`, and sends the architect notice to `architect`, as the stall
   // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104).
   LegionOwedResponse: ["owes", "work", "architect"],
+  LegionContextResponse: [
+    "contexts",
+    "contexts[].id",
+    "contexts[].content",
+    "contexts[].wakeKind",
+    "contexts[].eventId",
+  ],
 };

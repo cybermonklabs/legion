@@ -14,6 +14,13 @@ remedy, when no `@sjawhar/pi-envoy` is loaded, when the loaded one speaks anothe
 version, or when the pre-split package is still installed beside it (`envoyPluginRefusal` in
 `extensions/legion.ts`), and exits the process, which the daemon sees as a failed launch.
 
+Idle-release message-wake explanations use a separate daemon context inbox.
+The extension journals each stable context ID in the session transcript before it acknowledges the daemon.
+The context hook supplies one copy to the next model request, including after restart or prompt recovery.
+Context alone starts no turn and never steers a running turn.
+The original Envoy message retains its ordinary delivery path.
+Review-round entry information and recreated-workspace disclosures remain available.
+
 ## Installing both into the daemon's profile
 
 The Legion daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses to start
@@ -115,8 +122,18 @@ bun run typecheck   # renders the Dispatch API types from the documents first, t
 bunx biome check extensions/ src/ preload/
 ```
 
-The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
-binary and `LEGION_TEST_NATS_URL` a NATS server, except on GitHub Actions, where they never skip:
+The real-binary tests (`extensions/*-omp.test.ts`) usually skip unless `LEGION_TEST_OMP` names an Oh My Pi
+binary and `LEGION_TEST_NATS_URL` a NATS server. On GitHub Actions they never skip.
+The required daemon-context proof never skips on any host.
+It refuses missing or unusable inputs and checks the executable against `.omp-pin`.
+Its real journal-write refusal requires a non-root Linux user and an isolated, disposable NATS server.
+Run it outside a shared issue pod:
+
+```sh
+LEGION_TEST_OMP=<absolute-pinned-omp> LEGION_TEST_NATS_URL=<isolated-nats> bun test --timeout 300000 extensions/daemon-context-omp.test.ts -t '^daemon context persists without a turn across busy delivery and prompt recovery$'
+```
+
+Run the other real-binary tests with the same fixtures:
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=<nats> bun test ./extensions/*-omp.test.ts

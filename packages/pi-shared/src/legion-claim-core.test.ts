@@ -158,6 +158,101 @@ test("registers, runs afterRegister, records the capability, then readies withou
   expect(lines).toEqual([`re-ran claims/ready after role ${claimToken} was reregistered`]);
 });
 
+test("wake context starts after the capability without waiting for its read before ready or the role claim", async () => {
+  const stopping = new AbortController();
+  const read = Promise.withResolvers<{ contexts: [] }>();
+  const { host, steps, firstTurn, lines } = claimHost({});
+  let readSignal: AbortSignal | undefined;
+  const booted = await bootLegionClaim({
+    ...host,
+    signal: stopping.signal,
+    saveWakeContext: async () => {
+      throw new Error("the stopped read must save nothing");
+    },
+    daemon: {
+      ...host.daemon,
+      context: async (input, options) => {
+        steps.push(`claims/context ${JSON.stringify(input)}`);
+        readSignal = options?.signal;
+        options?.signal?.addEventListener("abort", () => read.reject(options?.signal?.reason), {
+          once: true,
+        });
+        return read.promise;
+      },
+    },
+  });
+  try {
+    expect(steps.slice(0, 5)).toEqual([
+      `claims/register ${JSON.stringify(registration)}`,
+      "onFirstTurn",
+      "setCapability",
+      `claims/context ${JSON.stringify({
+        claimToken,
+        sessionId: registration.sessionId,
+        secret: registered.secret,
+      })}`,
+      `claims/ready ${readyBody()}`,
+    ]);
+    expect(readSignal).toBe(stopping.signal);
+    firstTurn()?.();
+    await booted.claimed;
+    expect(steps.at(-1)).toBe(`claimRole ${claimToken}`);
+  } finally {
+    stopping.abort();
+    read.resolve({ contexts: [] });
+  }
+  expect(readSignal?.aborted).toBeTrue();
+  expect(lines).toEqual([]);
+});
+
+test("wake context durable saving does not delay ready and an abort leaves its ID unacknowledged", async () => {
+  const stopping = new AbortController();
+  const append = Promise.withResolvers<void>();
+  const saved = Promise.withResolvers<void>();
+  const { host, steps } = claimHost({});
+  const requests: unknown[] = [];
+  const row = {
+    id: "2",
+    content: "The original message may be unavailable. Review entry: entry-208.",
+    wakeKind: "role_message",
+    eventId: "event-208",
+  };
+  const booted = await bootLegionClaim({
+    ...host,
+    signal: stopping.signal,
+    saveWakeContext: async (context) => {
+      expect(context).toEqual(row);
+      saved.resolve();
+      await append.promise;
+    },
+    daemon: {
+      ...host.daemon,
+      context: async (input) => {
+        requests.push(input);
+        return { contexts: [row] };
+      },
+    },
+  });
+  try {
+    await saved.promise;
+    expect(steps).toContain(`claims/ready ${readyBody()}`);
+    expect(requests).toEqual([
+      {
+        claimToken,
+        sessionId: registration.sessionId,
+        secret: registered.secret,
+      },
+    ]);
+    stopping.abort();
+    append.resolve();
+    await booted.claimed;
+    expect(requests).toHaveLength(1);
+  } finally {
+    stopping.abort();
+    append.resolve();
+  }
+});
+
 for (const status of [400, 403, 409]) {
   test(`a ${status} at claims/register is logged and stops the agent, claiming nothing`, async () => {
     const { host, steps, lines } = claimHost({
