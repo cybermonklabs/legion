@@ -783,7 +783,7 @@ export function GraphViewBody({
  *  holds them, and the key of the issue a node of another issue belongs to. A child issue's row
  *  draws its key and no author, since the read gives a child none (R16.14). */
 function GraphAttribution({ issueKey, row }: { issueKey: string; row: GraphRow }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(row.node);
   const { node } = row;
   if (row.kind === "issue") {
     return (

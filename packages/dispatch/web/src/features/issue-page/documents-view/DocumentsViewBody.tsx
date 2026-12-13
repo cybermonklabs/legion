@@ -36,11 +36,7 @@ import {
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "../../artifacts/CreateDocument";
-import {
-  CLOSED_ISSUE_REMOVE_REFUSAL,
-  RemoveDocument,
-  removalIsOffered,
-} from "../../artifacts/DocumentWayBack";
+import { RemoveDocument, removalIsOffered } from "../../artifacts/DocumentWayBack";
 import { ApprovalChip } from "../../doc/ApprovalChip";
 import { AgentName } from "../../refs/AgentName";
 import { CopyRefButton } from "../../refs/CopyRefButton";
@@ -112,7 +108,6 @@ interface CollectionProps {
   readonly onDialog: (dialog: FolderDialogState) => void;
   readonly pending: boolean;
   readonly writable: boolean;
-  readonly isClosed: boolean;
   readonly Rows: DocumentsRowsRenderer;
 }
 
@@ -197,10 +192,7 @@ function DocumentRow({
           {DOCUMENTS_WORDS.move}
         </button>
         {document !== undefined && removalIsOffered(document) ? (
-          <RemoveDocument
-            artifact={document}
-            refusal={collection.isClosed ? CLOSED_ISSUE_REMOVE_REFUSAL : null}
-          />
+          <RemoveDocument artifact={document} />
         ) : null}
       </div>
     </li>
@@ -554,7 +546,6 @@ export function DocumentsViewBody({
             excluded={excluded}
             filterQuery={shownFilter.trim().toLocaleLowerCase()}
             folderId={null}
-            isClosed={isClosed}
             issueKey={issueKey}
             onDialog={setDialog}
             pending={folderWrites.pending}

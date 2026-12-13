@@ -25,7 +25,7 @@ export function LensAttribution({
   readonly author: ReasoningAuthor | null;
   readonly time: string;
 }): ReactNode {
-  const names = useAgentText();
+  const names = useAgentText(author?.kind, author?.id);
   const actor: Actor | undefined =
     author === null
       ? undefined

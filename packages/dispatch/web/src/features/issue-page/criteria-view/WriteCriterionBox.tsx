@@ -72,7 +72,7 @@ function EligibleWriteCriterionBox({
   transport,
 }: WriteCriterionBoxProps & { readonly transport: CriterionCreationTransport }): ReactNode {
   const [state, dispatch] = useReducer(criterionWriteReducer, INITIAL_CRITERION_WRITE_STATE);
-  const names = useAgentText();
+  const names = useAgentText(target);
   const id = useId();
   const form = useRef<HTMLFormElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
