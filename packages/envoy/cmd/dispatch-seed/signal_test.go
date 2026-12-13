@@ -63,18 +63,23 @@ func startSeed(t *testing.T, url string, stderr io.Writer) (*os.Process, chan er
 // reports its failed open of the database and exits 1, as it does for any other failure.
 func TestASignalWhileTheSeedDialsEndsItWithExitOne(t *testing.T) {
 	t.Parallel()
-	url, accepted, _ := silentPostgres(t)
-	var stderr bytes.Buffer
-	seed, waited := startSeed(t, url, &stderr)
-	testwait.Receive(t, "the seed to dial Postgres", accepted)
-	if err := seed.Signal(syscall.SIGTERM); err != nil {
-		t.Fatalf("signal the seed: %v", err)
-	}
-	err := testwait.Receive(t, "the seed to end after the signal", waited)
-	waited <- err // The cleanup also reaps a seed already reaped.
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(stderr.String(), "dispatch-seed: open database: ") {
-		t.Fatalf("the seed ended with %v and wrote %q; want exit 1 and its failed open of the database", err, stderr.String())
+	for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(signal.String(), func(t *testing.T) {
+			url, accepted, hungUp := silentPostgres(t)
+			var stderr bytes.Buffer
+			seed, waited := startSeed(t, url, &stderr)
+			testwait.Receive(t, "the seed to dial Postgres", accepted)
+			if err := seed.Signal(signal); err != nil {
+				t.Fatalf("signal the seed: %v", err)
+			}
+			testwait.Receive(t, "the first signal to cancel the seed's dial", hungUp)
+			err := testwait.Receive(t, "the seed to end after the signal", waited)
+			waited <- err
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(stderr.String(), "dispatch-seed: open database: ") {
+				t.Fatalf("after %v the seed ended with %v and wrote %q; want exit 1 and its failed open of the database", signal, err, stderr.String())
+			}
+		})
 	}
 }
 
@@ -84,26 +89,33 @@ func TestASignalWhileTheSeedDialsEndsItWithExitOne(t *testing.T) {
 // cancellation that hung the dial up, when the second signal comes.
 func TestASecondSignalWhileTheSeedDialsEndsItAtOnce(t *testing.T) {
 	t.Parallel()
-	url, accepted, hungUp := silentPostgres(t)
-	_, stderr := cmdtest.FullPipe(t)
-	seed, waited := startSeed(t, url, stderr)
-	testwait.Receive(t, "the seed to dial Postgres", accepted)
-	if err := seed.Signal(syscall.SIGTERM); err != nil {
-		t.Fatalf("signal the seed: %v", err)
-	}
-	testwait.Receive(t, "the first signal to cancel the seed's dial", hungUp)
-	signalled := time.Now()
-	if err := seed.Signal(syscall.SIGTERM); err != nil {
-		t.Fatalf("signal the seed again: %v", err)
-	}
-	err := testwait.Receive(t, "the second signal to end the seed", waited)
-	waited <- err // The cleanup also reaps a seed already reaped.
-	took := time.Since(signalled)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) {
-		t.Fatalf("after the second signal the seed ended with %v; want it ended by SIGTERM", err)
-	}
-	if status := exit.Sys().(syscall.WaitStatus); !status.Signaled() || status.Signal() != syscall.SIGTERM || took > time.Second {
-		t.Fatalf("after the second signal the seed ended with %v after %s; want it ended by SIGTERM within 1s", err, took)
+	for _, signals := range [][2]syscall.Signal{
+		{syscall.SIGINT, syscall.SIGTERM},
+		{syscall.SIGTERM, syscall.SIGINT},
+	} {
+		t.Run(signals[0].String()+" then "+signals[1].String(), func(t *testing.T) {
+			url, accepted, hungUp := silentPostgres(t)
+			_, stderr := cmdtest.FullPipe(t)
+			seed, waited := startSeed(t, url, stderr)
+			testwait.Receive(t, "the seed to dial Postgres", accepted)
+			if err := seed.Signal(signals[0]); err != nil {
+				t.Fatalf("signal the seed: %v", err)
+			}
+			testwait.Receive(t, "the first signal to cancel the seed's dial", hungUp)
+			signalled := time.Now()
+			if err := seed.Signal(signals[1]); err != nil {
+				t.Fatalf("signal the seed again: %v", err)
+			}
+			err := testwait.Receive(t, "the second signal to end the seed", waited)
+			waited <- err
+			took := time.Since(signalled)
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				t.Fatalf("after the second signal the seed ended with %v; want it ended by %v", err, signals[1])
+			}
+			if status := exit.Sys().(syscall.WaitStatus); !status.Signaled() || status.Signal() != signals[1] || took > time.Second {
+				t.Fatalf("after the second signal the seed ended with %v after %s; want it ended by %v within 1s", err, took, signals[1])
+			}
+		})
 	}
 }

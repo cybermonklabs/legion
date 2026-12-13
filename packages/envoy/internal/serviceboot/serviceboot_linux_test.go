@@ -10,15 +10,11 @@ import (
 	"testing"
 )
 
-// TestServiceBootQueuedSignalsChild is the program of
-// TestTwoQueuedSignalsEndTheProcessBeforeItsContextIsCancelled: it sends itself SIGTERM and then
-// SIGINT while SignalContext's goroutine cannot run, so both are queued before it reads the first.
-// It exits 3 the moment its context is cancelled, so a cancellation before the process ends shows
-// in its exit status. It prints nothing.
 func TestServiceBootQueuedSignalsChild(t *testing.T) {
 	// Not parallel: this process's SignalContext owns SIGINT and SIGTERM, and it sets GOMAXPROCS
 	// (runtime.GOMAXPROCS) for the whole process.
-	if os.Getenv(signalChild) != "queued" {
+	mode := os.Getenv(signalChild)
+	if mode != "queued" && mode != "queued interrupt first" {
 		t.Skip("subprocess helper")
 	}
 	// A collection's stop of the world between the two signals could hand a processor to
@@ -48,7 +44,11 @@ func TestServiceBootQueuedSignalsChild(t *testing.T) {
 	for !spinning.Load() {
 	}
 	pid, tid := syscall.Getpid(), syscall.Gettid()
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+	signals := []syscall.Signal{syscall.SIGTERM, syscall.SIGINT}
+	if mode == "queued interrupt first" {
+		signals[0], signals[1] = signals[1], signals[0]
+	}
+	for _, sig := range signals {
 		if err := syscall.Tgkill(pid, tid, sig); err != nil {
 			t.Fatalf("send this thread %v: %v", sig, err)
 		}
@@ -61,13 +61,17 @@ func TestServiceBootQueuedSignalsChild(t *testing.T) {
 // on, and the second signal is not swallowed.
 func TestTwoQueuedSignalsEndTheProcessBeforeItsContextIsCancelled(t *testing.T) {
 	t.Parallel()
-	child := startSignalChild(t, "TestServiceBootQueuedSignalsChild", "queued")
-	status, err := child.exit(t, "the queued signals to end the child")
-	var printed []string
-	for line := range child.lines {
-		printed = append(printed, line)
-	}
-	if status.Signaled() || status.ExitStatus() != 1 || len(printed) != 0 {
-		t.Fatalf("the child ended with %v and printed %q; want exit status 1 (3 is a cancelled context) and no line; stderr: %s", err, printed, child.stderr)
+	for _, mode := range []string{"queued", "queued interrupt first"} {
+		t.Run(mode, func(t *testing.T) {
+			child := startSignalChild(t, "TestServiceBootQueuedSignalsChild", mode)
+			status, err := child.exit(t, "the queued signals to end the child")
+			var printed []string
+			for line := range child.lines {
+				printed = append(printed, line)
+			}
+			if status.Signaled() || status.ExitStatus() != 1 || len(printed) != 0 {
+				t.Fatalf("the child ended with %v and printed %q; want exit status 1 (3 is a cancelled context) and no line; stderr: %s", err, printed, child.stderr)
+			}
+		})
 	}
 }
