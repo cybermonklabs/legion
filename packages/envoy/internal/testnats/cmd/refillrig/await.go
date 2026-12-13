@@ -54,31 +54,42 @@ func parseLogLine(line []byte) (logLine, bool) {
 
 // readLog reads the log lines from offset on, each with the offset just past it.
 func readLog(path string, offset int64) ([]logLine, error) {
+	var lines []logLine
+	if err := eachLogLine(path, offset, func(line logLine, _ []byte) { lines = append(lines, line) }); err != nil {
+		return nil, err
+	}
+	return lines, nil
+}
+
+// eachLogLine calls each with every line of the log from offset on that parses as a log line
+// (parseLogLine), with the offset just past it, and with its record: the line's bytes, the space
+// around them trimmed. A last line not yet ended by a newline is not read.
+func eachLogLine(path string, offset int64, each func(line logLine, record []byte)) error {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer file.Close()
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
-		return nil, err
+		return err
 	}
-	var lines []logLine
 	reader := bufio.NewReaderSize(file, 1<<20)
 	position := offset
 	for {
 		raw, err := reader.ReadBytes('\n')
 		if len(raw) > 0 && raw[len(raw)-1] == '\n' {
 			position += int64(len(raw))
-			if line, ok := parseLogLine(bytes.TrimSpace(raw)); ok {
+			record := bytes.TrimSpace(raw)
+			if line, ok := parseLogLine(record); ok {
 				line.offset = position
-				lines = append(lines, line)
+				each(line, record)
 			}
 		}
 		if err == io.EOF {
-			return lines, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 }

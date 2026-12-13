@@ -17,8 +17,11 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 
 The action asks GitHub for the job's token and reads the job's check run.
 It reads the workflow file at the token's `job_workflow_sha` and the spec files at the check run's `head_sha`, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
-On `pull_request_review`, it reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`; this repository no longer has that workflow, so none of its runs takes this path.
-Then it installs Bun and the workspace, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
+Dispatch accepts a result only for that mapped job and that check run's `head_sha`.
+On `pull_request_review`, the action reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`; this repository no longer has that workflow, so none of its runs takes this path.
+For such a run whose token names no `base_ref`, as GitHub writes these tokens, Dispatch also checks the tested merge commit: it has exactly two parents, its first parent is on the default branch and its second parent is the check run's `head_sha`.
+This rejects a stale `refs/pull/<n>/merge` whose code tests an older head than its check runs name.
+The action then installs Bun and the workspace, tries to join the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
 It prints one JSON line for each check, and an error annotation for each write that Dispatch refused or that failed.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
@@ -93,6 +96,7 @@ The step runs after the job's test steps, as the step just before its `Report ci
 A result Bazel executed in this job goes to `$RUNNER_TEMP/go-test-events/`, the execution stream that the job's upload, the CPU record and the coverage list read.
 A result Bazel reused from its cache goes to `$RUNNER_TEMP/go-test-reused/`, which only this step reads, since a build tool's reuse of an unchanged run counts as a run of its test at the commit.
 Each result goes to only one directory, so no run is in both streams.
+Native Go test steps also write their events to `$RUNNER_TEMP/go-test-events/`.
 The results step reads both.
 Where the job uploads the execution stream, the results step runs after the upload:
 
