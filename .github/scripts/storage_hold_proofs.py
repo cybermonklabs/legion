@@ -19,6 +19,20 @@ New evidence uses TMPDIR, with /legion/scratch/tmp as the fallback.
 jobs.json retains the latest jobs API array. Each writer-hold leg binds to its
 own planned matrix producer, attempt, artifact and native invocation interval.
 The build unit and native jobs keep their separate producer bindings.
+
+On a pull_request run, GITHUB_SHA is GitHub's test merge of the pull request's
+head into its base, not the head. CI stamps that merge commit on the configured
+plan (its head, beside ci_base_sha) and on each Bazel leg's invocation.json, so
+the reader binds those receipts to it once writer_hold_proofs.prove_merge_commit
+proves it: online mode keeps GitHub's record of the commit in merge-commit.json
+right after it downloads the configured plan, and both modes require that record
+to name the plan's head with exactly two parents, the plan's ci_base_sha and then
+the run's head_sha. The run, its jobs and its artifacts bind to the run's
+head_sha, and so the native Go events, which carry no commit of their own, bind
+to it through their job and artifact. go-legs-source.json, the reader's own
+record of the .github/go-legs.yaml it reads from --checkout at the requested
+head, binds to it too. The reader refuses every run that is not a pull_request
+run.
 """
 
 import argparse
@@ -263,10 +277,12 @@ def judge_bazel(evidence, specification, jobs, changes, expected, report):
     changes_attempt = hold.positive_id(changes["run_attempt"])
     plan_bound = guarded(report, "configured-plan binding", hold.artifact_binding,
                          evidence, "configured-plan", changes, expected.head, expected.run_id, report)
+    merge = guarded(report, "test merge commit", hold.prove_merge_commit,
+                    evidence, expected.head) if plan_bound else None
+    report["merge_commit"] = merge
     for unit, required in units.items():
-        selected = guarded(report, unit + " configured plan", ci.selected_plan, unit,
-                           evidence / "configured-plan/configured-plan.json",
-                           expected.head, expected.run_id, expected.run_attempt) if plan_bound else None
+        selected = guarded(report, unit + " configured plan", ci.selected_plan, unit, evidence / hold.PLAN,
+                           merge, expected.run_id, expected.run_attempt) if merge else None
         plan = {}
         unit_report = {"required_targets": list(required), "planned_legs": [], "legs": {}}
         report["units"][unit] = unit_report
@@ -301,7 +317,7 @@ def judge_bazel(evidence, specification, jobs, changes, expected, report):
             if folder is None:
                 continue
             evaluated = guarded(report, name, ci.evaluate_leg, folder, planned,
-                                expected.head, expected.run_id, plan_attempt,
+                                merge, expected.run_id, plan_attempt,
                                 expected.run_attempt, plan_sha256)
             if evaluated is None:
                 continue
@@ -479,15 +495,20 @@ def online(args, evidence, report):
         hold.artifact_binding(evidence, name, job, identity.head, identity.run_id, report, False)
         hold.gh("run", "download", str(run["id"]), "-R", hold.REPOSITORY,
                 "-n", name, "-D", str(evidence / name))
-        hold.artifact_binding(evidence, name, job, identity.head, identity.run_id, report)
+        return hold.artifact_binding(evidence, name, job, identity.head, identity.run_id, report)
+    def merge_commit():
+        hold.fetch_merge_commit(evidence)
+        return hold.prove_merge_commit(evidence, args.head)
     changes = guarded(report, "changes", hold.unique_job, jobs, "changes")
+    merge = None
     if changes:
         plan_identity = expected._replace(run_attempt=hold.positive_id(changes["run_attempt"]))
-        guarded(report, "download configured-plan", download, "configured-plan", changes, plan_identity)
+        if guarded(report, "download configured-plan", download, "configured-plan", changes, plan_identity):
+            merge = guarded(report, "test merge commit", merge_commit)
+    report["merge_commit"] = merge
     for unit in (WRITER_UNIT, INFRA_UNIT):
-        selected = guarded(report, unit + " configured plan", ci.selected_plan, unit,
-                           evidence / "configured-plan/configured-plan.json",
-                           expected.head, expected.run_id, expected.run_attempt)
+        selected = guarded(report, unit + " configured plan", ci.selected_plan, unit, evidence / hold.PLAN,
+                           merge, expected.run_id, expected.run_attempt) if merge else None
         if selected is not None:
             for leg, planned in selected[0].items():
                 def download_leg():
@@ -523,7 +544,7 @@ def main():
         except ValueError as error:
             parser.error(str(error))
     report = {"schema": 1, "check": "storage-v-held-" + args.check, "head": args.head,
-              "run_id": args.run, "run_attempt": None, "bazel_jobs": {},
+              "run_id": args.run, "run_attempt": None, "merge_commit": None, "bazel_jobs": {},
               "evidence_kind": "offline-parser-check" if args.offline else "live-ci-record",
               "ci_proof": False, "state": "refused", "reasons": [], "units": {},
               "bindings": {}, "populations": [], "native_placements": {}, "native_jobs": {},

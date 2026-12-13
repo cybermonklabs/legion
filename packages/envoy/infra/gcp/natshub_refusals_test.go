@@ -425,6 +425,7 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		"notifications.envoy.authority.>",
 		"notifications.envoy.deadletter.>",
 		"notifications.envoy.writer.>",
+		"notifications.envoy.retire.*",
 		"notifications.envoy.agentinput.cut",
 	}
 	for _, row := range []struct {

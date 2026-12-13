@@ -81,6 +81,7 @@
       "$KV.envoy_session_consumers.>"
     ],
     "deny": [
+      "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements",
       "notifications.dispatch.>",
       "notifications.github.>",
       "notifications.envoy.fanout.owner.>",
@@ -88,6 +89,7 @@
       "notifications.envoy.authority.>",
       "notifications.envoy.deadletter.>",
       "notifications.envoy.writer.>",
+      "notifications.envoy.retire.*",
       "notifications.envoy.agentinput.cut",
       "notifications.ci.>"
     ]

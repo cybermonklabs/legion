@@ -285,6 +285,8 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
     project: PROJECT,
     spec: "TWO's spec, which waits on alice's approval.",
     title: "TWO holds nothing yet",
+    // A new issue takes its project's default assignee unless created unassigned; TWO has none.
+    unassigned: true,
   });
   await requestApproval(two.primary_artifact_id ?? "", { summary: "Read it." }, asPlanner);
 

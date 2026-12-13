@@ -44,8 +44,8 @@ func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T
 		registering = "ses_registers_behind_the_lost_read"
 	)
 	_, uri := testnats.StartOnMemoryFilesystem(t)
-	client := setupPublishTestClientOn(t, uri)
-	registry, sessions := setupSessionsTestOn(t, uri, nil, nil)
+	client := setupPublishTestClientOnWithCap(t, uri, testnats.MemoryFilesystemMaxBytesCap)
+	registry, sessions := setupSessionsTestOnWithCap(t, uri, testnats.MemoryFilesystemMaxBytesCap, nil, nil)
 	relay := startSubjectStallRelay(t, uri)
 	delivery, err := connectSessionDelivery([]string{relay.relayed}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
 	if err != nil {

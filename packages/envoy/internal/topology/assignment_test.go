@@ -180,7 +180,7 @@ func (a *assignmentRequester) RequestWithContext(ctx context.Context, subject st
 	return a.hub.conn.RequestWithContext(ctx, subject, data)
 }
 
-// Removing only awaitStreamAssignment's synchronization releases the consumer reread before
+// Removing only AwaitStreamAssignment's synchronization releases the consumer reread before
 // the pending observations clear. The requester rejects that ordering even if the real cluster
 // already migrated the consumer, so the regression does not depend on the cluster's timing.
 func TestApplyWaitsForTheParentAssignmentBeforeAConsumerWrite(t *testing.T) {

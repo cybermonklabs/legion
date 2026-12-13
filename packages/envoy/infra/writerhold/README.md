@@ -283,6 +283,38 @@ The production prepare grant still lacks the mailbox's info and the complete lis
 Owner-supplied capacity, a provisionable topology row derived from the fixed declaration and the corresponding grants remain prerequisites for the full command route.
 Account blocks remain refused.
 
+### A row's exact consumer source
+
+A row may declare one `topology.ConsumerSource`.
+The writer hold admits only that source at the epoch its durable names, with the origin's consumer in the declared shape, its declared filters and an explicit positive start sequence.
+Another origin, consumer, filter, transform, start setting, second source, mirror or schedule remains refused.
+Both the destination and origin enter the protected inventory, including the stream reads before and after a held change.
+The census still refuses every other push consumer delivering onto a protected subject.
+
+The preflight, census and postcheck compare the source's destination languages with `$KV.>`, every other declared stream and every other listed stream.
+Each language must fit inside its destination row's declared subjects.
+Only that route into its own destination is exempt; the destination's complete subject inventory stays protected against every other writer.
+The epoch consumer's delivery subjects may be captured by no stream.
+These checks require the complete `STREAM.LIST` inventory checked against `STREAM.NAMES`; an unreadable configuration or incomplete inventory supplies no proof.
+
+Immediately before the held change callback, `readBeforeChange` requires the destination's leader to report zero lag, no source error and source activity within nats-server's 10 s stale bound.
+It then captures the origin's `envoy_stream_id`, creation time and last sequence.
+For each declared filter, it reads every stored origin record from the epoch consumer's explicit start through that captured sequence with `STREAM.MSG.GET` and `next_by_subj`.
+The largest eligible sequence is the filtered-origin boundary; an excluded tail does not extend it.
+For each eligible origin record, the proof finds its copy among the destination's messages on the transformed subject, read with `STREAM.MSG.GET`, which the stream's leader answers: the subject's last message where one record maps to the subject, else every message on it.
+The copy must hold the record's payload, its other headers and the exact `Nats-Stream-Source` nats-server writes.
+That header binds the copy to its origin sequence, the origin's server incarnation, this epoch's consumer and the declared filters and transforms.
+A lag reading or a last copied sequence alone cannot conceal a missing earlier copy.
+Closing reads require the origin's identity and state, and the destination's leader, incarnation, state and source epoch, to stay unchanged.
+An unproved boundary stops the command before its callback, and an unreadable answer stops it UNKNOWN.
+The proof changes no consumer or stream.
+
+`TestMailboxRepublishHoldContract` exercises the same path with `testnats.SourceRows`, a stamped test origin and fixture-only read permissions.
+No production row or grant declares this source here.
+A production row needs the origin's identity and the operator's reads: both streams' info, the origin's consumer list and epoch consumer info, and `STREAM.MSG.GET` on both streams for the drain proof.
+The prepare phase also needs the complete stream inventory and source admission reads.
+The existing postcheck keeps exact sequence and count accounting: a source copy stored during the change is still an unaccounted write unless the command accounts for it.
+
 ### Every exit after an intent writes its stop
 
 Every command's exit after its intent, an UNKNOWN included, writes the command's stop, which ends
@@ -719,11 +751,16 @@ Retain the complete evidence directory before expiry for parser-only offline rea
 
 The reader requires the named targets and rows, complete writer shard coverage, and executed race results with no skipped test.
 It reads `configured-plan/configured-plan.json` and its digest-bound label files.
+On a pull-request run, `GITHUB_SHA` is GitHub's test merge of the pull request's head into its base, not the head, and CI stamps that merge commit on the configured plan (its `head`, beside `ci_base_sha`) and on each leg's `invocation.json`.
+The reader binds the plan and each invocation to that merge commit once it proves the commit.
+Online mode keeps GitHub's record of the commit (`repos/<repo>/commits/<sha>`) in `merge-commit.json`, and that record must name the plan's `head` with exactly two parents: the plan's `ci_base_sha`, then the run's `head_sha`.
+The run, its jobs, its artifacts and the forced-order manifest bind to the run's `head_sha`.
+The reader reads only pull-request runs; on any other event `GITHUB_SHA` is the head itself.
 It binds each selected leg to its own successful producer job, that job's attempt and interval, and the leg's artifact and native Bazel invocation times.
 Every producer job of a proof belongs to the run's current attempt; only `changes`, whose configured plan a later attempt of the same run reuses, may belong to an earlier one.
 A rerun of failed jobs alone leaves the legs that passed at their earlier attempt, so the proof then needs those producer jobs rerun with the failed ones, or the whole run rerun.
 The runner records each forced-order invocation in `writer-hold-forced-order.json` of the forced-order leg's own `go-test-events-<check-run-id>/` artifact.
-That manifest binds the head, run and attempt to the actual argv, child exit code, UTC start and completion times, and event-file SHA256.
+That manifest binds the pull request's head, the run and the attempt to the actual argv, child exit code, UTC start and completion times, and event-file SHA256.
 Each invocation owns exactly one flat `forced-order-XXXXXX.jsonl` file, with its original basename.
 The reader checks each invocation against the forced-order leg's step and every Go event against its invocation's time window.
 A missing, duplicate, mixed, failed, skipped or cached result exits nonzero.
@@ -754,7 +791,7 @@ An offline exit 0 reports `mode: "parser-only"`, `state: "parser-passed"` and `l
 It does not establish live CI proof.
 Offline mode expects the layout written by online mode:
 
-- `run.json`, the run's latest jobs in `jobs.json`, and `artifacts.json`;
+- `run.json`, the run's latest jobs in `jobs.json`, `artifacts.json`, and `merge-commit.json`, GitHub's record of the run's test merge commit;
 - `configured-plan/`, containing `configured-plan.json` and its digest-bound label files;
 - each selected leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` artifact;
 - the forced-order leg's `go-test-events-<check-run-id>/` artifact, with its forced-order manifest, when the mode requires it.
@@ -791,6 +828,10 @@ An absent, skipped or failed test, or a missing run, record or events file, exit
 A cached Bazel result counts for the tests of `envoy-infra-build/envoy-infra-build`: Bazel serves a cached test result only for an identical action key.
 A test of `envoy-infra-hold`'s `writer-hold` group counts only when it executed, and a Go events package summary marked `(cached)` gives no pass.
 Native file counts include the events parsed before any refusal.
+The reader binds the configured plan and each Bazel leg's `invocation.json`, which CI stamps with the pull-request run's test merge commit, to that commit once it proves it from `merge-commit.json` as `writer_hold_proofs.py` does above.
+Online mode keeps that record right after it downloads the configured plan.
+The run, its jobs and its artifacts bind to the run's `head_sha`, and the native Go events, which carry no commit, bind to it through their job and artifact.
+`go-legs-source.json`, the reader's own record of the `.github/go-legs.yaml` it reads from `--checkout` at the requested head, binds to the run's `head_sha` too.
 No record stands for another.
 The `--run`, `--evidence` and `--offline` options work as they do for `writer_hold_proofs.py` above.
 Offline exit 0 reports `evidence_kind: "offline-parser-check"`, `state: "parser-passed"` and `ci_proof: false`.

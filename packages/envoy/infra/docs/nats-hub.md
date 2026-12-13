@@ -993,6 +993,14 @@ That listener does not serve until the apply makes each store it requires, and i
 Run the `envoy-infra topology apply` that first creates `ENVOY_CI_EVENTS` only after every server serves the new users.
 No repository program publishes directly under `notifications.ci.`, so the deny removes no working path.
 
+The release that adds the delete of the catch-up service's durable, `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements`, to the publish deny of every grant, and `notifications.envoy.retire.*` to the store-service lanes the sets built on the listener grant deny, changes every set: `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions`, `DispatchPermissions`, `EdgePermissions`, `SessionPermissions` and `DaemonPermissions`.
+Every answer of the auth service carries the same deny, the operator's in each phase included.
+That changes the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId`, a `dispatchMachineId`, a `daemon`, an edge-listener permissions user or a `sessionUser`.
+Upgrading such a VM hub replaces its VM once, with the outage below, and a hub with none of them keeps its VM.
+A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release also adds `notifications.envoy.retire.*` to `ENVOY_NOTIFICATIONS`' subjects and declares the catch-up service's pull durable `catchup-retirements` on it, which the topology service's grant creates by its exact name.
+Update the broker first, so the auth service answers the topology service with that create, then apply the topology to the hub (`envoy-infra topology apply`), which adds the subject and makes the durable.
+
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -2597,7 +2605,7 @@ The order is fixed: the provisioning step makes every declared store, and a rest
    Before the cut (`streamsOperatorMade` false), omit the separate provisioning hold.
    Only after all writer holds have ended, clear `topologyJobHold` and apply `envoy-cluster`.
    Before the cut, the provisioning Job's `topology apply` creates and updates both stores and consumers outside a hold.
-   After the cut, that Job creates or updates fixed-mode consumers, including `dispatch-ci-revisions` and intake's durables.
+   After the cut, that Job creates or updates fixed-mode consumers, including `catchup-retirements`, `dispatch-ci-revisions` and intake's durables.
    In fresh mode, Dispatch creates its own durable instead.
    Then run the provisioning step's `topology check` Job.
 

@@ -100,10 +100,8 @@ func MailboxDisjoint(declared []Stream, inventory []Info, protected []string) er
 		return nil
 	}
 	check := func(owner, scope string, subjects []string) error {
-		for _, subject := range subjects {
-			if natsserver.SubjectsCollide(mailboxDestination, subject) {
-				return fmt.Errorf("%s republish destination %q overlaps %s%s subject %q", MailboxStream, mailboxDestination, owner, scope, subject)
-			}
+		if subject, ok := Overlapping(mailboxDestination, subjects); ok {
+			return fmt.Errorf("%s republish destination %q overlaps %s%s subject %q", MailboxStream, mailboxDestination, owner, scope, subject)
 		}
 		return nil
 	}
@@ -121,4 +119,15 @@ func MailboxDisjoint(declared []Stream, inventory []Info, protected []string) er
 		}
 	}
 	return nil
+}
+
+// Overlapping is the first of subjects that subject could share a literal subject with, by
+// nats-server's own SubjectsCollide, and false for none.
+func Overlapping(subject string, subjects []string) (string, bool) {
+	for _, other := range subjects {
+		if natsserver.SubjectsCollide(subject, other) {
+			return other, true
+		}
+	}
+	return "", false
 }

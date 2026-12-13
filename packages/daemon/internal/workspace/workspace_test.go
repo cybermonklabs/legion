@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 const testTimeout = 30 * time.Second
@@ -252,7 +253,7 @@ func testTools(t *testing.T) map[string]string {
 func fileTransportWrapper(t *testing.T, dir, name, path string) string {
 	t.Helper()
 	wrapper := filepath.Join(dir, name)
-	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec '" + path + "' \"$@\"\n"
+	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec " + shellprefix.Literal(path) + " \"$@\"\n"
 	if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -657,12 +658,23 @@ type tokenProbe struct {
 }
 
 func (p *tokenProbe) Run(ctx context.Context, command Command) (Result, error) {
-	tokens, err := filepath.Glob(filepath.Join(p.dir, "provisioning-credential-*", "token"))
-	if err != nil {
+	entries, err := os.ReadDir(p.dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Result{}, err
 	}
+	tokenPresent := false
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("provisioning-credential-*", entry.Name()); !matched {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(p.dir, entry.Name(), "token")); err == nil {
+			tokenPresent = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return Result{}, err
+		}
+	}
 	p.mu.Lock()
-	p.ran = append(p.ran, fmt.Sprintf("%s token=%t", strings.Join(command.Argv, " "), len(tokens) > 0))
+	p.ran = append(p.ran, fmt.Sprintf("%s token=%t", strings.Join(command.Argv, " "), tokenPresent))
 	p.mu.Unlock()
 	return p.Runner.Run(ctx, command)
 }

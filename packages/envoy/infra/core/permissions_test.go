@@ -141,10 +141,15 @@ var storeServiceDeny = []string{
 	"notifications.envoy.authority.>",
 	"notifications.envoy.deadletter.>",
 	"notifications.envoy.writer.>",
+	"notifications.envoy.retire.*",
 	"notifications.envoy.agentinput.cut",
 }
 
-var listenerDeny = slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"})
+// catchupDelete is the delete of the catch-up service's durable on the notification stream, by its
+// exact name, which every set's publish deny begins with: every grant natsgrant builds denies it.
+const catchupDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements"
+
+var listenerDeny = slices.Concat([]string{catchupDelete, "notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"})
 
 func TestListenerPermissions(t *testing.T) {
 	t.Parallel()
@@ -170,7 +175,7 @@ func TestListenerHostPermissions(t *testing.T) {
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: listenerPublish, Deny: slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
+		Publish:   core.Rules{Allow: listenerPublish, Deny: slices.Concat([]string{catchupDelete, "notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
@@ -266,11 +271,12 @@ func TestEdgePermissionsAreTheEdgeGrant(t *testing.T) {
 
 // A session subscribes to its own relay subject and its agent stream's control subject, and to no
 // notification topic that carries a message: a notification reaches it as a relay frame of its own
-// consumer, which the listener owning the session publishes there, or not at all.
+// consumer, which the listener owning the session publishes there, or not at all. Its publish deny
+// is every set's, the delete of the catch-up service's durable.
 func TestSessionPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish: core.Rules{Allow: []string{"_INBOX.>", "agentstream.*.frames"}},
+		Publish: core.Rules{Allow: []string{"_INBOX.>", "agentstream.*.frames"}, Deny: []string{catchupDelete}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.deliver.*",
 			"agentstream.*.control",
@@ -384,7 +390,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"dispatch.rooms.>",
 	)
 	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"})},
+		Publish: core.Rules{Allow: dispatchPublish, Deny: slices.Concat([]string{catchupDelete, "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"})},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
@@ -514,7 +520,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	first.Subscribe.Allow[0] = "edited"
 	second := core.HostPermissions("example-host-a")
 	require.Equal(t, "notifications.>", second.Publish.Allow[0])
-	require.Equal(t, "notifications.dispatch.>", second.Publish.Deny[0])
+	require.Equal(t, catchupDelete, second.Publish.Deny[0])
 	require.Equal(t, "_INBOX.>", second.Subscribe.Allow[0])
 	session := core.SessionPermissions()
 	session.Publish.Allow[0] = "edited"
@@ -530,7 +536,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"}), again.Publish.Deny)
+	require.Equal(t, slices.Concat([]string{catchupDelete, "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"}), again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"
@@ -544,7 +550,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	// either listener-host set still has its whole deny.
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
-	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"}), core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, slices.Concat([]string{catchupDelete, "notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"}), core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
 	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
 }
 
@@ -575,7 +581,7 @@ func TestDaemonPermissions(t *testing.T) {
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.>",
-		}},
+		}, Deny: []string{catchupDelete}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.exceptions.notifications.role.>",
 			"_INBOX.>",

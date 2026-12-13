@@ -95,9 +95,22 @@ func (o Owed) String() string {
 // It sends each stream's and consumer's info request alone and no create, update or delete.
 // ctx bounds each read.
 //
+// The sources of a row that declares a consumer source (topology.Store.ConsumerSource) are judged
+// against it, not against the none every other row declares (judgeSource): the declared source at
+// the epoch it names and that epoch's consumer in the declared shape are no difference; every
+// other source, a stream with none, and that consumer in another shape or missing are. Check reads
+// that epoch's consumer by its name alone. The topology service's grant names the first epoch's
+// alone (natsgrant.Topology), so on a source of a later epoch that read is refused, and Check fails
+// rather than pass. A leftover of an earlier epoch is never read, and a consumer above the
+// source's epoch is the census's to find. A table whose consumer sources topology.ValidateSources
+// refuses is refused before any request.
+//
 // In fresh-name mode only a missing Dispatch revisions durable is Owed to its creator.
 // Every other missing declared consumer remains a difference in either mode.
 func Check(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Difference, []Owed, error) {
+	if err := topology.ValidateSources(stores); err != nil {
+		return nil, nil, err
+	}
 	var differences []Difference
 	var owed []Owed
 	lacks := func(stream string, consumer topology.Consumer) {
@@ -143,7 +156,106 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, names C
 			differences = append(differences, compared.differences(name, durable)...)
 		}
 	}
+	for _, store := range stores {
+		if store.ConsumerSource == nil {
+			continue
+		}
+		judged, err := judgeSource(ctx, conn, store)
+		if err != nil {
+			return differences, owed, err
+		}
+		for _, refusal := range judged.differences {
+			differences = append(differences, refusal.Difference)
+		}
+	}
 	return differences, owed, nil
+}
+
+// The reasons Apply gives for a difference of a consumer source that it leaves as the hub holds it.
+const (
+	sourceKept      = "Apply never removes or replaces a declared consumer source, nor adds one beside another: the stream would lose, or take twice, what its origin delivers"
+	consumerKept    = "Apply never changes, removes or makes again a consumer source's epoch consumer: one made again would deliver its epoch from its start sequence once more"
+	consumerNotMade = "Apply makes an epoch consumer only with the source it adds to a stream that holds none, the first epoch's at sequence 1: every later epoch's start sequence is its own"
+)
+
+// sourceJudgment is how the hub holds a row's consumer source: whether the row's stream is there,
+// its raw configuration, whether it holds no source at all, and each difference with the reason
+// Apply leaves it.
+type sourceJudgment struct {
+	found, missing bool
+	held           rawConfig
+	differences    []Refusal
+}
+
+// judgeSource reads, through conn, the raw configuration of store's stream, whose row declares a
+// consumer source, and judges its sources against it (topology.ConsumerSource.JudgeSources), each
+// difference of the stream's sources (sourceKept); where they name an epoch, it reads the origin's
+// stream and that epoch's consumer by its name, and judges that consumer's shape
+// (topology.ConsumerSource.JudgeConsumers), each difference of it (consumerKept) and a missing one
+// (consumerNotMade). A stream or an origin the hub lacks is judged no further: Check names it
+// missing. It sends info requests alone.
+func judgeSource(ctx context.Context, conn Requester, store topology.Store) (sourceJudgment, error) {
+	source, name := store.ConsumerSource, store.Name()
+	held, _, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+	if err != nil || !found {
+		return sourceJudgment{}, wrapRead(name, "", err)
+	}
+	var sources []topology.WireSource
+	if raw := held[topology.SettingSources]; raw != nil {
+		if err := json.Unmarshal(raw, &sources); err != nil {
+			return sourceJudgment{}, fmt.Errorf("read %s: decode its sources: %w", named(name, ""), err)
+		}
+	}
+	judged := sourceJudgment{found: true, held: held}
+	epoch, findings := source.JudgeSources(sources)
+	for _, finding := range findings {
+		judged.missing = judged.missing || finding.Missing
+		judged.differences = append(judged.differences, Refusal{
+			Difference: Difference{Stream: name, Field: finding.Setting, Declared: finding.Declared, Deployed: finding.Deployed},
+			Reason:     sourceKept,
+		})
+	}
+	if epoch == 0 {
+		return judged, nil
+	}
+	originHeld, _, found, err := readConfig(ctx, conn, streamInfoSubject(source.Origin), errCodeStreamNotFound)
+	if err != nil || !found {
+		return judged, wrapRead(source.Origin, "", err)
+	}
+	origin, err := legacyConfig[nats.StreamConfig](originHeld)
+	if err != nil {
+		return judged, wrapRead(source.Origin, "", err)
+	}
+	durable := source.ConsumerName(epoch)
+	consumers := map[string]nats.ConsumerConfig{}
+	consumerHeld, _, found, err := readConfig(ctx, conn, consumerInfoSubject(source.Origin, durable), errCodeConsumerNotFound)
+	if err != nil {
+		return judged, wrapRead(source.Origin, durable, err)
+	}
+	if found {
+		if consumers[durable], err = legacyConfig[nats.ConsumerConfig](consumerHeld); err != nil {
+			return judged, wrapRead(source.Origin, durable, err)
+		}
+	}
+	for _, finding := range source.JudgeConsumers(epoch, consumers, origin.Replicas) {
+		reason := consumerKept
+		if finding.MissingConsumer() {
+			reason = consumerNotMade
+		}
+		judged.differences = append(judged.differences, Refusal{
+			Difference: Difference{Stream: source.Origin, Consumer: finding.Consumer, Field: finding.Setting, Declared: finding.Declared, Deployed: finding.Deployed},
+			Reason:     reason,
+		})
+	}
+	return judged, nil
+}
+
+// wrapRead is err, a read of stream's or of its consumer's info, naming what it read, or nil.
+func wrapRead(stream, consumer string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("read %s: %w", named(stream, consumer), err)
 }
 
 // comparison is how a stream's or a consumer's configuration on the hub, held, compares with its
@@ -190,6 +302,10 @@ func compareStream(store topology.Store, held rawConfig, stored uint64) (compari
 		return comparison[nats.StreamConfig]{}, err
 	}
 	f := streamFields(declared, deployed, stored)
+	if store.ConsumerSource != nil {
+		// The row's own source is judgeSource's to compare, and no other source is removed.
+		f = slices.DeleteFunc(f, func(field field[nats.StreamConfig]) bool { return field.name == topology.SettingSources })
+	}
 	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys}, nil
 }
 

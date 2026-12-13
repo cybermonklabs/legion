@@ -61,7 +61,7 @@ func errorPathData(t *testing.T, h *heldStack) map[string]errorPathStream {
 			now := map[string]errorPathStream{}
 			for _, account := range answer.Accounts {
 				for _, stream := range account.Streams {
-					if isProtectedStream(stream.Name) {
+					if isProtectedStream(t.Context(), stream.Name) {
 						now[stream.Name] = stream
 					}
 				}

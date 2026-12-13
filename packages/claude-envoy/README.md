@@ -522,11 +522,11 @@ Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
 Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
-Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
+Run it from the repository root with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
 
 ```bash
 cd packages/claude-envoy
-LEGION_TEST_CODEX=/path/to/codex bun run test tests/codex-real.test.ts
+LEGION_TEST_CODEX=/path/to/codex bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
@@ -942,6 +942,10 @@ Hooks queue events and wake the event worker, so HTTP calls do not inherit a can
 The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
+The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
+Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits, so each such moment costs it up to one hold.
+`CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
+A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
 A failed event batch is dropped rather than replayed.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
@@ -1148,7 +1152,7 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
 bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun run test tests/mod.test.ts)   # one file
+(cd packages/claude-envoy && bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 

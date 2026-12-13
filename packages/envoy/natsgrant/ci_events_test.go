@@ -103,7 +103,7 @@ type ciEventsRow struct {
 // and, for the grant the auth service answers through ForCallout, by "ForCallout(<name>)"
 // (withCalloutAnswers); every grant they do not name keeps none. The list calls, STREAM.NAMES,
 // STREAM.LIST and CONSUMER.LIST, reach every stream, and only JSRead, Measure and the held operator
-// keep them. JSRead keeps exactly what its lists reach: the lists, the stream's info and its
+// keep all three. JSRead keeps exactly what its lists reach: the lists, the stream's info and its
 // consumers' names and infos. Measure keeps the lists and its consumers' names and infos, and not
 // the stream's info, which its deny takes off its STREAM.INFO.*. Topology keeps the info, create,
 // update and restore of the stream with a restore's chunks, the stream being a row of the table,
@@ -114,15 +114,23 @@ type ciEventsRow struct {
 // stream's info, create, update and restore with a restore's chunks, and its snapshot with the
 // snapshot's acknowledgements, which a store restore takes of the stream it restored to check it:
 // after the cut it is the provisioning step, and its create, update and snapshot name the stream
-// exactly. INFRA-8063's CI reader is no grant of this package yet: the change that adds it adds its
-// row, the stream's info and stored-message get.
+// exactly. The CI reader's grant is no grant of this package yet: the change that adds it adds its
+// row, the stream's info and stored-message get. Each set built on the listener grant, Listener,
+// ListenerHost, WebhookListener, WebhookListenerHost, Dispatch, Host and Edge, for each machine
+// grantTable builds it for, and its callout answer keep and reach STREAM.NAMES alone, which the
+// bus reads to classify a write no stream took (internal/bus, streamAssigned): it answers the
+// account's stream names, its filter matched against the subjects each stream declares, and no
+// CI message, configuration record or per-stream total. They keep no other call: STREAM.LIST,
+// which answers each stream's configuration and totals, the stream's info, its stored-message and
+// direct gets, its snapshot and every consumer call stay refused to them, as their deny refuses
+// every CI publication.
 func ciEventsRows() map[string]ciEventsRow {
 	lists := []string{"STREAM.NAMES", "STREAM.LIST", "CONSUMER.LIST"}
 	jsread := append(slices.Clone(lists), "STREAM.INFO", "CONSUMER.NAMES", "CONSUMER.INFO")
 	measure := append(slices.Clone(lists), "CONSUMER.NAMES", "CONSUMER.INFO")
 	backup := []string{"STREAM.INFO", "STREAM.SNAPSHOT", "SNAPSHOT.ACK"}
 	held := append(slices.Clone(lists), "STREAM.DELETE", "CONSUMER.DELETE", "STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE", "STREAM.RESTORE", "SNAPSHOT.RESTORE", "STREAM.SNAPSHOT", "SNAPSHOT.ACK")
-	return map[string]ciEventsRow{
+	rows := map[string]ciEventsRow{
 		"JSRead()":               {keeps: jsread, holds: jsread},
 		"ForCallout(JSRead())":   {keeps: jsread, holds: jsread},
 		"Measure()":              {keeps: measure, holds: measure},
@@ -133,6 +141,14 @@ func ciEventsRows() map[string]ciEventsRow {
 		"ForCallout(Backup())":   {keeps: backup},
 		"Operator(held)":         {keeps: held, holds: held},
 	}
+	names := ciEventsRow{keeps: []string{"STREAM.NAMES"}, holds: []string{"STREAM.NAMES"}}
+	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
+		for _, grant := range []string{"Listener(" + id + ")", "ListenerHost(" + id + ")", "WebhookListener(" + id + ")", "WebhookListenerHost(" + id + ")", "Dispatch(" + id + ")", "Host(" + id + ")", "Edge(" + id + ", PRIV)"} {
+			rows[grant] = names
+			rows["ForCallout("+grant+")"] = names
+		}
+	}
+	return rows
 }
 
 // withCalloutAnswers is grants with, beside each grant but the operator's, the grant the auth
@@ -186,21 +202,25 @@ func ciEventsReachFaults(grants map[string]natsgrant.Permissions, rows map[strin
 // No grant reaches the CI events stream, ENVOY_CI_EVENTS on notifications.ci.>, but the ones its
 // requirement names, each with the calls it keeps (ciEventsRows): the provisioning step's
 // (Topology), the JetStream reader's (JSRead), the backup's (Backup), the measurement job's
-// stream-list census (Measure) and the held operator's (Operator(held)). The inventory walks every
+// stream-list census (Measure) and the held operator's (Operator(held)); each set built on the
+// listener grant and its callout answer reach the account's stream names (STREAM.NAMES) alone,
+// which answer no CI message, configuration record or per-stream total. The inventory walks every
 // grant the package's files declare, read by go/ast (requireTheTableNamesEveryGrant), the sets the
 // auth service answers each service kind with among them, Listener, ListenerHost, WebhookListener,
 // WebhookListenerHost, Dispatch, Host and Edge, and each of them as the auth service answers it
 // once streams are operator-made (withCalloutAnswers). For each it resolves every wildcard allow
 // and every deny against each call on the stream (ciEventsCalls) and fails on a call outside the
-// grant's row, or on one of its row's held calls it does not reach: the held operator reaches each
-// call its row keeps, the stream's create, update, snapshot and restore among them, by the stream's
-// exact name, and acknowledges a snapshot's chunk on the reply subject nats-server gives the chunk
-// (snapshotAck), which an entry ending in * after the stream's name does not reach. The controls
-// are the plants that must each fail the inventory, naming only what was planted: the Listener set
-// given the stream's stored-message get, Measure without its deny of the stream's info, the
-// prepare operator given the stream's info, then its update, then its snapshot, the held operator
-// given the stream's direct get, and the held operator whose acknowledgement entry for the
-// stream's snapshot chunks ends in * rather than >.
+// grant's row, or on one of its row's held calls it does not reach: each set built on the listener
+// grant reaches STREAM.NAMES, and the held operator reaches each call its row keeps, the stream's
+// create, update, snapshot and restore among them, by the stream's exact name, and acknowledges a
+// snapshot's chunk on the reply subject nats-server gives the chunk (snapshotAck), which an entry
+// ending in * after the stream's name does not reach. The controls are the plants that must each
+// fail the inventory, naming only what was planted: the Listener set given the stream's
+// stored-message get, Measure without its deny of the stream's info, the prepare operator given
+// the stream's info, then its update, then its snapshot, the held operator given the stream's
+// direct get, the held operator whose acknowledgement entry for the stream's snapshot chunks ends
+// in * rather than >, the Listener set given the stream list beside its stream names, the Listener
+// set without its stream names, and the daemon's set given the stream names.
 // Each publish allow that overlaps notifications.ci.> also needs a deny covering that entire
 // family. Removing that deny from every listener-based set must name exactly the six sets with
 // broad notification allows and their callout answers, not Edge, whose allows remain narrow.
@@ -277,6 +297,27 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 			},
 			[]string{"Operator(held) does not reach SNAPSHOT.ACK, which its row holds"},
 		},
+		{
+			"control: the Listener set given the stream list beside its stream names", "Listener(example-hub)",
+			func(p *natsgrant.Permissions) {
+				p.Publish = append(slices.Clone(p.Publish), "$JS.API.STREAM.LIST")
+			},
+			[]string{"ForCallout(Listener(example-hub)) reaches STREAM.LIST", "Listener(example-hub) reaches STREAM.LIST"},
+		},
+		{
+			"control: the Listener set without its stream names", "Listener(example-hub)",
+			func(p *natsgrant.Permissions) {
+				p.Publish = slices.DeleteFunc(slices.Clone(p.Publish), func(entry string) bool { return entry == streamNames })
+			},
+			[]string{"ForCallout(Listener(example-hub)) does not reach STREAM.NAMES, which its row holds", "Listener(example-hub) does not reach STREAM.NAMES, which its row holds"},
+		},
+		{
+			"control: the daemon's set given the stream names", "Daemon()",
+			func(p *natsgrant.Permissions) {
+				p.Publish = append(slices.Clone(p.Publish), streamNames)
+			},
+			[]string{"Daemon() reaches STREAM.NAMES", "ForCallout(Daemon()) reaches STREAM.NAMES"},
+		},
 	} {
 		t.Run(plant.name, func(t *testing.T) {
 			planted := grantTable(t)
@@ -284,7 +325,9 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 			require.True(t, ok, "grantTable lists no %s", plant.grant)
 			plant.plant(&grant)
 			planted[plant.grant] = grant
-			require.Equal(t, plant.want, ciEventsReachFaults(withCalloutAnswers(planted), ciEventsRows()))
+			faults := ciEventsReachFaults(withCalloutAnswers(planted), ciEventsRows())
+			require.Equal(t, plant.want, faults)
+			t.Logf("inventory rejects the control:\n%s", strings.Join(faults, "\n"))
 		})
 	}
 

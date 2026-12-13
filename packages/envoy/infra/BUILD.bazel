@@ -71,6 +71,7 @@ filegroup(
         "//packages/envoy/infra/writerhold/holdnative:all_files",
         "//packages/envoy/infra/writerhold/holdnative/holddriver:all_files",
         "//packages/envoy/infra/writerhold/holdtest:all_files",
+        "//packages/envoy/infra/writerhold/internal/dialobserve:all_files",
     ],
     visibility = ["//visibility:public"],
 )

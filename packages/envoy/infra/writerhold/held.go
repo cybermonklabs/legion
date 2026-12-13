@@ -74,7 +74,8 @@ func (c HeldCommand) preflightAbsent() []string {
 // prepared or held under that id. Then, on the operator's connection under the held grant,
 // PrepareInputs optionally reads the inputs without mutation. Admission (holdrecord.Admit) checks
 // the held row and workflow and persists those inputs in the intent. The runner then reads the
-// protected streams with ExtraStreams after them (heldStreamNames), makes c's change, runs the
+// protected streams with ExtraStreams after them (heldStreamNames) and proves each declared
+// consumer source drained (readBeforeChange), makes c's change, runs the
 // postcheck (Postcheck) of the same streams against what the change says it did, and its done
 // entry. An extra stream heldStreamNames refuses stops c before it prepares or sets anything. A
 // step after the intent that fails writes a stop entry naming why when the command is Stoppable,
@@ -164,7 +165,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, stop(err, holdrecord.LeftUnchanged)
 	}
 	pending = true
-	before, err := readStreams(ctx, nc, names, c.Absent)
+	before, err := readBeforeChange(ctx, nc, names, c.Absent)
 	if err != nil {
 		return id, stop(err, holdrecord.LeftUnchanged)
 	}

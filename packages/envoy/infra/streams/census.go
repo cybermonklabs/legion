@@ -197,7 +197,13 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // the operator inside a hold (held; check is the read-only word), only once every family is
 // converted, and reads the recorded session consumers and fresh names only after its barrier on
 // their bucket. It keeps an existing KV_legion_tasks stream even after its active declaration is
-// retired, without declaring or creating it.
+// retired, without declaring or creating it. The sources of a declared stream whose row declares a
+// consumer source (streamset.Stream.Source) are not a server write to remove: the census judges
+// them and the origin's consumers against that declaration (streamset.JudgeSource) and fails on
+// each finding, removing, replacing and making again nothing it names, and an update back to the
+// build's configuration keeps them. It removes no epoch's consumer of such a source
+// (streamset.SourceFamily), a leftover of an earlier epoch among them; every other consumer of the
+// origin that no shape takes it removes, as on every kept stream.
 func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error) {
 	return census(ctx, conn, in, streamset.Declared(in.Settings))
 }
@@ -266,6 +272,7 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 	}
 	var report Report
 	var kept []string
+	keptInfo := map[string]streamset.Info{}
 	for _, info := range streams {
 		name := info.Config.Name
 		stream, ok := keptStream(declared, name)
@@ -279,6 +286,7 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 			continue
 		}
 		kept = append(kept, name)
+		keptInfo[name] = info
 		if stream.Transient {
 			continue
 		}
@@ -289,6 +297,10 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 		writes := streamset.ServerWrites(info)
 		if streamset.AdmitsMailboxRepublish(stream, info) {
 			writes = slices.DeleteFunc(writes, func(write streamset.ServerWrite) bool { return write.Setting == streamset.SettingRePublish })
+		}
+		if stream.Source != nil {
+			// The row's consumer source is judged below, and kept whatever is wrong with it.
+			writes = slices.DeleteFunc(writes, func(write streamset.ServerWrite) bool { return write.Setting == streamset.SettingSources })
 		}
 		if len(writes) == 0 {
 			continue
@@ -303,7 +315,10 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 			continue
 		}
 		restored := info.Config
-		restored.Sources, restored.Mirror, restored.RePublish, restored.SubjectTransform, restored.SubjectDeleteMarkerTTL = nil, nil, nil, nil, 0
+		restored.Mirror, restored.RePublish, restored.SubjectTransform, restored.SubjectDeleteMarkerTTL = nil, nil, nil, 0
+		if stream.Source == nil {
+			restored.Sources = nil
+		}
 		report.Failures = append(report.Failures, Finding{Stream: name, What: named})
 		if err := Request(ctx, conn, "$JS.API.STREAM.UPDATE."+name, info.UpdateConfig(restored), nil); err != nil {
 			report.Failures = append(report.Failures, Finding{Stream: name, What: "its update back to the build's configuration failed: " + err.Error()})
@@ -311,10 +326,22 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 		}
 		report.Changes = append(report.Changes, Finding{Stream: name, What: "updated back to the build's configuration, without " + named})
 	}
+	for _, stream := range declared {
+		info, ok := keptInfo[stream.Name]
+		if stream.Source == nil || !ok {
+			continue
+		}
+		origin := keptInfo[stream.Source.Origin]
+		findings := streamset.JudgeSource(stream, info, consumers[stream.Source.Origin], origin.Config.Replicas)
+		report.Failures = append(report.Failures, sourceFailures(stream, findings, "the census replaces, removes and makes again no source and no epoch's consumer")...)
+	}
 	for _, name := range kept {
 		for _, consumer := range consumers[name] {
 			if why, ok := goneName(gone, name, consumer.Name); ok {
 				report.Left = append(report.Left, Finding{Stream: name, Consumer: consumer.Name, What: why})
+				continue
+			}
+			if streamset.SourceFamily(declared, name, consumer.Name) {
 				continue
 			}
 			if reason := shapeMismatch(shapes, fresh, name, consumer); reason != "" {

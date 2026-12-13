@@ -3,6 +3,7 @@
 Each Bazel unit run of `ci.yaml` runs through `.github/actions/bazel-test` (`bazel test --config=ci`, which sets `GO_TEST_WRAP_TESTV=1` so `rules_go` runs Go tests with `-test.v=test2json` and writes JUnit `test.xml` for Go and Bun targets alike), and uploads `bazel-bep-<job>-<unit>-<leg>` holding the Build Event Protocol file (`bep.json`) and each target's `testlogs/` (`test.xml`, `test.log`, and undeclared outputs).
 The producer uploads `configured-plan`: `configured-plan.json` plus each group's immutable label file and digest.
 The work artifact also keeps `targets.txt`, `invocation.json` (head, run, attempt, entry and configuration) and the existing native verdict reader's `verdict.json`.
+The `head` of `configured-plan.json` and of `invocation.json` is `GITHUB_SHA`, which on a pull-request run is GitHub's test merge of the pull request's head into its base, not the head.
 Stable proofs compare the requested groups with their own terminal native evidence, never with whichever artifacts happened to finish.
 Missing groups, labels, terminal results or run/head identity refuse the proof; reused passes remain distinct from execution in this job.
 The same artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
@@ -29,8 +30,10 @@ Forced order runs only when writer-hold is planned and keeps all three concurren
 Each matrix leg counts as a physical job; this route makes no claim about an aggregate job-count bound or measured timing.
 
 `.github/scripts/writer_hold_proofs.py` reads `writer-hold`, `runtime-exclusion` or `streams-operator-made` with `--head <40hex>` and optional `--run <id>` and `--evidence <new-directory>`.
-Retained evidence contains `run.json`, the latest jobs API array in `jobs.json`, `artifacts.json`, `configured-plan/`, every selected unit-leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` and the forced-order producer's `go-test-events-<check-run-id>/` where required.
+Retained evidence contains `run.json`, the latest jobs API array in `jobs.json`, `artifacts.json`, `merge-commit.json` (GitHub's record of the run's test merge commit), `configured-plan/`, every selected unit-leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` and the forced-order producer's `go-test-events-<check-run-id>/` where required.
 The reader resolves each selected entry's matrix coordinate to its own successful producer, requires the artifact creation and native Bazel execution inside that producer's interval and matches its invocation attempt exactly.
+It binds the configured plan and each leg's `invocation.json` to the run's test merge commit once it proves that commit: online mode keeps GitHub's record of the commit (`repos/<repo>/commits/<sha>`) in `merge-commit.json`, and that record must name the plan's `head` with exactly two parents, the plan's `ci_base_sha` and then the run's `head_sha`.
+The run, its jobs, its artifacts and the forced-order manifest, whose step records the pull request's head, bind to the run's `head_sha`.
 Every producer job of a proof belongs to the run's current attempt; only `changes`, whose configured plan a later attempt of the same run reuses, may belong to an earlier one, so a rerun of failed jobs gives no proof while any producer of that proof stays at an earlier attempt.
 Every selected leg is evaluated; missing, repeated, skipped, cached or wrong-producer hold evidence refuses the proof.
 `--offline <retained-directory>` runs only the parser and never establishes live CI proof.

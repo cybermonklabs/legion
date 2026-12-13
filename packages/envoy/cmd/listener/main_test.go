@@ -378,7 +378,14 @@ func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Cli
 // bounds are held (heldClient), unless options set their own.
 func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	testnats.Provisioned(t, uri, preCutStore()...)
+	return setupPublishTestClientOnWithCap(t, uri, testnats.FixtureMaxBytesCap, options...)
+}
+
+// setupPublishTestClientOnWithCap is setupPublishTestClientOn with maxBytesCap in place of
+// testnats.FixtureMaxBytesCap, for a server whose store cannot reserve the larger cap.
+func setupPublishTestClientOnWithCap(t *testing.T, uri string, maxBytesCap int64, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	testnats.Provisioned(t, uri, preCutStore(testnats.WithMaxBytesCap(maxBytesCap))...)
 	return connectPublishTestClient(t, uri, options...)
 }
 
@@ -1753,14 +1760,14 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 // wins.
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	return setupSessionsTestOn(t, testnats.URL(t), interests, live, options...)
+	return setupSessionsTestOnWithCap(t, testnats.URL(t), testnats.FixtureMaxBytesCap, interests, live, options...)
 }
 
-// setupSessionsTestOn is setupSessionsTest on the server uri names, for a row with a server of its
-// own, rather than on the package's shared one (testnats.URL).
-func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+// setupSessionsTestOnWithCap is setupSessionsTest on uri with maxBytesCap in place of
+// testnats.FixtureMaxBytesCap, including the provisioning of its bus client.
+func setupSessionsTestOnWithCap(t *testing.T, uri string, maxBytesCap int64, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client := setupPublishTestClientOn(t, uri)
+	client := setupPublishTestClientOnWithCap(t, uri, maxBytesCap)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)

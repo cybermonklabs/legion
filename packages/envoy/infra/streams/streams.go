@@ -32,6 +32,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/streamset"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -238,7 +239,12 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 // a complete, runtime-disjoint inventory (mailboxProof) before any row is made, raised or stamped.
 // Its exact republish and declared message TTL are preserved. Each create carries its row's
 // allow_atomic, and each raise or stamp keeps the allow_atomic the store holds
-// (streamset.Stream.CreateConfig, streamset.Info.UpdateConfig).
+// (streamset.Stream.CreateConfig, streamset.Info.UpdateConfig), and each keeps every source the
+// store holds whole, a durable source's consumer among it. Once every row is made and raised, it
+// adds each row's consumer source (streamset.Stream.Source) to a stream that holds none, with the
+// first epoch's consumer on the origin (makeSource). It stops at a stream whose sources differ from
+// that declaration in any other way, and at every other finding of it (streamset.JudgeSource): it
+// replaces, removes and makes again no source and no epoch's consumer.
 func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (Report, error) {
 	return update(ctx, conn, streamset.Declared(settings), phase)
 }
@@ -273,7 +279,7 @@ func makeAndRaise(ctx context.Context, conn *nats.Conn, declared []streamset.Str
 // bucket create would not (makeOrRaise). After a store's make or raise, a store that
 // is there whose topology stamps (topologyStampKeys) differ from the ones its row's configuration
 // carries gets one update of its configuration as read with those stamps set (stamp); a row that
-// carries none stamps nothing.
+// carries none stamps nothing. Then each row's consumer source is made or judged (makeSource).
 func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, refused func(streamset.Stream, streamset.Info) []streamset.Difference) (Report, error) {
 	if proof := mailboxProof(ctx, conn, declared); proof.ExitCode() != 0 {
 		return proof, nil
@@ -318,8 +324,18 @@ func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []strea
 		if found {
 			for _, difference := range streamset.Drift(stream, info) {
 				if !difference.Raise {
-					report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: difference.String() + ": update stops here; a census or a restore puts it right"})
+					why := "a census or a restore puts it right"
+					if difference.Setting == streamset.SettingSources && stream.Source != nil {
+						// The census keeps a row's consumer source whatever is wrong with it, so this
+						// ends as lower's refusal of the source does (lowerSourceRefusals).
+						why = "a restore or a new epoch puts it right"
+					}
+					report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: difference.String() + ": update stops here; " + why})
 					return report, nil
+				}
+				if difference.Setting == streamset.SettingSources {
+					// A missing consumer source is makeSource's to add, once its origin is there.
+					continue
 				}
 				raise = append(raise, difference)
 			}
@@ -344,7 +360,99 @@ func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []strea
 			report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: stamped})
 		}
 	}
+	for _, stream := range declared {
+		if stream.Transient || stream.Source == nil {
+			continue
+		}
+		changes, failures := makeSource(ctx, conn, stream)
+		report.Changes = append(report.Changes, changes...)
+		if len(failures) > 0 {
+			report.Failures = append(report.Failures, failures...)
+			return report, nil
+		}
+	}
 	return report, nil
+}
+
+// makeSource is update's work on the consumer source of stream (streamset.Stream.Source), once
+// every row is made and raised. It reads the stream and its origin whole and lists the origin's
+// consumers, and judges them (streamset.JudgeSource). On a stream that holds no source it makes the
+// first epoch's consumer on the origin, at sequence 1 in the declared shape at the origin's copies,
+// once the origin's assignment holds those copies (internal/topology.AwaitStreamAssignment), with
+// one raw durable create, $JS.API.CONSUMER.DURABLE.CREATE.<origin>.<name>, the create the held
+// operator's grant names (natsgrant.Operator), whose create action the server refuses where a
+// consumer of that name holds another configuration; then it adds the first epoch's source to the
+// stream with one update of its configuration as read, every other setting kept
+// (streamset.Info.UpdateConfig). Every other finding it returns as a failure and changes nothing:
+// update replaces, removes and makes again no source and no epoch's consumer. A stream it cannot
+// find was reported where it was made.
+func makeSource(ctx context.Context, conn *nats.Conn, stream streamset.Stream) (changes, failures []Finding) {
+	source := stream.Source
+	fail := func(err error) []Finding {
+		return []Finding{{Stream: stream.Name, What: "its consumer source: " + err.Error(), Err: err}}
+	}
+	info, found, err := StreamInfo(ctx, conn, stream.Name)
+	if err != nil {
+		return nil, fail(err)
+	}
+	if !found {
+		return nil, nil
+	}
+	origin, consumers, found, err := sourceOrigin(ctx, conn, source.Origin)
+	if err == nil && !found {
+		err = fmt.Errorf("its origin %s is missing", source.Origin)
+	}
+	if err != nil {
+		return nil, fail(err)
+	}
+	findings := streamset.JudgeSource(stream, info, consumers, origin.Config.Replicas)
+	if len(findings) != 1 || !findings[0].Missing {
+		return nil, sourceFailures(stream, findings, "update stops here; it replaces, removes or makes again no source and no epoch's consumer")
+	}
+	if copies := origin.Config.Replicas; copies > 1 {
+		// The origin may have been made in this run: its consumer of as many copies waits for the
+		// assignment to hold them, as internal/topology's Apply waits.
+		if err := reconcile.AwaitStreamAssignment(ctx, conn, source.Origin, copies); err != nil {
+			return nil, fail(fmt.Errorf("make consumer %s on %s: %w", source.ConsumerName(1), source.Origin, err))
+		}
+	}
+	consumer := source.Consumer(1, 1, origin.Config.Replicas)
+	create := reconcile.ConsumerRequest{Stream: source.Origin, Config: consumer, Action: "create"}
+	if err := Request(ctx, conn, "$JS.API.CONSUMER.DURABLE.CREATE."+source.Origin+"."+consumer.Durable, create, nil); err != nil {
+		return nil, fail(fmt.Errorf("make consumer %s on %s: %w", consumer.Durable, source.Origin, err))
+	}
+	changes = []Finding{{Stream: source.Origin, Consumer: consumer.Durable, What: "made"}}
+	update := info.UpdateConfig(info.Config)
+	update.Sources = []topology.WireSource{source.Source(1)}
+	if err := streamset.StreamAPI(ctx, conn, "UPDATE", stream.Name, update, nil); err != nil {
+		return changes, fail(fmt.Errorf("add its source: %w", err))
+	}
+	return append(changes, Finding{Stream: stream.Name, What: "source added: " + findings[0].Declared}), nil
+}
+
+// sourceOrigin reads a consumer source's origin on conn whole (StreamInfo), and, only where it is
+// found, lists its consumers (ListConsumers): what makeSource and lower judge a source against.
+func sourceOrigin(ctx context.Context, conn *nats.Conn, name string) (origin streamset.Info, consumers []*nats.ConsumerInfo, found bool, err error) {
+	origin, found, err = StreamInfo(ctx, conn, name)
+	if err != nil || !found {
+		return origin, nil, found, err
+	}
+	consumers, err = ListConsumers(ctx, conn, name)
+	return origin, consumers, true, err
+}
+
+// sourceFailures are findings, the ways the hub differs from stream's consumer source
+// (streamset.JudgeSource), as failures, each naming the stream, or the origin and its consumer, and
+// why the command leaves it.
+func sourceFailures(stream streamset.Stream, findings []topology.SourceFinding, why string) []Finding {
+	failures := make([]Finding, len(findings))
+	for index, finding := range findings {
+		failures[index] = Finding{Stream: stream.Name, What: finding.String() + ": " + why}
+		if finding.Consumer != "" {
+			failures[index] = Finding{Stream: stream.Source.Origin, Consumer: finding.Consumer, What: finding.String() + ": " + why}
+		}
+	}
+	return failures
 }
 
 // makeOrRaise makes stream when it is missing (found false) or raises it (streamset.Ensure). A

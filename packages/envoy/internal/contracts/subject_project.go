@@ -212,6 +212,7 @@ func init() {
 		{family: "notifications.envoy.authority.>", read: noProject},
 		{family: "notifications.envoy.deadletter.>", read: noProject},
 		{family: "notifications.envoy.writer.>", read: noProject},
+		{family: "notifications.envoy.retire.*", read: noProject},
 		{family: "notifications.envoy.agentinput.cut", read: noProject},
 	}
 }
@@ -233,10 +234,10 @@ func SubjectProjectFamilies() []string {
 // legion notice and wake lanes; the exception, kept, resume and takeover lanes, each taking the
 // project of the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name"
 // in repo, resolved against the private-projects bucket. Every other family the stream carries -
-// slack, whatsapp, ghostwispr, team, the store-service fanout.owner, context, authority, deadletter
-// and writer families and the literal agentinput.cut - and any subject this build does not know
-// answer NoProject, never "unknown": a reader that cannot name a family must not be free to guess.
-// A wildcard where a project would be answers NoProject too. The private Legion wake family
+// slack, whatsapp, ghostwispr, team, the store-service fanout.owner, context, authority, deadletter,
+// writer and retire families and the literal agentinput.cut - and any subject this build does not
+// know answer NoProject, never "unknown": a reader that cannot name a family must not be free to
+// guess. A wildcard where a project would be answers NoProject too. The private Legion wake family
 // preserves its outer project only when its inner token agrees with LegionProjectToken.
 // ok is false for a subject outside notifications. and that private wake family.
 func SubjectProject(subject string) (project, repo string, ok bool) {
@@ -247,6 +248,14 @@ func SubjectProject(subject string) (project, repo string, ok bool) {
 		if row.match != nil {
 			if rest, matched := row.match(subject); matched {
 				project, repo = row.read(rest)
+				return project, repo, true
+			}
+			continue
+		}
+		if prefix, token := strings.CutSuffix(row.family, "*"); token {
+			// A family of one token after its prefix, the retire family's.
+			if rest, found := strings.CutPrefix(subject, prefix); found && rest != "" && !strings.Contains(rest, ".") {
+				project, repo = row.read([]string{rest})
 				return project, repo, true
 			}
 			continue

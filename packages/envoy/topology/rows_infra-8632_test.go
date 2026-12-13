@@ -18,20 +18,15 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// catchupStores are the streams of the catch-up service's three capacity rows, in their order.
 var catchupStores = []string{"ENVOY_CATCHUP_REQUESTS", "KV_envoy_sender_budget", "KV_envoy_session_positions"}
 
-// owedBy matches an Owed that names the issue owing the number.
 var owedBy = regexp.MustCompile(`INFRA-[0-9]+`)
 
-// labelled is one number of a row's stated input, with what it is.
 type labelled struct {
 	label  string
 	number *topology.Number
 }
 
-// catchupNumbers are the numbers of row's stated terms, each a pointer into row, so that a control
-// can change one.
 func catchupNumbers(row *topology.Store) []labelled {
 	var numbers []labelled
 	if row.Sizing.MaxMsgs != nil {
@@ -55,11 +50,6 @@ func catchupNumbers(row *topology.Store) []labelled {
 	return numbers
 }
 
-// catchupNumberFaults names each way rows break the rule of an unresolved row: a row with no
-// stated input, or one stated as a population rather than terms; a number with a value and no
-// source, or with both a value and an issue that owes it; a number with no value that names no
-// issue owing it; and a byte limit on a row a number of whose input is owed, which could only be a
-// placeholder.
 func catchupNumberFaults(rows []topology.Store) []string {
 	var faults []string
 	for i := range rows {
@@ -89,7 +79,6 @@ func catchupNumberFaults(rows []topology.Store) []string {
 	return faults
 }
 
-// owedNumbers are the labels of rows' numbers that state no value, each as "<stream>: <label>".
 func owedNumbers(rows []topology.Store) []string {
 	var owed []string
 	for i := range rows {
@@ -102,11 +91,7 @@ func owedNumbers(rows []topology.Store) []string {
 	return owed
 }
 
-// The catch-up service's three capacity rows stay outside the table, so no apply makes their
-// stores, until the table refuses a row a number of whose input is owed: every such row has no
-// byte limit, and nothing on this table refuses one. Each is a row of INFRA-8632 with a stated
-// input and no measured size, and the queue's row declares no consumer, since the service's fixed
-// settings declare its durable.
+// DeclaredFor does not reject owed inputs, so these rows must not provision unlimited stores.
 func TestTheCatchupRowsStayOutsideTheTable(t *testing.T) {
 	t.Parallel()
 	rows := topology.RowsINFRA8632()
@@ -143,12 +128,6 @@ func TestTheCatchupRowsStayOutsideTheTable(t *testing.T) {
 	}
 }
 
-// The rows carry the catch-up service's fixed settings as the service declares them: the queue, a
-// work-queue stream on each context's one subject that refuses a second request there, with a
-// 25-minute duplicate window; the budget, a bucket of one record per key and no age that takes a
-// per-message TTL on each record and places no delete marker when one runs out; and the positions,
-// a bucket of one record per key kept 72 hours after its last write that refuses rollup headers
-// and places no delete marker. Each renders no byte limit, and none takes atomic batches.
 func TestTheCatchupRowsCarryTheServicesFixedSettings(t *testing.T) {
 	t.Parallel()
 	bucket := func(name string, age time.Duration, rollup bool) nats.StreamConfig {
@@ -204,15 +183,8 @@ func TestTheCatchupRowsCarryTheServicesFixedSettings(t *testing.T) {
 	}
 }
 
-// Each number of the catch-up rows' inputs names its source, or, with no value, the issue that
-// owes it, and a row with an owed number declares no byte limit (catchupNumberFaults). The table's
-// own fit checks, run on these rows outside it, name nothing but those owed numbers: the source
-// check of each new row's input (newStoreFaults, which TestEveryNewStoreRowNamesTheSourceOfEachNumber
-// runs on the table) and the byte-limit check (limitFaults, which
-// TestEachLimitHoldsTenTimesItsMeasuredBytesWithThirtyPercentFree runs on it). The controls drop the
-// source of the queued request's size, give the context positions' owed count a value with no
-// source, as a placeholder would, blank the issue owing the budget's write rate, and give the queue
-// a byte limit, and the check names each.
+// Run storage's own source and fit checks on the rows outside the provisioned table. Their only
+// faults should be the explicitly owed inputs, not guessed limits or missing provenance.
 func TestEachCatchupNumberNamesItsSourceOrTheIssueThatOwesIt(t *testing.T) {
 	t.Parallel()
 	rows := topology.RowsINFRA8632()
@@ -260,6 +232,12 @@ func TestEachCatchupNumberNamesItsSourceOrTheIssueThatOwesIt(t *testing.T) {
 		{"the budget's write rate owed by no one", "KV_envoy_sender_budget",
 			func(row *topology.Store) { row.Sizing.Terms[1].Rate.Owed = "" },
 			"names no issue that owes it"},
+		{"a stated size of predecessor progress keys beside its owed one", "KV_envoy_session_positions",
+			func(row *topology.Store) {
+				row.Sizing.Terms[2].Size.Value = "2758"
+				row.Sizing.Terms[2].Size.Source = "the native position's size"
+			},
+			"states 2758 and names an issue that owes it"},
 		{"a byte limit on the queue", "ENVOY_CATCHUP_REQUESTS",
 			func(row *topology.Store) { setMaxBytes(row, 64*mib) },
 			"declares a byte limit of"},
@@ -272,25 +250,30 @@ func TestEachCatchupNumberNamesItsSourceOrTheIssueThatOwesIt(t *testing.T) {
 	}
 }
 
-// catchupRecord is the longest message a term of a catch-up row counts: its subject, the headers
-// its writer sends, which nats-server stores beside the value, and its value's encoded maximum.
 type catchupRecord struct {
 	subject, header string
 	value           int
 }
 
-// catchupRecordFaults names each term of rows whose size is not its longest record as nats-server
-// 2.15.3's file store keeps it (topology.RecordBytes over records'), each subject records gives
-// that the row's stream does not take, and each term records holds no longest record of.
-func catchupRecordFaults(rows []topology.Store, records map[string]catchupRecord) []string {
+// A nil expected record is deliberately unresolved: assigning it a known family's maximum would
+// hide the missing value contract.
+func catchupRecordFaults(rows []topology.Store, records map[string]*catchupRecord) []string {
 	var faults []string
+	seen := make(map[string]bool, len(records))
 	for _, row := range rows {
 		subjects := row.Config().Subjects
 		for _, term := range row.Sizing.Terms {
 			key := row.Name() + ": " + term.What
+			seen[key] = true
 			record, ok := records[key]
-			if !ok {
+			switch {
+			case !ok:
 				faults = append(faults, key+": the test knows no longest record of it")
+				continue
+			case record == nil:
+				if term.Size.Value != "" || !owedBy.MatchString(term.Size.Owed) {
+					faults = append(faults, fmt.Sprintf("%s: states a size of %q, owed by %q, where no contract bounds its record", key, term.Size.Value, term.Size.Owed))
+				}
 				continue
 			}
 			if !slices.ContainsFunc(subjects, func(s string) bool { return topology.SubjectsOverlap(record.subject, s) }) {
@@ -301,74 +284,101 @@ func catchupRecordFaults(rows []topology.Store, records map[string]catchupRecord
 			}
 		}
 	}
+	for _, key := range slices.Sorted(maps.Keys(records)) {
+		if !seen[key] {
+			faults = append(faults, key+": the row omits this record family")
+		}
+	}
 	return faults
 }
 
-// Each size of the catch-up rows is its term's longest record as the file store keeps it
-// (topology.RecordBytes), built here from its longest parts: a session id of 253 bytes, the most a
-// KV key token of the native path holds; a context id of 64 and a request id of 32 hexadecimal
-// characters; a sequence of 20 digits, 2^64 - 1, as a conditional write's expected last sequence;
-// the longest TTL text a budget record's write carries, Go's text of a whole number of seconds up
-// to 100 years, the longest refill time senderbudget takes; and the encoded maxima the wire
-// contracts state: 8,668 B for a queued request (listenerwire.CatchupQueuedRequestMaxBytes),
-// 1,047,552 B for a budget record (listenerwire.CatchupBudgetRecordMaxBytes) and 818 B for a
-// position (native.PositionMaxBytes). A queued request is stored under its message id and the
-// expected stream; a budget record by a write conditional on its key's last sequence that names
-// the expected stream and carries its Nats-TTL; a position by a write conditional on its key's last
-// revision. The controls state the queued request's size as its value alone, and the budget
-// record's headers without its Nats-TTL, and the check names the terms each changes.
+// The byte oracle builds the subjects and headers independently of the row. Bounds come from
+// listenerwire's queued-request and budget declarations and native's position codecs, which this
+// storage branch does not contain. A predecessor key has no declared value codec to measure yet.
 func TestTheCatchupRowsSizeEachRecordAsTheFileStoreKeepsIt(t *testing.T) {
 	t.Parallel()
-	sid := strings.Repeat("s", 253)
+	sid := strings.Repeat("s", 1905)
+	legacySID := strings.Repeat("s", 253)
 	ctx := strings.Repeat("c", 64)
 	request := strings.Repeat("f", 32)
 	expected := "Nats-Expected-Last-Subject-Sequence: " + strconv.FormatUint(math.MaxUint64, 10) + "\r\n"
-	// One second short of 100 years, 875999h59m59s: the most digits of hours that 876,000 hours
-	// allow, and two each of minutes and seconds, so no whole number of seconds up to 100 years
-	// has a longer text.
-	ttl := "Nats-TTL: " + (100*365*24*time.Hour - time.Second).String() + "\r\n"
-	budget := catchupRecord{
+	var longest string
+	// Every legal refill time is a whole second no greater than 60 × burst 2,000, at the least
+	// positive rate of one a minute. Checking the whole interval also covers every deployed rate.
+	for refill := time.Second; refill <= 60*2000*time.Second; refill += time.Second {
+		if text := (2 * refill).String(); len(text) > len(longest) {
+			longest = text
+		}
+	}
+	ttl := "Nats-TTL: " + longest + "\r\n"
+	legacy := `{"protocol":1,"source_stream_id":"` + strings.Repeat("s", 64) + `","source_seq":9007199254740991}`
+	budget := &catchupRecord{
 		"$KV.envoy_sender_budget." + sid,
 		"NATS/1.0\r\n" + ttl + "Nats-Expected-Stream: KV_envoy_sender_budget\r\n" + expected + "\r\n",
-		1_047_552,
+		966_050,
 	}
-	barrier := func(bucket string) catchupRecord {
-		return catchupRecord{"$KV." + bucket + ".hold.barrier", "", 22}
+	barrier := func(bucket string) *catchupRecord {
+		return &catchupRecord{"$KV." + bucket + ".hold.barrier", "", 22}
 	}
-	records := map[string]catchupRecord{
+	records := map[string]*catchupRecord{
 		"ENVOY_CATCHUP_REQUESTS: queued requests": {
 			"envoy.catchup-queue.v1.session." + sid + "." + ctx,
 			"NATS/1.0\r\nNats-Msg-Id: " + sid + "." + ctx + "." + request + "\r\nNats-Expected-Stream: ENVOY_CATCHUP_REQUESTS\r\n\r\n",
-			8_668,
+			10_320,
 		},
 		"KV_envoy_sender_budget: sender budget records": budget,
 		"KV_envoy_sender_budget: budget writes":         budget,
 		"KV_envoy_sender_budget: the hold barrier":      barrier("envoy_sender_budget"),
 		"KV_envoy_session_positions: native context positions": {
-			"$KV.envoy_session_positions." + sid + "." + ctx, "NATS/1.0\r\n" + expected + "\r\n", 818,
+			"$KV.envoy_session_positions.n." + strings.Repeat("f", 64), "NATS/1.0\r\n" + expected + "\r\n", 2_559,
 		},
 		"KV_envoy_session_positions: legacy positions of moved sessions": {
-			"$KV.envoy_session_positions." + sid + ".legacy", "NATS/1.0\r\n" + expected + "\r\n", 818,
+			"$KV.envoy_session_positions." + legacySID + ".legacy", "NATS/1.0\r\n" + expected + "\r\n", len(legacy),
 		},
-		"KV_envoy_session_positions: the hold barrier": barrier("envoy_session_positions"),
+		"KV_envoy_session_positions: predecessor progress keys": nil,
+		"KV_envoy_session_positions: the hold barrier":          barrier("envoy_session_positions"),
 	}
 	if found := catchupRecordFaults(topology.RowsINFRA8632(), records); len(found) > 0 {
 		t.Errorf("the catch-up rows' sizes are not their longest records:\n%s", strings.Join(found, "\n"))
 	}
 
 	changed := topology.RowsINFRA8632()
-	changed[0].Sizing.Terms[0].Size.Value = "8668"
+	changed[0].Sizing.Terms[0].Size.Value = "10320"
 	if got := catchupRecordFaults(changed, records); len(got) != 1 || !strings.HasPrefix(got[0], "ENVOY_CATCHUP_REQUESTS: queued requests: ") {
 		t.Errorf("control: with the queued request's size its value alone the check names %q, want the queued requests alone", got)
 	}
 
-	untimed := budget
+	untimed := *budget
 	untimed.header = strings.Replace(budget.header, ttl, "", 1)
 	withoutTTL := maps.Clone(records)
-	withoutTTL["KV_envoy_sender_budget: sender budget records"] = untimed
-	withoutTTL["KV_envoy_sender_budget: budget writes"] = untimed
+	withoutTTL["KV_envoy_sender_budget: sender budget records"] = &untimed
+	withoutTTL["KV_envoy_sender_budget: budget writes"] = &untimed
 	got := catchupRecordFaults(topology.RowsINFRA8632(), withoutTTL)
 	if len(got) != 2 || !strings.HasPrefix(got[0], "KV_envoy_sender_budget: sender budget records: ") || !strings.HasPrefix(got[1], "KV_envoy_sender_budget: budget writes: ") {
 		t.Errorf("control: with the budget record's headers without its Nats-TTL the check names %q, want the two budget terms", got)
+	}
+
+	sized := topology.RowsINFRA8632()
+	sized[2].Sizing.Terms[2].Size = topology.Number{Value: "2758", Source: "the native position's size"}
+	if got := catchupRecordFaults(sized, records); len(got) != 1 || !strings.HasPrefix(got[0], "KV_envoy_session_positions: predecessor progress keys: ") {
+		t.Errorf("control: with a size of the predecessor progress keys the check names %q, want those keys alone", got)
+	}
+
+	short := maps.Clone(records)
+	for _, key := range []string{"ENVOY_CATCHUP_REQUESTS: queued requests", "KV_envoy_sender_budget: sender budget records", "KV_envoy_sender_budget: budget writes"} {
+		record := *records[key]
+		record.subject = strings.ReplaceAll(record.subject, sid, legacySID)
+		record.header = strings.ReplaceAll(record.header, sid, legacySID)
+		short[key] = &record
+	}
+	got = catchupRecordFaults(topology.RowsINFRA8632(), short)
+	if len(got) != 3 || !strings.HasPrefix(got[0], "ENVOY_CATCHUP_REQUESTS: queued requests: ") || !strings.HasPrefix(got[1], "KV_envoy_sender_budget: sender budget records: ") || !strings.HasPrefix(got[2], "KV_envoy_sender_budget: budget writes: ") {
+		t.Errorf("control: with native session ids at the legacy path's bound the check names %q, want the queued requests and the two budget terms", got)
+	}
+
+	missing := topology.RowsINFRA8632()
+	missing[2].Sizing.Terms = slices.Delete(missing[2].Sizing.Terms, 2, 3)
+	if got := catchupRecordFaults(missing, records); len(got) != 1 || !strings.HasPrefix(got[0], "KV_envoy_session_positions: predecessor progress keys: ") {
+		t.Errorf("control: with the predecessor progress family omitted the check names %q, want that family alone", got)
 	}
 }

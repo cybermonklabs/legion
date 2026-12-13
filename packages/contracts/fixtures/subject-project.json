@@ -22,6 +22,7 @@
     "notifications.envoy.authority.>",
     "notifications.envoy.deadletter.>",
     "notifications.envoy.writer.>",
+    "notifications.envoy.retire.*",
     "notifications.envoy.agentinput.cut"
   ],
   "builders": [
@@ -99,6 +100,7 @@
       "repo": "",
       "ok": true
     },
+    { "subject": "notifications.envoy.retire.PRIV", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.envoy.agentinput.cut", "project": "_", "repo": "", "ok": true },
     {
       "subject": "notifications.envoy.exceptions.notifications.envoy.fanout.owner.0",
@@ -132,6 +134,12 @@
     },
     {
       "subject": "notifications.envoy.exceptions.notifications.envoy.writer.role-service.0",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.retire.PRIV",
       "project": "_",
       "repo": "",
       "ok": true

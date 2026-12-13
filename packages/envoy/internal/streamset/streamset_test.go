@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -67,6 +69,78 @@ func TestADriftedServerWriteIsReportedQuoted(t *testing.T) {
 	}
 	require.Equal(t, `"> -> out\n\x1b[2J"`, got)
 	require.NotContains(t, got, "\n")
+}
+
+// sourced is the info of row's stream as the build makes it, holding sources as nats-server holds
+// them, each with its consumer (Info.ConfigSources), and as nats.go reads them.
+func sourced(row streamset.Stream, sources ...topology.WireSource) streamset.Info {
+	info := deployed(row, 1)
+	info.ConfigSources = sources
+	for _, source := range sources {
+		info.Config.Sources = append(info.Config.Sources, &source.StreamSource)
+	}
+	return info
+}
+
+// A stream whose row declares a consumer source drifts by its sources only against that
+// declaration: the declared source at the epoch it names is no difference, a stream with no source
+// is a raise, which the operator's update adds, and another transform stops the update, its value
+// quoted. The control is the declared source on a stream whose row declares none, a source
+// Drift stops at as before.
+func TestDriftJudgesADeclaredConsumerSource(t *testing.T) {
+	t.Parallel()
+	rows := testnats.SourceRows(1)
+	row := streamset.Row(rows[1], streamset.Settings{Replicas: 1})
+	source := *row.Source
+	require.Empty(t, streamset.Drift(row, sourced(row, source.Source(2))), "the declared source at the second epoch drifts")
+	missing := streamset.Drift(row, sourced(row))
+	require.Len(t, missing, 1, "%v", missing)
+	require.Equal(t, streamset.SettingSources, missing[0].Setting)
+	require.True(t, missing[0].Raise, "a stream with no source is no raise: %v", missing)
+	moved := source.Source(2)
+	moved.SubjectTransforms = []nats.SubjectTransformConfig{moved.SubjectTransforms[0], {Source: moved.SubjectTransforms[1].Source, Destination: "test.context.moved"}}
+	drift := streamset.Drift(row, sourced(row, moved))
+	require.Len(t, drift, 1, "%v", drift)
+	require.False(t, drift[0].Raise || drift[0].Lowering || drift[0].Immutable, "another transform is no stop: %v", drift)
+	require.Contains(t, drift[0].Got, `test.context.moved`)
+	require.True(t, strings.HasPrefix(drift[0].Got, `"`), "the deployed source is not quoted: %s", drift[0].Got)
+
+	undeclared := row
+	undeclared.Source = nil
+	require.Equal(t, []streamset.Difference{{Setting: streamset.SettingSources, Want: "none", Got: fmt.Sprintf("%q", testnats.SourceOrigin)}},
+		streamset.Drift(undeclared, sourced(undeclared, source.Source(2))), "control: a source on a stream whose row declares none")
+}
+
+// An update of a stream keeps each source it holds whole, with the durable consumer it reads
+// through, which nats.go's StreamSource drops, from the info as nats-server answers it; an update
+// whose configuration holds no source sends none. The control is the configuration nats.go reads
+// sent as it is, which names no consumer.
+func TestAnUpdateKeepsEachSourceWhole(t *testing.T) {
+	t.Parallel()
+	source := *testnats.SourceRows(1)[1].ConsumerSource
+	answer, err := json.Marshal(map[string]any{"config": map[string]any{
+		"name": testnats.SourceDestination, "subjects": []string{testnats.SourceSubjects}, "sources": []topology.WireSource{source.Source(3)},
+	}})
+	require.NoError(t, err)
+	var info streamset.Info
+	require.NoError(t, json.Unmarshal(answer, &info))
+	sent, err := json.Marshal(info.UpdateConfig(info.Config))
+	require.NoError(t, err)
+	var update struct {
+		Sources []topology.WireSource `json:"sources"`
+	}
+	require.NoError(t, json.Unmarshal(sent, &update))
+	require.Equal(t, []topology.WireSource{source.Source(3)}, update.Sources, "the update's sources: %s", sent)
+
+	without := info.Config
+	without.Sources = nil
+	sent, err = json.Marshal(info.UpdateConfig(without))
+	require.NoError(t, err)
+	require.NotContains(t, string(sent), `"sources"`, "an update without sources sent some")
+
+	plain, err := json.Marshal(info.Config)
+	require.NoError(t, err)
+	require.NotContains(t, string(plain), `"consumer"`, "control: nats.go's configuration names the source's consumer")
 }
 
 // ServerWrites names subject_delete_marker_ttl, through which nats-server stores a delete marker

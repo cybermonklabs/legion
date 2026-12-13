@@ -21,9 +21,9 @@ import (
 )
 
 // A human's approval is what a request to approve again follows. A request opened on a document
-// with an earlier approval names that approval's version, time and approver in its approval
-// (approval.approved: version, at, by), so the human reads what he is approving since the version
-// he approved rather than from nothing; a first request names none. A person's answer to an
+// with an earlier approval names that approval's version, carried version, time and approver
+// (approval.approved: version, carries_version, at, by), so the human reads what changed since
+// the earlier approval rather than from nothing; a first request names none. A person's answer to an
 // ask block is held once, on the ask's node, and writes one version. When the answer is that
 // version's whole change (docs' changesAskAttributesAlone: text a person was editing in the
 // browser can settle into the same version), the version changes only the server-owned attributes

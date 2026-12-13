@@ -137,7 +137,7 @@ func TestHoldASubstitutionIsNotLiteral(t *testing.T) {
 	// spelling would pass it, and the republish writes K's record into KV_envoy_sessions.
 	listed, _, err := streams.ListStreams(ctx, held, nil)
 	require.NoError(t, err)
-	_, overlaps := overlapping("$1.$2.$3", protectedSubjects(listed))
+	_, overlaps := streamset.Overlapping("$1.$2.$3", protectedSubjects(ctx, listed))
 	require.False(t, overlaps, "the spelling $1.$2.$3 overlaps a protected subject")
 	retained := "in.$KV." + bus.SessionBucket + ".K"
 	_, err = js.Publish(ctx, retained, []byte("substituted"))

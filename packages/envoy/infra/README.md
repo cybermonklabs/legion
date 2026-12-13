@@ -5018,6 +5018,8 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   task bucket is no copied bucket, so a missing one is made here, and the hold's postcheck, which
   reads only the hold's own protected streams, does not count it. Every other stream `check`
   reports missing or below its copies has its repair here.
+  To a stream whose row declares a consumer source (`topology.Store.ConsumerSource`) and that holds no source, it adds the source after it makes the first epoch's consumer on the origin, at sequence 1, with one `$JS.API.CONSUMER.DURABLE.CREATE.<origin>.<name>`.
+  It stops at any other difference of such a source or of the origin's consumers, and replaces, removes or makes again none of them.
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
   removes a stream outside the declared set except `KV_legion_tasks`, which it keeps even after its
@@ -5044,6 +5046,8 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   whose row is not `done`. `--family` is optional: when any is given, the values must be exactly
   the rows' families, or the census is `UNKNOWN`, naming each family a row holds that they leave out
   and each value no row holds, before it reads or removes anything.
+  A stream whose row declares a consumer source keeps its sources: the census judges them and the origin's consumers against the declaration, prints `FAIL` for each difference, and replaces, removes or makes again none of them.
+  It removes no epoch's consumer of such a source, a leftover of an earlier epoch among them, and removes every other consumer of the origin that matches no declared shape.
 
 The physical stream `KV_legion_tasks` is also explicitly retained outside the active declared set.
 While its declaration exists, the normal declared-stream checks and repairs above take precedence.
@@ -5090,8 +5094,9 @@ changes no hub's users and no decision of the auth service. `gcp:ClusteredNatsHu
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table declares every store of the hub, including `ENVOY_NOTIFICATIONS`, `ENVOY_CI_EVENTS`,
+The table declares every store of the hub, including `ENVOY_NOTIFICATIONS` with the catch-up service's `catchup-retirements`, `ENVOY_CI_EVENTS`,
 `ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the listener's buckets and intake's stores.
+`catchup-retirements` is a pull durable of the retirement requests (`notifications.envoy.retire.*`), explicitly acknowledged, on three copies, with nats-server's 30-second ack wait and every other setting at the server's default.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
@@ -5154,6 +5159,14 @@ It refuses and preserves undeclared custom metadata while applying other permitt
 Any refusal makes `apply` exit `1`.
 A refused declared stream-field change keeps the stream's old topology stamps; an undeclared custom metadata refusal alone does not prevent stamp updates.
 Overlapping stream subjects refuse the whole apply before it sends any request.
+
+A row may declare one consumer source (`topology.Store.ConsumerSource`): another row's stream, read through a durable consumer of it for each epoch, `<prefix><epoch>`, which delivers to `<deliver prefix>.<epoch>`, with the row's subject transforms as the source's only filters.
+The consumer's other settings are the ones nats-server requires of a durable source's consumer: `AckFlowControl` with flow control, a heartbeat of one second, no ack wait or backoff, no positive redelivery limit, delivery by start sequence, at the origin's copies.
+`apply` adds such a source to a stream that holds none, after it makes the first epoch's consumer on the origin at sequence 1, both on a hub with neither stream and on one whose stream was there before its origin.
+`check` and `apply` take the declared source at the epoch it names, and that epoch's consumer in the declared shape, as declared configuration.
+Any other source, a second source, and that consumer in another shape or missing are differences, which `apply` refuses: it never removes, replaces or makes again a source or an epoch's consumer.
+The topology service's grant names the first epoch's consumer alone, so a `check` or `apply` of a source at a later epoch fails on a read the grant refuses, and makes nothing.
+A table whose source names no other row, stores outside its row's subjects, or has an empty or non-literal prefix is refused before any request.
 
 Both commands read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
@@ -6113,11 +6126,16 @@ refuses each to every other set built on these entries:
 
 The base grant also denies every native store-service lane: `notifications.envoy.fanout.owner.>`,
 `notifications.envoy.context.>`, `notifications.envoy.authority.>`, `notifications.envoy.deadletter.>`,
-`notifications.envoy.writer.>` and the literal `notifications.envoy.agentinput.cut`.
+`notifications.envoy.writer.>`, `notifications.envoy.retire.*` and the literal `notifications.envoy.agentinput.cut`.
 Dispatch and the webhook listener keep these denies.
 No current grant publishes these protocol records directly, and these reservations grant no future service write authority.
 The listener's publish route refuses them with 400, and interest registration leaves them out.
 The deny does not close the JetStream reply-subject route described below.
+
+Every set, and every grant of `natsgrant` the auth service answers with, the operator's in each phase included, denies `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements`, the delete of the catch-up service's durable by its exact name.
+The topology's provisioning makes that durable from the notification stream's row (`topology.CatchupRetirementsDurable`), and no serving process makes it again, so a delete would leave the retirement requests unread until the next apply.
+The consumer deletes the grants hold name the consumer by a wildcard token (a listener's session consumers' calls, the held operator's census removals), which no allow entry can narrow, so the deny refuses this one.
+A `streams census` that finds the durable in another shape than its row's fails at its delete and leaves it.
 
 The base grant also denies `notifications.ci.>`, which `ENVOY_CI_EVENTS` captures.
 `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions`, `DispatchPermissions` and `EdgePermissions` keep this deny, and so do the auth service's `listener`, `webhook-listener` and `edge-listener` answers.
@@ -6636,6 +6654,12 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   Released and prepare hold neither snapshot nor snapshot-ACK rights.
   Every operator snapshot, and so every backup of a copied bucket (`envoy-infra buckets backup`),
   is taken under a hold.
+  For each row that declares a consumer source (`topology.Store.ConsumerSource`), `held` alone also
+  holds `$JS.API.CONSUMER.DURABLE.CREATE.<origin>.*`, by which `streams update` makes the first
+  epoch's consumer, and `$JS.API.CONSUMER.INFO.<origin>.*`. NATS matches `*` only as a whole token,
+  so each admits any durable name on the origin: the writer census refuses one that delivers onto
+  a protected subject, and the streams census removes every other consumer of the origin that
+  matches no declared shape. No row of the table declares one today.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
@@ -6646,7 +6670,7 @@ static user `legion-jsread` the deployment repository renders today. It publishe
 `$JS.API.STREAM.NAMES`, `$JS.API.STREAM.LIST`, `$JS.API.STREAM.INFO.*`, `$JS.API.CONSUMER.NAMES.*`,
 `$JS.API.CONSUMER.LIST.*` and `$JS.API.CONSUMER.INFO.*.*`, and subscribes its own inbox prefix
 alone, `_INBOX_legion_jsread.>` (`natsgrant.JSReadInbox`), so the reader connects with that prefix,
-never `_INBOX.>`; it has no deny list. It reads no message: it holds no direct get, no
+never `_INBOX.>`; its one deny is every grant's, the catch-up service's durable's delete (above). It reads no message: it holds no direct get, no
 stored-message get and no consumer create. It holds no create, update, delete or purge of a stream
 or consumer and publishes nothing outside the JetStream API; as every grant that holds a JetStream
 API request, it can have the server publish a JetStream answer on a reply subject of its choosing
@@ -6664,7 +6688,7 @@ lists of the static user `envoy-stepdown` the deployment repository renders toda
 stream and of any of its consumers, which moves a leadership off a server that nears its memory
 kill by a brief leader election (dispatch://INFRA-5508), and subscribes its own inbox prefix alone,
 `_INBOX_envoy_stepdown.>` (`natsgrant.StepDownInbox`), so the service connects with that prefix,
-never `_INBOX.>`; it has no deny list. It refuses `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` on
+never `_INBOX.>`; its one deny is every grant's, the catch-up service's durable's delete (above). It refuses `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` on
 purpose, so a client sends the step-down request alone, as the deployment's `hub-stepdown` command
 does, and natscli's `nats stream cluster step-down`, which reads the stream's info first, is
 refused. It reads no message and no other stream, and holds no create, update, delete or purge of
@@ -6689,7 +6713,7 @@ events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS
 `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder` and
 `$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>`, and it subscribes its own inbox prefix alone,
 `_INBOX_ossv_find.>` (`natsgrant.OSSVFindInbox`), so the runner connects with the inbox prefix
-`_INBOX_ossv_find`, never `_INBOX.>`; it has no deny list. It reads no other consumer, every
+`_INBOX_ossv_find`, never `_INBOX.>`; its one deny is every grant's, the catch-up service's durable's delete (above). It reads no other consumer, every
 other kind that reads consumers of the stream reaching all of them (`Daemon()` and the listener
 kinds' session consumer calls), and it holds no consumer create, so the runner cannot change the
 filters it reads through, and no stored-message get and no direct get. nats-server checks the
@@ -6728,7 +6752,7 @@ either entry, as an entry of an unknown kind.
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
 below). The table declares every stream, bucket and object store, including the notification
-stream, the CI revisions stream with its pull durable, and intake's stores.
+stream with the catch-up service's pull durable `catchup-retirements`, the CI revisions stream with its pull durable, and intake's stores.
 Its lists come from that table (`topology.Declared()`), so a store reaches the grant only through
 a row. It publishes `$JS.API.INFO`; for each declared backing stream, by its exact name, its info,
 create, update and restore, plus the restore's chunks (`$JS.SNAPSHOT.RESTORE.<name>.*`); and for
@@ -6737,13 +6761,13 @@ each declared consumer,
 `$JS.API.CONSUMER.CREATE.<stream>.<durable>.>`, the last because nats.go sends the create of a
 consumer with one filter subject on the subject that ends in that filter. It subscribes its own
 inbox prefix alone, `_INBOX_envoy._topology.>` (`natsgrant.TopologyInbox`, under the reply root),
-so the commands connect with that prefix, never `_INBOX.>`; it has no deny list. It names no
+so the commands connect with that prefix, never `_INBOX.>`; its one deny is every grant's, the catch-up service's durable's delete (above). It names no
 wildcard over a stream or a consumer. It holds no pull, acknowledgement, snapshot, delete of a
 stream or consumer, stored-message get or direct get.
 A stream create, update or restore carries a configuration of the caller's choosing, whose source
 or republish can read any stream of the account (`released`, above), and a
-consumer create carries one too, so while `dispatch-ci-revisions` is absent a holder can create it
-as a push consumer that delivers each revision to a subject of its choosing. NATS checks no
+consumer create carries one too, so while `dispatch-ci-revisions` or `catchup-retirements` is absent a holder can create it
+as a push consumer that delivers each message of its stream a filter it names admits to a subject of its choosing. NATS checks no
 request's body, so only the provisioning Job's service account holds the kind, and its token
 reaches no serving process; on a hub with no auth callout the same reach is a static user's
 long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds

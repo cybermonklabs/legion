@@ -43,10 +43,10 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
  * `TakeoverSubjectPrefix` in packages/envoy/internal/bus/takeover.go). The listener alone reads
  * the kept, resume and takeover lanes, so no session registers a topic under them, its own
  * included. Private project wakes are for the project's daemon, never a session's interest.
- * Store-service protocol records are private too: the copy fence, context, authority, dead-letter
- * and writer-fence families, and the exact agent-input cut barrier. No session registers an
- * interest reaching these records. `@legion/contracts` exports none of those internal prefixes,
- * which is why their strings are written out here. This mirrors
+ * Store-service protocol records are private too: the copy fence, context, authority, dead-letter,
+ * writer-fence and retirement-request families, and the exact agent-input cut barrier. No session
+ * registers an interest reaching these records. `@legion/contracts` exports none of those internal
+ * prefixes, which is why their strings are written out here. This mirrors
  * `privateStreamSubjects` in packages/envoy/internal/bus/stream.go.
  */
 const PRIVATE_STREAM_SUBJECTS = [
@@ -63,6 +63,7 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.authority.>",
   "notifications.envoy.deadletter.>",
   "notifications.envoy.writer.>",
+  "notifications.envoy.retire.*",
   "notifications.envoy.agentinput.cut",
 ];
 

@@ -7,5 +7,8 @@
   "subscribe": [
     "notifications.envoy.deliver.ses_fixture_placeholder",
     "agentstream.ses_fixture_placeholder.control"
+  ],
+  "publish_deny": [
+    "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements"
   ]
 }

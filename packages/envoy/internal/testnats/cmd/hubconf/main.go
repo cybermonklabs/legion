@@ -18,8 +18,9 @@
 // Each argument names one static user by its grant: admin, every subject; revisions, the CI
 // revisions reader and writer (revisionsGrant); topology, natsgrant.Topology(); and
 // topology-without-consumer-create, Topology() less every consumer create, the grant of the control
-// whose apply stops at its consumer create. testnats.StaticUser renders allow lists only, so a grant
-// with a deny list is refused rather than rendered wider than it is.
+// whose apply stops at its consumer create. testnats.StaticUser renders the allow lists and the
+// publish deny alone, so a grant with a subscribe deny is refused rather than rendered wider than
+// it is.
 //
 // It prints one line for each thing the script reads, as words a shell's read splits:
 //
@@ -173,8 +174,8 @@ func staticUsers(dir string, words []string) ([]testnats.StaticUser, []string, e
 		if err != nil {
 			return nil, nil, err
 		}
-		if len(grant.PublishDeny) > 0 || len(grant.SubscribeDeny) > 0 {
-			return nil, nil, fmt.Errorf("the %s grant has a deny list, which testnats.StaticUser cannot render", word)
+		if len(grant.SubscribeDeny) > 0 {
+			return nil, nil, fmt.Errorf("the %s grant has a subscribe deny, which testnats.StaticUser cannot render", word)
 		}
 		pair, err := nkeys.CreateUser()
 		if err != nil {
@@ -189,7 +190,7 @@ func staticUsers(dir string, words []string) ([]testnats.StaticUser, []string, e
 			return nil, nil, err
 		}
 		seeds[word+".seed"] = string(seed)
-		users = append(users, testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
+		users = append(users, testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe, PublishDeny: grant.PublishDeny})
 		lines = append(lines, fmt.Sprintf("user %s %s %s", word, filepath.Join(dir, word+".seed"), inboxPrefix(grant)))
 	}
 	return users, lines, writeFiles(dir, seeds)

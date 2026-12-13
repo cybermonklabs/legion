@@ -73,8 +73,21 @@ func (o *Overlap) Error() string {
 // consumers keep their fixed names in both modes. A dependent consumer write waits for the
 // parent's actual replica assignment, then reads the consumer again. This wait uses ctx's
 // deadline, or requestTimeout when ctx has none. Each request retains its own requestTimeout.
+//
+// Once every store is made or updated, each row's consumer source (topology.Store.ConsumerSource)
+// is judged as Check judges it (judgeSource). On a stream that holds no source, Apply makes the
+// first epoch's consumer on the origin, at sequence 1 and in the declared shape, then adds the
+// source through it to the stream with one update of its configuration as read (applySource):
+// both on a hub with neither stream, and on one whose stream was there before its origin. Every
+// other difference of a consumer source it leaves and refuses: it never removes, replaces or adds
+// a second source, and never changes, removes or makes again an epoch's consumer, so a source of a
+// later epoch whose consumer is missing is refused and nothing is made. A table whose consumer
+// sources topology.ValidateSources refuses is refused before any request.
 func Apply(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Change, error) {
 	if err := overlaps(stores); err != nil {
+		return nil, err
+	}
+	if err := topology.ValidateSources(stores); err != nil {
 		return nil, err
 	}
 	var changes []Change
@@ -87,7 +100,75 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store, names C
 			return changes, errors.Join(append(refusals, err)...)
 		}
 	}
+	for _, store := range stores {
+		if store.ConsumerSource == nil {
+			continue
+		}
+		made, refused, err := applySource(ctx, conn, store)
+		changes = append(changes, made...)
+		refusals = append(refusals, refused...)
+		if err != nil {
+			return changes, errors.Join(append(refusals, err)...)
+		}
+	}
 	return changes, errors.Join(refusals...)
+}
+
+// applySource is Apply's work on store's consumer source, once every store is made: on a stream
+// that holds no source it waits for the origin's assignment at its copies, makes the first epoch's
+// consumer on it at sequence 1 (topology.ConsumerSource.Consumer) with the create action, which
+// the server refuses where a consumer of that name holds another configuration, and then sends
+// one update of the stream's configuration as read with the first epoch's source set
+// (topology.ConsumerSource.Source); every other difference judgeSource finds it returns as a
+// refusal, and changes nothing.
+func applySource(ctx context.Context, conn Requester, store topology.Store) ([]Change, []error, error) {
+	judged, err := judgeSource(ctx, conn, store)
+	if err != nil || !judged.found {
+		return nil, nil, err
+	}
+	if !judged.missing {
+		refusals := make([]error, len(judged.differences))
+		for i := range judged.differences {
+			refusals[i] = &judged.differences[i]
+		}
+		return nil, refusals, nil
+	}
+	source, name := store.ConsumerSource, store.Name()
+	originHeld, _, found, err := readConfig(ctx, conn, streamInfoSubject(source.Origin), errCodeStreamNotFound)
+	if err == nil && !found {
+		err = errors.New("the origin is missing")
+	}
+	var origin nats.StreamConfig
+	if err == nil {
+		origin, err = legacyConfig[nats.StreamConfig](originHeld)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("make the source of %s: read %s: %w", named(name, ""), named(source.Origin, ""), err)
+	}
+	if origin.Replicas > 1 {
+		if err := AwaitStreamAssignment(ctx, conn, source.Origin, origin.Replicas); err != nil {
+			return nil, nil, fmt.Errorf("make %s: %w", named(source.Origin, source.ConsumerName(1)), err)
+		}
+	}
+	made, err := makeConsumer(ctx, conn, source.Origin, topology.Consumer{Config: source.Consumer(1, 1, origin.Replicas)})
+	if err != nil {
+		return nil, nil, err
+	}
+	changes := []Change{made}
+	declared := judged.differences[0].Declared
+	sources, err := json.Marshal([]topology.WireSource{source.Source(1)})
+	if err == nil {
+		held := maps.Clone(judged.held)
+		held[topology.SettingSources] = sources
+		var body []byte
+		if body, err = json.Marshal(held); err == nil {
+			err = request(ctx, conn, streamUpdateSubject(name), body, nil)
+		}
+	}
+	if err != nil {
+		return changes, nil, fmt.Errorf("add the source of %s: %w", named(name, ""), err)
+	}
+	return append(changes, Change{Stream: name, Field: topology.SettingSources, From: "none", To: declared}), nil, nil
 }
 
 // overlaps reports every overlapping pair before Apply sends any request.
@@ -189,7 +270,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 			}
 			copies := replicasOf(consumer.Config, streamReplicas)
 			if !assignmentChecked && copies > 1 && copies <= streamReplicas {
-				if err := awaitStreamAssignment(ctx, conn, stream, copies); err != nil {
+				if err := AwaitStreamAssignment(ctx, conn, stream, copies); err != nil {
 					return nil, nil, fmt.Errorf("make %s: %w", named(stream, durable), err)
 				}
 				assignmentChecked = true
@@ -213,14 +294,14 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 		}
 		copies := replicasOf(update.legacy, streamReplicas)
 		if len(changes) > 0 && !assignmentChecked && copies > replicasOf(compared.deployed, streamReplicas) && copies <= streamReplicas {
-			if err := awaitStreamAssignment(ctx, conn, stream, copies); err != nil {
+			if err := AwaitStreamAssignment(ctx, conn, stream, copies); err != nil {
 				return nil, refusals, fmt.Errorf("update %s: %w", named(stream, durable), err)
 			}
 			assignmentChecked = true
 			continue
 		}
 		if len(changes) > 0 {
-			body, err := json.Marshal(consumerRequest{Stream: stream, Config: update.held, Action: "update"})
+			body, err := json.Marshal(ConsumerRequest{Stream: stream, Config: update.held, Action: "update"})
 			if err == nil {
 				err = request(ctx, conn, consumerCreateSubject(stream, durable, update.legacy), body, nil)
 			}
@@ -238,12 +319,16 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 // assignmentInterval follows streamset's pause between STREAM.INFO lookups of accepted changes.
 const assignmentInterval = 25 * time.Millisecond
 
-// awaitStreamAssignment waits for the assignment a dependent consumer needs. Config.Replicas
-// reports the accepted count before the assignment reaches it. Cluster.Replicas can include
-// desired peers too (nats-server's clusterInfo), so the wait also requires no Cluster.Desired.
-// Cluster.Replicas lists followers, so len(cluster.Replicas)+1 includes the named leader.
-// Offline or non-current peers still count: this is not an all-replicas-online barrier.
-func awaitStreamAssignment(ctx context.Context, conn Requester, stream string, copies int) error {
+// AwaitStreamAssignment waits, through conn, until stream's assignment holds copies peers, the one a
+// consumer of that many copies on it needs before its create: Apply's before a dependent consumer
+// write, and envoy-infra streams update's before the first epoch's consumer of a consumer source
+// on an origin it may have just made. Config.Replicas reports the accepted count before the
+// assignment reaches it. Cluster.Replicas can include desired peers too (nats-server's
+// clusterInfo), so the wait also requires no Cluster.Desired. Cluster.Replicas lists followers, so
+// len(cluster.Replicas)+1 includes the named leader. Offline or non-current peers still count: this
+// is not an all-replicas-online barrier. The wait uses ctx's deadline, or requestTimeout when ctx
+// has none.
+func AwaitStreamAssignment(ctx context.Context, conn Requester, stream string, copies int) error {
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, requestTimeout)
@@ -304,7 +389,7 @@ func makeStream(ctx context.Context, conn Requester, config topology.WireConfig)
 // makeConsumer creates consumer on stream and returns the change naming it.
 func makeConsumer(ctx context.Context, conn Requester, stream string, consumer topology.Consumer) (Change, error) {
 	config := consumer.Config
-	body, err := json.Marshal(consumerRequest{Stream: stream, Config: config, Action: "create"})
+	body, err := json.Marshal(ConsumerRequest{Stream: stream, Config: config, Action: "create"})
 	if err == nil {
 		err = request(ctx, conn, consumerCreateSubject(stream, config.Durable, config), body, nil)
 	}

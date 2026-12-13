@@ -65,11 +65,15 @@ func WithMaxBytesCap(limit int64) ProvisionOption {
 	return func(p *provisioning) { p.maxBytesCap = limit }
 }
 
-// FixtureMaxBytesCap is the cap (WithMaxBytesCap) a Go test or harness gives a server with no file
-// store limit of its own, 8 MiB: every row then reserves at most that much, so the table's rows
-// fit the file store of any machine's disk, and the package's shared server (URL) holds the
-// reservations of every test that runs beside another on it.
+// FixtureMaxBytesCap is the cap (WithMaxBytesCap) a Go test or harness gives a server with a
+// disk-backed store and no file store limit of its own, 8 MiB per row. The package's shared server
+// (URL) keeps this cap for the reservations of every test that runs beside another on it.
 const FixtureMaxBytesCap int64 = 8 << 20
+
+// MemoryFilesystemMaxBytesCap caps each row for StartOnMemoryFilesystem on a 64 MiB /dev/shm.
+// nats-server allows 75% of free space: 48 MiB when empty. The 23 rows in topology.Declared
+// reserve at most 23 × 1 MiB = 23 MiB at one copy, leaving 25 MiB unreserved.
+const MemoryFilesystemMaxBytesCap int64 = 1 << 20
 
 // WithoutSessionConsumersBucket leaves the session consumers' selection bucket
 // (topology.SessionConsumersBucket) out of the table, for a fixture of tests that start listeners:
@@ -231,4 +235,45 @@ func Provision(ctx context.Context, conn *natsgo.Conn, opts ...ProvisionOption) 
 		return changes, fmt.Errorf("provision the table at %d copies: %w", replicas, err)
 	}
 	return changes, nil
+}
+
+// The names of SourceRows' rows: the origin bucket, its stream, the destination stream and its
+// one subject, and the prefixes of each epoch's consumer and deliver subject.
+const (
+	SourceOriginBucket   = "envoy_test_context_records"
+	SourceOrigin         = "KV_" + SourceOriginBucket
+	SourceDestination    = "ENVOY_TEST_CONTEXT"
+	SourceSubjects       = "test.context.>"
+	SourceConsumerPrefix = "test_context_heads_"
+	SourceDeliverPrefix  = "_test_source.context_heads"
+)
+
+// SourceRows are a test's rows of a consumer source (topology.ConsumerSource), at replicas copies
+// and 1 MiB each: the bucket SourceOriginBucket, one record per key, and the stream
+// SourceDestination on SourceSubjects, which takes the bucket's head and sync keys through each
+// epoch's consumer with two transforms shaped like the notification stream's, $KV.<bucket>.h.*.*
+// to test.context.{{wildcard(1)}}.{{wildcard(2)}} and $KV.<bucket>.h.sync to test.context.sync,
+// at a MaxAckPending of 1000. The origin comes first, so Apply makes it before the destination.
+// No row of topology.Declared is either, and the deliver subjects overlap no stream's subjects.
+func SourceRows(replicas int) []topology.Store {
+	origin := topology.Store{
+		Bucket: &natsgo.KeyValueConfig{Bucket: SourceOriginBucket, History: 1, MaxBytes: 1 << 20, Storage: natsgo.FileStorage, Replicas: replicas},
+		Owner:  "test", Source: "a test's origin of a consumer source",
+	}
+	destination := topology.Store{
+		Stream: &natsgo.StreamConfig{
+			Name: SourceDestination, Subjects: []string{SourceSubjects}, MaxBytes: 1 << 20,
+			Storage: natsgo.FileStorage, Discard: natsgo.DiscardNew, Replicas: replicas,
+		},
+		ConsumerSource: &topology.ConsumerSource{
+			Origin: SourceOrigin, ConsumerPrefix: SourceConsumerPrefix, DeliverPrefix: SourceDeliverPrefix,
+			Transforms: []natsgo.SubjectTransformConfig{
+				{Source: "$KV." + SourceOriginBucket + ".h.*.*", Destination: "test.context.{{wildcard(1)}}.{{wildcard(2)}}"},
+				{Source: "$KV." + SourceOriginBucket + ".h.sync", Destination: "test.context.sync"},
+			},
+			MaxAckPending: 1000,
+		},
+		Owner: "test", Source: "a test's destination of a consumer source",
+	}
+	return []topology.Store{origin, destination}
 }

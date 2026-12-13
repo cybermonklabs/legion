@@ -49,8 +49,9 @@ type Census struct {
 // a $<digits> token or a {{...}} function builds its output from the source subject's tokens, so
 // its spelling does not show what it writes) or is a literal one that overlaps a protected
 // subject; a push consumer whose deliver_subject overlaps a protected subject; a protected stream
-// with sources or a mirror; a protected stream with allow_msg_schedules; and a protected stream with
-// subject_delete_marker_ttl (refuseServerWrites).
+// with sources or a mirror, but for a row's exact consumer source (streamset.AdmitsSource); a
+// protected stream with allow_msg_schedules; and a protected stream with subject_delete_marker_ttl
+// (refuseServerWrites).
 func TakeCensus(ctx context.Context, nc *nats.Conn, present, missingAccepted []string) (*Census, error) {
 	return takeCensus(ctx, nc, StepCensus, present, missingAccepted)
 }
@@ -62,8 +63,8 @@ func takeCensus(ctx context.Context, nc *nats.Conn, step string, present, missin
 	accept := func(ctx context.Context, missing []string) error {
 		return absentAssignments(ctx, nc, step, missing, missingAccepted)
 	}
-	if _, ok := streamset.Find(streamDeclarations(ctx), streamset.MailboxStream); ok {
-		accept = nil // Every listed stream's subjects are required for mailbox disjointness.
+	if admitsServerRoutes(streamDeclarations(ctx)) {
+		accept = nil // Every listed configuration is required for route disjointness.
 	}
 	listed, _, err := streams.ListStreams(ctx, nc, accept)
 	var unknown *Unknown
@@ -142,11 +143,17 @@ func absentOnEveryMember(ctx context.Context, nc *nats.Conn, step, name, seen st
 // onto a protected subject. The one republish it does not judge as a literal destination is the
 // declared mailbox's exact one, whose whole destination language must first be disjoint from every
 // protected subject and every subject of every listed stream, the mailbox's own included
-// (streamset.MailboxDisjoint).
+// (streamset.MailboxDisjoint). The one source it admits is a row's exact consumer source, judged
+// against the listed origin and its listed consumers (streamset.AdmitsSource), whose destination
+// languages and deliver subjects must first be disjoint from $KV.> and every other stream's
+// subjects (streamset.SourceDisjoint).
 func writersInside(ctx context.Context, step string, census *Census) error {
-	protected := protectedSubjects(census.Streams)
+	protected := protectedSubjects(ctx, census.Streams)
 	declared := streamDeclarations(ctx)
 	if err := streamset.MailboxDisjoint(declared, census.Streams, protected); err != nil {
+		return refusef(step, "%v", err)
+	}
+	if err := streamset.SourceDisjoint(declared, census.Streams); err != nil {
 		return refusef(step, "%v", err)
 	}
 	for _, info := range census.Streams {
@@ -162,7 +169,7 @@ func writersInside(ctx context.Context, step string, census *Census) error {
 				return err
 			}
 		}
-		if !isProtectedStream(cfg.Name) {
+		if !isProtectedStream(ctx, cfg.Name) {
 			continue
 		}
 		if cfg.Sealed {
@@ -174,6 +181,12 @@ func writersInside(ctx context.Context, step string, census *Census) error {
 		writes := slices.DeleteFunc(classifyServerWrites(info), func(write streamset.ServerWrite) bool {
 			return write.Setting == streamset.SettingRePublish || write.Setting == streamset.SettingSubjectTransform
 		})
+		if stream.Source != nil {
+			origin := slices.IndexFunc(census.Streams, func(listed streamset.Info) bool { return listed.Config.Name == stream.Source.Origin })
+			if origin >= 0 && streamset.AdmitsSource(stream, info, census.Consumers[stream.Source.Origin], census.Streams[origin].Config.Replicas) {
+				writes = slices.DeleteFunc(writes, func(write streamset.ServerWrite) bool { return write.Setting == streamset.SettingSources })
+			}
+		}
 		if err := refuseServerWrites(step, cfg.Name, writes); err != nil {
 			return err
 		}
@@ -184,7 +197,7 @@ func writersInside(ctx context.Context, step string, census *Census) error {
 			if deliver == "" {
 				continue
 			}
-			if subject, ok := overlapping(deliver, protected); ok {
+			if subject, ok := streamset.Overlapping(deliver, protected); ok {
 				return refusef(step, "push consumer %s of stream %s delivers to %q, which overlaps the protected subject %q", consumer.Name, info.Config.Name, deliver, subject)
 			}
 		}
@@ -198,7 +211,7 @@ func destination(step string, protected []string, what, dest string) error {
 	if !literalSubject(dest) {
 		return refusef(step, "%s writes to %q, which is not a literal subject: a wildcard, a $<digits> token or a {{...}} function builds its output from the source subject's tokens", what, dest)
 	}
-	if subject, ok := overlapping(dest, protected); ok {
+	if subject, ok := streamset.Overlapping(dest, protected); ok {
 		return refusef(step, "%s writes to %q, which overlaps the protected subject %q", what, dest, subject)
 	}
 	return nil
@@ -206,25 +219,14 @@ func destination(step string, protected []string, what, dest string) error {
 
 // protectedSubjects are $KV.> and the subjects of every protected stream of streams, as its listed
 // configuration holds them.
-func protectedSubjects(streams []streamset.Info) []string {
+func protectedSubjects(ctx context.Context, streams []streamset.Info) []string {
 	subjects := []string{kvSubjects}
 	for _, info := range streams {
-		if isProtectedStream(info.Config.Name) {
+		if isProtectedStream(ctx, info.Config.Name) {
 			subjects = append(subjects, info.Config.Subjects...)
 		}
 	}
 	return subjects
-}
-
-// overlapping is the first of protected that subject could share a literal subject with, by
-// nats-server's own SubjectsCollide.
-func overlapping(subject string, protected []string) (string, bool) {
-	for _, p := range protected {
-		if natsserver.SubjectsCollide(subject, p) {
-			return p, true
-		}
-	}
-	return "", false
 }
 
 // literalSubject reports whether dest names one subject, whatever subject the server maps to it: a

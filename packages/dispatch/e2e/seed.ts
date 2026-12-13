@@ -86,6 +86,11 @@ const tables = [
   "broadcasts",
   "comment_fallback_copies",
   "comments",
+  // The ends of the copies the listener kept for a role, which the outbox records (migration
+  // 20261127073000_kept_delivery_expiries). Its post_id names a comment or a message without a
+  // foreign key, so the closure below does not reach it from comments or messages: a row a
+  // scenario left would outlive the post it names.
+  "kept_delivery_expiries",
   "asks",
   "doc_checkpoints",
   "doc_snapshots",

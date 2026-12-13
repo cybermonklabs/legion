@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // lowerCommand is the command Lower's errors and refusals name.
@@ -114,10 +116,13 @@ type LowerResult struct {
 // and wrapping ErrLowerRefused, and sends no store update. A missing store it leaves to `streams
 // update`. Each update it sends is the store's own configuration as read with only the lowered byte
 // and message limits set: discard, retention, subjects, storage, copies, duplicate window,
-// allow_msg_schedules and allow_atomic (streamset.Info.UpdateConfig), the envoy_stream_id and every
-// other metadata key are kept, and it writes no topology stamp, which only
-// the final `streams update` writes. It runs as the operator inside a hold and refuses to run
-// unless phase reads the hold row held (ErrWrongPhase).
+// allow_msg_schedules and allow_atomic (streamset.Info.UpdateConfig), every source whole with the
+// durable consumer it reads through, the envoy_stream_id and every other metadata key are kept,
+// and it writes no topology stamp, which only the final `streams update` writes. A store whose row
+// declares a consumer source (streamset.Stream.Source) it refuses, beside its other checks, for
+// each finding of that source but a stream that holds none (lowerSourceRefusals), which the final
+// `streams update` adds. It runs as the operator inside a hold and refuses to run unless phase
+// reads the hold row held (ErrWrongPhase).
 func Lower(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (LowerResult, error) {
 	return LowerRows(ctx, conn, streamset.Declared(settings), phase)
 }
@@ -189,6 +194,15 @@ func lower(ctx context.Context, conn *nats.Conn, rows []streamset.Stream, phase 
 		}
 		for _, what := range lowerRefusals(row, reading, plan, guards) {
 			refusals = append(refusals, fmt.Errorf("%w: %s: %s", ErrLowerRefused, row.Name, what))
+		}
+		if row.Source != nil {
+			failures, err := lowerSourceRefusals(ctx, conn, row, info)
+			if err != nil {
+				return result, fmt.Errorf("%s: read %s's consumer source: %w", lowerCommand, row.Name, err)
+			}
+			for _, failure := range failures {
+				refusals = append(refusals, fmt.Errorf("%w: %s", ErrLowerRefused, failure.String()))
+			}
 		}
 		result.Readings = append(result.Readings, reading)
 		plans = append(plans, plan)
@@ -291,4 +305,17 @@ func lowerInfo(ctx context.Context, conn *nats.Conn, name string) (info streamse
 		return info, false, found, err
 	}
 	return info, info.State.Subjects[subject] > 0, true, nil
+}
+
+// lowerSourceRefusals are lower's refusals of row's store, info as read, for its consumer source
+// (streamset.Stream.Source): it reads the origin and lists its consumers, and refuses each finding
+// of the source (streamset.JudgeSource) but a stream that holds none, whose source the final
+// `streams update` adds. Each names the stream, or the origin and its consumer.
+func lowerSourceRefusals(ctx context.Context, conn *nats.Conn, row streamset.Stream, info streamset.Info) ([]Finding, error) {
+	origin, consumers, _, err := sourceOrigin(ctx, conn, row.Source.Origin)
+	if err != nil {
+		return nil, err
+	}
+	findings := slices.DeleteFunc(streamset.JudgeSource(row, info, consumers, origin.Config.Replicas), func(finding topology.SourceFinding) bool { return finding.Missing })
+	return sourceFailures(row, findings, lowerCommand+" judges a consumer source and changes none of it; a restore or a new epoch puts it right"), nil
 }

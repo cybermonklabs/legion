@@ -54,6 +54,11 @@ const (
 	// StreamGenerationMetadataKey holds the notification stream's settings generation.
 	// Older owning builds read it before changing the stream and leave a higher generation alone.
 	StreamGenerationMetadataKey = "dispatch.stream-generation"
+	// CatchupRetirementsDurable is the catch-up service's one durable on Stream, a pull consumer
+	// of the retirement requests (notifications.envoy.retire.*) that Stream's row declares, so the
+	// topology's provisioning makes it and no serving process creates it. Every grant natsgrant
+	// builds denies its delete by this exact name.
+	CatchupRetirementsDurable = "catchup-retirements"
 
 	// InterestBucket holds each session's interests, keyed by session id (internal/store).
 	InterestBucket = "envoy_interests"
@@ -226,6 +231,10 @@ type Store struct {
 	ObjectStore *nats.ObjectStoreConfig
 	// Consumers are the stream's declared consumers, each a durable.
 	Consumers []Consumer
+	// ConsumerSource is the stream's one JetStream source, another row's stream read through a
+	// durable consumer of it, nil for a row whose stream takes no source. A row declares its source
+	// here alone and leaves its Stream's own Sources empty: a create sends no source (WireConfig).
+	ConsumerSource *ConsumerSource
 	// Owner is the key of the issue whose decision the row's values are, such as INFRA-7052, and
 	// the row sits in that issue's file, rows_<key in lower case>.go.
 	Owner string
@@ -542,21 +551,28 @@ func (s Store) Config() nats.StreamConfig {
 }
 
 // CreateConfig is the configuration a create of the row's stream sends: Config, with the row's
-// AllowAtomic.
+// AllowAtomic, and no source: a row's consumer source is added once its consumer is made
+// (ConsumerSource).
 func (s Store) CreateConfig() WireConfig {
 	return WireConfig{StreamConfig: s.Config(), AllowAtomicPublish: s.AllowAtomic}
 }
 
 // WireConfig is a stream configuration as each create and update of a store sends it: nats.go's
-// StreamConfig and the settings nats-server keeps that nats.go v1.55.0's lacks, allow_msg_schedules
-// and allow_atomic. nats.go's own create and update (AddStream, UpdateStream, CreateKeyValue) send
-// its configuration alone, which makes a store without these settings, turns allow_atomic off on a
-// store that holds it, and is refused on a store that holds message schedules, which nats-server
-// turns off on no update. So a create sends the row's settings (CreateConfig, internal/streamset's
-// Stream.CreateConfig), and an update the ones the server holds (internal/streamset's
-// Info.UpdateConfig).
+// StreamConfig and the settings nats-server keeps that nats.go v1.55.0's lacks, a source's durable
+// consumer, allow_msg_schedules and allow_atomic. nats.go's own create and update (AddStream,
+// UpdateStream, CreateKeyValue) send its configuration alone, which makes a store without these
+// settings, turns allow_atomic off on a store that holds it, replaces a durable source with one
+// the server makes its own consumer for, and is refused on a store that holds message schedules,
+// which nats-server turns off on no update. So a create sends the row's settings (CreateConfig,
+// internal/streamset's Stream.CreateConfig), and an update the ones the server holds
+// (internal/streamset's Info.UpdateConfig).
 type WireConfig struct {
 	nats.StreamConfig
+	// Sources are the sources the create or update sends, each whole with the durable consumer it
+	// reads through (WireSource). Being shallower, this key is the one encoding/json writes: a
+	// create or update never sends StreamConfig's own Sources, whose nats.go type drops a source's
+	// consumer and so would send another source. A create sends none (CreateConfig).
+	Sources []WireSource `json:"sources,omitempty"`
 	// AllowMsgSchedules is allow_msg_schedules: messages the server publishes later, on a subject
 	// the message names. No row can set it.
 	AllowMsgSchedules bool `json:"allow_msg_schedules,omitempty"`

@@ -179,6 +179,7 @@ func TestStoreServiceLanesAreCarriedButNotDeliveredOrRegistered(t *testing.T) {
 		"notifications.envoy.authority.pass",
 		"notifications.envoy.deadletter.ses_a.ctx_a",
 		"notifications.envoy.writer.role-service.0",
+		"notifications.envoy.retire.ses_a",
 		"notifications.envoy.agentinput.cut",
 	} {
 		t.Run(topic, func(t *testing.T) {
@@ -201,6 +202,9 @@ func TestStoreServiceLanesAreCarriedButNotDeliveredOrRegistered(t *testing.T) {
 		"notifications.envoy.fanout.owner",
 		"notifications.envoy.fanout.owner.",
 		"notifications.envoy.mailbox.ses_a.ctx_a",
+		"notifications.envoy.retire",
+		"notifications.envoy.retire.",
+		"notifications.envoy.retire.ses_a.extra",
 		"notifications.envoy.unrelated.record",
 	} {
 		if StreamCaptures(topic) {
@@ -211,6 +215,9 @@ func TestStoreServiceLanesAreCarriedButNotDeliveredOrRegistered(t *testing.T) {
 		"notifications.envoy.agentinput.cut.extra",
 		"notifications.envoy.agentinput.cutaway",
 		"notifications.envoy.mailbox.ses_a.ctx_a",
+		"notifications.envoy.retire",
+		"notifications.envoy.retire.",
+		"notifications.envoy.retire.ses_a.extra",
 	} {
 		if lane := StoreServiceLaneOf(topic); lane != "" {
 			t.Errorf("%s is in store-service lane %s, want none", topic, lane)

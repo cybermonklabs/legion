@@ -25,31 +25,47 @@ func streamDeclarations(ctx context.Context) []streamset.Stream {
 }
 
 func protectedStreamNames(ctx context.Context) []string {
+	declared := streamDeclarations(ctx)
 	names := streamset.HoldStreams()
-	if _, ok := streamset.Find(streamDeclarations(ctx), streamset.MailboxStream); ok {
+	if _, ok := streamset.Find(declared, streamset.MailboxStream); ok && !slices.Contains(names, streamset.MailboxStream) {
 		names = append(names, streamset.MailboxStream)
+	}
+	for _, name := range streamset.SourceStreams(declared) {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
 	return names
 }
 
-// mailboxInventory is a fresh proof before a held callback, and at preflight.
-// ListStreams keeps its LIST totals/missing/NAMES checks. Expected absence does
-// not excuse an unreadable listed stream: its subjects are needed for this proof.
-func mailboxInventory(ctx context.Context, nc *nats.Conn, step string, present []string) error {
+// admitsServerRoutes reports whether declared holds a row whose route the server writes with no
+// client, the mailbox (its republish) or a row's consumer source: the hold then proves those
+// routes disjoint over every listed stream's configuration (disjointInventory, takeCensus).
+func admitsServerRoutes(declared []streamset.Stream) bool {
+	_, mailbox := streamset.Find(declared, streamset.MailboxStream)
+	return mailbox || len(streamset.SourceStreams(declared)) > 0
+}
+
+// disjointInventory proves the admitted routes disjoint before a held callback and at preflight.
+// Expected absence does not excuse an unreadable listed configuration.
+func disjointInventory(ctx context.Context, nc *nats.Conn, step string, present []string) error {
 	declared := streamDeclarations(ctx)
-	if _, ok := streamset.Find(declared, streamset.MailboxStream); !ok {
+	if !admitsServerRoutes(declared) {
 		return nil
 	}
 	listed, _, err := streams.ListStreams(ctx, nc, nil)
 	if err != nil {
-		return unknownf(step, err, "the mailbox republish's complete stream inventory")
+		return unknownf(step, err, "the admitted server routes' complete stream inventory")
 	}
 	for _, name := range present {
 		if !slices.ContainsFunc(listed, func(info streamset.Info) bool { return info.Config.Name == name }) {
 			return unknownf(step, nil, "STREAM.LIST does not hold %s, which its STREAM.INFO read found present", name)
 		}
 	}
-	if err := streamset.MailboxDisjoint(declared, listed, protectedSubjects(listed)); err != nil {
+	if err := streamset.MailboxDisjoint(declared, listed, protectedSubjects(ctx, listed)); err != nil {
+		return refusef(step, "%v", err)
+	}
+	if err := streamset.SourceDisjoint(declared, listed); err != nil {
 		return refusef(step, "%v", err)
 	}
 	return nil

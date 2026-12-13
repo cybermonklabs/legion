@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Every NATS grant `natsgrant` builds, the operator's in each hold phase included, and so every
+  static user a hub renders from them and every answer of the auth service, denies
+  `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements`, the delete of the catch-up
+  service's durable. The sets built on the listener grant also deny `notifications.envoy.retire.*`.
+  This changes the rendered users of every hub with a `listener`, a `machineId`, a
+  `listenerMachineId`, a `dispatchMachineId`, a `daemon`, an edge-listener permissions user or a
+  `sessionUser`: a VM hub replaces its VM once, and a clustered hub reloads its users. Update the
+  broker first, then apply the topology (`infra/docs/nats-hub.md`). A `streams census` that finds
+  `catchup-retirements` in another shape than its row's fails at the delete and leaves it.
+time: 2026-12-12T16:00:00Z
+custom:
+    Issue: INFRA-7052

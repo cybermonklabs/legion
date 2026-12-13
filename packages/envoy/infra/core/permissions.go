@@ -14,10 +14,12 @@ type Permissions struct {
 
 // rules wraps a natsgrant grant as the rules of a User: its allow lists, then its deny lists. A hub
 // renders each deny list as the user's "deny" list, which nats-server applies after the allow
-// list. Every set built on natsgrant's listener grant denies a publish on Dispatch's lane and on
-// GitHub's lane, except the lane its own user publishes (the comment on natsgrant's dispatchLane
-// says which). Each also denies all six store-service lanes and the CI events subjects. Dispatch's
-// set additionally denies the listener's resume lane. No set has a subscribe deny.
+// list. Every set denies the delete of the catch-up service's durable on the notification stream,
+// as every natsgrant grant does. Every set built on natsgrant's listener grant also denies a
+// publish on Dispatch's lane and on GitHub's lane, except the lane its own user publishes (the
+// comment on natsgrant's dispatchLane says which), and every store-service lane and the CI events
+// subjects. Dispatch's set additionally denies the listener's resume lane. No set has a subscribe
+// deny.
 func rules(grant natsgrant.Permissions) Permissions {
 	return Permissions{
 		Publish:   Rules{Allow: grant.Publish, Deny: grant.PublishDeny},
@@ -41,7 +43,7 @@ func ListenerHostPermissions(machineID string) Permissions {
 // WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
 // webhook (its ENVOY_WEBHOOKS names github), as machine machineID (natsgrant.WebhookListenerHost):
 // ListenerHostPermissions with GitHub's lane taken off its publish deny. The set still denies
-// Dispatch's lane, all six store-service lanes and the CI events subjects. A gcp:NatsHub user with
+// Dispatch's lane, every store-service lane and the CI events subjects. A gcp:NatsHub user with
 // listenerMachineId and githubWebhook holds it.
 func WebhookListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.WebhookListenerHost(machineID))
