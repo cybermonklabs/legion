@@ -99,8 +99,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	locking.WatchConn = s.searchIndexWatchConn
 	for _, part := range partitions {
 		name := part + "_hnsw"
-		table := pgx.Identifier{"public", part}.Sanitize()
-		result, err := s.createMeaningVectorIndex(ctx, pooled, locking, table, name)
+		result, err := s.createMeaningVectorIndex(ctx, pooled, locking, part, name)
 		outlived = result.outlived
 		if err != nil {
 			return built, err
@@ -121,8 +120,13 @@ type meaningVectorIndexResult struct {
 	paused   bool
 }
 
-func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, table, name string) (meaningVectorIndexResult, error) {
+// createMeaningVectorIndex builds the index name on the partition part through the runner's
+// IndexBuild, which writes the statement from its parts rather than reading it with libpg_query:
+// the parser's first call would leave this serving process holding its compiled module, about
+// 60 MiB of heap, for good (pgmigrate.IndexBuild).
+func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, part, name string) (meaningVectorIndexResult, error) {
 	conn := pooled.Conn()
+	table := pgx.Identifier{"public", part}.Sanitize()
 	state, err := searchIndexStateOn(ctx, conn, table, name)
 	if err != nil || state == searchIndexValid {
 		return meaningVectorIndexResult{}, err
@@ -134,15 +138,15 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	if !done || paused {
 		return meaningVectorIndexResult{paused: true}, nil
 	}
-	statement := fmt.Sprintf(`create index concurrently if not exists %s on %s using hnsw
-		((subvector(embedding, 1, 1024)::halfvec(1024)) halfvec_cosine_ops)
-		with (m = %d, ef_construction = %d)`,
-		pgx.Identifier{name}.Sanitize(), table, meaningVectorsHNSWM, meaningVectorsHNSWEFConstruction)
+	build := pgmigrate.IndexBuild{
+		Name: "meaning vector index " + name, Schema: "public", Table: part, Index: name,
+		Definition: fmt.Sprintf(`using hnsw ((subvector(embedding, 1, 1024)::halfvec(1024)) halfvec_cosine_ops)
+		with (m = %d, ef_construction = %d)`, meaningVectorsHNSWM, meaningVectorsHNSWEFConstruction),
+	}
 	start := time.Now()
 	slog.Info("dispatch: building a meaning vector index", "index", name, "leftover", state == searchIndexLeftover)
 	outlived, err := s.buildOutlivingContext(ctx, pooled, name, table, func(sent func()) error {
-		migration := pgmigrate.Migration{Name: "meaning vector index " + name, SQL: statement, NonTransactional: true}
-		return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
+		return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
 	})
 	if err != nil {
 		return meaningVectorIndexResult{outlived: outlived}, fmt.Errorf("build meaning vector index %s: %w", name, err)

@@ -420,7 +420,11 @@ its graph entry untouched. The future search arm must join each candidate to its
 an outdated vector can still influence the approximate walk before this check. A re-embed replaces
 the stored vector. Builds run concurrently, retry failed or invalid indexes, and keep checking for
 new project partitions. The log `dispatch: meaning vector partitions awaiting indexes` names
-unready partitions before a build.
+unready partitions before a build. Each build goes through the migration runner's concurrent
+build with the statement written from its parts (`pgmigrate.IndexBuild`), not read with
+libpg_query: the parser's first call compiles its WebAssembly module, about 60 MiB of heap the
+serving process would then hold for good, which put a server's idle 80 MiB higher and its upload
+readings in the dispatch-memory job over their 256 MiB bound.
 
 This release builds first indexes only; it runs no graph rebuild or index-cleanup tuning. The
 meaning arm must not read the graphs before a rebuilder exists. The builder logs partitions
