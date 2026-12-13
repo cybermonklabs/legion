@@ -252,7 +252,7 @@ func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 	}
 }
 
-// Over twenty-five minutes of a clustered listener's life on a fake clock — keeper ticking every
+// Over twenty-five minutes of a clustered listener's life on fake clocks — keeper ticking every
 // 30 s, self-health monitor ticking every 30 s, and the known-session store retrying — a NATS user
 // whose grant lacks KV_envoy_known_sessions sends at most one refused STREAM.INFO request per ten
 // minutes (at 0, 10 and 20 minutes), even across a reconnect at 5 minutes. It logs the refusal
@@ -278,9 +278,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	start := time.Now()
 	fake := clocktest.New(start)
 	// The keeper ticks on a fake of its own, which no other timer shares, so the wait for its next
-	// tick's arm returns only once the pass the last move fired has ended. On fake, a store repair or
-	// a marker purge due at the same instant answered that wait while the pass still ran, and the
-	// pass's read of the bucket could reach the server after the revoke below.
+	// tick's arm returns only once the pass the last move fired has ended.
 	keeps := clocktest.New(start)
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
