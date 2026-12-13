@@ -1380,7 +1380,7 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
         }
       }
       await expectLoadSettled(traffic);
-      // The Spec tab also draws the picture the block ask pins, whose names read `statementReads`
+      // Both tabs also draw the picture the block ask pins, whose names read `statementReads`
       // leaves out. The row "surfaces batch statement reads and defer Change reads until sending"
       // bounds that read on its own loads of these tabs.
       expect(
@@ -1408,7 +1408,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const decisionsTab = surface === "decisions";
   const conversationTab = surface === "Conversation tab";
   // The surfaces that may draw the block ask's picture, whose bytes main reads there too.
-  const drawsPicture = specSurface || conversationTab || surface === "Inbox drawer";
+  const drawsPicture = specSurface || decisionsTab || conversationTab || surface === "Inbox drawer";
   // R21: a list of decision cards reads the first lines of the statements its decisions shaped
   // in one batch, so a surface that draws one sends that read at most once on its load, naming
   // them all and never one alone, and a surface that draws no decision card sends none. Every
