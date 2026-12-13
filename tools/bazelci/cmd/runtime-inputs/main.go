@@ -143,7 +143,9 @@ func identities(kind, servicesJSON, imagesJSON, settingsJSON string) ([]string, 
 		if err != nil {
 			return nil, err
 		}
+		encodingDone := runtimeinputs.DiagnosticTiming("runner_canonical_encoding")
 		tools, err := inputidentity.Identity(value)
+		encodingDone()
 		if err != nil {
 			return nil, err
 		}
@@ -164,11 +166,15 @@ func identities(kind, servicesJSON, imagesJSON, settingsJSON string) ([]string, 
 	if err != nil {
 		return nil, err
 	}
+	imagesEncodingDone := runtimeinputs.DiagnosticTiming("service_images_canonical_encoding")
 	imagesID, err := inputidentity.Identity(images)
+	imagesEncodingDone()
 	if err != nil {
 		return nil, err
 	}
+	settingsEncodingDone := runtimeinputs.DiagnosticTiming("service_settings_canonical_encoding")
 	settingsID, err := inputidentity.Identity(settings)
+	settingsEncodingDone()
 	if err != nil {
 		return nil, err
 	}

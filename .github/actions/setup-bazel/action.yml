@@ -191,7 +191,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: /tmp/legion-bazel/repository-cache
-        key: infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        key: infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243-repository-${{ runner.os }}-${{ runner.arch }}-${{ env.LEGION_STALL_DIAGNOSTIC == 'true' && '30c1fa887186c574672c134c6a858b671caff30e' || github.sha }}
         fail-on-cache-miss: ${{ env.INFRA_8856_STALL_WARM_UP != 'true' }}
     - name: Require the scratch archive's exact restore outcome
       shell: bash
@@ -299,13 +299,23 @@ runs:
         set -euo pipefail
         # As in bazel-test: Bazel writes its client's environment into its build events.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        phase() {
+          local component=$1 began status=0
+          shift
+          began=$(date +%s%N)
+          "$@" || status=$?
+          if [ "${LEGION_STALL_DIAGNOSTIC:-false}" = true ]; then
+            printf 'STALL_DIAGNOSTIC {"schema":1,"diagnostic":true,"kind":"runtime-setup","component":"%s","elapsed_ms":%s,"status":%s,"scope":"exclusive sequential command wall time"}\n' "$component" "$(( ($(date +%s%N) - began) / 1000000 ))" "$status" >&2
+          fi
+          return "$status"
+        }
         started=$(date +%s%N)
-        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
-        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
-        execution_root=$(bazel info --config=ci execution_root)
-        mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
-        cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
-        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
+        phase bazel_build bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+        binary=$(phase bazel_cquery bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
+        execution_root=$(phase bazel_info bazel info --config=ci execution_root)
+        phase copy_directory mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
+        phase binary_copy cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        phase copied_runner_inclusive "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
         echo "setup-bazel: runtime-inputs built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 
     - name: Report whether the job actually uses the remote cache

@@ -29,6 +29,11 @@ on:
         type: boolean
         required: false
         default: false
+      scratch-stall-diagnostic:
+        description: Observe this exact scratch ref without saving archives.
+        type: boolean
+        required: false
+        default: false
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -79,6 +84,8 @@ jobs:
         env:
           WARM_UP: ${{ inputs.scratch-stall-warm-up }}
           EVENT_WARM_UP: ${{ github.event.inputs.scratch-stall-warm-up }}
+          DIAGNOSTIC: ${{ inputs.scratch-stall-diagnostic }}
+          EVENT_DIAGNOSTIC: ${{ github.event.inputs.scratch-stall-diagnostic }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
           EVERY_JOB: ${{ github.event.inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ github.event.inputs.two-builds-previous }}
@@ -104,6 +111,12 @@ jobs:
 
           [ "$WARM_UP" = "${EVENT_WARM_UP:-false}" ] || refuse
 
+          case "$DIAGNOSTIC" in true|false) ;; *) refuse ;; esac
+
+          [ "$DIAGNOSTIC" = "${EVENT_DIAGNOSTIC:-false}" ] || refuse
+
+          [ "$DIAGNOSTIC:$WARM_UP" != true:true ] || refuse
+
           [ "${EVERY_JOB:-false}" = false ] || refuse
 
           [ -z "$TWO_BUILDS_PREVIOUS$FORMAL_MODELS_MODELS$MIGRATION_BASE" ] || refuse
@@ -112,9 +125,9 @@ jobs:
 
           [ "${ROUND_TRIPS:-default}" = default ] || refuse
 
-          jq -e ''(.inputs // {} | keys - ["migration-base","every-job","two-builds-previous","formal-models-deep","formal-models-models","round-trips","scratch-stall-warm-up"] | length) == 0'' "$GITHUB_EVENT_PATH" >/dev/null || refuse
+          jq -e ''(.inputs // {} | keys - ["migration-base","every-job","two-builds-previous","formal-models-deep","formal-models-models","round-trips","scratch-stall-warm-up","scratch-stall-diagnostic"] | length) == 0'' "$GITHUB_EVENT_PATH" >/dev/null || refuse
 
-          printf ''%s\n'' ''INFRA_8856_STALL_BINDING=infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243'' "INFRA_8856_STALL_WARM_UP=$WARM_UP" >> "$GITHUB_ENV"
+          printf ''%s\n'' ''INFRA_8856_STALL_BINDING=infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243'' "INFRA_8856_STALL_WARM_UP=$WARM_UP" "LEGION_STALL_DIAGNOSTIC=$DIAGNOSTIC" >> "$GITHUB_ENV"
 
           '
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,7 +152,7 @@ jobs:
             ~/.cache/go-build
 
             '
-          key: infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+          key: infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ inputs.scratch-stall-diagnostic && '30c1fa887186c574672c134c6a858b671caff30e' || github.sha }}
           fail-on-cache-miss: ${{ !inputs.scratch-stall-warm-up }}
         id: scratch-go
       - name: Require the scratch archive's exact restore outcome
@@ -169,7 +182,12 @@ jobs:
       # then links what it builds from this run's build cache. A go build of more than one main
       # package links each and writes no binary.
       - name: Build once the Go commands the suites below build
-        run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
+        run: |
+          observe=()
+          if [ "$LEGION_STALL_DIAGNOSTIC" = true ]; then
+            observe=(python3 ../../.github/scripts/stall_diagnostic.py go --scope prebuild-main --)
+          fi
+          "${observe[@]}" go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
         working-directory: packages/envoy
       # Link the Envoy stack binaries once before the suites start. Each stack uses fixturebuckets
       # to provision its own natsd before starting the listener. The four Envoy-stack suites, the
@@ -179,7 +197,12 @@ jobs:
       - name: Build the Envoy stack binaries
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
-        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+        run: |
+          observe=()
+          if [ "$LEGION_STALL_DIAGNOSTIC" = true ]; then
+            observe=(python3 ../../.github/scripts/stall_diagnostic.py go --scope prebuild-stack --)
+          fi
+          "${observe[@]}" go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
         working-directory: packages/envoy
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -305,7 +328,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
       - name: Save the successful warm-up's Go archive
-        if: success() && inputs.scratch-stall-warm-up && env.INFRA_8856_STALL_BINDING == 'infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243'
+        if: success() && inputs.scratch-stall-warm-up && !inputs.scratch-stall-diagnostic && env.INFRA_8856_STALL_BINDING == 'infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: '~/go/pkg/mod
@@ -315,7 +338,7 @@ jobs:
             '
           key: infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
       - name: Save the successful warm-up's repository archive
-        if: success() && inputs.scratch-stall-warm-up && env.INFRA_8856_STALL_BINDING == 'infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243'
+        if: success() && inputs.scratch-stall-warm-up && !inputs.scratch-stall-diagnostic && env.INFRA_8856_STALL_BINDING == 'infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: /tmp/legion-bazel/repository-cache

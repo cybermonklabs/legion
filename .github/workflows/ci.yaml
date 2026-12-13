@@ -46,6 +46,11 @@ name: CI
         type: boolean
         required: false
         default: false
+      scratch-stall-diagnostic:
+        description: Observe the full native population using the original warmed archives; never save an archive.
+        type: boolean
+        required: false
+        default: false
   schedule:
   - cron: 37 16 * * *
 concurrency:
@@ -125,6 +130,8 @@ jobs:
       env:
         WARM_UP: ${{ inputs.scratch-stall-warm-up }}
         EVENT_WARM_UP: ${{ github.event.inputs.scratch-stall-warm-up }}
+        DIAGNOSTIC: ${{ inputs.scratch-stall-diagnostic }}
+        EVENT_DIAGNOSTIC: ${{ github.event.inputs.scratch-stall-diagnostic }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
         EVERY_JOB: ${{ github.event.inputs.every-job }}
         TWO_BUILDS_PREVIOUS: ${{ github.event.inputs.two-builds-previous }}
@@ -150,6 +157,12 @@ jobs:
 
         [ "$WARM_UP" = "${EVENT_WARM_UP:-false}" ] || refuse
 
+        case "$DIAGNOSTIC" in true|false) ;; *) refuse ;; esac
+
+        [ "$DIAGNOSTIC" = "${EVENT_DIAGNOSTIC:-false}" ] || refuse
+
+        [ "$DIAGNOSTIC:$WARM_UP" != true:true ] || refuse
+
         [ "${EVERY_JOB:-false}" = false ] || refuse
 
         [ -z "$TWO_BUILDS_PREVIOUS$FORMAL_MODELS_MODELS$MIGRATION_BASE" ] || refuse
@@ -158,9 +171,9 @@ jobs:
 
         [ "${ROUND_TRIPS:-default}" = default ] || refuse
 
-        jq -e ''(.inputs // {} | keys - ["migration-base","every-job","two-builds-previous","formal-models-deep","formal-models-models","round-trips","scratch-stall-warm-up"] | length) == 0'' "$GITHUB_EVENT_PATH" >/dev/null || refuse
+        jq -e ''(.inputs // {} | keys - ["migration-base","every-job","two-builds-previous","formal-models-deep","formal-models-models","round-trips","scratch-stall-warm-up","scratch-stall-diagnostic"] | length) == 0'' "$GITHUB_EVENT_PATH" >/dev/null || refuse
 
-        printf ''%s\n'' ''INFRA_8856_STALL_BINDING=infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243'' "INFRA_8856_STALL_WARM_UP=$WARM_UP" >> "$GITHUB_ENV"
+        printf ''%s\n'' ''INFRA_8856_STALL_BINDING=infra-8856-stall-YeowTe-b-9e78cb990a2efe948a5a6f99921e11fcb0d1f243'' "INFRA_8856_STALL_WARM_UP=$WARM_UP" "LEGION_STALL_DIAGNOSTIC=$DIAGNOSTIC" >> "$GITHUB_ENV"
 
         '
     - name: Read whether this run's ref is exactly refs/heads/main
@@ -242,3 +255,4 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       scratch-stall-warm-up: ${{ inputs.scratch-stall-warm-up }}
+      scratch-stall-diagnostic: ${{ inputs.scratch-stall-diagnostic }}
