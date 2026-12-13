@@ -1947,11 +1947,13 @@ It downloads the dump under `DISPATCH_CORPUS_DIR` (default `$TMPDIR` or `/tmp`) 
 it is restored, whether or not the restore succeeded. `DISPATCH_CORPUS_CONTAINER` (default
 `dispatch-corpus-pg`), `DISPATCH_CORPUS_PORT` (default `55433`, on `127.0.0.1`) and
 `DISPATCH_CORPUS_DATABASE` (default `dispatch_corpus`) name the copy. Run again while the container
-holds the database, it prints the URL and restores nothing; `docker rm -f -v <container>` deletes the
-copy and its data volume.
+runs with compression off and holds the database, it prints the URL and restores nothing;
+`docker rm -f -v <container>` deletes the copy and its data volume.
 A stopped corpus container created without `pg_textsearch.compress_segments=off` is not started.
+A running one is refused before the download where its server reports `pg_textsearch.compress_segments`
+as anything but `off`, answers that read with an error, which the refusal prints, or does not answer it.
 Choose another `DISPATCH_CORPUS_CONTAINER` and port to restore a new copy without deleting the old one.
-`corpus-copy.test.sh` checks both paths with stand-in storage and Docker commands.
+`corpus-copy.test.sh` checks each of these paths with stand-in storage and Docker commands.
 CI runs it as `//packages/envoy/scripts:corpus_copy_test`.
 
 `corpus-copy.sh` restores the dump with `restore-dispatch-dump.sh <dump-file> [database-name]`,

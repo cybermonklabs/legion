@@ -410,12 +410,13 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
-		mutated := bm25ReadReplacingOwnerFilter(t, parameters.kinds.statements().bm25Read, func(filter string) string {
+		statements := parameters.statements()
+		mutated := bm25ReadReplacingOwnerFilter(t, statements.bm25Read, func(filter string) string {
 			return strings.Replace(filter, "i.key = s.id and ",
 				"i.key = s.id and exists (select from issues plan_guard_control where plan_guard_control.title = s.text offset 0) and ", 1)
 		})
 		statement := planCorpusStatement{name: "bm25Read with an unindexed owner lookup", sql: mutated,
-			arguments: searchBM25ReadArguments(parameters, engine, parameters.statements().bm25ReadNames), bm25Read: true}
+			arguments: searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames), bm25Read: true}
 		control := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, "custom")
 		explaintest.RequireControlFails(t, statement.name, "the control", "the indexed owner lookup check", nil, func(tb testing.TB) {
 			requireBM25OwnerIndexes(tb, statement.name, control)

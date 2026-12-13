@@ -35,7 +35,9 @@ cat >"$tmp/bin/psql" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_PSQL_LOG"
 # The server fails its first FAKE_STARTING tries of `select 1` and answers nothing else before it
-# has answered one, as a server still starting does.
+# has answered one, as a server still starting does. FAKE_COMPRESSION=error answers the setting's
+# read with the error a server that does not load pg_textsearch gives, and unanswered drops the
+# connection, each with psql's exit status for it.
 case "$*" in
   *' -c select 1')
     tries=$(($(cat "$FAKE_PSQL_LOG.tries" 2>/dev/null || echo 0) + 1))
@@ -44,7 +46,11 @@ case "$*" in
     : >"$FAKE_PSQL_LOG.ready" ;;
   *'show pg_textsearch.compress_segments'*)
     [ "$FAKE_STARTING" -eq 0 ] || [ -e "$FAKE_PSQL_LOG.ready" ] || exit 2
-    [ "$FAKE_COMPRESSION" != error ] || exit 99; printf '%s\n' "$FAKE_COMPRESSION" ;;
+    case "$FAKE_COMPRESSION" in
+      error) printf 'ERROR:  unrecognized configuration parameter "pg_textsearch.compress_segments"\n' >&2; exit 1 ;;
+      unanswered) printf 'psql: error: server closed the connection unexpectedly\n' >&2; exit 2 ;;
+      *) printf '%s\n' "$FAKE_COMPRESSION" ;;
+    esac ;;
   *'select 1 from pg_database'*) printf '%s\n' "$FAKE_DATABASE_EXISTS" ;;
   *) exit 99 ;;
 esac
@@ -52,8 +58,26 @@ EOF
 printf '#!/usr/bin/env bash\nexit 99\n' >"$tmp/bin/pg_restore"
 chmod +x "$tmp/bin/"*
 
+# run_case runs the script as the case its first argument names, behind the stand-ins, and sets
+# $status. Each FAKE_<NAME>=<value> argument after the name replaces that setting's default:
+#   FAKE_DOCKER_MISSING   true where no container exists (default false)
+#   FAKE_RUNNING          true where the container runs (default false)
+#   FAKE_DOCKER_CMD       the container's Docker command (default [])
+#   FAKE_COMPRESSION      the server's answer for the setting, or error or unanswered (default off)
+#   FAKE_DATABASE_EXISTS  1 where the server holds the corpus database (default 1)
+#   FAKE_STARTING         how many tries of `select 1` the server fails first (default 0)
 run_case() {
-  local name=$1 command=$2 missing=$3 running=${4:-false} compression=${5:-off} database_exists=${6:-1} starting=${7:-0}
+  local name=$1 setting
+  shift
+  for setting; do
+    case "${setting%%=*}" in
+      FAKE_DOCKER_CMD | FAKE_DOCKER_MISSING | FAKE_RUNNING | FAKE_COMPRESSION | FAKE_DATABASE_EXISTS | FAKE_STARTING) ;;
+      *)
+        printf 'FAIL: run_case %s: %s names no setting of the stand-ins\n' "$name" "$setting" >&2
+        exit 1
+        ;;
+    esac
+  done
   mkdir -p "$tmp/$name"
   : >"$tmp/$name/aws.log"
   : >"$tmp/$name/docker.log"
@@ -61,15 +85,15 @@ run_case() {
   status=0
   env PATH="$tmp/bin:$PATH" DISPATCH_BACKUP_BUCKET=fixture DISPATCH_CORPUS_DIR="$tmp/$name" \
     FAKE_AWS_LOG="$tmp/$name/aws.log" FAKE_DOCKER_LOG="$tmp/$name/docker.log" FAKE_PSQL_LOG="$tmp/$name/psql.log" \
-    FAKE_DOCKER_CMD="$command" FAKE_DOCKER_MISSING="$missing" FAKE_RUNNING="$running" \
-    FAKE_COMPRESSION="$compression" FAKE_DATABASE_EXISTS="$database_exists" FAKE_STARTING="$starting" \
-    bash "$script" >"$tmp/$name/out" 2>"$tmp/$name/err" || status=$?
+    FAKE_DOCKER_CMD='[]' FAKE_DOCKER_MISSING=false FAKE_RUNNING=false \
+    FAKE_COMPRESSION=off FAKE_DATABASE_EXISTS=1 FAKE_STARTING=0 \
+    "$@" bash "$script" >"$tmp/$name/out" 2>"$tmp/$name/err" || status=$?
 }
 
 for case_name in unflagged substring; do
   command='["postgres"]'
   [ "$case_name" != substring ] || command='["postgres","prefix-pg_textsearch.compress_segments=off"]'
-  run_case "$case_name" "$command" false
+  run_case "$case_name" FAKE_DOCKER_CMD="$command"
   if [ "$status" -ne 1 ] || [ -s "$tmp/$case_name/aws.log" ] || grep -q '^start ' "$tmp/$case_name/docker.log" ||
      ! grep -q 'created without pg_textsearch.compress_segments=off' "$tmp/$case_name/err"; then
     printf 'FAIL: %s stopped container must be refused before download or start\n' "$case_name" >&2
@@ -78,7 +102,7 @@ for case_name in unflagged substring; do
 done
 printf 'PASS: stopped containers without the exact flag are refused before download and start\n'
 
-run_case flagged '["postgres","-c","pg_textsearch.compress_segments=off"]' false
+run_case flagged FAKE_DOCKER_CMD='["postgres","-c","pg_textsearch.compress_segments=off"]'
 if [ "$status" -ne 42 ] || ! grep -qxF 'start dispatch-corpus-pg' "$tmp/flagged/docker.log" ||
    ! grep -q '^s3 cp ' "$tmp/flagged/aws.log"; then
   printf 'FAIL: a flagged stopped container must reach download and docker start\n' >&2
@@ -86,7 +110,7 @@ if [ "$status" -ne 42 ] || ! grep -qxF 'start dispatch-corpus-pg' "$tmp/flagged/
 fi
 printf 'PASS: flagged stopped container reaches download and start\n'
 
-run_case absent '[]' true
+run_case absent FAKE_DOCKER_MISSING=true
 if [ "$status" -ne 42 ] || ! grep -qE '^run .* -c pg_textsearch\.compress_segments=off$' "$tmp/absent/docker.log"; then
   printf 'FAIL: a new container must be launched with compression off\n' >&2
   exit 1
@@ -94,7 +118,7 @@ fi
 printf 'PASS: new container launch carries compression-off flag\n'
 
 for database_exists in 1 0; do
-  run_case "running-on-$database_exists" '[]' false true on "$database_exists"
+  run_case "running-on-$database_exists" FAKE_RUNNING=true FAKE_COMPRESSION=on FAKE_DATABASE_EXISTS="$database_exists"
   if [ "$status" -ne 1 ] || [ -s "$tmp/running-on-$database_exists/out" ] ||
      [ -s "$tmp/running-on-$database_exists/aws.log" ] ||
      ! grep -q 'show pg_textsearch.compress_segments' "$tmp/running-on-$database_exists/psql.log" ||
@@ -105,15 +129,23 @@ for database_exists in 1 0; do
 done
 printf 'PASS: running servers with compression on are refused before reuse or download\n'
 
-run_case running-unreadable '[]' false true error
-if [ "$status" -ne 1 ] || [ -s "$tmp/running-unreadable/aws.log" ] || [ -s "$tmp/running-unreadable/out" ] ||
-   ! grep -qxF 'dispatch-corpus-pg on port 55433 did not answer show pg_textsearch.compress_segments; start it again or create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT' "$tmp/running-unreadable/err"; then
-  printf 'FAIL: a running server whose compression cannot be read must be refused, naming it, before reuse or download\n' >&2
+run_case running-error FAKE_RUNNING=true FAKE_COMPRESSION=error
+if [ "$status" -ne 1 ] || [ -s "$tmp/running-error/aws.log" ] || [ -s "$tmp/running-error/out" ] ||
+   ! grep -qxF 'dispatch-corpus-pg on port 55433 answered show pg_textsearch.compress_segments with an error; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT: ERROR:  unrecognized configuration parameter "pg_textsearch.compress_segments"' "$tmp/running-error/err"; then
+  printf 'FAIL: a running server that answers the read of its compression with an error must be refused, printing the error, before reuse or download\n' >&2
   exit 1
 fi
-printf 'PASS: a running server whose compression cannot be read is refused with its own line\n'
+printf 'PASS: a running server that answers the read of its compression with an error is refused with that error\n'
 
-run_case running-off '[]' false true off
+run_case running-unanswered FAKE_RUNNING=true FAKE_COMPRESSION=unanswered
+if [ "$status" -ne 1 ] || [ -s "$tmp/running-unanswered/aws.log" ] || [ -s "$tmp/running-unanswered/out" ] ||
+   ! grep -qxF 'dispatch-corpus-pg on port 55433 did not answer show pg_textsearch.compress_segments; start it again or create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT' "$tmp/running-unanswered/err"; then
+  printf 'FAIL: a running server that does not answer the read of its compression must be refused, naming it, before reuse or download\n' >&2
+  exit 1
+fi
+printf 'PASS: a running server that does not answer the read of its compression is refused with its own line\n'
+
+run_case running-off FAKE_RUNNING=true
 # The printed URL is the corpus database on the default port; its fixed dev password is the
 # script's, and this test does not restate it.
 printed="$(<"$tmp/running-off/out")"
@@ -128,7 +160,7 @@ printf 'PASS: running server with compression off and the corpus is reused\n'
 
 # A running server that is still starting fails its first `select 1`: the script waits for it, and
 # then reads its setting and reuses the corpus.
-run_case running-starting '[]' false true off 1 1
+run_case running-starting FAKE_RUNNING=true FAKE_STARTING=1
 if [ "$status" -ne 0 ] || [ -s "$tmp/running-starting/aws.log" ] || [ "$(<"$tmp/running-starting/psql.log.tries")" -lt 2 ] ||
    [[ "$(<"$tmp/running-starting/out")" != 'DATABASE_URL='* ]]; then
   printf 'FAIL: a running server that is still starting must be waited for, then reused\n' >&2

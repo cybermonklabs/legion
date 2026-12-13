@@ -197,6 +197,7 @@ func (scope searchProjectScope) ofReadable(column string) string {
 	return scope.ofReadableBy(column, searchViewer)
 }
 
+// ofReadableBy is ofReadable for the viewer expression viewer, as searchBM25OwnerFilter binds it.
 func (scope searchProjectScope) ofReadableBy(column, viewer string) string {
 	return scope.of(column) + " and " + searchPlanNeutral(access.ProjectClause(column, viewer))
 }
@@ -208,6 +209,7 @@ func (scope searchProjectScope) ofOwnedReadable(column, session string) string {
 	return scope.ofOwnedReadableBy(column, session, searchViewer)
 }
 
+// ofOwnedReadableBy is ofOwnedReadable for the viewer expression viewer, as searchBM25OwnerFilter binds it.
 func (scope searchProjectScope) ofOwnedReadableBy(column, session, viewer string) string {
 	return scope.of(column) + " and " + searchPlanNeutral(access.OwnedRowClause(column, session, viewer))
 }
@@ -682,10 +684,11 @@ const searchViewer = `(select q.viewer from q)`
 // read that project now (access.ProjectClause over searchViewer), and no row of no project: it is
 // the test of an arm whose rows each belong to a project - an issue, a document of a project, a
 // message on an issue. Candidate arms bind it, searchOwnedReadable or searchLabelReadable before
-// their limit. A search of the present binds its own viewer's form of the first two
-// (searchBM25OwnerFilter) in two places: in every scan of its BM25 read, and in its page
-// statement's count (searchBM25Filters in searchBM25Totals). So unreadable rows take no place in
-// a limit, count or rank. Each is written in the form searchPlanNeutral gives it.
+// their limit. A search of the present binds its own viewer's form of searchReadable and
+// searchOwnedReadable (ofReadableBy and ofOwnedReadableBy, in searchBM25OwnerFilter) in two
+// places: in every scan of its BM25 read, and in its page statement's count (searchBM25Filters in
+// searchBM25Totals). So unreadable rows take no place in a limit, count or rank. Each is written
+// in the form searchPlanNeutral gives it.
 func searchReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(project, searchViewer))
 }

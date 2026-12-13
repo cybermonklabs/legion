@@ -52,7 +52,19 @@ if docker container inspect "$container" >/dev/null 2>&1; then
   if [ "$running" = true ]; then
     # A running container's server may still be starting; its setting is read once it answers.
     wait_for_server || true
-    if ! compression="$(pg_url_run "$admin_url" psql --quiet --tuples-only --no-align -c 'show pg_textsearch.compress_segments' 2>/dev/null)"; then
+    # psql exits 1 where the server answered the read with an error, which the refusal prints, and
+    # 2 where it could not reach the server or lost it. Its error is kept apart from its answer, so
+    # a warning on a read that succeeds is not taken for the setting.
+    show_error="$(mktemp)"
+    show_status=0
+    compression="$(pg_url_run "$admin_url" psql --quiet --tuples-only --no-align -c 'show pg_textsearch.compress_segments' 2>"$show_error")" || show_status=$?
+    show_message="$(<"$show_error")"
+    rm -f "$show_error"
+    if ((show_status == 1)); then
+      printf '%s on port %s answered show pg_textsearch.compress_segments with an error; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT: %s\n' "$container" "$port" "$show_message" >&2
+      exit 1
+    fi
+    if ((show_status != 0)); then
       printf '%s on port %s did not answer show pg_textsearch.compress_segments; start it again or create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT\n' "$container" "$port" >&2
       exit 1
     fi

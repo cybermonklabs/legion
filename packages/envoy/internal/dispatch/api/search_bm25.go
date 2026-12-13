@@ -148,6 +148,14 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 //
 // The count was run as its standalone capped subquery. These compare plans, not isolated probe
 // time; the read answered the same number of rows under each plan.
+//
+// The read was measured before #9132 changed it: it then scored every candidate from its text, and
+// it now takes most scores from an ordered scan of searchBM25Index (searchBM25ScoreDepth), so its
+// times above are not today's, and they were not taken again. The count is the statement it was.
+// The comparison of the two filters still holds for both, as an inference: the filter sits in each
+// kind's candidate scan and in the count, which #9132 left as they were, and the score scan applies
+// no filter, so the owner filter adds to the read what it added then, beside the one probe by key
+// for each document candidate that its delete test (artifact_deletions) has added since.
 func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	return `(case s.kind
 	  when 'issue' then exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
@@ -597,6 +605,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
    where b.kind = 'document' and a.kind = 'doc'
+     -- Also tested in the read (searchBM25OwnerFilter): one probe by key keeps a deleted document off the page should keyword_top come from another snapshot.
      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)`
 	comment := `
   select 'comment' as kind, b.list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
@@ -609,7 +618,9 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key
-   where b.kind = 'comment' and c.deleted_at is null`
+   where b.kind = 'comment'
+     -- Also tested in the read (searchBM25OwnerFilter): free on the row joined here, it keeps a deleted comment off the page should keyword_top come from another snapshot.
+     and c.deleted_at is null`
 	ask := `
   select 'ask' as kind, b.list, k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
@@ -630,7 +641,9 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     from keyword_top b
     join messages m on m.id = ` + store.CastableUUID("b.id") + `
     join issues i on i.key = m.issue_key
-   where b.kind = 'message' and m.deleted_at is null`
+   where b.kind = 'message'
+     -- Also tested in the read (searchBM25OwnerFilter): free on the row joined here, it keeps a deleted message off the page should keyword_top come from another snapshot.
+     and m.deleted_at is null`
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
 
@@ -686,28 +699,33 @@ fused as (
 // reaches), so the lift orders the issue and its documents and reorders no other hit.
 const searchIssueAboveItsDocument = 1e-9
 
-// searchBM25Totals is the totals CTE of a search of the present (displaymodel.SearchResponse.Total): the
-// matching items counted to searchTotalCap, capped past it, plus the fused hits that count omits.
-// While the GIN index the count reads is missing (missing holds searchBM25CountIndex, as while it
-// builds after a deploy), the count reads the fused hits alone, by key, rather than scan search_items
-// for every match, so the total is the number of hits the search found. It keeps the filters of
-// the count it replaces (searchBM25Filters). A
-// fused hit that meets `meets` meets those filters too, so they leave the count as it was: a
-// keyword hit passed them in the read, and a named-key or meaning hit, which bypasses the read,
-// passed its arm's narrowing (searchRowFilters), access test and visibility test. They also name
-// the statement's project parameter, which no arm the read feeds names (searchBM25Legs), so a
-// statement of a kind with no named-key arm still binds every parameter it is sent.
+// searchBM25Totals is the totals CTE of a search of the present (displaymodel.SearchResponse.Total):
+// the items whose search_items row matches the words and passes searchBM25Filters, counted to
+// searchTotalCap and capped past it, plus each fused hit with no row that matches the words and
+// meets the query's conditions (meets). While the GIN index the count reads is missing (missing
+// holds searchBM25CountIndex, as while it builds after a deploy), the count tests the same
+// predicate on the fused hits alone, by key, rather than scan search_items for every match.
+// A keyword hit passed those filters in the read, and a named-key hit passed the same tests in its
+// arm's narrowing (searchRowFilters), access test and visibility test. A meaning hit can meet
+// `meets` and fail the filters: search_items.written_at is coalesce(edited_at, created_at) as the
+// search items worker last wrote it (store.searchItemSources), and the meaning arms test the live
+// value, so with a date window, an ask or a message edited since the worker wrote its row can fall
+// in neither part, and the total, in either form of the count, leaves it out.
+// The filters also name the statement's project parameter, which no arm the read feeds names
+// (searchBM25Legs), so a statement of a kind with no named-key arm still binds every parameter it
+// is sent.
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	words, must := searchParam(p.words), searchParam(p.must)
 	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
 	meets := matches + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
+	filtered := matches + searchBM25Filters(projects, kinds, p)
 	count := `(select count(*) from (select 1 from search_items s
-   where ` + matches + searchBM25Filters(projects, kinds, p) + `
+   where ` + filtered + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused f
-    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + searchBM25Filters(projects, kinds, p) + `))`
+    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + filtered + `))`
 	}
 	unmatched := `(select count(*) from fused f
     where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
