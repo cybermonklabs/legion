@@ -68,7 +68,7 @@ import (
 const (
 	// codeStateNotWritable is a value of the node state the state route does not write on the
 	// node it names: settled anywhere, gone on a node of a document, and any value on a node the
-	// store holds no row of.
+	// store holds no row of, a recorded result's among them (resultRefusal), on the settle too.
 	codeStateNotWritable = "NODE_STATE_NOT_WRITABLE"
 	// codeNodeGone is a write on a node the store holds gone: no write moves such a node, settles
 	// it, or writes a lens, a finding, a risk or a pointer on it while it is gone.
@@ -191,6 +191,20 @@ func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target
 		target.kind, target.address, refs.AskRef(ask))
 }
 
+// resultRefusal is the 409 NODE_STATE_NOT_WRITABLE of a write of asked on target, where target is
+// a recorded result (refs.ResultNodeKind), which the store holds at held, naming the node's kind,
+// its state and the value asked for; nil for any other node. A result is a check_results row,
+// which no node route writes: it takes no state, a settle's among them, and only its retraction
+// route changes its standing.
+func resultRefusal(target stateTarget, held, asked string) error {
+	if target.kind != refs.ResultNodeKind {
+		return nil
+	}
+	return errorf(apicode.NodeStateNotWritable,
+		"the %s %s is %s and takes no %s: a recorded result is immutable, and only its retraction route changes its standing",
+		target.kind, target.address, held, asked)
+}
+
 // goneNodeUnderIssueQuery is whether the store holds the node whose stored kind and id are $1 and
 // $2 as one every read answers as gone - gone, or a stale node of a standing kind - standing under
 // the issue $3 (refs.GoneStandingIssueSQL), for a reader ($4) the node's own kind's predicate
@@ -277,12 +291,13 @@ type nodeStateRule struct {
 // the five the node state takes (graphstore.CheckAttributeValue), so a word that is none of them is
 // 400 INVALID_ATTRIBUTE_VALUE, naming the attribute and the word, and nothing is read or stored.
 // The node is found under the issue for the caller (findWrittenNode): 404 NOT_FOUND for a node the
-// caller may not see, and 409 NODE_GONE for a gone one. The block node of an `:::ask` block is then
-// 409 ASK_HOLDS_STATE, naming the ask whose node holds the question's state, or saying no ask
-// holds it yet (askHoldsState). The check runs in the same transaction and before anything is
-// written, so the refusal stores no tuple and no row. A write by the ask's own address goes
-// through writeNodeState as on any other node, and the answer includes its state before and
-// after the write.
+// caller may not see, and 409 NODE_GONE for a gone one. A recorded result is then 409
+// NODE_STATE_NOT_WRITABLE, naming its kind, its state and the value asked for (resultRefusal), and
+// the block node of an `:::ask` block is 409 ASK_HOLDS_STATE, naming the ask whose node holds the
+// question's state, or saying no ask holds it yet (askHoldsState). The checks run in the same
+// transaction and before anything is written, so a refusal stores no tuple and no row. A write by
+// the ask's own address goes through writeNodeState as on any other node, and the answer includes
+// its state before and after the write.
 func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor, asked string, rule nodeStateRule) {
 	proving, resolved, ok := s.resolveCaller(w, r)
 	if !ok {
@@ -320,6 +335,10 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.stored()}
+	if err := resultRefusal(target, found.State, asked); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := askHoldsState(ctx, tx, reader, target, s.questionBlocksCache); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -598,9 +617,11 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	// An excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
 	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
 	// edge's excerpt is (graphEdgeReads): an excerpt cut from a document's block with the footnotes
-	// it calls that its document defines outside the block, its source under its node's target
-	// (registerBlockTree), and every other excerpt from its text alone. Each excerpt stands on the
-	// heap, so its field stays where it is registered however the list grows after it.
+	// it calls that its document defines outside the block, its source under its node's target,
+	// one cut from a document's block or from a block of a comment's or a message's body as a
+	// piece, and the head of a node's own text as the whole text it starts (registerGraphText).
+	// Each excerpt stands on the heap, so its field stays where it is registered however the list
+	// grows after it.
 	wantsTrees := wantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
@@ -612,7 +633,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 				proposed := proposedNode{Node: node.Node}
 				if node.Excerpt != nil {
 					proposed.Excerpt = &proposedExcerptRead{GraphExcerpt: *node.Excerpt}
-					registerBlockTree(trees, graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
+					registerGraphText(trees, node.Node, node.Excerpt.BlockID, &proposed.Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
 				}
 				read.Nodes = append(read.Nodes, proposed)
 			}

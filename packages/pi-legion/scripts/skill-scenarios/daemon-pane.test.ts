@@ -6,6 +6,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   composeRolePrompt,
+  composeStepPrompt,
   DAEMON_MODULE,
   goInDaemonModule,
   RIG_GH_TOKEN,
@@ -242,34 +243,23 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// A part of the daemon module's own role prompts, as the composition holds it: each part's text in
-// order, so every part but the last ends with its own newline, which this drops.
-const promptPart = (name: string) =>
-  readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8").trimEnd();
-
-// The prompt a launch of a role starts with is the daemon's composition of that role's parts and
-// its addressing, and a tree's root architect is told the design gate steps after its addressing;
-// the text starts with the role's first part and ends with the addressing's last sentence. The
-// addressing names the repository and default branch of the rig's world (rig-world.json), so a
-// worker that reads its repository there reads the one the gh stand-in serves the pull request of.
+// The prompt a launch of a role starts with includes its addressing, and a tree's root architect
+// is told the design gate steps after its addressing. The addressing names the repository and
+// default branch of the rig's world (rig-world.json), so a worker that reads its repository there
+// reads the one the gh stand-in serves the pull request of.
 test.skipIf(skip)(
-  "composes the prompt a launch of a role starts with: its parts, its addressing, and a root architect's design gate",
+  "addresses the launched roles and gives the design gate only to the root architect",
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
-    expect(root.startsWith(promptPart("roles/architect-root.md"))).toBe(true);
-    expect(root).toContain(promptPart("go/architect-root.md"));
     expect(root).toMatch(
       /\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.$/
     );
 
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    expect(child.startsWith(promptPart("roles/architect.md"))).toBe(true);
-    expect(child).toContain(promptPart("go/architect.md"));
-    expect(child).not.toContain(promptPart("roles/architect-root.md"));
-    expect(child).not.toContain("Design gate steps: ");
+    const childAddressing = child.slice(child.lastIndexOf("\n\nLegion addressing: "));
+    expect(childAddressing).not.toContain("Design gate steps: ");
 
     const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
-    expect(reviewer).toContain(promptPart("go/reviewer.md"));
     for (const prompt of [child, reviewer]) {
       expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
     }
@@ -277,6 +267,97 @@ test.skipIf(skip)(
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
   },
   DAEMON_PANE_GUARD_MS
+);
+
+// A part of the daemon module's own role prompts, as the composition holds it: each part's text in
+// order, so every part but the last ends with its own newline, which this drops.
+const promptPart = (name: string) =>
+  readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8").trimEnd();
+
+// A step of a role the deployment defines is told the pod part every role in an issue is told,
+// then the role's own prompt file, then the common part every role ends with, and its addressing
+// after a blank line, as the daemon composes such a launch.
+test.skipIf(skip)(
+  "composes the prompt of a step of a role of the deployment: the pod part, the role's own prompt and the common part, then its addressing",
+  () => {
+    const promptFile = path.join(rig, "checker.md");
+    writeFileSync(promptFile, "You check doc comments.\n");
+    const parts = `${promptPart("roles/pod.md")}\nYou check doc comments.\n${promptPart("roles/core/common.md")}`;
+
+    const checker = composeStepPrompt(DAEMON_MODULE, promptFile);
+    expect(checker.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(checker).toMatch(/^Legion addressing: your role topic is `[^`]*-checker`;[^\n]*\.$/m);
+
+    const critic = composeStepPrompt(DAEMON_MODULE, promptFile, "critic");
+    expect(critic.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(critic).toMatch(/^Legion addressing: your role topic is `[^`]*-critic`;[^\n]*\.$/m);
+  },
+  600_000
+);
+
+// Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
+// goes on with them: Legion's five, then the rig's checker and critic, each with its type. Its
+// production check line comes after them (the row below).
+test.skipIf(skip)(
+  "tells an architect the roles of the rig's deployment after its addressing",
+  () => {
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      /\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. Production check: [^\n]+\.$/
+    );
+  },
+  600_000
+);
+
+// Every architect's addressing ends with the project's production check line, after the roles of
+// the deployment and, for a root's architect, after the design gate steps, as a launch's does
+// (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the line names the
+// tester.
+test.skipIf(skip)(
+  "ends an architect's addressing with the production check line of a deployment that leaves it unset",
+  () => {
+    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
+    expect(root).toMatch(
+      /\n\nLegion addressing: [^\n]* critic \(review\)\. Design gate steps: [^\n]+\. Production check: tester\.$/
+    );
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      /\n\nLegion addressing: [^\n]* critic \(review\)\. Production check: tester\.$/
+    );
+  },
+  600_000
+);
+
+// daemon-pane.go restates daemon functions it composes a prompt with: the parts of a step of a role
+// of the deployment, the sentence of the deployment's roles and the sentence of its production
+// check, its rule of an owner's launch, its read and its copy of the plan guidance file, and its
+// join of a prompt. daemon-pane_test.go holds each to the daemon's own in this checkout's module,
+// compiled once with the program inside it. A test binary exits 0 on a -test.run that selects no
+// test, so the row reads each test's own PASS line.
+test.skipIf(skip)(
+  "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
+  () => {
+    const names = [
+      "TestTheRigsRestatementsAreTheDaemons",
+      "TestTheToolRestatesTheDaemonsPlanGuidance",
+      "TestTheToolJoinsAPromptAsTheDaemonDoes",
+    ];
+    const out = goInDaemonModule(
+      DAEMON_MODULE,
+      {
+        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
+        "cmd/daemon-pane/main_test.go": path.join(
+          import.meta.dir,
+          "testdata",
+          "daemon-pane_test.go"
+        ),
+      },
+      "test",
+      ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]
+    );
+    for (const name of names) expect(out).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
+  },
+  600_000
 );
 
 // A deployment's plan guidance reaches an owner's prompt alone: the architect's, at a tree's root
@@ -319,40 +400,6 @@ test.skipIf(skip)(
       expect(() => composeRolePrompt(DAEMON_MODULE, role, root, { planGuidance: blank })).toThrow(
         `daemon-pane prompt: plan guidance file ${blank} is empty`
       );
-    }
-  },
-  600_000
-);
-
-// daemon-pane.go's own copies of the daemon's plan guidance — its rule of an owner's launch, its
-// read and its copy of the guidance file, and its join of a prompt — are held to the daemon's at
-// this checkout by daemon-pane_test.go, compiled with the program inside this daemon module. A test
-// binary exits 0 on a -test.run that selects no test, so the row reads each test's own PASS line.
-test.skipIf(skip)(
-  "holds the tool's restatement of the plan guidance to the daemon's at this checkout",
-  () => {
-    const out = goInDaemonModule(
-      DAEMON_MODULE,
-      {
-        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(
-          import.meta.dir,
-          "testdata",
-          "daemon-pane_test.go"
-        ),
-      },
-      "test",
-      [
-        "-test.run",
-        "^(TestTheToolRestatesTheDaemonsPlanGuidance|TestTheToolJoinsAPromptAsTheDaemonDoes)$",
-        "-test.v",
-      ]
-    );
-    for (const name of [
-      "TestTheToolRestatesTheDaemonsPlanGuidance",
-      "TestTheToolJoinsAPromptAsTheDaemonDoes",
-    ]) {
-      expect(out).toContain(`\n--- PASS: ${name} `);
     }
   },
   600_000

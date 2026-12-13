@@ -1,0 +1,92 @@
+kind: Changed
+body: |-
+  Search of the present ranks its keyword half by BM25 (pg_textsearch), so a common word no longer
+  takes a search past its 15 s bound. One partial bm25 index a kind over `search_items`
+  (`search_items_bm25_issue` to `search_items_bm25_message`) answers each asked kind's best 100
+  matches of its text, and one a kind over issues' and documents' names
+  (`search_items_name_bm25_issue`, `search_items_name_bm25_document`) the title list's, so a kind
+  few of a common word's matches belong to keeps its own best matches. Where at most 100 names hold
+  every word of the query, the title list takes them from a Boolean scan of `search_items_name_bm25`
+  (pg_textsearch's `@@`) instead, since a kind's name index reads every name that holds any of the
+  words: on a copy of production's shape (701,617 items) it read 25,907 document names for `write
+  the spec for legion` to answer 3, 11.8 s from a cold cache. Each list orders its
+  candidates across kinds by their scores on the index over every item's text or name
+  (`search_items_bm25`, `search_items_name_bm25`), so scores compare
+  across kinds; the title list reads the query's words apart at a dash, an underscore and a dot, as
+  names are written. A query of plain words matches an item holding any of them, and a word Postgres
+  reads as a phrase of its parts alone (`search_items`, `well-known`, `INFRA-8556`) is a plain word.
+  A query that writes a double quote, an exclusion or an `OR` matches what its own
+  `websearch_to_tsquery` matches, so its other words are then required too, and ranks by its own
+  words that tsquery's positive part holds: search reads operators as Postgres does and has no rule
+  of its own for them. A query of conditions alone lists the newest items of each kind that meet
+  them, read in that order through the btree index `search_items_kind_written_at` and stopped at
+  each kind's 100, so on a copy of production's shape (701,617 items) `the -spec` read its
+  candidates in 12 ms to 14 ms warm and 1.1 s from a cold cache; and one Postgres's parser cannot
+  hold (more than about 30 dashes before a word) is refused `400 INVALID_QUERY`. The keyword lists
+  and the meaning list are fused by reciprocal rank (k = 60); an issue the query names by key
+  leads, in project order. Search no longer runs a second, broadened statement over a query's
+  rarest words, so `query.broadened` is false in every
+  answer. `total` counts, up to 1,000, the items that hold a word the query ranks by and meet its
+  conditions, read through `search_items_search`, or, for a query that ranks by no word (`the
+  -ferry`), the items that meet its conditions, read by a scan that stops at the cap; it adds the
+  reachable hits that count leaves out (an issue named by key, a meaning hit), so it may exceed
+  1,000; `total_capped` says the count stopped at its
+  cap. A search of the present answers `503 SEARCH_ITEMS_NOT_FILLED` until the background fill of
+  `search_items` has finished, while that fill's record is missing, and while the search indexes
+  are still being built. A search at a past time keeps its statements, and its count has no cap.
+  On 74,500 items of 1,500 words each, `Spec Legion` in one project took 1.8 s to 2.0 s with a cold
+  cache before and about 0.8 s after, and about 0.2 s warm. A search that finds all four of the
+  process's meaning-search slots held no longer fails at once with `503 SEARCH_BUSY`. It waits in
+  line up to 2 s for a slot, first come first served, and searches by meaning if one comes free.
+  If none does, it searches by keywords alone, calls no embedder, and answers its hits marked
+  `degraded: embedder_unavailable`, the value an embedder failure's answer carries, since the
+  meaning half did not run and every released client already prints that value as keyword-only;
+  where that keyword search finds nothing it still answers `503 SEARCH_BUSY` with
+  `Retry-After: 1`, since its meaning half never ran and an empty page would read as "nothing
+  matches". Its request line and record name the shape `keyword-busy`, which is what tells it from
+  an embedder failure (`keyword-degraded`), and its record lists a `meaning_slot` step and no
+  fallback reason. The messages of `503 SEARCH_TIMEOUT` and `503 SEARCH_BUSY` now state what
+  happened and what the answer means, and ask for no retry, which during an outage multiplies the
+  load that caused the refusal: the timeout says the search did not finish within its bound, so
+  its result is unknown and is not an empty result, and that a narrower query may finish inside
+  the bound; the busy refusal says every meaning-search slot was held, so the search's meaning
+  half never ran, and a search by keywords alone found nothing, so its result is unknown, and
+  still carries `Retry-After: 1`. `503 SEARCH_COVERAGE_TIMEOUT` says its counts are unknown and
+  are no count of zero. The database
+  server must run with `pg_textsearch.compress_segments` off (on Cloud SQL, the database flag of
+  that name): pg_textsearch 1.5.1 cannot read a compressed posting block near the end of a
+  segment, and every search that reads such an index then fails with `XX000 Invalid logical page`
+  until a `REINDEX` (timescale/pg_textsearch#584, fixed in 1.6.0). Dispatch now needs PostgreSQL
+  17 or later: pg_textsearch supports no earlier server, and the search index builds pin
+  `transaction_timeout`, which PostgreSQL 17 added; a deployment on `POSTGRES_16` moves to 17 or
+  later first (`infra/README.md`).
+
+  No migration builds the eleven search indexes (the nine bm25 indexes, the GIN index
+  `search_items_search` and the btree index `search_items_kind_written_at`): at production's
+  volume, 3.84 GB of text in 696,000 rows, the builds of the bm25 and GIN indexes through the
+  migration runner took 18 min 22 s, past the 10 minutes the rollout waits, and
+  pg_textsearch 1.5.1 builds a bm25 index under one lock it holds for the whole scan, so neither
+  `pg_cancel_backend` nor `pg_terminate_backend` stops a build once it scans. Dispatch builds them
+  after its migrations instead (`store.BuildSearchIndexes`), one at a time, concurrently, with the
+  runner's build settings, under a session advisory lock of their own on the builds' connection:
+  before it serves where `search_items` is at most 64 MiB (`pg_total_relation_size`), which holds
+  every test, development and browser-harness database, and otherwise in a background task once
+  it serves, which tries again each minute while another session holds the lock and stops once all
+  eleven are valid. A pod that stops or is killed in mid-build leaves its backend building: at a
+  shutdown once the build's `CREATE INDEX CONCURRENTLY` is sent, the statement reads on with no
+  `CancelRequest` sent and its connection leaves the pool, and the build's session keeps
+  `client_connection_check_interval`, `statement_timeout` and `transaction_timeout` at 0 and
+  `client_min_messages` at `error`, so no default ends it and Postgres writes nothing to the gone
+  client before the index is valid; the backend finishes the index and holds the lock until it
+  has, and the next process finds the lock held and then the index built. A stop before the
+  statement is sent starts nothing. A build is still lost, and built again from the start, where
+  the server stops or fails over, an operator cancels or terminates the backend, a lock wait
+  outlasts 5 minutes, or the build fails. The
+  build's lock watch, which reads what a build waits for from 12 s into its statement, and a
+  holder's diagnosis after a wait that timed out, read on a second connection of the shared pool
+  (`pgmigrate.Locking.WatchConn`), so a build that waits long opens no connection beyond
+  `store.ConnectionsPerProcess`; a watch that gets none within 5 s counts that reading as failed
+  and the build goes on. The migration runner's watch still dials a connection of its own.
+time: 2026-12-08T07:38:38Z
+custom:
+    Issue: INFRA-8556

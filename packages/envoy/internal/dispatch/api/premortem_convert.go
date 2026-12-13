@@ -30,11 +30,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
@@ -90,11 +92,11 @@ type PremortemDocument struct {
 // sections - null for a document converted already, with the verdict's display tree for a caller
 // of the route that sent `Dispatch-Trees: 1` (PremortemReport.shape).
 type PremortemLens struct {
-	Address     *string           `json:"address"`
-	Kind        string            `json:"kind"`
-	On          string            `json:"on"`
-	Verdict     *string           `json:"verdict"`
-	VerdictTree model.DisplayTree `json:"verdict_tree,omitempty"`
+	Address     *string                  `json:"address"`
+	Kind        string                   `json:"kind"`
+	On          string                   `json:"on"`
+	Verdict     *string                  `json:"verdict"`
+	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
 }
 
 // PremortemRisk is one risk a conversion writes under the lens: its number in the document, its
@@ -296,10 +298,14 @@ func markdownHeading(line string) (int, string) {
 // each under its level-2 heading. A section runs to the next heading of its level or above, and its
 // text is its lines word for word, without the blank lines around them. Headings and fenced code
 // blocks are read line by line (markdownHeading, fenceAfter), so a heading inside a fenced code
-// block is the code's own text. A section missing, a risk numbered twice, and a risk without its
-// early warning or its prevention are refused, naming what is wrong.
+// block is the code's own text. A byte order mark the markdown starts with is dropped before its
+// first line is read, as the browser's reader drops it, so a heading or a fence on that line opens
+// what it opens without the mark; a second mark is that line's first character. A section
+// missing, a risk numbered twice, and a risk without its early warning or its prevention are
+// refused, naming what is wrong.
 func parsePremortem(markdown string) (premortem, error) {
-	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	lines := strings.Split(strings.ReplaceAll(unmarked, "\r\n", "\n"), "\n")
 	var headings []documentHeading
 	fenced := ""
 	for index, line := range lines {
@@ -307,8 +313,8 @@ func parsePremortem(markdown string) (premortem, error) {
 		if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
 			continue
 		}
-		if level, text := markdownHeading(line); level > 0 {
-			headings = append(headings, documentHeading{line: index, level: level, text: text})
+		if level, title := markdownHeading(line); level > 0 {
+			headings = append(headings, documentHeading{line: index, level: level, text: title})
 		}
 	}
 	// section is the text under the heading at headings[at], to the next heading of its level or

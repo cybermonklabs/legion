@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -100,7 +101,7 @@ func TestAddWorktreeChecksOutTheRevisionAndRemoveWorktreeRemovesIt(t *testing.T)
 	if err != nil || string(content) != "echo base\n" {
 		t.Fatalf("the worktree's a.sh = %q, %v; want the base's", content, err)
 	}
-	if err := RemoveWorktree(repo, dir); err != nil {
+	if err := RemoveWorktree(context.Background(), repo, dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -108,6 +109,15 @@ func TestAddWorktreeChecksOutTheRevisionAndRemoveWorktreeRemovesIt(t *testing.T)
 	}
 	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, dir) {
 		t.Fatalf("git still lists the removed worktree:\n%s", list)
+	}
+}
+
+func TestRemoveWorktreeUsesItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	repo := t.TempDir()
+	if err := RemoveWorktree(ctx, repo, filepath.Join(repo, "worktree")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RemoveWorktree with a cancelled context returned %v, want context.Canceled", err)
 	}
 }
 

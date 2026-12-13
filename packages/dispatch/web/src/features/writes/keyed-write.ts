@@ -12,6 +12,7 @@ import {
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
+  requestTimeoutMessage,
   UnreadableAnswerError,
   type WriteBounds,
   type WriteMethod,
@@ -151,6 +152,21 @@ export class SendExpiredError extends SendStoppedError {
   constructor() {
     super(`${STOPPED_SEND_WORDS.unconfirmed} ${expiredRetryNote(STOPPED_SEND_WORDS.made)}`);
     this.name = "SendExpiredError";
+  }
+}
+
+/** A quiet write that went unconfirmed for the bound its press set (`WriteSpec.endsAfterMs`),
+ *  measured from the press: the store let it go there, starts no attempt of it after, and reads
+ *  no answer to one still out. It names the bound (`boundMs`), in the words of an attempt
+ *  Dispatch went silent on (`requestTimeoutMessage`). Not Dispatch's refusal: the write may have
+ *  reached it, as a stopped one may. */
+export class WriteBoundError extends SendStoppedError {
+  readonly boundMs: number;
+
+  constructor(boundMs: number) {
+    super(requestTimeoutMessage(boundMs));
+    this.name = "WriteBoundError";
+    this.boundMs = boundMs;
   }
 }
 

@@ -145,7 +145,8 @@
           "argsBytes": 96,
           "argsHash": "5a1c7e03b94d26f8",
           "startedAt": "2126-10-06T18:03:01Z"
-        }
+        },
+        "launchProfile": "rebuilt"
       },
       "priority": null,
       "workers": {},

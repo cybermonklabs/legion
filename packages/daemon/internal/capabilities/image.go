@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
@@ -164,10 +165,10 @@ func ReadModelFallback(ctx context.Context, img Image) (string, error) {
 }
 
 // ReadOmpVersion runs `<Launch> --version` under img and answers the first non-blank line it
-// printed on stdout, trimmed: which Oh My Pi the image carries. It cannot say whether that Oh My
-// Pi takes --session-id (ReadSessionIDFlag): every release of the fork's 18.18.6 line prints
-// `omp/18.18.6`, those with the flag and those without it. An error names the command and its
-// output.
+// printed on stdout, trimmed: which Oh My Pi the image carries. It cannot say which flags that Oh
+// My Pi takes (ReadOmpSessionFlags): every release of the fork's 18.18.6 line prints
+// `omp/18.18.6`, those with --session-id or --resume-in-cwd and those without them. An error names
+// the command and its output.
 func ReadOmpVersion(ctx context.Context, img Image) (string, error) {
 	const args = "--version"
 	r, err := img.answer(ctx, args)
@@ -181,32 +182,57 @@ func ReadOmpVersion(ctx context.Context, img Image) (string, error) {
 	return first, nil
 }
 
-// sessionIDFlag is a line of Oh My Pi's `--help` that defines --session-id: its flags table's flag
-// column, after an optional short flag (`  -r, --resume=<value>`), names the whole flag, followed
-// by `=<value>`, a space or the line's end. A description that mentions the words, and a longer
-// flag that begins with them, are not it.
-var sessionIDFlag = regexp.MustCompile(`(?m)^[ \t]*(?:-\w,[ \t]+)?--session-id(?:[=\s]|$)`)
+// ompFlagLine and ompFlagEnd bound a line of Oh My Pi's `--help` that defines a flag: its flags
+// table's flag column, after an optional short flag (`  -r, --resume=<value>`), names the whole
+// flag, followed by `=<value>`, a space or the line's end. A description that mentions the words,
+// and a longer flag that begins with them, are not it.
+const (
+	ompFlagLine = `(?m)^[ \t]*(?:-\w,[ \t]+)?--`
+	ompFlagEnd  = `(?:[=\s]|$)`
+)
 
-// ReadSessionIDFlag runs `<Launch> --help` under img and answers bootprobe.SessionIDFlagTaken when
-// the help it printed on stdout defines --session-id (sessionIDFlag), and
-// bootprobe.SessionIDFlagAbsent when it printed help that defines no such flag. The help is the
-// one answer Oh My Pi gives: its version does not tell (ReadOmpVersion), and
-// `<omp> --session-id <uuid> --version` exits 0 on a release without the flag, since --version
-// answers before Oh My Pi checks its flags. The first release of the fork whose help defines it is
-// v18.18.6-sami.20261117-074351. An error names the command and its output.
-func ReadSessionIDFlag(ctx context.Context, img Image) (string, error) {
+// ompSessionIDFlag and ompResumeInCWDFlag are the help lines that define --session-id and
+// --resume-in-cwd.
+var (
+	ompSessionIDFlag   = regexp.MustCompile(ompFlagLine + "session-id" + ompFlagEnd)
+	ompResumeInCWDFlag = regexp.MustCompile(ompFlagLine + "resume-in-cwd" + ompFlagEnd)
+)
+
+// OmpSessionFlags is what one read of Oh My Pi's `--help` says of the two session flags the daemon
+// may pass: --session-id, which every new Oh My Pi role of a pod that trades an exchange identity
+// starts with, and --resume-in-cwd, which every Oh My Pi resume carries so the session runs in its
+// launch directory rather than the directory it was saved in. Each is bootprobe.OmpFlagTaken or
+// bootprobe.OmpFlagAbsent.
+type OmpSessionFlags struct {
+	SessionID, ResumeInCWD bootprobe.OmpFlagState
+}
+
+// ReadOmpSessionFlags runs `<Launch> --help` under img once and answers, for each session flag,
+// bootprobe.OmpFlagTaken when the help it printed on stdout defines the flag and
+// bootprobe.OmpFlagAbsent when it printed help that defines no such flag. The help is the one
+// answer Oh My Pi gives: its version does not tell (ReadOmpVersion), and `<omp> --session-id <uuid>
+// --version` exits 0 on a release without the flag, since --version answers before Oh My Pi checks
+// its flags. The first release of the fork whose help defines --session-id is
+// v18.18.6-sami.20261117-074351, and the first that defines --resume-in-cwd is
+// v18.18.6-sami.20261203-024609. An error names the command and its output; the caller tells such
+// an unread help from a flag that valid help leaves out, and takes neither flag from it.
+func ReadOmpSessionFlags(ctx context.Context, img Image) (OmpSessionFlags, error) {
 	const args = "--help"
 	r, err := img.answer(ctx, args)
 	if err != nil {
-		return "", err
+		return OmpSessionFlags{}, err
 	}
 	if strings.TrimSpace(r.stdout) == "" {
-		return "", fmt.Errorf("%s %s printed no help: %s", img.shown(), args, r.output())
+		return OmpSessionFlags{}, fmt.Errorf("%s %s printed no help: %s", img.shown(), args, r.output())
 	}
-	if sessionIDFlag.MatchString(r.stdout) {
-		return bootprobe.SessionIDFlagTaken, nil
+	flags := OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent}
+	if ompSessionIDFlag.MatchString(r.stdout) {
+		flags.SessionID = bootprobe.OmpFlagTaken
 	}
-	return bootprobe.SessionIDFlagAbsent, nil
+	if ompResumeInCWDFlag.MatchString(r.stdout) {
+		flags.ResumeInCWD = bootprobe.OmpFlagTaken
+	}
+	return flags, nil
 }
 
 // evalJS: Oh My Pi is its JavaScript runtime, and the launch probes ran it.
@@ -239,11 +265,12 @@ func evalPython(ctx context.Context, img Image) (string, bool) {
 	return "omp setup python --check reports available=true", true
 }
 
-// browser runs the Chromium Oh My Pi's browser tools would launch, resolved as Oh My Pi resolves
-// it — the executable PUPPETEER_EXECUTABLE_PATH names, else `chromium` on PATH — with --version.
-// Running it, not merely finding it, is the point: a shared library the image lacks fails the
-// loader, which no stat shows, and a wrong PUPPETEER_EXECUTABLE_PATH in the operator's pod env
-// fails here rather than in every worker's first browser call.
+// browser runs the executable Oh My Pi's browser tools would launch, resolved as Oh My Pi
+// resolves it — PUPPETEER_EXECUTABLE_PATH, else `chromium` on PATH — with --version.
+// The worker image's chromium is a first-use downloader: --version reads only its pin and
+// downloads nothing. This row proves that launcher runs, not that Chrome or its shared libraries
+// load; the first real browser launch checks those. An operator-supplied executable still runs
+// its own --version here, so a wrong PUPPETEER_EXECUTABLE_PATH fails before workers start.
 func browser(ctx context.Context, img Image) (string, bool) {
 	path, how := envValue(img.Env, "PUPPETEER_EXECUTABLE_PATH"), "PUPPETEER_EXECUTABLE_PATH"
 	switch {
@@ -297,7 +324,7 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	} else if err := CheckClaudePlugin(img.ClaudeRoot); err != nil {
 		why = append(why, err.Error())
 	} else {
-		evidence = append(evidence, img.ClaudeRoot+" holds "+strings.Join(claudePluginFiles, " and "))
+		evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
 	}
 	if img.ClaudeCodePin == "" {
 		why = append(why, "no Claude Code pin was given to check")
@@ -317,17 +344,22 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	return strings.Join(evidence, "; "), true
 }
 
-// claudePluginFiles are the two files under the claude-envoy root a worker on the `claude` backend
-// loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server, the
-// worker's one MCP server, and the generated Legion plugin's manifest, which makes `legion/` the
-// second plugin directory Claude Code loads.
-var claudePluginFiles = []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"}
+// claudePluginEvidence is what the Claude Code capability reports of a root that holds every file
+// ClaudePluginFiles names.
+const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin"
+
+// ClaudePluginFiles are the files under the claude-envoy root a worker on the `claude` backend
+// loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server and
+// every rebuilt role plugin's manifest.
+func ClaudePluginFiles() []string {
+	return claudelaunch.PluginFiles()
+}
 
 // CheckClaudePlugin holds the claude-envoy root to the files a worker on the `claude` backend
-// loads from it (claudePluginFiles), each a regular file: a directory at either path is no file a
-// worker could load. The error names the first that is not, and why.
+// loads from it (ClaudePluginFiles), each a regular file: a directory at any of those paths is no
+// file a worker could load. The error names the first that is not, and why.
 func CheckClaudePlugin(root string) error {
-	for _, name := range claudePluginFiles {
+	for _, name := range ClaudePluginFiles() {
 		file := filepath.Join(root, filepath.FromSlash(name))
 		info, err := os.Stat(file)
 		if err == nil && !info.Mode().IsRegular() {
@@ -335,7 +367,7 @@ func CheckClaudePlugin(root string) error {
 		}
 		if err != nil {
 			return fmt.Errorf("the claude-envoy root %s holds no %s (%v): a worker on the `claude` backend loads it as Claude Code's plugin directory",
-				root, filepath.Base(file), err)
+				root, name, err)
 		}
 	}
 	return nil

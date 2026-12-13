@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -42,7 +43,7 @@ func TestSearchSnippetsKeepTagTextInACommentAndADocument(t *testing.T) {
 		{"the comment", "zqnote", "comment", commentID, commentBody},
 	} {
 		t.Run(hit.name, func(t *testing.T) {
-			body := decodeBody[model.SearchResponse](t, treesRequest(t, handler, "/api/v1/search?q="+hit.word, true))
+			body := decodeBody[displaymodel.SearchResponse](t, treesRequest(t, handler, "/api/v1/search?q="+hit.word, true))
 			result := searchResultOf(body, hit.kind, hit.id)
 			if result == nil {
 				t.Fatalf("results = %#v, want kind=%q id=%q", body.Results, hit.kind, hit.id)
@@ -252,7 +253,7 @@ func TestSearchSnippetsKeepTagsBesideStoredSentinels(t *testing.T) {
 		{"comment holding U+E001", "zqstop", "comment", commentU1ID, "\uE001"},
 	} {
 		t.Run(hit.name, func(t *testing.T) {
-			body := decodeBody[model.SearchResponse](t, treesRequest(t, handler, "/api/v1/search?q="+hit.word, true))
+			body := decodeBody[displaymodel.SearchResponse](t, treesRequest(t, handler, "/api/v1/search?q="+hit.word, true))
 			result := searchResultOf(body, hit.kind, hit.id)
 			if result == nil {
 				t.Fatalf("results = %#v, want kind=%q id=%q", body.Results, hit.kind, hit.id)
@@ -303,7 +304,7 @@ func TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree(t *t
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			issue := createInteractionIssue(t, handler, row.project, "Sentinel pairs held", row.body)
-			resp := decodeBody[model.SearchResponse](t, treesRequest(t, handler, "/api/v1/search?q="+row.word, true))
+			resp := decodeBody[displaymodel.SearchResponse](t, treesRequest(t, handler, "/api/v1/search?q="+row.word, true))
 			result := searchResultOf(resp, "document", issue.PrimaryArtifactID)
 			if result == nil {
 				t.Fatalf("results = %#v, want document %q", resp.Results, issue.PrimaryArtifactID)

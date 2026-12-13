@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,8 +41,8 @@ import (
 // carries a standing approval across it.
 // A request for approval is an ask of kind "approval" with fixed options, so it reaches the
 // human through the Inbox like any question; one opened on a document with an
-// earlier approval carries that approval's version, time and approver
-// (approval.approved: version, at, by). Answering it, or reviewing from
+// earlier approval carries that approval's version, carried version, time and approver
+// (approval.approved: version, carries_version, at, by). Answering it, or reviewing from
 // the document header, writes the review (docs.QueueReview) and emits
 // artifact.approved / artifact.changes_requested on the document's owner.
 
@@ -471,10 +472,14 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		writeError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
 		return
 	}
+	// The reason is markdown every reader of the review is shown as the tree the server reads it
+	// into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is: the
+	// review's row and the answer of the approval request it answers hold the one text.
 	var reason *string
-	if input.Reason != nil && strings.TrimSpace(*input.Reason) != "" {
-		trimmed := strings.TrimSpace(*input.Reason)
-		reason = &trimmed
+	if input.Reason != nil {
+		if trimmed := strings.TrimSpace(pmdoc.LineFeeds(*input.Reason)); trimmed != "" {
+			reason = &trimmed
+		}
 	}
 	if state == "changes_requested" && reason == nil {
 		writeError(w, r, apicode.ReasonRequired, "requesting changes requires a reason")
@@ -704,10 +709,12 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
-	// A summary is trimmed and must hold text, so "" below means the request named none.
+	// A summary is trimmed and must hold text, so "" below means the request named none. It
+	// becomes part of the request's question, which every reader is shown as the tree the server
+	// reads it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
 	var summary string
 	if input.Summary != nil {
-		summary = strings.TrimSpace(*input.Summary)
+		summary = strings.TrimSpace(pmdoc.LineFeeds(*input.Summary))
 		if summary == "" {
 			writeError(w, r, apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
 			return
@@ -972,9 +979,10 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.
 
 // openApprovalAsk queues the insert of the approval request naming documents, asking question,
 // the index of its parts and the append of its ask.opened event; the requester follows it. A
-// document a human approved before carries that approval's version, time and approver on the
-// request (approval.approved), so the human reads what the re-approval follows; a first request
-// carries none. The approval named is the first document's, the one the request was opened on.
+// document a human approved before carries that approval's version, carries_version, time and
+// approver on the request (approval.approved), so the human reads what the re-approval follows;
+// a first request carries none. The approval named is the first document's, the one the request
+// was opened on.
 // createdAt is the transaction's now(), which the caller read with the approval before the write,
 // and scope the request's question map document, read beside it (approvalScope).
 // The event is filled in once Commit has run the write phase (queueLoggedEvent), and so is the
@@ -1003,7 +1011,10 @@ func (s *server) openApprovalAsk(
 		return nil, nil, err
 	}
 	if approved != nil {
-		approval.Approved = &model.AskApprovalApproved{Version: approved.Version, At: timestampValue(approved.CreatedAt), By: approved.Actor}
+		approval.Approved = &model.AskApprovalApproved{
+			Version: approved.Version, CarriesVersion: approved.CarriesVersion,
+			At: timestampValue(approved.CreatedAt), By: approved.Actor,
+		}
 	}
 	ask := model.Ask{
 		ID:         rowID,
@@ -1129,6 +1140,10 @@ func (s *server) renewApprovalAsk(
 	if err != nil {
 		return nil, err
 	}
+	// Read with line feeds alone, as requestApproval reads the request's summary: a question
+	// written before the route read summaries that way may hold a CR LF or a lone carriage return,
+	// and the same summary sent again over it is still a retry.
+	openSummary = pmdoc.LineFeeds(openSummary)
 	if summary == "" {
 		summary = openSummary
 	}

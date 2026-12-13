@@ -203,7 +203,7 @@ function treeReferences(
   walk(root);
   for (const ask of asks ?? []) {
     if (askState(ask) !== "declined") continue;
-    for (const reference of citedReferences(ask.resolution?.reason ?? "")) {
+    for (const reference of citedReferences(ask.resolution?.reason ?? "", { wholeText: true })) {
       addAskedReference(refs, reference);
     }
   }
@@ -217,7 +217,8 @@ function nodeReferences(node: TreeNode): readonly string[] {
   if (node.reference !== undefined) addAskedReference(refs, node.reference);
   for (const chip of [...node.chips, ...node.alsoUnder]) addAskedReference(refs, chip.ref);
   for (const reference of citedReferences(nodeWords(node))) addAskedReference(refs, reference);
-  for (const reference of citedReferences(node.answer?.text ?? "")) {
+  // An answer's text is a whole stored text, where a node's words are a projection of pieces.
+  for (const reference of citedReferences(node.answer?.text ?? "", { wholeText: true })) {
     addAskedReference(refs, reference);
   }
   return [...refs];

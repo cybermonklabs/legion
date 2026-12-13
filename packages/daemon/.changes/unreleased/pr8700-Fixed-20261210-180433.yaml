@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Read session, clone, workspace-cache and review-staging directories as literal paths.
+  Names containing brackets or backslashes no longer become glob patterns, so directory
+  scans keep their own files and leave similarly named sibling directories unchanged.
+time: 2026-12-10T18:04:33Z
+custom:
+    Issue: pr8700

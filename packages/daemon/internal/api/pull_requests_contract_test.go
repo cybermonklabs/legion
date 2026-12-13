@@ -54,6 +54,11 @@ func (pullRequestsState) ObservedState(ctx context.Context, tx pgx.Tx) (api.Stat
 	return observed, nil, err
 }
 
+// Claim answers no claim: the state this source answers holds none.
+func (pullRequestsState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
 // pullRequestsEntry is the number this build gives the contract entry that added each issue's
 // `pullRequests`.
 func pullRequestsEntry(t *testing.T) int {

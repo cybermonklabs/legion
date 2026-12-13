@@ -83,17 +83,30 @@ var askRowsLock = `
 // author, created_at, answer state, answer and resolution, the addresses of its three documents
 // (graphstore.AskPlaces), the ask.opened that recorded it and the newest event that wrote its
 // answer state, each $2 where none is found.
+//
+// The rows of the aggregate over the ask's events (written) are one probe of events_ask_payload_id
+// (migration 0030) by the ask, and this query matches the index's full type list, ask.edited
+// included, as events.openedEventTypes does: a list of the three alone also implies the predicate
+// of events_issue_ask_turns, which the planner can then AND in, read whole, for each ask. The
+// aggregate holds no order and no limit, and its FILTERs prevent the min/max shortcut based on
+// event id ordering. Without expression statistics, the planner's 0.5% fallback can make an ordered
+// walk of events_pkey to the ask's first match look cheaper than the probe, even when an ask's
+// events stand late in the log (TestTheAskBatchReadsEachAsksEventsByOneProbe).
 var askRowsRead = `
-	select k.id::text, k.author, k.created_at, k.state, k.answer, k.resolution,
-	       coalesce(anchor.ref_key, ''), coalesce(owner.ref_key, ''), coalesce(document.ref_key, ''),
-	       coalesce((select e.id from events e
-	                 where e.payload->>'id' = k.id::text and e.type = 'ask.opened'
-	                 order by e.id limit 1), $2),
-	       coalesce((select e.id from events e
-	                 where e.payload->>'id' = k.id::text and e.type in ('ask.opened', 'ask.answered', 'ask.resolved')
-	                 order by e.id desc limit 1), $2)` + askRowsOwed + `
-	  and k.id = any($1::uuid[])
-	order by k.id`
+	select owed.id::text, owed.author, owed.created_at, owed.state, owed.answer, owed.resolution,
+	       owed.anchor_address, owed.owner_address, owed.document_address,
+	       coalesce(written.opened, $2), coalesce(written.settled, $2)
+	from (select k.id, k.author, k.created_at, k.state, k.answer, k.resolution,
+	             coalesce(anchor.ref_key, '') as anchor_address, coalesce(owner.ref_key, '') as owner_address,
+	             coalesce(document.ref_key, '') as document_address` + askRowsOwed + `
+	        and k.id = any($1::uuid[])) owed
+	cross join lateral (
+		select min(e.id) filter (where e.type = 'ask.opened') as opened,
+		       max(e.id) filter (where e.type in ('ask.opened', 'ask.answered', 'ask.resolved')) as settled
+		from events e
+		where e.payload->>'id' = owed.id::text and e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
+	) written
+	order by owed.id`
 
 // askBatchRow is one row of a batch the asks or the follower pass read without a lock
 // (askBatchRead, askFollowerBatchRead): the ask, the session that follows it for a follower row,
@@ -432,7 +445,12 @@ type AsksBackfill struct {
 // another project (graphstore.ErrProjectMoved) is one no run cures, so it holds back neither the
 // rest of that pass nor the asks passes after it, as backfillAt runs them past it: the run answers
 // every such row in Moved, after all of them, and no error. Any other error stops it where it
-// stands, and every batch committed before it stays.
+// stands, and every batch committed before it stays. Where it stops the asks pass or the follower
+// pass, that pass is still answered, with the rows, nodes and tuples of its committed batches, but
+// it counted nothing left: it is not Complete, and its Remaining is a zero no count gave
+// (KindBackfill). Where it stops an object kind, neither that kind nor any pass after it is
+// answered (backfillObjectNodes). Every pass that ends counts, and is Complete exactly when its
+// Remaining is zero.
 //
 // kept for one release: decisions-step
 func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, error) {

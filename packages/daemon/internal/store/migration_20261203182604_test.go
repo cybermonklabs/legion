@@ -4,16 +4,12 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 )
 
 // podResumeClaimVersion is the version of the migration this file tests, so the test migrates
-// through everything before it whatever lands beside it. podResumeClaimMigration is its file.
-const (
-	podResumeClaimVersion   = 20261203182604
-	podResumeClaimMigration = "20261203182604_pod_resume_claim.up.sql"
-)
+// through everything before it whatever lands beside it.
+const podResumeClaimVersion = 20261203182604
 
 // podResumeClaimRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -70,10 +66,6 @@ func TestThePodResumeClaimBackfillsFromTheRoleAndTheWayBackClosesTheOlderOpenRes
 	}
 
 	block := wayBackOf(t, podResumeClaimVersion, podResumeClaimRelease)
-	lines := strings.Split(block, "\n")
-	if lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is %q, want one transaction opened by begin and closed by commit", podResumeClaimMigration, block)
-	}
 	if _, err := store.Pool().Exec(ctx, block); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

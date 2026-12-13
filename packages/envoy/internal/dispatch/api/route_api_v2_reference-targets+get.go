@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -50,7 +50,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "reference-targets", Kind: kindCollection,
 		Query:    referenceTargetsV2Query{},
 		List:     listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.ReferenceTarget]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.ReferenceTarget]{}},
 		Refusals: listRefusals(referenceInvalidRefusal, valuePastBoundRefusal),
 	}
 })

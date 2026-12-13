@@ -13,21 +13,17 @@ A kept start can become such a row later.
 A rollback past the release that records each step re-arms that release's roll forward ([Rolling back the release that records each step](../20261117000528_outbox_kinds_with_the_step_record.md#rolling-back-the-release-that-records-each-step)).
 At the next roll forward, `20261117064152_step_starts_roll_forward` copies the kept start of each run an earlier release ended into a new `step_record` row.
 Every image from the release that records each step on applies that migration, so a release older than this one would refuse such a row at every attempt.
-Run this with the daemon of the project that rolls back stopped, before its earlier image is pinned, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`:
+Run [step_variant_way_back.sql](../../../packages/daemon/internal/store/step_variant_way_back.sql) with the daemon of the project that rolls back stopped, before its earlier image is pinned, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
 
-```sql
--- The experiment and the variant of the step records one project still has queued.
-update outbox set payload = payload - 'experiment' - 'variant'
-where kind = 'step_record' and (payload ? 'experiment' or payload ? 'variant')
-  and split_part(issue, '-', 1) = '<PROJECT>';
--- The experiment and the variant of the starts one project keeps.
-update step_starts set record = record - 'experiment' - 'variant'
-where (record ? 'experiment' or record ? 'variant')
-  and split_part(issue, '-', 1) = '<PROJECT>';
+From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):
+
+```sh
+sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/step_variant_way_back.sql
+sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/step_variant_way_back.sql |
+  PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1
 ```
 
-This block is the one source of its statements.
-`internal/store`'s `TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads` runs it over queued rows and kept starts of two projects, from the copy `internal/store/step_variant_way_back_extract.txt`, and reads each row and each kept start of the project that rolls back as the release before this one reads it and each of the other project's as this release left it; `internal/textcheck`'s `TestTheStepVariantWayBackExtractIsTheGuidesBlock` holds that copy to this block, so change the two in one commit.
+`internal/store`'s `TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads` runs that SQL artifact over queued rows and kept starts of two projects, and reads each row and each kept start of the project that rolls back as the release before this one reads it and each of the other project's as this release left it.
 
 The block deletes no row and changes no other member of a payload or a kept start, so each row keeps its retry state and then writes its record, with its rating where it carries one, under the earlier release.
 Each project rolls back on its own, as for the release that rates each plan ([Rolling back the release that rates each plan](../20261117023932_outbox_kinds_with_the_plan_record.md#rolling-back-the-release-that-rates-each-plan)): each statement names the project, and a daemon left on this release still sends its own variants.

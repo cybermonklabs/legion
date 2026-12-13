@@ -934,6 +934,7 @@ export function NodeOptions({
                   surface="ask-option-text"
                   tree={option.labelTree}
                   variant="inline"
+                  wholeText
                 />
               </span>
               {body && option.description !== undefined ? (
@@ -946,6 +947,7 @@ export function NodeOptions({
                       surface="ask-option-text"
                       tree={option.descriptionTree}
                       variant="inline"
+                      wholeText
                     />
                   </span>
                 </span>
@@ -1118,14 +1120,14 @@ export function RowActs({
  */
 export function AskAnswer({
   answerer,
-  focused = false,
+  focused,
   node,
   own,
   tabStops = false,
 }: {
   answerer: string;
   /** Whether the row holds the focus (`RowText`'s `focused`). */
-  focused?: boolean;
+  focused: boolean;
   node: TreeNode;
   own: boolean;
   /** Whether a link in the answer keeps its place in the tab order (`NodeRow`'s `tabStops`). */
@@ -1201,6 +1203,7 @@ function AnswerChoices({
             surface="answers-chosen-options"
             tree={answer.selectedTrees?.[index]}
             variant="inline"
+            wholeText
           />
         </li>
       ))}

@@ -851,6 +851,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeWindowQueueCaps) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
 	}
+	if len(args.MergeBotModes) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_MODES", dispatchMergeBotModes(args.MergeBotModes)))
+	}
+	if len(args.MergeBotGroupSizes) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
+	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
 	// and one without it names no client, no issuer and no domain: Dispatch then asks nobody to
@@ -914,23 +920,21 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.legionStatusScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATUS_SCOPE", "on"))
 	}
+	if s.issueCreateScope {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
+	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
-	// The proxy renders only in the SOCKS5 mode, and each JetStream number only when it is set,
-	// in the proxy's place in the list, so a deployment that sets neither renders byte for byte
-	// what it always rendered, which gcp/testdata/dispatch-*.golden hold. The listener's own copies
-	// of the two numbers come from core's Env (dispatchListenerEnv).
+	// The proxy renders only in the SOCKS5 mode. The replica count follows it, only when set.
+	// The stream's byte limit renders in the listener's environment alone (dispatchListenerEnv).
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}
 	if s.natsReplicas > 0 {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_REPLICAS", strconv.Itoa(s.natsReplicas)))
 	}
-	if s.streamMaxBytes > 0 {
-		appEnv = append(appEnv, valueEnv("ENVOY_STREAM_MAX_BYTES", strconv.Itoa(s.streamMaxBytes)))
-	}
-	// The consumer-name setting, after the JetStream numbers and only when it is set, for the same
-	// reason; the listener's copy comes from core's Env (dispatchListenerEnv).
+	// The consumer-name setting follows the replica count, only when it is set.
+	// The listener's copy comes from core's Env (dispatchListenerEnv).
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))
 	}
@@ -1105,8 +1109,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	// With the seed, seed-stat runs first (seedStatContainer), on envoy-dispatch's image, so the
 	// pod's log shows the seed file's attributes as the app finds them through the CSI driver; it
-	// ends before the proxy sidecar starts, and the pod's one-off census and versions pods
-	// (README.md) take the proxy alone.
+	// ends before the proxy sidecar starts, and the one-off `versions` pod (README.md) takes the
+	// proxy alone.
 	var appInit corev1.ContainerArray
 	if nats.seeded {
 		appInit = append(appInit, seedStatContainer(appContainer, natsMount))

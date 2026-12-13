@@ -15,9 +15,25 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: openAPIV2Pattern, Auth: authPublic, Versions: onlyV2,
 		Read: readNoHistory, CallerIntrospection: true,
-		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes. " +
-			"The answer is plain JSON or gzip, each with its own strong ETag and Cache-Control: max-age=300. " +
-			"If-None-Match for the chosen representation answers 304 without a body.",
+		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
+			"writes the committed entries: a server without test hooks lists none, and one with DISPATCH_TEST_HOOKS=1 " +
+			"answers the document its committed entries assemble to, byte for byte. " +
+			"The route is public: a request with no credential reads the same bytes as every credential class, " +
+			"and it declares no query key but session. The server renders the document once, before it listens, " +
+			"and refuses to start when the render fails. " +
+			"The answer is gzip for a client whose Accept-Encoding takes it and plain JSON for any other, each " +
+			"with its own strong ETag, Cache-Control: max-age=300 and Vary: Accept-Encoding. " +
+			"If-None-Match that names the tag of the coding the server would send, as RFC 9110 section 13.1.2 " +
+			"compares it (a list of tags, W/, or * alone), answers 304 without a body, and the other coding's " +
+			"tag answers 200. " +
+			"Every answer to a request whose path, as the client sent it, is /api/v2 or under it carries " +
+			"Link: </api/v2/openapi>; rel=\"service-desc\" (RFC 8631) once, the router's refusals before any " +
+			"route (421 HOST_MISMATCH, 400 FORWARDED_FOR_INVALID, 403 ORIGIN_REFUSED, 404 NO_ROUTE), a redirect " +
+			"to a clean path and a 304 included, beside a handler's own Link; no /api/v1 answer carries it. " +
+			"A route row can state its command bindings, the reason it has no command, and its data checks, " +
+			"which the document writes on the row's /api/v2 operation as x-cli ({\"bindings\": [...]} or " +
+			"{\"no_command\": \"<reason>\"}) and x-data-checks, and never on a /api/v1 operation; no row " +
+			"states them yet.",
 		Handler:  s.getOpenAPIV2,
 		Resource: "openapi", Kind: kindBytes,
 		Shape: routeShape{

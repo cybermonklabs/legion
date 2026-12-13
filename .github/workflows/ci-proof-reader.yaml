@@ -1,0 +1,137 @@
+name: Shared Actions proof reader
+
+on:
+  workflow_dispatch:
+    inputs:
+      source-commit:
+        description: Exact commit containing the invocation manifest (40 lowercase hex)
+        required: true
+        type: string
+      source-path:
+        description: Manifest blob path in this repository at source-commit
+        required: true
+        type: string
+      manifest-sha256:
+        description: SHA256 of the exact submitted manifest bytes (64 lowercase hex)
+        required: true
+        type: string
+      independent-of-run:
+        description: Earlier reader run id, for a separate tester invocation
+        required: false
+        default: ''
+        type: string
+
+permissions: {}
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    # One manually authorized reader, including setup/build; no consumer test suite runs here.
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Preserve an initial incomplete report
+        shell: bash
+        env:
+          REPORT_DIR: ${{ runner.temp }}/ci-proof-reader-report
+          MANIFEST_COMMIT: ${{ inputs.source-commit }}
+          MANIFEST_PATH: ${{ inputs.source-path }}
+          MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+          INDEPENDENT_OF_RUN: ${{ inputs.independent-of-run }}
+        run: |
+          umask 077
+          mkdir -p "$REPORT_DIR"
+          jq -n \
+            --arg provider_sha "${GITHUB_SHA:-}" \
+            --arg run_id "${GITHUB_RUN_ID:-}" \
+            --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
+            --arg workflow_ref "${GITHUB_WORKFLOW_REF:-}" \
+            --arg source_commit "${MANIFEST_COMMIT:-}" \
+            --arg source_path "${MANIFEST_PATH:-}" \
+            --arg expected_manifest_sha256 "${MANIFEST_SHA256:-}" \
+            --arg independent_of_run "${INDEPENDENT_OF_RUN:-}" \
+            '{
+              schema: 1,
+              mode: "actions-own-token",
+              state: "incomplete",
+              incomplete: true,
+              provider_sha: $provider_sha,
+              run_id: $run_id,
+              attempt: $attempt,
+              workflow_ref: $workflow_ref,
+              source_commit: $source_commit,
+              source_path: $source_path,
+              expected_manifest_sha256: $expected_manifest_sha256,
+              error: "provider has not completed"
+            } + (if $independent_of_run != "" then {independent_of_run: $independent_of_run} else {} end)' \
+            > "$REPORT_DIR/invocation.json"
+          printf '%s\n' 'Setup, manifest acquisition or reader execution has not completed.' > "$REPORT_DIR/diagnostic.log"
+
+      - name: Require the provider workflow on main
+        id: main
+        shell: bash
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/ci-proof-reader.yaml@refs/heads/main"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        id: go
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Require the pinned readers' runtime dependencies
+        id: dependencies
+        run: python3 -c 'import yaml'
+
+      - name: Build the native reader once
+        id: build
+        timeout-minutes: 4
+        run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/ci-test-results" ./bazelci/cmd/ci-test-results
+
+      - name: Read the bound proof inputs with this job's token
+        id: reader
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPORT_DIR: ${{ runner.temp }}/ci-proof-reader-report
+          TMPDIR: ${{ runner.temp }}
+          MANIFEST_COMMIT: ${{ inputs.source-commit }}
+          MANIFEST_PATH: ${{ inputs.source-path }}
+          MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+          INDEPENDENT_OF_RUN: ${{ inputs.independent-of-run }}
+        run: |
+          umask 077
+          "$RUNNER_TEMP/ci-test-results" proof --output "$REPORT_DIR" \
+            --source-commit "$MANIFEST_COMMIT" --source-path "$MANIFEST_PATH" \
+            --manifest-sha256 "$MANIFEST_SHA256" --independent-of-run "$INDEPENDENT_OF_RUN"
+
+      - name: Retain step outcomes on an early failure
+        if: failure()
+        shell: bash
+        env:
+          STEP_OUTCOMES: ${{ toJSON(steps) }}
+          REPORT_DIR: ${{ runner.temp }}/ci-proof-reader-report
+        run: |
+          mkdir -p "$REPORT_DIR"
+          printf '%s\n' "$STEP_OUTCOMES" >> "$REPORT_DIR/diagnostic.log"
+
+      - name: Retain this invocation even when setup, acquisition or reading failed
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proof-reader-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-proof-reader-report
+          if-no-files-found: error
+          retention-days: 90

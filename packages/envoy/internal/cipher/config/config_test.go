@@ -228,6 +228,27 @@ func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
 	}
 }
 
+// TestTheAzureIssuerSettingTakesAnHTTPSURL: BROKER_AZURE_ISSUER, the issuer of the cluster's
+// tokens, loads an absolute https URL as it is written, and loads empty when it is not set; a
+// value with another scheme, with no scheme or with no host refuses Load, naming the setting.
+func TestTheAzureIssuerSettingTakesAnHTTPSURL(t *testing.T) {
+	for _, issuer := range []string{"", "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher"} {
+		e := validEnv()
+		e["BROKER_AZURE_ISSUER"] = issuer
+		cfg, err := Load(env(e))
+		if err != nil || cfg.AzureIssuer != issuer {
+			t.Fatalf("Load AzureIssuer = %q, %v, want %q", cfg.AzureIssuer, err, issuer)
+		}
+	}
+	for _, issuer := range []string{"http://example.test", "container.googleapis.com", "https://"} {
+		e := validEnv()
+		e["BROKER_AZURE_ISSUER"] = issuer
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AZURE_ISSUER") {
+			t.Fatalf("Load(BROKER_AZURE_ISSUER=%q) = %v, want a refusal naming the setting", issuer, err)
+		}
+	}
+}
+
 // The deployment's binding of each google-service-account agent secret to the one Google account
 // the broker may mint a token for it, BROKER_SERVICE_ACCOUNT_SECRETS: whitespace-separated
 // <SECRET NAME>=<account email> entries, keyed by the name a session asks for, and nil when the
@@ -2353,7 +2374,7 @@ func TestLoadReadsTheSecretStore(t *testing.T) {
 		edit func(map[string]string)
 		want string
 	}{
-		"an unknown store": {func(e map[string]string) { e["BROKER_SECRETS_STORE"] = "vault" }, `BROKER_SECRETS_STORE must be one of aws-secrets-manager, gcp-secret-manager, memory, got "vault"`},
+		"an unknown store": {func(e map[string]string) { e["BROKER_SECRETS_STORE"] = "vault" }, `BROKER_SECRETS_STORE must be one of aws-secrets-manager, gcp-secret-manager, memory, onepassword, got "vault"`},
 		"gcp with the ARN set": {func(e map[string]string) {
 			e["BROKER_SECRETS_KMS_KEY_ARN"] = validEnv()["BROKER_SECRETS_KMS_KEY_ARN"]
 		}, "BROKER_SECRETS_KMS_KEY_ARN is not read with BROKER_SECRETS_STORE=gcp-secret-manager; it is a variable of BROKER_SECRETS_STORE=aws-secrets-manager"},
@@ -3935,8 +3956,8 @@ func TestLoadRefusesASignInIssuerThatIsNotHTTPS(t *testing.T) {
 // Every issuer setting the broker reads refuses a value holding a credential, naming the setting
 // alone (oidc.IssuerRefusal): a made-up user name and password, a made-up token holding a "/"
 // written as the user, its "@" past the host, and a made-up token in the query or the fragment.
-// No issuer identifier holds any of them, and each is printed in the broker's boot lines,
-// discovery errors and sign-in page.
+// No issuer identifier holds any of them, and the broker prints an issuer in its boot lines,
+// discovery errors and sign-in page, where a credential written into one would print with it.
 func TestLoadRefusesAnIssuerHoldingACredential(t *testing.T) {
 	const user, secret = "madeUpIssuerUser0123", "madeUpIssuerSecret0123"
 	userinfo := user + ":" + secret + "@"
@@ -3944,7 +3965,7 @@ func TestLoadRefusesAnIssuerHoldingACredential(t *testing.T) {
 		"BROKER_K8S_OIDC_ISSUER":        "BROKER_K8S_OIDC_AUDIENCE",
 		"BROKER_EXCHANGE_GITHUB_ISSUER": "BROKER_EXCHANGE_GITHUB_AUDIENCE",
 	}
-	for _, setting := range []string{"BROKER_SIGNIN_ISSUER", "BROKER_GOOGLE_OIDC_ISSUER", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_GITHUB_ISSUER"} {
+	for _, setting := range []string{"BROKER_SIGNIN_ISSUER", "BROKER_GOOGLE_OIDC_ISSUER", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_AZURE_ISSUER"} {
 		for shape, value := range map[string]string{
 			"userinfo":                "https://" + userinfo + "issuer.example",
 			"an @ past the host":      "https://" + user + "/" + secret + "@issuer.example",
@@ -4118,15 +4139,16 @@ func TestLoadRefusesAnySignInSwitchButOff(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheAirlocksTestOnlySettings pins each of the twelve settings the broker's local
-// stack configures with: the airlock's eleven — the four minter stand-ins (GitHub's and Google's
+// TestLoadReadsTheAirlocksTestOnlySettings pins each of the fifteen settings the broker's local
+// stack configures with: the airlock's fourteen — the four minter stand-ins (GitHub's and Google's
 // bases, Anthropic's token exchange and IAM's generateIdToken, where an anthropic-federation
-// secret's identity token is read), the addresses the proxy may dial although they are loopback,
-// the extra upstream roots, where a name resolves to, the token authority the azure exchange is
-// held to, the GitHub API host the App's JSON Web Token is held to, and its two negative-control
-// switches — and the judge's one, the switch that turns its checks before the model off. Each is
-// read as it is given and is empty or off when unset. The refusal of each on a production start is
-// cmd/cipherd's, which has its own rows.
+// secret's identity token is read), the stand-in cluster an azure-login secret's TokenRequest
+// mint is made at (its address, the pod token file and the CA file), the addresses the proxy may
+// dial although they are loopback, the extra upstream roots, where a name resolves to, the token
+// authority the azure exchange is held to, the GitHub API host the App's JSON Web Token is held
+// to, and its two negative-control switches — and the judge's one, the switch that turns its
+// checks before the model off. Each is read as it is given and is empty or off when unset. The
+// refusal of each on a production start is cmd/cipherd's, which has its own rows.
 func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -4134,6 +4156,7 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	}
 	if cfg.AirlockTestGitHubAPIBase != "" || cfg.AirlockTestGoogleTokenURL != "" || cfg.AirlockTestUpstreamCAFile != "" ||
 		cfg.AirlockTestAnthropicTokenURL != "" || cfg.AirlockTestIAMCredentialsURL != "" ||
+		cfg.AirlockTestKubernetesAddress != "" || cfg.AirlockTestKubernetesTokenFile != "" || cfg.AirlockTestKubernetesCAFile != "" ||
 		len(cfg.AirlockTestDialAllow) != 0 || len(cfg.AirlockTestResolve) != 0 || cfg.AirlockTestKeepValues || cfg.AirlockTestNoKind ||
 		cfg.AirlockTestAzureAuthority != "" || cfg.AirlockTestGitHubAPIHost != "" ||
 		cfg.JudgeTestSkipChecks {
@@ -4145,6 +4168,9 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	e["BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL"] = "http://127.0.0.1:18081/token"
 	e["BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"] = " http://127.0.0.1:18082/v1/oauth/token "
 	e["BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"] = "http://127.0.0.1:18083"
+	e["BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS"] = " 127.0.0.1:18085 "
+	e["BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE"] = " /run/stack/kubernetes/token "
+	e["BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE"] = " /run/stack/kubernetes/ca.crt "
 	e["BROKER_AIRLOCK_TEST_DIAL_ALLOW"] = "s.airlock.test:443 t.airlock.test:8443"
 	e["BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE"] = "/run/airlock/ca.crt"
 	e["BROKER_AIRLOCK_TEST_RESOLVE"] = "s.airlock.test=127.0.0.1 login.microsoftonline.com=127.0.0.2"
@@ -4162,6 +4188,10 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	}
 	if cfg.AirlockTestAnthropicTokenURL != "http://127.0.0.1:18082/v1/oauth/token" || cfg.AirlockTestIAMCredentialsURL != "http://127.0.0.1:18083" {
 		t.Errorf("the anthropic-federation minter's stand-ins read %q and %q; want the two the environment named, trimmed", cfg.AirlockTestAnthropicTokenURL, cfg.AirlockTestIAMCredentialsURL)
+	}
+	if cfg.AirlockTestKubernetesAddress != "127.0.0.1:18085" || cfg.AirlockTestKubernetesTokenFile != "/run/stack/kubernetes/token" || cfg.AirlockTestKubernetesCAFile != "/run/stack/kubernetes/ca.crt" {
+		t.Errorf("the stand-in cluster's address, token file and CA file read %q, %q and %q; want the three the environment named, trimmed",
+			cfg.AirlockTestKubernetesAddress, cfg.AirlockTestKubernetesTokenFile, cfg.AirlockTestKubernetesCAFile)
 	}
 	if cfg.AirlockTestUpstreamCAFile != "/run/airlock/ca.crt" {
 		t.Errorf("the upstream roots file reads %q; want /run/airlock/ca.crt", cfg.AirlockTestUpstreamCAFile)
@@ -4187,15 +4217,20 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAnAirlockTestSettingItCannotActOn pins that a value the proxy or the judge
-// could not act on refuses the start naming the setting, rather than being read as none: an
-// address with no port, an entry that is no IP address, a host resolved twice, a token authority
-// or a GitHub API host that is no lower-case host name a rules entry can bind, and a switch that is
-// neither true nor false.
+// TestLoadRefusesAnAirlockTestSettingItCannotActOn pins that a value the proxy, the azure-login
+// minter or the judge could not act on refuses the start naming the setting, rather than being
+// read as none: an address with no port, a stand-in cluster address with no host or no port, an
+// entry that is no IP address, a host resolved twice, a token authority or a GitHub API host that
+// is no lower-case host name a rules entry can bind, and a switch that is neither true nor false.
+// The stand-in cluster address's refusal quotes no value, so a URL with a password pasted there
+// does not print.
 func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	for _, c := range []struct{ setting, value, want string }{
 		{"BROKER_AIRLOCK_TEST_DIAL_ALLOW", "s.airlock.test", "must be <host>:<port>"},
 		{"BROKER_AIRLOCK_TEST_DIAL_ALLOW", "s.airlock.test:https", "names no port number"},
+		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", "cluster.stack.test", "must be <host>:<port>, with neither empty"},
+		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", ":18085", "must be <host>:<port>, with neither empty"},
+		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", "127.0.0.1:", "must be <host>:<port>, with neither empty"},
 		{"BROKER_AIRLOCK_TEST_RESOLVE", "s.airlock.test", "must be <host>=<address>"},
 		{"BROKER_AIRLOCK_TEST_RESOLVE", "s.airlock.test=localhost", "names no IP address"},
 		{"BROKER_AIRLOCK_TEST_RESOLVE", "s.airlock.test=127.0.0.1 s.airlock.test=127.0.0.2", "twice"},
@@ -4223,6 +4258,11 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.setting) || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s = %q: err = %v; want a refusal naming it and %q", c.setting, c.value, err, c.want)
 		}
+	}
+	e := validEnv()
+	e["BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS"] = userinfoURL("https", "stack", "do-not-print-this-password", "127.0.0.1:18085")
+	if _, err := Load(env(e)); err == nil || strings.Contains(err.Error(), "do-not-print-this-password") {
+		t.Errorf("BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS holding a URL with a password: err = %v; want a refusal that quotes no value", err)
 	}
 }
 

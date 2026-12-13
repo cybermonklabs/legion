@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TradeFixture is one exchange the provider decides: a subject token of TokenType carrying Claims,
@@ -66,7 +67,9 @@ func Contract(t *testing.T, f Fixture) {
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "contract-key")
-	keys, err := oidc.NewKeys(ctx, issuer.URL())
+	// The key-set reads end at the test's give-up (testwait.BoundArm) in place of FetchTimeout:
+	// the contract holds what a provider decides, not how long the issuer may take to answer.
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("identitytest: read the issuer's keys: %v", err)
 	}

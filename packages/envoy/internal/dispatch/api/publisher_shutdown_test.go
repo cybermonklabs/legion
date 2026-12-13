@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
@@ -31,16 +33,17 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
+			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
 			// Keep the publish's normal timer from winning. The write and the exit deadline
 			// are real. Bypassing publishQueuedMessage's cutoff keeps the call waiting.
-			publisher, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithConnectInBackground(),
+			publisher, err := bus.Connect([]string{hold.URL()}, bus.WithConnectInBackground(),
 				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()))
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}
 			testcleanup.Add(t, publisher.Close)
-			testwait.Eventually(t, "the publisher to finish its initial stream setup", func() bool {
+			testwait.Eventually(t, "the publisher to connect and read the deployed subjects", func() bool {
 				return publisher.HookedConnectionEvents() != 0
 			})
 			conn := publisher.Connection()
@@ -73,7 +76,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				<-settling // The detached join must still wait for work after the publish.
 			}
 			if row.detached {
-				served.detached.goDetached(run)
+				served.detached.Go(run)
 			} else {
 				go run()
 			}
@@ -98,7 +101,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			}()
 			if row.detached {
 				id := testwait.Receive(t, "the shutdown wait to start", waiting)
-				awaitParked(t, "the shutdown wait", id, "chan receive", "(*backgroundWork).wait", func() string {
+				awaitParked(t, "the shutdown wait", id, workWaitState, "duty.(*Work).Wait", func() string {
 					select {
 					case <-continued:
 						return "shutdown skipped the detached delivery"

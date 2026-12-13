@@ -132,8 +132,8 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 
 	const lifetime = 2 * time.Second
 	expiring := iap.expiring(t, lifetime)
-	short := rig.dial(t, expiring)
-	long := rig.dial(t, iap.assertion(t, judged.Now().Add(9*time.Minute)))
+	short := rig.dialBuild(t, "dev", expiring)
+	long := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 
 	// The verifier admits the short assertion until its exp plus the skew, and the exp is rounded up
 	// to a whole second (expiring), so that moment lies up to a second beyond lifetime past judged's
@@ -155,10 +155,10 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 		t.Fatalf("control: the socket on a nine-minute assertion ended: %v", long.err)
 	default:
 	}
-	if status := rig.refused(t, expiring); status != http.StatusUnauthorized {
+	if status := rig.refusedBuild(t, "dev", expiring); status != http.StatusUnauthorized {
 		t.Fatalf("a reopen that carried the expired assertion again was refused %d, want 401", status)
 	}
-	reopened := rig.dial(t, iap.assertion(t, judged.Now().Add(9*time.Minute)))
+	reopened := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 	reopened.send(t, LiveUnsubscribe{Type: "unsubscribe"})
 	reopened.refusal(t, "", "INVALID_FRAME")
 }
@@ -227,7 +227,7 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 				store: database, streamHeartbeat: heartbeat, identity: switched, clock: fake, liveSocketClock: clocktest.Held(),
 			}, nil)
 			expiring := iap.expiring(t, time.Second)
-			socket := rig.dial(t, expiring)
+			socket := rig.dialBuild(t, "dev", expiring)
 			judged.Set(iap.pastExpiry(t, expiring))
 			switched.swap(change.apply(t, iap))
 			// The socket's one heartbeat on the server's clock; the socket it closes arms no other.
@@ -238,7 +238,7 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 				t.Fatalf("the socket whose upgrade's assertion expired, %s, closed with %d %q, want %d: it is refused, not rotated",
 					change.name, closed.Code, closed.Text, gws.ClosePolicyViolation)
 			}
-			if status := rig.refused(t, iap.assertion(t, judged.Now().Add(9*time.Minute))); status != http.StatusUnauthorized {
+			if status := rig.refusedBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute))); status != http.StatusUnauthorized {
 				t.Fatalf("%s: a reopen with a fresh assertion was answered %d, want 401", change.name, status)
 			}
 		})

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -341,6 +342,10 @@ func TestABodyActorNamingAnotherSessionThanTheCredentialProvedIsRefused(t *testi
 	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != "ACTOR_SESSION_MISMATCH" {
 		t.Fatalf("answer naming another session: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
 	}
+	refusal := decodeBody[refusalAnswer](t, refused)
+	if !strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, brokerTestSession) {
+		t.Fatalf("refusal = %+v, want a pointer to whoami without naming %s", refusal, brokerTestSession)
+	}
 
 	agreed := openAskAs(t, rig.handler, key, "session-asking", "The same session?")
 	answered := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+agreed+"/answer", token, map[string]any{
@@ -404,7 +409,7 @@ func TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem(t *t
 	if mine.Code != http.StatusOK {
 		t.Fatalf("read my answers: status=%d body=%s", mine.Code, mine.Body.String())
 	}
-	rows := decodeBody[model.MyAnswersResponse](t, mine).Rows
+	rows := decodeBody[displaymodel.MyAnswersResponse](t, mine).Rows
 	if len(rows) != 2 || rows[0].Answer == nil || rows[1].Answer == nil {
 		t.Fatalf("my answers = %+v, want both answers", rows)
 	}

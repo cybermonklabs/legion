@@ -38,15 +38,21 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// lensCatalogueRead is where a caller reads the ids a lens's kind may take, which a refusal of an
-// id the catalogue does not hold names.
-const lensCatalogueRead = "GET /api/v1/schema/blocks lists the catalogue's kinds under lens_kinds"
+// lensCatalogueRead names the answering version's read of the ids a lens's kind may take.
+func lensCatalogueRead(version apiVersion) string {
+	if version == apiV2 {
+		return "GET /api/v2/lens-kinds lists the catalogue's kinds"
+	}
+	return "GET /api/v1/schema/blocks lists the catalogue's kinds under lens_kinds"
+}
 
 // Codes of the reasoning routes' refusals of a body; INVALID_POINTER, a far end of the wrong
 // type, which a route answers as the store's pointer rules answer it (writeHandlerError); and
@@ -227,7 +233,7 @@ func lensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id str
 	}
 	if !found {
 		return model.GraphNode{}, errorf(apicode.InvalidPointer,
-			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, lensCatalogueRead)
+			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, lensCatalogueRead(contextAPIVersion(ctx)))
 	}
 	return node, nil
 }
@@ -252,8 +258,8 @@ type lensInvocationInput struct {
 	Actor *model.Actor `json:"actor"`
 	// On is the address of the node the lens is invoked on, which stands under the issue the
 	// path names (FindNodeUnderIssue): the issue itself, a document or a block of one, an ask, a
-	// comment or a message or a block of one, or another lens, a finding, a risk or a
-	// constraint of the issue.
+	// comment or a message or a block of one, a recorded result (`dispatch://result/<uuid>`) of a
+	// check of the issue, or another lens, a finding, a risk or a constraint of the issue.
 	On string `json:"on" required:"true"`
 	// Kind is the id of the lens_kind node of the catalogue the lens is of.
 	Kind string `json:"kind" required:"true"`
@@ -277,16 +283,16 @@ type lensInvocationInput struct {
 // tree beside it for a caller that sent `Dispatch-Trees: 1` (lensFinding.shape), and none
 // otherwise.
 type lensFinding struct {
-	Address    string            `json:"address"`
-	ID         string            `json:"id"`
-	BlockID    string            `json:"block_id"`
-	Lens       string            `json:"lens"`
-	Text       string            `json:"text"`
-	TextTree   model.DisplayTree `json:"text_tree,omitempty"`
-	Author     *reasoningAuthor  `json:"author"`
-	CreatedAt  time.Time         `json:"created_at"`
-	State      string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility string            `json:"visibility" enum:"project,author"`
+	Address    string                   `json:"address"`
+	ID         string                   `json:"id"`
+	BlockID    string                   `json:"block_id"`
+	Lens       string                   `json:"lens"`
+	Text       string                   `json:"text"`
+	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	Author     *reasoningAuthor         `json:"author"`
+	CreatedAt  time.Time                `json:"created_at"`
+	State      string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility string                   `json:"visibility" enum:"project,author"`
 }
 
 // texts walks the finding's text beside its tree field (textVisit).
@@ -304,18 +310,18 @@ func (finding *lensFinding) shape(reader *displayTreeReader) {
 // and each finding's text carry their display tree beside them for a caller that sent
 // `Dispatch-Trees: 1` (lensInvoked.shape), and none otherwise.
 type lensInvoked struct {
-	Address     string            `json:"address"`
-	ID          string            `json:"id"`
-	Kind        string            `json:"kind"`
-	On          string            `json:"on"`
-	Verdict     *string           `json:"verdict"`
-	VerdictTree model.DisplayTree `json:"verdict_tree,omitempty"`
-	TriggeredBy *string           `json:"triggered_by"`
-	Author      *reasoningAuthor  `json:"author"`
-	CreatedAt   time.Time         `json:"created_at"`
-	State       string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility  string            `json:"visibility" enum:"project,author"`
-	Findings    []lensFinding     `json:"findings"`
+	Address     string                   `json:"address"`
+	ID          string                   `json:"id"`
+	Kind        string                   `json:"kind"`
+	On          string                   `json:"on"`
+	Verdict     *string                  `json:"verdict"`
+	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
+	TriggeredBy *string                  `json:"triggered_by"`
+	Author      *reasoningAuthor         `json:"author"`
+	CreatedAt   time.Time                `json:"created_at"`
+	State       string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility  string                   `json:"visibility" enum:"project,author"`
+	Findings    []lensFinding            `json:"findings"`
 }
 
 // texts walks the lens's verdict, where it holds one, and each finding's text (lensFinding.texts),
@@ -424,13 +430,28 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.invokeLensFrom(w, r, input)
+}
+
+// invokeLensFrom is the shared write, naming the answering version's catalogue read in refusals.
+func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input lensInvocationInput) {
 	caller, ok := s.reasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
+	// The verdict and each finding are the lens's text and its findings', which a reference to
+	// one shows as the tree the server reads it into (refs' standing text), so each is read with
+	// line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+	if input.Verdict != nil {
+		verdict := pmdoc.LineFeeds(*input.Verdict)
+		input.Verdict = &verdict
+	}
+	for index, text := range input.Findings {
+		input.Findings[index] = pmdoc.LineFeeds(text)
+	}
 	if blankText(input.Kind) {
 		writeError(w, r, apicode.LensKindRequired,
-			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead)
+			"a lens carries exactly one kind: name the id of a lens_kind node in kind; "+lensCatalogueRead(requestAPIVersion(r)))
 		return
 	}
 	if blankText(input.On) {
@@ -567,6 +588,8 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Read with line feeds alone, as a lens's own findings are (invokeLens).
+	input.Text = pmdoc.LineFeeds(input.Text)
 	if blankText(input.Text) {
 		writeError(w, r, apicode.FindingInput, "text is required: the finding's text")
 		return
@@ -681,6 +704,14 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The heading is the risk's text, which a reference to it shows as the tree the server reads
+	// it into (refs' standing text), so it is read with line feeds alone (pmdoc.LineFeeds), as a
+	// comment's body is.
+	input.Heading = pmdoc.LineFeeds(input.Heading)
+	// The early warning and the prevention are stored with line feeds alone too, as every text a
+	// write stores is.
+	input.EarlyWarning = pmdoc.LineFeeds(input.EarlyWarning)
+	input.Prevention = pmdoc.LineFeeds(input.Prevention)
 	for _, required := range []struct{ name, value string }{
 		{"lens", input.Lens}, {"heading", input.Heading},
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},

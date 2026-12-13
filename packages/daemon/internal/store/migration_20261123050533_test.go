@@ -128,9 +128,15 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	t.Logf("the migration dropped workspace_bundles with its row and made idle_release_declines")
 
 	// A rollback past this release runs the way back of each migration above it first, newest first:
-	// the hold a record of a pod replacement names, the records of pod replacements, then the told
-	// pod of a decline, so their version rows go and the roll forward makes the table and adds the
-	// columns again.
+	// the reason of a pod no path can read and the records of such a pod, the hold a record of a pod
+	// replacement names, the records of pod replacements, then the told pod of a decline, so their
+	// version rows go and the roll forward makes the tables and adds the columns again. The first
+	// writes the reason check of idle_release_declines again, which this way back then drops with
+	// the table.
+	exec(wayBackOf(t, workspaceNoReaderVersion, workspaceNoReaderRelease))
+	if exists("workspace_no_reader_observations") || exists("workspace_release_confirmations") {
+		t.Fatal("after its way back the records of a pod no path can read exist, want them dropped")
+	}
 	exec(wayBackOf(t, podReplacementHoldVersion, "the pause hold of a pod replacement's record"))
 	if holdColumn() {
 		t.Fatal("after its way back pod_replacements.pause_hold_id exists, want it dropped")
@@ -176,8 +182,11 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	t.Logf("the way back made workspace_bundles again in the release before's shape, dropped idle_release_declines and turn_start and deleted the version row")
 
 	applied, err := store.Migrate(ctx)
-	if err != nil || applied != 4 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the way backs re-armed", applied, err)
+	if err != nil || applied != 5 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the five the way backs re-armed", applied, err)
+	}
+	if !exists("workspace_no_reader_observations") || !exists("workspace_release_confirmations") {
+		t.Fatal("after the roll forward the records of a pod no path can read are missing, want them made again")
 	}
 	if !exists("pod_replacements") || !holdColumn() {
 		t.Fatalf("after the roll forward pod_replacements exists = %t, pause_hold_id stands = %t; want the table made again with the column",

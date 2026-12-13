@@ -75,6 +75,11 @@ type ModelError struct {
 	Fault agentloop.Fault
 	// Detail says what happened, for a log.
 	Detail string
+	// Status is the HTTP error status the provider answered the call's last try with, where
+	// Fault is FaultProviderError for that answer (agentloop.Result.Status), and zero
+	// otherwise. It is a number and nothing of the provider's body, so a reader may be shown
+	// it where Detail is kept for a log.
+	Status int
 	// Err is the error that ended the call before an answer: the pacer's, the run's or the
 	// context's.
 	Err error
@@ -172,7 +177,7 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 	case err != nil:
 		return nil, true, &ModelError{Purpose: c.Purpose, Err: err}
 	case result.Fault != "":
-		return nil, true, &ModelError{Purpose: c.Purpose, Fault: result.Fault, Detail: result.Detail}
+		return nil, true, &ModelError{Purpose: c.Purpose, Fault: result.Fault, Detail: result.Detail, Status: result.Status}
 	}
 	return result.Value, true, nil
 }

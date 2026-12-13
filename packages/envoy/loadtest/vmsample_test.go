@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -330,7 +332,9 @@ func TestVMSampleRunsTheEmbeddedScript(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	shim := filepath.Join(dir, "ssh-shim")
+	// vm-sample splits -ssh on spaces, the command and its arguments being one flag by design, so
+	// the shim sits where its path holds no space, wherever TMPDIR is.
+	shim := filepath.Join(testtmp.Without(t, "", " \t\n"), "ssh-shim")
 	if err := testexec.WriteFile(shim, []byte("#!/bin/sh\nshift\nexec \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -431,8 +435,9 @@ func vmWholeSamples(path string) []cgroupSample {
 func TestVMSampleRestartsADeadSSH(t *testing.T) {
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "ssh-calls")
-	fake := filepath.Join(dir, "fake-ssh")
-	script := "#!/bin/sh\ncat >/dev/null\necho \"$@\" >>" + calls + "\n" +
+	// vm-sample splits -ssh on spaces (TestVMSampleRunsTheEmbeddedScript says why the fake sits apart).
+	fake := filepath.Join(testtmp.Without(t, "", " \t\n"), "fake-ssh")
+	script := "#!/bin/sh\ncat >/dev/null\necho \"$@\" >>" + shellword.Word(calls) + "\n" +
 		"cat <<'EOF'\n" + vmReadingText("dispatch", "dispatch", 7, 0, "1600000 100000", 11, 1) + "EOF\n"
 	if err := testexec.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
