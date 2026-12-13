@@ -118,11 +118,13 @@ func newRenderSources(wants []RenderSourceSegment) *renderSources {
 // pairs requested live textblocks with written's textblocks. asWritten preserves
 // their document order and each character's UTF-16 position: merged runs keep
 // their text, and a hard break, LF, NUL replacement or lone-CR-to-LF rewrite
-// occupies one unit before and after rewriting. The exception is a code
-// language's later lines, which move to the front of its text; skip keeps that
-// prefix out of the live positions. Empty textblocks have no sources; they may
-// be elided or added as table padding, so only nonempty textblocks participate
-// in the renderer's ordinal.
+// occupies one unit before and after rewriting. A paragraph's or heading's final
+// run of hard breaks is dropped, which moves no character before it; the dropped
+// breaks write nothing, and a textblock of them alone is written empty. The other
+// exception is a code language's later lines, which move to the front of its
+// text; skip keeps that prefix out of the live positions. Empty textblocks have
+// no sources; they may be elided or added as table padding, so only nonempty
+// textblocks participate in the renderer's ordinal.
 func (s *renderSources) bindOrigins(live []*Node, written *Node) {
 	if s == nil {
 		return

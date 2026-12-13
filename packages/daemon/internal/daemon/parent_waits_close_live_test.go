@@ -63,7 +63,7 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
 	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child's close is not echoed yet")}
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
-	p.serveParentWaitsGitHub()
+	p.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	p.seed()
 	// As waitRig.seedChild does, seed the child at merging, not planning:
 	// a GitHub merge enters verifying only once the child has reached its merge task.
