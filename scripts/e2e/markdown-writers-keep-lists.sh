@@ -227,6 +227,15 @@ in_checkout() (
   "$@"
 )
 
+# run-server.sh gives the prebuilt server DISPATCH_TEST_* settings. A tree that holds the
+# testhooks tag takes them only in dispatchd-test, while an older tree takes them without a tag
+# (packages/envoy/scripts/build-dispatch-build.sh's rule). It prints flags, one per line, or none.
+dispatch_tags() {
+  if grep -qE '^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)' "$1"/packages/envoy/cmd/dispatch/*.go; then
+    printf '%s\n' -tags testhooks
+  fi
+}
+
 stage='install script dependencies'
 run_logged install-script.log in_checkout "$root" bun install --frozen-lockfile || exit "$?"
 if [ "$app_root" != "$root" ]; then
@@ -244,7 +253,8 @@ fi
 stage='build application web'
 run_logged web.log in_checkout "$app_root/packages/dispatch" bun run build:web || exit "$?"
 stage='build application server'
-run_logged server.log in_checkout "$app_root/packages/envoy" go build -o "$work/bin/envoy-dispatch" ./cmd/dispatch || exit "$?"
+mapfile -t app_tags < <(dispatch_tags "$app_root")
+run_logged server.log in_checkout "$app_root/packages/envoy" go build ${app_tags[@]+"${app_tags[@]}"} -o "$work/bin/envoy-dispatch" ./cmd/dispatch || exit "$?"
 
 if [ "$install_browsers" -eq 1 ]; then
   stage='download browsers'

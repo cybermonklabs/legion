@@ -140,6 +140,7 @@ The driver uses the following sequence:
 
 4. Run `bun run build:web` in the application checkout's `packages/dispatch`.
    Run `go build -o <scratch>/bin/envoy-dispatch ./cmd/dispatch` in its `packages/envoy`.
+   Add `-tags testhooks` when a Go file of that checkout's `cmd/dispatch` has a `//go:build` line naming `testhooks`: the browser harness passes `DISPATCH_TEST_*` settings, which the production build refuses.
 
 5. Download the three matching browsers only when `PLAYWRIGHT_BROWSERS_PATH` was absent.
 
