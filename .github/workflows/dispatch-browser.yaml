@@ -446,7 +446,7 @@ jobs:
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['layout'] != null)
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
     timeout-minutes: 27 # 480 + 4 × 120 + 507 + 27 + 62 + 60 = 1616 s, 26 min 56 s.
