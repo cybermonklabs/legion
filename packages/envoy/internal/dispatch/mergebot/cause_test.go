@@ -97,6 +97,29 @@ func TestMergeBotRedGroupOneMemberReachingTheFailedTestLeaves(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
 }
 
+func TestFailedTargetsWithEmptyGlobalDirsCanNameALeavingMember(t *testing.T) {
+	t.Parallel()
+	const file = `{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`
+	cause := mergebot.FindCause(failureEntries([]byte(file)), []mergebot.MemberChange{
+		change(1, "b/b.go"), change(2, "a/a.go"),
+	})
+	wantVerdict(t, cause, mergebot.CauseLeaves, []int{2})
+	for _, tc := range []struct {
+		name, value string
+	}{
+		{"missing packages", strings.Replace(file, `"packages":["","a","b"]`, `"packages":[]`, 1)},
+		{"missing global names", strings.Replace(file, `"global_names":["MODULE.bazel"]`, `"global_names":[]`, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := mergebot.FindCause(failureEntries([]byte(tc.value)), []mergebot.MemberChange{change(2, "a/a.go")})
+			if cause.Unknown == "" {
+				t.Fatalf("cause %+v, want unknown", cause)
+			}
+			wantVerdict(t, cause, mergebot.CauseSplits, nil)
+		})
+	}
+}
+
 // A failed test that several pull requests reach names none alone: the group splits in halves. A
 // bot that never splits fails here.
 func TestMergeBotRedGroupTwoMembersReachingTheFailedTestSplit(t *testing.T) {

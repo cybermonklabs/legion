@@ -113,7 +113,7 @@ func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json
 				}
 			}
 		}
-		if err != nil {
+		if err != nil || rows == nil {
 			return fmt.Errorf("GitHub %s: invalid page", path)
 		}
 		for _, row := range rows {

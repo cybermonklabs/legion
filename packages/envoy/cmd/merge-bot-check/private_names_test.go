@@ -1,0 +1,297 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPrivateNamesFromFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		code     int
+		contains []string
+	}{
+		{"clean", 0, []string{"main-based private-names left-outs: 1 read, 0 wrong, 0 UNKNOWN", "stacked heads: 1 staged, 0 left out for private-names, 0 UNKNOWN"}},
+		{"success-before-pass", 1, []string{"main-based private-names left-outs: 1 read, 1 wrong, 0 UNKNOWN"}},
+		{"success-near-pass", 0, []string{"main-based private-names left-outs: 1 read, 0 wrong, 0 UNKNOWN"}},
+		{"success-at-margin", 0, []string{"main-based private-names left-outs: 1 read, 0 wrong, 0 UNKNOWN"}},
+		{"new-run-after-pass", 1, []string{"main-based private-names left-outs: 1 read, 1 wrong, 0 UNKNOWN"}},
+		{"success-after-pass", 0, []string{"main-based private-names left-outs: 1 read, 0 wrong, 0 UNKNOWN"}},
+		{"rerun-after-success", 0, []string{"main-based private-names left-outs: 3 read, 0 wrong, 0 UNKNOWN"}},
+		{"no-head", 3, []string{"UNKNOWN", "101"}},
+		{"no-pass-at", 3, []string{"UNKNOWN", "101"}},
+		{"no-rows", 3, []string{"UNKNOWN: no row read for 2026-12-09"}},
+		{"no-group", 3, []string{"UNKNOWN: no row read for 2026-12-09"}},
+		{"check-redacted", 3, []string{"UNKNOWN", "101"}},
+		{"fail-and-unknown", 1, []string{"main-based private-names left-outs: 1 read, 1 wrong, 1 UNKNOWN", "102"}},
+		{"stacked-left-out", 1, []string{"stacked heads: 0 staged, 1 left out for private-names, 0 UNKNOWN"}},
+		{"stacked-base-changed-bound", 0, []string{"main-based private-names left-outs: 1 read, 0 wrong, 0 UNKNOWN", "stacked heads: 1 staged, 0 left out for private-names, 0 UNKNOWN"}},
+		{"base-unbound", 3, []string{"UNKNOWN", "101", "102"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"private-names", "--from-file", filepath.Join("testdata", "private-names", tc.name+".json")}, &stdout, &stderr)
+			output := stdout.String() + stderr.String()
+			if code != tc.code {
+				t.Errorf("exit = %d, want %d; output:\n%s", code, tc.code, output)
+			}
+			for _, text := range tc.contains {
+				if !strings.Contains(output, text) {
+					t.Errorf("output does not contain %q:\n%s", text, output)
+				}
+			}
+			if tc.name == "no-rows" || tc.name == "no-group" {
+				if strings.TrimSpace(output) != "UNKNOWN: no row read for 2026-12-09" {
+					t.Errorf("empty enumeration output = %q", output)
+				}
+			}
+		})
+	}
+}
+
+func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
+	fixture := readFixture[privateNamesRecord](t, "private-names", "clean")
+	fixture.Groups = append(fixture.Groups, fixture.Groups[0])
+	counts := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/cybermonklabs/legion":
+			counts["repo"]++
+			_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
+		case "/api/v2/merge-bot/groups":
+			counts["groups"]++
+			if r.URL.Query().Get("repo") != "cybermonklabs/legion" || r.URL.Query().Get("day") != "2026-12-09" {
+				t.Errorf("groups query = %s", r.URL.RawQuery)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": fixture.Groups})
+		case "/graphql":
+			var body struct {
+				Query     string `json:"query"`
+				Variables struct {
+					Number int     `json:"number"`
+					After  *string `json:"after"`
+				} `json:"variables"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+				return
+			}
+			if body.Variables.Number != 101 && body.Variables.Number != 102 {
+				t.Errorf("unexpected timeline for #%d", body.Variables.Number)
+			}
+			if !strings.Contains(body.Query, "BASE_REF_CHANGED_EVENT") || !strings.Contains(body.Query, "AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT") {
+				t.Errorf("missing base-change types: %s", body.Query)
+			}
+			counts[fmt.Sprintf("timeline-%d", body.Variables.Number)]++
+			if body.Variables.After == nil {
+				_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[]}}}}}`)
+			} else if *body.Variables.After == "next" {
+				old := "main"
+				if body.Variables.Number == 102 {
+					old = "legion/INFRA-8632"
+				}
+				_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"__typename":"AutomaticBaseChangeSucceededEvent","createdAt":"2026-12-09T12:01:00Z","oldBase":%q}]}}}}}`, old)
+			} else {
+				t.Errorf("unexpected cursor %q", *body.Variables.After)
+			}
+		case "/repos/cybermonklabs/legion/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs":
+			counts["checks"]++
+			q := r.URL.Query()
+			if q.Get("check_name") != "private-names" || q.Get("filter") != "all" || q.Get("per_page") != "100" {
+				t.Errorf("checks query = %s", r.URL.RawQuery)
+			}
+			switch q.Get("page") {
+			case "1":
+				w.Header().Set("Link", `<http://example.invalid/page2>; rel="next"`)
+				_, _ = fmt.Fprint(w, `{"total_count":2,"check_runs":[{"id":1001,"name":"private-names","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"success","started_at":"2026-12-09T11:30:00Z","completed_at":"2026-12-09T11:40:00Z","app":{"id":15368}}]}`)
+			case "2":
+				_, _ = fmt.Fprint(w, `{"total_count":2,"check_runs":[{"id":1002,"name":"private-names","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"failure","started_at":"2026-12-09T11:59:00Z","completed_at":"2026-12-09T11:59:30Z","app":{"id":15368}}]}`)
+			default:
+				t.Errorf("unexpected page %q", q.Get("page"))
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	record := filepath.Join(t.TempDir(), "record.json")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
+	}
+	live := stdout.String() + stderr.String()
+	for _, want := range []string{"main-based private-names left-outs: 2 read, 0 wrong, 0 UNKNOWN", "stacked heads: 2 staged, 0 left out for private-names, 0 UNKNOWN"} {
+		if !strings.Contains(live, want) {
+			t.Errorf("live output lacks %q: %s", want, live)
+		}
+	}
+	for key, want := range map[string]int{"repo": 1, "groups": 1, "timeline-101": 2, "timeline-102": 2, "checks": 2} {
+		if counts[key] != want {
+			t.Errorf("%s requests = %d, want %d", key, counts[key], want)
+		}
+	}
+	b, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved privateNamesRecord
+	if err := json.Unmarshal(b, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Bases) != 2 || len(saved.CheckRuns) != 1 || len(saved.CheckRuns["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) != 2 {
+		t.Errorf("record did not retain each paginated read once: %s", b)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"private-names", "--from-file", record}, &stdout, &stderr)
+	if code != 0 || stdout.String()+stderr.String() != live {
+		t.Errorf("replay exit %d: %s%s; live: %s", code, &stdout, &stderr, live)
+	}
+}
+
+func TestPrivateNamesNullCheckRunsAreUnknown(t *testing.T) {
+	fixture := readFixture[privateNamesRecord](t, "private-names", "success-before-pass")
+	checkRuns := `{"total_count":0,"check_runs":null}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/cybermonklabs/legion":
+			_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
+		case r.URL.Path == "/api/v2/merge-bot/groups":
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": fixture.Groups})
+		case r.URL.Path == "/graphql":
+			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}`)
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			_, _ = fmt.Fprint(w, checkRuns)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL}, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), "UNKNOWN") {
+		t.Fatalf("null check-runs exit=%d stdout=%s stderr=%s; want UNKNOWN", code, &stdout, &stderr)
+	}
+	checkRuns = `{"total_count":0,"check_runs":[]}`
+	stdout.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "PASS: private-names") {
+		t.Fatalf("empty check-runs exit=%d stdout=%s stderr=%s; want PASS", code, &stdout, &stderr)
+	}
+}
+
+func TestPrivateNamesLiveRecordsFailedReadsAsUnknown(t *testing.T) {
+	fixture := readFixture[privateNamesRecord](t, "private-names", "success-before-pass")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/cybermonklabs/legion":
+			_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
+		case "/api/v2/merge-bot/groups":
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": fixture.Groups})
+		default:
+			http.Error(w, "forbidden", http.StatusForbidden)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	record := filepath.Join(t.TempDir(), "failed.json")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), "UNKNOWN") {
+		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
+	}
+	b, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved privateNamesRecord
+	if err := json.Unmarshal(b, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Bases["101"].Error == "" || saved.CheckRunErrors["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] == "" {
+		t.Errorf("failed reads not preserved: %s", b)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"private-names", "--from-file", record}, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), "UNKNOWN") {
+		t.Errorf("replay exit %d: %s%s", code, &stdout, &stderr)
+	}
+}
+
+func TestPrivateNamesHelpAndDayValidation(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"private-names", "--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("help exit %d: %s%s", code, &stdout, &stderr)
+	}
+	for _, text := range []string{"Evidence:", "-day", "-from-file", "-record"} {
+		if !strings.Contains(stdout.String()+stderr.String(), text) {
+			t.Errorf("help lacks %q", text)
+		}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"private-names", "--day", "not-a-day"}, &stdout, &stderr); code != 2 {
+		t.Errorf("invalid day exit %d: %s%s", code, &stdout, &stderr)
+	}
+}
+
+func TestPrivateNamesUnstartedNewerRunIsNotAnOldSuccess(t *testing.T) {
+	for _, status := range []string{"queued", "requested", "waiting", "pending"} {
+		t.Run(status, func(t *testing.T) {
+			record := readFixture[privateNamesRecord](t, "private-names", "rerun-after-success")
+			runs := record.CheckRuns[strings.Repeat("c", 40)]
+			runs[1].Status = status
+			wrong, err := privateNamesWrong(runs, strings.Repeat("c", 40), record.Groups[0].PassAt)
+			if err != nil || wrong {
+				t.Fatalf("unstarted %s run = wrong %t, error %v; want no wrong row", status, wrong, err)
+			}
+		})
+	}
+}
+
+func TestPrivateNamesRejectsForeignRunIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, runName, head string
+		want                int
+	}{
+		{"matching", "private-names", strings.Repeat("a", 40), 1},
+		{"foreign check", "other-check", strings.Repeat("a", 40), 3},
+		{"foreign head", "private-names", strings.Repeat("b", 40), 3},
+		{"missing name", "", strings.Repeat("a", 40), 3},
+		{"missing head", "private-names", "", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := readFixture[privateNamesRecord](t, "private-names", "success-before-pass")
+			checkRun := &record.CheckRuns[strings.Repeat("a", 40)][0]
+			checkRun.Name, checkRun.HeadSHA = tc.runName, tc.head
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "record.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"private-names", "--from-file", path}, &stdout, &stderr)
+			if code != tc.want || tc.want == 3 && !strings.Contains(stderr.String(), "UNKNOWN") {
+				t.Fatalf("exit=%d stdout=%s stderr=%s; want exit %d", code, &stdout, &stderr, tc.want)
+			}
+		})
+	}
+}

@@ -76,7 +76,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	record := []byte(`{"version":1,"repository":"acme/widgets","read_from":"2026-12-02T00:00:00Z","read_through":"2026-12-09T00:00:00Z","complete":true,"confirmed_flaky":[{"target":"//pkg:x_test","input_key":"` + key + `","main_commit":"1111111111111111111111111111111111111111","excluded_runs":[1,2,5],"confirmation":{"at":"2026-12-09T00:00:00Z","run":4,"attempt":1},"failed":{"run":1,"attempt":1},"passed":{"run":2,"attempt":1}}],"confirmed_cases":[],"failing_on_main":[]}`)
 	zipped := retryArtifact(t, "main-record.json", record)
 	failed, err := json.Marshal(mergebot.FailedTargetsFile{
-		Version: 1, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{".github/workflows"}, Packages: []string{"pkg"},
+		Version: 1, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"},
 		Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: []string{"pkg/BUILD.bazel", "pkg/x.go"}, FailedInputKeys: []string{key}}},
 	})
 	if err != nil {
@@ -118,11 +118,11 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		case "/repos/" + repo + "/actions/runs/99/attempts/1/jobs":
 			stagingReads.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "jobs": []any{
-				map[string]any{"name": "shard", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure",
+				map[string]any{"name": "test-arm64 (1)", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure",
 					"completed_at": "2026-12-09T02:00:00Z", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.CIOKCheck, "status": "completed", "conclusion": "failure",
+				map[string]any{"name": mergebot.StagingCIOKCheck, "status": "completed", "conclusion": "failure",
 					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"},
+				map[string]any{"name": mergebot.StagingPrivateNamesCheck, "status": "completed", "conclusion": "success"},
 			}})
 		case "/repos/" + repo + "/actions/runs/99/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 2, "name": mergebot.FailedTargetsArtifactPrefix + "501",
@@ -210,7 +210,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		head := strings.Repeat("2", 40)
 		pr := mergewindow.PullRequest{Number: 1, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "feature", BaseRef: "main",
 			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}},
-			SuccessfulChecks: []string{mergebot.CIOKCheck}, Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
+			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
 		const inputFingerprint = "retry-fixture-input"
 		if _, err := database.Pool.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2)`, repo, inputFingerprint); err != nil {
 			t.Fatal(err)

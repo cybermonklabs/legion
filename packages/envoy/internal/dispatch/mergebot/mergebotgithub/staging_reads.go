@@ -102,11 +102,11 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 		if job.CheckRunID == 0 {
 			continue
 		}
-		a, ok := byName["bazel-executed-"+strconv.FormatInt(job.CheckRunID, 10)]
+		a, ok := byName[mergebot.ExecutedTargetsArtifactPrefix+strconv.FormatInt(job.CheckRunID, 10)]
 		if !ok {
 			continue
 		}
-		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, a, "executed-targets.json", FailedTargetsLimit)
+		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, a, mergebot.ExecutedTargetsName, FailedTargetsLimit)
 		if err != nil {
 			if errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
 				errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape) ||

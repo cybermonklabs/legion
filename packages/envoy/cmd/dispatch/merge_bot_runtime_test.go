@@ -38,6 +38,7 @@ var runtimeControls = map[string]runtimeControl{
 	"skip-member":                 {"group", "", "worker", []runtimeMutation{{runtimeWorker, "for _, member := range req.Members {\n\t\tvar options []string", "for index, member := range req.Members {\n\t\tif index == 1 { continue }\n\t\tvar options []string"}}},
 	"swap-members":                {"group", "", "worker", []runtimeMutation{{runtimeWorker, "tip := req.Base", "req.Members[0], req.Members[1] = req.Members[1], req.Members[0]\n\ttip := req.Base"}}},
 	"always-split":                {"red", "one", "server", []runtimeMutation{{runtimeBot + "cause.go", "if len(leave) > 0 {", "if len(leave) > 0 { return CauseSplits, nil }; if len(leave) > 0 {"}}},
+	"private-stacked":             {"group", "", "server", []runtimeMutation{{runtimeBot + "ready.go", "if pr.BaseRef != defaultBranch && slices.Contains(required, PrivateNamesCheck) {", "if false && pr.BaseRef != defaultBranch && slices.Contains(required, PrivateNamesCheck) {"}, {runtimeBot + "ready.go", "(name == PrivateNamesCheck && pr.BaseRef != defaultBranch)", "false"}}},
 	"never-split":                 {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":              {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
 	"hold-ignored":                {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)", "out.Members = kept"}}},
@@ -169,6 +170,46 @@ func runtimeGroup(t *testing.T) {
 	report := h.cli("merge-bot-staging", "--repo", runtimeRepo, "--day", s.StartedAt.UTC().Format(time.DateOnly))
 	h.assert("cli-shows-staging", "c-group", nil, strings.Contains(report, s.ID.String()) && strings.Contains(report, "passed"), report)
 	h.checkStaging(s)
+	if *mergeBotRuntimeControl == "" || *mergeBotRuntimeControl == "private-stacked" {
+		t.Run("main-head-missing-private-names", func(t *testing.T) {
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "main-missing-private", MissingPrivate: 1}, false)
+			var got mergebot.Group
+			testwait.Until(t, "the group with the missing check", func() (withOutput[string], bool) {
+				group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
+				got = group
+				ready := found && slices.ContainsFunc(group.LeftOut, func(l mergebot.LeftOut) bool {
+					return l.Number == 1 && l.Check == "private-names" && l.Reason == mergebot.LeftOutCheckNotPassed
+				})
+				return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && ready
+			})
+			h.assert("main-head-missing-private-names", "c-staging-runtime", nil, len(got.Members) == 2, got)
+			var staged mergebot.Staging
+			testwait.Until(t, "the other heads to stage", func() (withOutput[string], bool) {
+				rows := h.stagings()
+				for _, row := range rows {
+					if len(row.Members) == 2 {
+						staged = row
+						return readWith(fmt.Sprintf("%+v", rows), h.process.Output), true
+					}
+				}
+				return readWith(fmt.Sprintf("%+v", rows), h.process.Output), false
+			})
+			h.assert("other-heads-stage", "c-staging-runtime", nil, len(staged.Members) == 2, staged)
+		})
+		t.Run("stacked-head-without-private-names", func(t *testing.T) {
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "stacked-private", Members: 2, Stacked: true}, false)
+			var got mergebot.Group
+			testwait.Until(t, "both stacked heads to be judged", func() (withOutput[string], bool) {
+				group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
+				got = group
+				return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && found && len(group.Members)+len(group.LeftOut) == 2
+			})
+			ok := len(got.Members) == 2 && got.Members[0].Number == 1 && got.Members[1].Number == 2 && got.Members[1].Lower == 1
+			h.assert("stacked-head-without-private-names", "c-staging-runtime", []string{"private-stacked"}, ok, got)
+			s := h.awaitStaging("stacked pair to stage", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+			h.assert("stacked-pair-staged", "c-staging-runtime", nil, len(s.Members) == 2 && s.Members[1].Lower == 1, s.Members)
+		})
+	}
 }
 
 func runtimeStaging(t *testing.T) {
@@ -232,7 +273,7 @@ func runtimeStaging(t *testing.T) {
 }
 func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	h.t.Helper()
-	b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/merge-bot-check/testdata/staging/drill-pass.json"))
+	b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/merge-bot-check/testdata/staging/synthetic-pass.json"))
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -243,6 +284,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	templateJobs := record["jobs"].([]any)
 	templateLogs := record["job_logs"].(map[string]any)
 	templateInvocations := record["job_invocations"].(map[string]any)
+	attempts := record["leg_attempts"].(map[string]any)
 	record["expected_sha"] = s.SHA
 	h.mu.Lock()
 	run, found := h.runs[s.Pushes[0].Run]
@@ -268,11 +310,20 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 			if evidence, ok := templateInvocations[oldID]; ok {
 				invocations[id] = evidence
 			}
+			for _, rawAttempt := range attempts {
+				attempt := rawAttempt.(map[string]any)
+				if fmt.Sprint(attempt["job"])+" ("+fmt.Sprint(attempt["leg"])+")" == job["name"] {
+					attempt["run_id"] = strconv.FormatInt(run.ID, 10)
+					attempt["head_sha"] = run.SHA
+					attempt["check_run_id"] = id
+				}
+			}
 			break
 		}
 	}
 	record["job_logs"], record["job_invocations"] = logs, invocations
-	record["plan"].(map[string]any)["head"] = run.SHA
+	selection := record["selection"].(map[string]any)
+	selection["head_sha"], selection["run_id"] = run.SHA, strconv.FormatInt(run.ID, 10)
 	fixture := filepath.Join(h.trace, "staging-check.json")
 	runtimeWrite(h.t, fixture, runtimeJSON(h.t, record))
 	checker := cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})
@@ -401,7 +452,7 @@ func runtimeRecovery(t *testing.T) {
 				h.assert(fmt.Sprintf("cancel-is-restarted-in-its-observing-step-%d", p.N), "c-recovery", nil, jobReads == 1, jobReads)
 			}
 			h.assert("next-poll-recovery", "c-recovery", nil, s.Pushes[1].IntendedAt.Sub(s.Pushes[0].SentAt) < 15*time.Second, s.Pushes)
-			h.assert("each-cancelled-or-failed-work-counts-thrice", "c-recovery", nil, s.Cancels["shard (x86-64-3)"] == 3 && s.Cancels["browser (arm64-1)"] == 3, s.Cancels)
+			h.assert("each-cancelled-or-failed-work-counts-thrice", "c-recovery", nil, s.Cancels["test-x86_64 (2)"] == 3 && s.Cancels["test-browser (1)"] == 3, s.Cancels)
 			left, err := mergebotstore.New(h.database.Pool).DayStagingLeft(t.Context(), runtimeRepo, s.StartedAt)
 			if err != nil {
 				t.Fatal(err)
@@ -410,7 +461,7 @@ func runtimeRecovery(t *testing.T) {
 			for _, l := range left {
 				if l.Staging == s.ID {
 					matched++
-					h.assert("third-cancel-names-work", "c-recovery", []string{"missing-cause"}, l.Reason == mergebot.LeftCancelledThrice && l.Run == s.Pushes[2].Run && strings.Contains(l.Test, "browser (arm64-1)") && strings.Contains(l.Test, "shard (x86-64-3)"), l)
+					h.assert("third-cancel-names-work", "c-recovery", []string{"missing-cause"}, l.Reason == mergebot.LeftCancelledThrice && l.Run == s.Pushes[2].Run && strings.Contains(l.Test, "test-browser (1)") && strings.Contains(l.Test, "test-x86_64 (2)"), l)
 				}
 			}
 			h.assert("third-cancel-tells-all", "c-recovery", nil, matched == 3, matched)

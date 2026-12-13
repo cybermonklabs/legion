@@ -1,0 +1,54 @@
+package mergebot_test
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+func TestReadyAsksNoPrivateNamesOfAStackedLayer(t *testing.T) {
+	bottom, top := readyPull(1, 1), readyPull(2, 1)
+	bottom.SuccessfulChecks = []string{"ci-ok", "pr-title", "private-names"}
+	top.BaseRef = bottom.HeadRef
+	top.SuccessfulChecks = []string{"ci-ok", "pr-title"}
+	in := botInput([]mergewindow.PullRequest{bottom, top}, 4)
+	in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title"}
+	got := mergebot.Build(in)
+	if len(got.Members) != 2 || got.Members[1].Number != 2 || got.Members[1].Lower != 1 {
+		t.Fatalf("stacked head without private-names: %+v", got)
+	}
+	in.Snapshot.PullRequests[1].SuccessfulChecks = []string{"ci-ok"}
+	got = mergebot.Build(in)
+	if len(got.LeftOut) != 1 || got.LeftOut[0].Check != "pr-title" {
+		t.Fatalf("stacked head without pr-title: %+v", got.LeftOut)
+	}
+	in.Snapshot.PullRequests[1].BaseRef = "main"
+	in.Snapshot.PullRequests[1].SuccessfulChecks = []string{"ci-ok", "pr-title"}
+	got = mergebot.Build(in)
+	if len(got.LeftOut) != 1 || got.LeftOut[0].Check != "private-names" {
+		t.Fatalf("main head without private-names: %+v", got.LeftOut)
+	}
+}
+
+func TestReadyKeepsTheRepositoryChecksUnderTheCutoverRuleset(t *testing.T) {
+	pull := readyPull(1, 1)
+	pull.SuccessfulChecks = []string{"ci-ok", "pr-title", "private-names"}
+	pull.PassedChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
+	in := botInput([]mergewindow.PullRequest{pull}, 4)
+	in.Snapshot.RequiredChecks = []string{"pr-title", "legion-verdict", "merge-bot"}
+	got := mergebot.Build(in)
+	if len(got.LeftOut) != 1 || got.LeftOut[0].Check != "legion-verdict" {
+		t.Fatalf("missing legion-verdict: %+v", got)
+	}
+	in.Snapshot.PullRequests[0].SuccessfulChecks = append(in.Snapshot.PullRequests[0].SuccessfulChecks, "legion-verdict")
+	got = mergebot.Build(in)
+	if len(got.Members) != 1 {
+		t.Fatalf("all checks present: %+v", got)
+	}
+	in.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
+	got = mergebot.Build(in)
+	if len(got.LeftOut) != 1 || got.LeftOut[0].Check != "private-names" {
+		t.Fatalf("cutover cannot drop private-names: %+v", got)
+	}
+}

@@ -80,14 +80,14 @@ func Build(in Input) Group {
 		judged[admission.Number] = true
 		pr, held := prs[admission.Number]
 		left := func(out LeftOut) {
-			out.Number, out.Rank = admission.Number, pr.Rank
+			out.Number, out.Head, out.Rank = admission.Number, pr.Head, pr.Rank
 			group.LeftOut = append(group.LeftOut, out)
 		}
 		if !held {
 			left(LeftOut{Reason: LeftOutNotJudged})
 			return
 		}
-		readiness := Ready(pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.ApprovalCheck)
+		readiness := Ready(pr, admission, in.Results[admission.Number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
 		if !readiness.Ready {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
 			if out.Reason == LeftOutWaitsForLayer {

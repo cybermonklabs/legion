@@ -12,7 +12,7 @@ import (
 )
 
 func TestStagingUsesAttemptOne(t *testing.T) {
-	r := readFixture[stagingRecord](t, "staging", "drill-pass")
+	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	r.Run.Attempt = 2
 	out := checkStaging(&r, options{})
 	if len(out.failures) == 0 && len(out.unknown) == 0 {
@@ -48,7 +48,7 @@ func TestMainRecordArchiveHasExactlyItsContractFile(t *testing.T) {
 func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 	for _, sub := range []string{"staging", "writer", "required-set"} {
 		t.Run(sub, func(t *testing.T) {
-			fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 			writer := readFixture[writerRecord](t, "writer", "day-pass")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
@@ -87,6 +87,43 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), args, &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {
 				t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+func TestGoalPassesOverEachVerdictJob(t *testing.T) {
+	for _, verdict := range []string{"ci-ok", "ci-ok (staging)", "ci-ok (dispatch)"} {
+		t.Run(verdict, func(t *testing.T) {
+			var downloaded []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
+					_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []any{
+						map[string]any{"id": 10, "name": verdict, "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
+						map[string]any{"id": 20, "name": "test-arm64 (1)", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
+					}})
+				case strings.HasSuffix(r.URL.Path, "/attempts/1"):
+					_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1}`)
+				case strings.HasSuffix(r.URL.Path, "/artifacts"):
+					_, _ = fmt.Fprint(w, `{"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)
+				case strings.HasSuffix(r.URL.Path, "/zip"):
+					downloaded = append(downloaded, r.URL.Path)
+					z := zip.NewWriter(w)
+					f, _ := z.Create("failed-targets.json")
+					_, _ = fmt.Fprint(f, `{"version":1,"complete":true}`)
+					_ = z.Close()
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			c := apiClient{http: server.Client(), github: server.URL}
+			evidence, err := c.evidence(t.Context(), "acme/widgets", 1)
+			if err != nil || len(evidence.FailedTargets) != 1 || evidence.FailedTargets["20"] == nil ||
+				len(downloaded) != 1 || !strings.Contains(downloaded[0], "/20/zip") {
+				t.Fatalf("evidence=%+v downloads=%v err=%v; want only leg 20", evidence, downloaded, err)
 			}
 		})
 	}

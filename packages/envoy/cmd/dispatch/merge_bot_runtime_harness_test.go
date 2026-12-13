@@ -105,6 +105,8 @@ type runtimeScenario struct {
 	NoRetrySetting            bool
 	HoldCI                    bool
 	Members                   int
+	MissingPrivate            int
+	Stacked                   bool
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
@@ -242,8 +244,12 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 	}
 	for i, file := range []string{"pkg/one.go", "pkg/two.go", "pkg/three.go"} {
-		head := h.origin.Commit(t, h.work, h.base, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
-		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: "main", Files: []string{file}})
+		parent, baseRef := h.base, "main"
+		if scenario.Stacked && i == 1 {
+			parent, baseRef = h.pulls[0].Head, "feature-1"
+		}
+		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
+		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
 	}
 	h.database = storetest.Open(t)
 	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_queue_journal(action text not null)`); err != nil {
@@ -263,8 +269,14 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	ci := makeCIStateBucket(t, h.nats)
 	t.Cleanup(ci.StopWatch)
 	for _, p := range h.pulls {
-		if err := ci.Record(t.Context(), contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: "ci-ok", CheckRunID: uint64(p.Number), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
-			t.Fatal(err)
+		checks := []string{"ci-ok", "pr-title"}
+		if p.BaseRef == "main" && p.Number != scenario.MissingPrivate {
+			checks = append(checks, "private-names")
+		}
+		for i, check := range checks {
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	_, h.pem = githubapptest.Key(t)
@@ -404,7 +416,14 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 	repo := map[string]any{"full_name": runtimeRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": fmt.Sprintf("ACME-%d: Runtime member", p.Number), "body": "", "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": h.base, "repo": repo}}})
+	base := h.base
+	for _, lower := range h.pulls {
+		if p.BaseRef == fmt.Sprintf("feature-%d", lower.Number) {
+			base = lower.Head
+			break
+		}
+	}
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": fmt.Sprintf("ACME-%d: Runtime member", p.Number), "body": "", "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
 }
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	h.sequence++
@@ -566,35 +585,42 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	for i, name := range h.jobNames {
 		status, conclusion := "completed", "success"
 		step := "Complete job"
-		if strings.HasPrefix(name, "shard (") || strings.HasPrefix(name, "browser (") || name == "lint" {
+		if strings.HasPrefix(name, "test-") {
 			step = mergebot.FailedTargetsStep
 		}
-		if run.Event == "workflow_dispatch" && name == "ci-ok" {
-			name = "ci-ok (dispatch)"
+		if run.Event == "workflow_dispatch" {
+			switch name {
+			case "ci-ok (staging)":
+				name = "ci-ok (dispatch)"
+			case "pr-title (staging)":
+				name = "pr-title (dispatch)"
+			case "private-names (staging)":
+				continue
+			}
 		}
 		if run.Event == "workflow_dispatch" && !h.ciComplete {
 			status, conclusion = "in_progress", ""
 		}
 		if run.Event == "push" {
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
-				if name == "ci-ok" || name == "shard (x86-64-3)" {
+				if name == "ci-ok (staging)" || name == "test-x86_64 (2)" {
 					conclusion = "failure"
 				}
 			}
 			if h.scenario.Cancel || h.scenario.FailFast {
-				if name == "shard (x86-64-3)" {
+				if name == "test-x86_64 (2)" {
 					if h.scenario.Cancel {
 						conclusion = "cancelled"
 					} else {
 						step = "Set up runner"
 					}
 				}
-				if name == "browser (arm64-1)" {
+				if name == "test-browser (1)" {
 					conclusion = "cancelled"
 				}
 			}
 		}
-		job := map[string]any{"id": run.ID*10 + int64(i), "name": name, "check_run_url": fmt.Sprintf("%s%s/check-runs/%d", h.githubURL, runtimeRepoPath, run.ID*10+int64(i)), "status": status, "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": status, "conclusion": conclusion}}}
+		job := map[string]any{"id": run.ID*100 + int64(i), "name": name, "check_run_url": fmt.Sprintf("%s%s/check-runs/%d", h.githubURL, runtimeRepoPath, run.ID*100+int64(i)), "status": status, "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": status, "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
@@ -628,8 +654,8 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		if h.scenario.Failure == "unrelated" || h.scenario.Failure == "incomplete" {
 			inputs = []string{"pkg/BUILD.bazel", "pkg/unrelated.go"}
 		}
-		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: 1, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{".github/workflows"}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
-		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(run.ID*10+5, 10), runtimeZip("failed-targets.json", data)
+		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: 1, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
+		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(run.ID*100+4, 10), runtimeZip("failed-targets.json", data)
 	}
 	if run.Push > 1 && h.scenario.Retry {
 		key := runtimeInputKey
@@ -637,7 +663,7 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 			key = strings.Repeat("b", 64)
 		}
 		data, _ := json.Marshal(map[string]any{"version": 1, "complete": true, "targets": []any{map[string]any{"label": "//pkg:x_test", "status": "PASSED", "spawns": []any{map[string]any{"key": key, "cache_hit": h.scenario.CacheHit}}}}})
-		return run.ID * 100, "bazel-executed-" + strconv.FormatInt(run.ID*10+5, 10), runtimeZip("executed-targets.json", data)
+		return run.ID * 100, "bazel-executed-" + strconv.FormatInt(run.ID*100+4, 10), runtimeZip("executed-targets.json", data)
 	}
 	return 0, "", nil
 }
@@ -928,7 +954,11 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	page := map[string]any{"hasNextPage": false, "endCursor": nil}
 	pull := func(p runtimePull) any {
 		review := map[string]any{"databaseId": 700 + p.Number, "state": "APPROVED", "submittedAt": h.day.Add(-time.Hour), "author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": p.Head}, "authorCanPushToRepository": true}
-		return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": nil, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}}
+		var stack any
+		if h.scenario.Stacked && (p.Number == 1 || p.Number == 2) {
+			stack = map[string]any{"number": 1, "baseRefName": "main"}
+		}
+		return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}}
 	}
 	switch {
 	case strings.Contains(request.Query, "enqueuePullRequest") || strings.Contains(request.Query, "dequeuePullRequest"):

@@ -39,7 +39,7 @@ func readyPull(number, priority int) mergewindow.PullRequest {
 		ChecksHead:       head,
 		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour), Proof: mergewindow.Readiness{Ready: true}}},
 		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 		Mergeable:        mergewindow.MergeableYes,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("INFRA-%d", number),
 			Project: "INFRA", Priority: &priority, BoardRank: fmt.Sprintf("r%03d", number)},
@@ -167,4 +167,43 @@ func TestMergeBotBuildRecordsAChangedLowerLayer(t *testing.T) {
 	if mergebot.SameGroup(before, after) {
 		t.Fatal("a changed lower layer was deduplicated, losing the staging builder's new parent")
 	}
+}
+
+func TestBuildRecordsTheJudgedHeadOnEachLeftOutRow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*mergebot.Input)
+	}{
+		{"check", func(in *mergebot.Input) { in.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok", "pr-title"} }},
+		{"excluded", func(in *mergebot.Input) { in.Excluded = map[int][]string{7: {botHead(7)}} }},
+		{"waiting", func(in *mergebot.Input) { in.Evaluation.Admissions[0].Kind = mergewindow.WaitsForLayer }},
+		{"fact", func(in *mergebot.Input) { in.Snapshot.DefaultBranch = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pull := readyPull(7, 1)
+			pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
+			in := botInput([]mergewindow.PullRequest{pull}, 1)
+			tc.change(&in)
+			got := mergebot.Build(in)
+			if len(got.LeftOut) != 1 || got.LeftOut[0].Head != pull.Head {
+				t.Fatalf("left out = %+v, want judged head %s", got.LeftOut, pull.Head)
+			}
+		})
+	}
+	t.Run("beyond size", func(t *testing.T) {
+		pulls := []mergewindow.PullRequest{readyPull(1, 1), readyPull(7, 1)}
+		got := mergebot.Build(botInput(pulls, 1))
+		if len(got.LeftOut) != 1 || got.LeftOut[0].Reason != mergebot.LeftOutBeyondSize || got.LeftOut[0].Head != pulls[1].Head {
+			t.Fatalf("beyond size = %+v", got.LeftOut)
+		}
+	})
+	t.Run("not judged", func(t *testing.T) {
+		pull := readyPull(7, 1)
+		in := botInput([]mergewindow.PullRequest{pull}, 1)
+		in.Snapshot.PullRequests = nil
+		got := mergebot.Build(in)
+		if len(got.LeftOut) != 1 || got.LeftOut[0].Reason != mergebot.LeftOutNotJudged || got.LeftOut[0].Head != "" {
+			t.Fatalf("unheld pull request = %+v", got.LeftOut)
+		}
+	})
 }

@@ -51,8 +51,11 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 ## Readiness and issue acceptance
 
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
-merely the window's readiness from being in the queue. The current head needs `ci-ok` and every
-other required CI check to conclude strict success; neutral and skipped runs do not count.
+merely the window's readiness from being in the queue. The bot requires the repository's
+`REQUIRED_CHECKS` in `.github/scripts/workflow_paths.py` alongside the ruleset's checks.
+The current head needs strict success for `ci-ok` and `pr-title`, and also `private-names`
+when its base is the default branch. A stacked layer stages without `private-names`; it must
+pass that check at its exact head before entering the queue. Neutral and skipped runs do not count.
 Readiness excludes the window's `merge-window` check and the bot's `merge-bot` check.
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
@@ -139,8 +142,8 @@ Run selection binds the staging's exact SHA and numbered ref. The bot reads atte
 a human reruns the run. Before a final verdict, it records the selected run's completion using
 database time and requires fresh readiness for the exact built heads.
 [judgeRun](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
-requires every job to have completed with a conclusion, and requires both `ci-ok` and
-`private-names` to be present with terminal results. Green permits only `success`, `neutral` or
+requires every job to have completed with a conclusion, and requires both `ci-ok (staging)` and
+`private-names (staging)` to be present with terminal results. Green permits only `success`, `neutral` or
 `skipped` ordinary jobs and requires both gates to conclude `success`. Missing gates or unfinished
 jobs are incomplete, not a pass.
 
@@ -163,9 +166,10 @@ and [RetireStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packag
 A failed job is not automatically blamed on a member.
 [FindCause and Cause.Verdict](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cause.go)
 use each failed job's failed-target artifact and the built members' complete changed-file reads.
-A target reaches a member only when a changed file is a recorded graph input. The artifact also
-names global files, global directories and package BUILD files that must occur in every relevant
-target's input set. This is graph evidence, not normalized-error or test-name matching.
+A target reaches a member when a changed file is a recorded input. The artifact also names
+global files, optional global directories and package BUILD files. The producer adds the files
+and tools executed by staging CI to each target's inputs. This is graph evidence, not
+normalized-error or test-name matching.
 
 - `leaves` names members that alone reach a failed target.
 - `splits` applies when a failed target reaches several members without a uniquely attributable
@@ -176,8 +180,8 @@ target's input set. This is graph evidence, not normalized-error or test-name ma
   requires a split.
 
 Missing, unreadable, incomplete or inconsistent job artifacts and changed-file reads produce
-unknown evidence, not success. The cause reader excludes the aggregate `ci-ok` job from failed
-targets; other failed jobs need their own artifact and must have failed in the work step.
+unknown evidence, not success. The cause reader excludes the aggregate `ci-ok (staging)` job from failed
+targets; other failed jobs need their own artifact and must have failed only in `Judge this leg`.
 
 The [retryPairs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
 reader admits a retry only for a known, complete `leaves` or `splits` cause. Every reached failed
@@ -215,7 +219,7 @@ staging `not_ready` regardless of unit count, without splitting it or assigning 
 
 [recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)
 recognizes cancelled jobs, a failed job with no steps or no failed-step evidence, and setup-only
-failures, including `ci-ok` when it fails only in setup. Setup classification uses known workflow
+failures, including `ci-ok (staging)` when it fails only in setup. Setup classification uses known workflow
 step identities, including GitHub's `Set up job`, plus that job's artifact evidence. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.

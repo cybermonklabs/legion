@@ -10,9 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
-	"strings"
 )
 
 // cacheInvocation projects only cache options from Bazel's canonical command
@@ -123,80 +121,68 @@ func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 	return result, nil
 }
 
-func invocationArtifactName(name string, lint []planEntry) (string, error) {
-	if name == "lint" {
-		if len(lint) != 1 || lint[0].Entry == "" {
-			return "", errors.New("lint invocation artifact requires exactly one plan entry")
-		}
-		return "bazel-results-lint-" + lint[0].Entry + "-1", nil
-	}
-	for _, kind := range []string{"shard", "browser"} {
-		if entry, ok := strings.CutPrefix(name, kind+" ("); ok {
-			return "bazel-results-" + kind + "-" + strings.TrimSuffix(entry, ")") + "-1", nil
-		}
-	}
-	return "bazel-results-" + name + "-1", nil
-}
-
-func (c *apiClient) jobCacheInvocations(ctx context.Context, repo string, j job, artifacts []artifact, lint []planEntry) ([]cacheInvocation, error) {
-	name, err := invocationArtifactName(j.Name, lint)
-	if err != nil {
-		return nil, err
-	}
+func (c *apiClient) legCacheEvidence(ctx context.Context, repo, leg string, artifacts []artifact) (legAttempt, []cacheInvocation, error) {
+	var attempt legAttempt
+	name := "bazel-bep-" + leg
 	var selected *artifact
 	for i := range artifacts {
 		if artifacts[i].Name == name {
 			if selected != nil {
-				return nil, fmt.Errorf("job %s has ambiguous attempt-1 invocation artifacts", j.Name)
+				return attempt, nil, fmt.Errorf("leg %s has ambiguous %s artifacts", leg, name)
 			}
 			selected = &artifacts[i]
 		}
 	}
 	if selected == nil {
-		return nil, fmt.Errorf("job %s has no attempt-1 invocation artifact %s", j.Name, name)
+		return attempt, nil, fmt.Errorf("leg %s has no %s artifact", leg, name)
 	}
 	if selected.Expired {
-		return nil, fmt.Errorf("job %s invocation artifact expired", j.Name)
+		return attempt, nil, fmt.Errorf("leg %s artifact %s expired", leg, name)
 	}
 	b, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, selected.ID), nil)
 	if err != nil {
-		return nil, err
+		return attempt, nil, err
 	}
 	archive, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
-		return nil, fmt.Errorf("job %s invocation archive is unreadable", j.Name)
+		return attempt, nil, fmt.Errorf("leg %s artifact is unreadable", leg)
 	}
-	var invocations []cacheInvocation
-	seen := map[string]bool{}
-	size := 0
+	var attemptData, bepData []byte
 	for _, file := range archive.File {
-		if file.FileInfo().IsDir() || path.Base(file.Name) != "bep.json" {
+		var dest *[]byte
+		switch file.Name {
+		case "attempt.json":
+			dest = &attemptData
+		case "ordinary/bep.json":
+			dest = &bepData
+		default:
 			continue
 		}
-		if seen[file.Name] {
-			return nil, fmt.Errorf("job %s has duplicate invocation events", j.Name)
+		if *dest != nil {
+			return attempt, nil, fmt.Errorf("leg %s has duplicate %s", leg, file.Name)
 		}
-		seen[file.Name] = true
 		reader, err := file.Open()
 		if err != nil {
-			return nil, fmt.Errorf("job %s invocation events are unreadable", j.Name)
+			return attempt, nil, fmt.Errorf("leg %s %s is unreadable", leg, file.Name)
 		}
-		data, readErr := io.ReadAll(io.LimitReader(reader, int64(inputLimit-size)+1))
+		data, readErr := io.ReadAll(io.LimitReader(reader, inputLimit+1))
 		closeErr := reader.Close()
-		size += len(data)
-		if readErr != nil || closeErr != nil || size > inputLimit {
-			return nil, fmt.Errorf("job %s invocation events are unreadable or too large", j.Name)
+		if readErr != nil || closeErr != nil || len(data) > inputLimit {
+			return attempt, nil, fmt.Errorf("leg %s %s is unreadable or too large", leg, file.Name)
 		}
-		invocation, err := decodeCacheInvocation(bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("job %s: %w", j.Name, err)
-		}
-		invocations = append(invocations, invocation)
+		*dest = data
 	}
-	if len(invocations) == 0 {
-		return nil, fmt.Errorf("job %s invocation archive enumerated no build events", j.Name)
+	if attemptData == nil || json.Unmarshal(attemptData, &attempt) != nil {
+		return attempt, nil, fmt.Errorf("leg %s attempt.json is missing or unreadable", leg)
 	}
-	return invocations, nil
+	if bepData == nil {
+		return attempt, nil, fmt.Errorf("leg %s ordinary/bep.json is missing", leg)
+	}
+	invocation, err := decodeCacheInvocation(bytes.NewReader(bepData))
+	if err != nil {
+		return attempt, nil, fmt.Errorf("leg %s: %w", leg, err)
+	}
+	return attempt, []cacheInvocation{invocation}, nil
 }
 
 func checkNativeCache(j job, invocations []cacheInvocation, out *result) {
