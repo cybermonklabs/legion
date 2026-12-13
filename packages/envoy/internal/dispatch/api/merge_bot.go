@@ -6,12 +6,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The merge bot's reads of one repository's day: GET
@@ -158,27 +156,12 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 	return owner + "/" + name, day, true
 }
 
-// mergeBotReader admits only a resolved viewer that can read every project, before the
-// repository gate or any report input is read. The admission runs on the system store:
-// row security on projects must not hide a project the viewer cannot read from this test.
+// mergeBotReader admits only a viewer that can read every project (completeReader), before the
+// repository gate or any report input is read.
 func (s *server) mergeBotReader(w http.ResponseWriter, r *http.Request, repo string) (model.Viewer, bool) {
-	viewer, present := store.ViewerFrom(r.Context())
-	if !present {
-		var err error
-		viewer, err = s.callerViewer(r)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Viewer{}, false
-		}
-	}
-	var everyProject bool
-	if err := s.deps.System.Pool.QueryRow(r.Context(), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Viewer{}, false
-	}
-	if !everyProject {
-		writeError(w, r, apicode.NotFound,
-			"no merge bot report is this credential's to read: the report includes the items of every project, and this credential may not read every project")
+	viewer, admitted := s.completeReader(w, r,
+		"no merge bot report is this credential's to read: the report includes the items of every project, and this credential may not read every project")
+	if !admitted {
 		return model.Viewer{}, false
 	}
 	if !viewer.SeesEveryProject() {

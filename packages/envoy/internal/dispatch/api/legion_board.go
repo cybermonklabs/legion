@@ -687,10 +687,8 @@ func (p *legionBoardPopulation) projectVisible(ctx context.Context, q queryer) e
 		return nil
 	}
 	var keys []string
-	var waits []json.RawMessage
-	for key, issue := range p.issues {
+	for key := range p.issues {
 		keys = append(keys, key)
-		waits = append(waits, issue.state.WaitingOn)
 	}
 	for key, tree := range p.reported {
 		keys = append(keys, key, tree)
@@ -710,7 +708,7 @@ func (p *legionBoardPopulation) projectVisible(ctx context.Context, q queryer) e
 		return err
 	}
 	references.issues = append(keys, references.issues...)
-	visibility, err := readLegionPopulation(ctx, q, p.admission, references, waits...)
+	visibility, err := readLegionPopulation(ctx, q, p.admission, references)
 	if err != nil {
 		return err
 	}
@@ -735,8 +733,8 @@ func (p *legionBoardPopulation) projectVisible(ctx context.Context, q queryer) e
 			delete(p.facts, key)
 		}
 	}
-	// Card waits expose only ParseWait's three non-reference facts. Keep that narrower decoder
-	// unchanged; the batch above still judges all targets of the original waits.
+	// Card waits expose only ParseWait's three non-reference facts, so the batch above judges no
+	// wait's ask or document: no card or fact of the board reads one.
 	line := legion.NewWaitingLine(legion.WaitingLineInput{
 		Admission: p.admission, Issue: p.lineIssue, Tree: p.treeNode,
 	})
