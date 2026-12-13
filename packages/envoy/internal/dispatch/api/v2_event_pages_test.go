@@ -372,57 +372,38 @@ func TestV2EventPagesReadForTheRequestingReader(t *testing.T) {
 	// Equality is asserted separately per reader; this test invents no payload visibility rule.
 }
 
-func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
+func TestV2EventPagesRefuseCutsAndCutTokens(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	tour := &routeTour{handler: rig.handler, database: rig.database, served: rig.served}
 	key := tour.issueOfEvents(t, 13)
 	get := eventPagesTestGet(t, tour, "alice")
-	paths := []string{"/api/v2/issues/" + key + "/events", "/api/v2/events/pages?issue=" + key}
+	path := "/api/v2/events/pages?issue=" + key
+	// This batch read holds no history. The per-issue route answers cuts and is covered by
+	// asOfEqualityRows; its cut policy is not the batch route's policy.
 	for _, value := range []string{databaseClock(t, rig.database).Add(-time.Hour).UTC().Format(time.RFC3339Nano), "yesterday"} {
-		for _, path := range paths {
-			separator := "?"
-			if strings.Contains(path, "?") {
-				separator = "&"
-			}
-			response := get(path + separator + url.Values{"as_of": {value}}.Encode())
-			refusal := decodeBody[queryKeyUnknownBody](t, response)
-			// Native decoded v2 no-history routes reject as_of as an undeclared key; neither
-			// route may answer the present instead of the requested cut.
-			if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
-				t.Fatalf("%s as_of=%s: %d %s, want the issue route's 400 QUERY_KEY_UNKNOWN for as_of", path, value, response.Code, response.Body.String())
-			}
-			if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
-				t.Fatal("a refused cut carries Dispatch-As-Of")
-			}
+		response := get(path + "&" + url.Values{"as_of": {value}}.Encode())
+		refusal := decodeBody[queryKeyUnknownBody](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
+			t.Fatalf("%s as_of=%s: %d %s, want 400 QUERY_KEY_UNKNOWN for as_of", path, value, response.Code, response.Body.String())
+		}
+		if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+			t.Fatal("a refused cut carries Dispatch-As-Of")
 		}
 	}
 	caller := newBrokerCaller(t)
 	cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
 	const token = "event-pages-token-with-a-cut"
 	sayCutToken(t, rig, caller, token, cut)
-	for index, path := range paths {
-		pattern := "GET /api/v2/issues/{key}/events"
-		if index == 1 {
-			pattern = "GET /api/v2/events/pages"
+	for _, extra := range []string{"", "&as_of=yesterday"} {
+		target := path + extra
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, token, nil))
+		if problem := cutTokenRefusalDifference(response, cut, "GET /api/v2/events/pages"); problem != "" {
+			t.Fatalf("%s: %s", target, problem)
 		}
-		for _, extra := range []string{"", "as_of=yesterday"} {
-			target := path
-			if extra != "" {
-				separator := "?"
-				if strings.Contains(path, "?") {
-					separator = "&"
-				}
-				target += separator + extra
-			}
-			response := httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, token, nil))
-			if problem := cutTokenRefusalDifference(response, cut, pattern); problem != "" {
-				t.Fatalf("%s: %s", target, problem)
-			}
-			if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
-				t.Fatal("a refused cut token carries Dispatch-As-Of")
-			}
+		if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+			t.Fatal("a refused cut token carries Dispatch-As-Of")
 		}
 	}
 }
