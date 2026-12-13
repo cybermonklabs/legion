@@ -63,7 +63,7 @@ func TestDisplayJSONWithSoftBreaksAsLinesBreaksEveryLineOfText(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := firstBlockReading(t, tree); !slices.Equal(got, mode.want) {
+				if got := blockReading(t, tree, 0); !slices.Equal(got, mode.want) {
 					t.Errorf("%q with lines %v reads as %q, want %q: %s", tc.markdown, mode.lines, got, mode.want, tree)
 				}
 			}
@@ -71,10 +71,33 @@ func TestDisplayJSONWithSoftBreaksAsLinesBreaksEveryLineOfText(t *testing.T) {
 	}
 }
 
-// firstBlockReading is the type of the first block of tree, a display tree's JSON, and then each
-// inline node it holds: a text as its mark types, a colon and its text, and any other node as its
-// type.
-func firstBlockReading(t *testing.T, tree []byte) []string {
+// A block the whole read refuses sends the read to read each block on its own, which is a parse
+// of its own: the line reading reaches those parses too, so the paragraph after a refused fence
+// still breaks its lines, while the fence is the literal text every reading draws it as.
+func TestDisplayJSONWithSoftBreaksAsLinesReachesABlockReadOnItsOwn(t *testing.T) {
+	t.Parallel()
+	const markdown = "```go&amp;x\nx := 1\n```\n\none\ntwo\n"
+	fence := []string{"paragraph", ":```go&amp;x", "hardbreak", ":x := 1", "hardbreak", ":```"}
+	for _, mode := range []struct {
+		lines bool
+		want  []string
+	}{{false, []string{"paragraph", ":one two"}}, {true, []string{"paragraph", ":one", "hardbreak", ":two"}}} {
+		tree, err := DisplayJSONWithSoftBreaks(markdown, DisplayBody, mode.lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := blockReading(t, tree, 0); !slices.Equal(got, fence) {
+			t.Errorf("lines %v: the refused fence reads as %q, want its literal text %q: %s", mode.lines, got, fence, tree)
+		}
+		if got := blockReading(t, tree, 1); !slices.Equal(got, mode.want) {
+			t.Errorf("lines %v: the paragraph after the fence reads as %q, want %q: %s", mode.lines, got, mode.want, tree)
+		}
+	}
+}
+
+// blockReading is the type of block index of tree, a display tree's JSON, and then each inline
+// node it holds: a text as its mark types, a colon and its text, and any other node as its type.
+func blockReading(t *testing.T, tree []byte, index int) []string {
 	t.Helper()
 	type node struct {
 		Type    string                  `json:"type"`
@@ -83,10 +106,10 @@ func firstBlockReading(t *testing.T, tree []byte) []string {
 		Content []node                  `json:"content"`
 	}
 	var doc node
-	if err := json.Unmarshal(tree, &doc); err != nil || len(doc.Content) == 0 {
-		t.Fatalf("read the display tree %s: %v", tree, err)
+	if err := json.Unmarshal(tree, &doc); err != nil || len(doc.Content) <= index {
+		t.Fatalf("read block %d of the display tree %s: %v", index, tree, err)
 	}
-	block := doc.Content[0]
+	block := doc.Content[index]
 	reading := []string{block.Type}
 	for _, inline := range block.Content {
 		if inline.Type != "text" {
