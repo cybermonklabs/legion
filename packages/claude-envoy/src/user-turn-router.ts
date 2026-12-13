@@ -636,6 +636,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const answered = new Set<string>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
+  options.inbox?.receipts?.bind({
+    saved: state.inboxHolds(),
+    save: (holds) => {
+      void state.saveInboxHolds(holds).catch((error: unknown) => {
+        warn(`could not save the inbox's held deliveries: ${messageFor(error)}`)
+      })
+    },
+  })
 
   const holdsAttempt = (key: string): boolean => awaited.some((row) => row.key === key)
 
@@ -917,12 +925,28 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(started.expected)
           throw error
         }
+        if (typeof outcome === "object" && outcome.outcome === "held") {
+          const decided = outcome.decided.then(
+            () => {
+              options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
+              for (const address of pictures.shown) shownPictures.add(address)
+              return "taken" as const
+            },
+            (error: unknown) => {
+              forgetRow(started.expected)
+              throw error
+            },
+          )
+          return { ...outcome, decided }
+        }
         if (outcome !== "taken") {
           forgetRow(started.expected)
           return outcome
         }
         options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
-        await bridgeWritten?.()
+        // A take from a receipt-capable bridge can rest on a `result` alone, which proves no
+        // transcript write, so there only the Send's own row (`observe`) confirms the write.
+        if (inbox.receipts === undefined) await bridgeWritten?.()
       }
       for (const address of pictures.shown) shownPictures.add(address)
       return "taken"
@@ -1535,7 +1559,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         guardWrite,
         confirmWrite === undefined ? undefined : () => nativeWrite(key, confirmWrite),
       )
-      if (typeof outcome === "object") {
+      if (typeof outcome === "object" && outcome.outcome === "withdrawn") {
         // A bridge's withdrawal is recorded before this handoff answers, so before the relay
         // settles the frame. A write the Stop held back answers "withdrawn": the Stop recorded
         // its withdrawal when it came (`markWaitingPersonMessages`).

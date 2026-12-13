@@ -174,8 +174,10 @@ import {
   createInboxNotifier,
   INBOX_ATTEMPT_ROWS_VARIABLE,
   INBOX_CAPABILITIES,
+  INBOX_RECEIPTS_VARIABLE,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
+  InboxGiveUpError,
 } from "./legion-inbox"
 import {
   createPhaseHookEndpoint,
@@ -338,7 +340,17 @@ export interface ChannelWithdrawal {
   readonly reason: string
 }
 
-export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
+/** The Legion bridge's answer that holds a marked line (`InboxHoldCode`, `./legion-inbox`): no
+ *  refusal and no take. `decided` resolves once the bridge's `settled` line reports the take, and
+ *  rejects with the bridge's refusal (`InboxGiveUpError` at its third). Until then the frame stays
+ *  owned: the relay keeps it held with `progress`, and the Send stays not yet known. */
+export interface ChannelHold {
+  readonly outcome: "held"
+  readonly code: "undecided" | "take_unrecorded" | "frame_unrecorded"
+  readonly decided: Promise<"taken">
+}
+
+export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal | ChannelHold
 
 export interface ChannelNotifier {
   /** Notifiers that cannot withdraw a delivery may resolve without an outcome. */
@@ -359,9 +371,12 @@ export interface ChannelInboxEntry {
 
 type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
+/** What a frame's run answers: its outcome, or a settlement that comes later: a returned slash
+ *  command's Dispatch answer, or a held line's (`ChannelHold`), `true` once the bridge's `settled`
+ *  line reports the take. */
 type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
-  | { readonly settlement: Promise<RelaySettlement> }
+  | { readonly settlement: Promise<RelaySettlement | true> }
 type PreparedChannelHandoff =
   | { readonly handoff: PreparedUserTurn["handoff"] }
   | { readonly settle: ReplyOnClose }
@@ -1514,6 +1529,9 @@ export function createChannelDelivery(input: {
           () => undefined,
         )
       }
+      /** A held line's settlement (`ChannelHold`): the frame keeps its claim on the attempt's
+       *  handoff until it settles, since the delivery stays owned and not yet known until then. */
+      let holding: Promise<unknown> | undefined
       const run = queued<ChannelDeliveryResult>(async () => {
         const write = prepared === undefined ? undefined : await prepared
         if (entry?.admission !== undefined) {
@@ -1533,6 +1551,17 @@ export function createChannelDelivery(input: {
                 return input.notifier.notification(notification(rendered, rendered.content))
               })
             : await write.handoff()
+        if (typeof outcome === "object" && outcome.outcome === "held") {
+          const settlement = outcome.decided.then(() => {
+            if (write === undefined && rendered.delivery?.resource === "message") {
+              input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
+            }
+            list(rendered)
+            return true as const
+          })
+          holding = settlement
+          return { settlement }
+        }
         if (typeof outcome === "object") {
           // The bridge withdraws only a person's message, which a card never carries.
           if (write === undefined || rendered.delivery === undefined) {
@@ -1554,8 +1583,18 @@ export function createChannelDelivery(input: {
         list(rendered)
         return true
       })
+      // Resolved in the run's own settlement where nothing is held, before the caller's await on
+      // the run resumes: a recovery the caller starts then finds the frame ended.
       void run.then(
-        () => frameDone.resolve(),
+        () => {
+          if (holding === undefined) frameDone.resolve()
+          else {
+            void holding.then(
+              () => frameDone.resolve(),
+              () => frameDone.resolve(),
+            )
+          }
+        },
         () => frameDone.resolve(),
       )
       if (entry === undefined) return run
@@ -2523,6 +2562,29 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   /**
+   * Settles a held frame the bridge gave up at its third refusal (`InboxGiveUpError`) as the relay
+   * settles a frame at its own third failure: the session is shown the frame's failure notice,
+   * and the frame is answered `done` once somebody was told, and `nak` when nobody was, so the
+   * stream keeps the message.
+   */
+  const settleGivenUp = async (
+    owner: Relay,
+    frame: ConsumerFrame,
+    error: InboxGiveUpError,
+  ): Promise<void> => {
+    sessionStderr(`envoy-channel: ${error.message}; this session gets its failure notice\n`)
+    const { envelope } = renderInbound(frame.data, owner.sessionID, frame.subject)
+    const told =
+      envelope !== undefined && (await ledger.liveFailed(owner.sessionID, envelope, error))
+    if (!told) {
+      frame.nak()
+      return
+    }
+    frame.done()
+    owner.delivery.persist()
+  }
+
+  /**
    * Hands one relay frame to the channel and answers it once Claude Code has it:
    * `done` once the host confirmed the write (`createChannelDelivery`) and the ledger recorded
    * the frame, or once it is skipped, suppressed (a late BTW), rejected (once the reply is
@@ -2576,6 +2638,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         return
       }
       claim.release()
+      if (error instanceof InboxGiveUpError) {
+        await settleGivenUp(owner, frame, error)
+        return
+      }
       throw error
     } finally {
       owner.handoffs.delete(handoff)
@@ -4312,6 +4378,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     directory,
   )
   const stateDirectory = pluginStateDirectory()
+  const booting = new AbortController()
   // In a Legion pane a person's message goes to the bridge's inbox, which makes it a user turn;
   // in a terminal session everything this server writes goes through the mod.
   const inboxSocket = configuredValue(process.env[INBOX_VARIABLE])
@@ -4325,7 +4392,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const inbox =
     inboxSocket === undefined
       ? undefined
-      : createInboxNotifier(inboxSocket, process.env[INBOX_ATTEMPT_ROWS_VARIABLE])
+      : createInboxNotifier(
+          inboxSocket,
+          process.env[INBOX_ATTEMPT_ROWS_VARIABLE],
+          process.env[INBOX_RECEIPTS_VARIABLE],
+          {
+            signal: booting.signal,
+            log: (text) => serverStderr(`envoy-channel: ${text}\n`),
+          },
+        )
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -4509,7 +4584,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   }
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
-  const booting = new AbortController()
 
   const stopped = Promise.withResolvers<void>()
   let session: ChannelSession | undefined

@@ -55,6 +55,9 @@
 //     note withdrew among them, owes its answer apart from that receipt
 //     (`withdrawn_after_write`), until Dispatch is seen holding the withdrawal or a reply, or this
 //     session posts the Stop's error reply (`confirmRefusal`).
+//   - the deliveries the Legion bridge holds for this session whose `settled` or `refused` line a
+//     receipts connection still waits for (`InboxHold`, `./legion-inbox`), so a restarted server
+//     opens that connection again by itself.
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -72,6 +75,7 @@ import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
+import type { InboxHold } from "./legion-inbox"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
 import {
@@ -149,6 +153,8 @@ export const UserTurnStateSchema = z.object({
   /** Withdrawals of an attempt whose native write is recorded, before the withdrawal or after it,
    *  whose Stop's answer is still owed apart from that receipt (`Withdrawal.afterWrite`). */
   withdrawn_after_write: z.array(z.string()).optional(),
+  /** The held deliveries a receipts connection waits on (`InboxHold`, `./legion-inbox`). */
+  inbox_holds: z.array(z.tuple([z.string(), z.string()])).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -408,6 +414,10 @@ export interface UserTurnState {
    *  nothing, and the next call saves them again, with the same time. Undefined where no such
    *  time waits to be saved. */
   saveRestoredTimes(): Promise<void> | undefined
+  /** The held deliveries a receipts connection waits on, as last saved (`inbox_holds`). */
+  inboxHolds(): readonly InboxHold[]
+  /** Saves `holds` as those, behind the state's other writes. */
+  saveInboxHolds(holds: readonly InboxHold[]): Promise<void>
 }
 
 /** Restored plain reservations whose native write still needs evidence. Commands have their
@@ -575,6 +585,7 @@ export function userTurnState(
   const confirmingNative = new Map<string, Promise<void>>()
   const commandReplies = new Set<string>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
+  let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
   /** The write the withdrawals made since the last one started wait for (`withdraw`). */
@@ -664,6 +675,9 @@ export function userTurnState(
             withdrawn_recorded_at: recordedAt,
           }),
       ...(afterWrite.length === 0 ? {} : { withdrawn_after_write: afterWrite }),
+      ...(inboxHolds.length === 0
+        ? {}
+        : { inbox_holds: inboxHolds.map(([id, uuid]): [string, string] => [id, uuid]) }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
       // interrupted list distinguishes an unknown result without making the whole file unreadable.
       commands: [...commands].map(([key, receipt]) => [
@@ -1050,6 +1064,11 @@ export function userTurnState(
       // Both callers see the actual write result, including a failure to persist the row.
       if (rows.get(row) === messageId) return lastWrite
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
+      return write()
+    },
+    inboxHolds: () => inboxHolds,
+    saveInboxHolds(holds) {
+      inboxHolds = holds
       return write()
     },
     idle: () => settled,
