@@ -1964,6 +1964,8 @@ var dispatchTestParallelism = 8
 // cleanup stops that server, so TestMain calls it once the tests have ended.
 var stopFailoverBroker func() error
 
+var twoBuildCLIDir string
+
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
 // parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
@@ -2008,6 +2010,14 @@ func TestMain(m *testing.M) {
 		if stopFailoverBroker != nil {
 			if err := stopFailoverBroker(); err != nil {
 				fmt.Fprintf(os.Stderr, "stop the failover drill's broker server and remove its directory: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		if twoBuildCLIDir != "" {
+			if err := os.RemoveAll(twoBuildCLIDir); err != nil {
+				fmt.Fprintf(os.Stderr, "remove the current CLI bundle: %v\n", err)
 				if code == 0 {
 					code = 1
 				}
