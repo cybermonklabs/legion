@@ -333,6 +333,43 @@ class BazelTestRetention(unittest.TestCase):
             self.assertIn(f"this invocation wrote no file under {self.fast / name}", proc.stdout)
         self.assert_retained_prefix()
 
+    def test_nested_configured_targets_are_not_ancestor_output(self):
+        self.events.extend([
+            self.configured("//pkg:a", ["target", "second"]),
+            self.configured("//pkg/a:b", ["target"]),
+            self.configured("//pkg/a:hidden", ["target", "second"]),
+            self.configured("//pkg/a/deeper:leaf", ["target"]),
+        ])
+        self.selected.extend(["//pkg:a", "//pkg/a:b"])
+        own = {
+            "fixture-fastbuild/pkg/a/test.log": b"ancestor partial log\n",
+            "fixture-fastbuild/pkg/a/test.outputs/deep/part.txt": b"own nested output\n",
+            "fixture-fastbuild/pkg/a/shard_1_of_2/test_attempts/attempt_1.log": b"own attempt\n",
+            "fixture-fastbuild/pkg/a/deeper/own.log": b"own intermediate directory\n",
+            "fixture-second/pkg/a/test.log": b"second ancestor partial log\n",
+        }
+        for path, data in own.items():
+            mnemonic, relative = path.split("/", 1)
+            self.put(self.root / "bazel-out" / mnemonic / "testlogs" / relative, data)
+        self.unfinished_files.update(own)
+        finished = {
+            "pkg/a/b/test.log": b"nested target finished log\n",
+            "pkg/a/b/test.xml": b"<testsuites/>\n",
+        }
+        for path, data in finished.items():
+            self.put(self.fast.parent / path, data)
+        self.finished_files.update(finished)
+        result = self.result("//pkg/a:b", "target", self.fast / "a/b")
+        self.results.append(result)
+        self.expected_executions.append("executed")
+        self.events.append(result)
+        self.put(self.fast / "a/hidden/test.log", b"unselected nested target\n")
+        self.put(self.second / "a/hidden/test.log", b"second unselected nested target\n")
+        self.put(self.fast / "a/deeper/leaf/test.log", b"unselected deeper target\n")
+        proc = self.collect()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assert_retained_prefix()
+
     def test_build_keeps_finished_files_without_unfinished_discovery(self):
         proc = self.collect("build")
         self.assertEqual((proc.returncode, self.tree(self.out / "unfinished")), (0, {}), proc.stderr)

@@ -14,6 +14,7 @@ The test's phase and cause remain unknown.
 `unfinished/` covers only a selected test with no result at all in that configuration or its output directory.
 Once any shard, run or attempt of the test has a result there, `unfinished/` gets nothing for it: the partial files of its other shards, runs or attempts are kept only where they lie in the directory of a result's `test.log`, which `testlogs/` keeps.
 Unfinished collection reads the test's directory under `<localExecRoot>/bazel-out/<mnemonic>/testlogs/` and keeps only regular files modified strictly after that BEP invocation's start, not the job's start.
+The walk excludes every other configured test's directory below the unfinished target, including completed tests.
 It skips symbolic-link source directories and linked ancestors below the trusted `localExecRoot`, as well as linked files and nested linked directories.
 Finished-result copying uses `cp -RL`, so it follows symbolic links.
 An absent source directory or one with no new files creates no unfinished output.

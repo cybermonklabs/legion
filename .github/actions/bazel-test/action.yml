@@ -186,7 +186,8 @@ runs:
           done
         [ "$COMMAND" = test ] && [ -f "$OUT/targets.txt" ] || exit "$status"
         # One row for each selected test, configuration and output directory with no result: the
-        # start, the label, the mnemonic, the path under testlogs/ and the trusted execution root.
+        # start, label, mnemonic, path under testlogs/, trusted root and nested target paths.
+        # Base64 keeps the JSON path list's quoting and backslashes intact inside its TSV field.
         # A result counts for its configuration and for that configuration's output directory,
         # which configurations of one mnemonic share; a result with no configuration, for all.
         unfinished=$(events | jq -rs --rawfile selected "$OUT/targets.txt" '
@@ -206,6 +207,8 @@ runs:
             (.label | main) as $label | .configuration.id as $configuration |
             [$label, $configuration],
             (if $configuration then [$label, ($mnemonic[$configuration] // empty)] else empty end)] as $finished |
+          ([.[] | select(.id.targetConfigured and .configured.testSize) |
+            .id.targetConfigured.label | main | testlogs_path] | unique) as $owned |
           select(($start | test("^[0-9]{4,}$")) and ($root | startswith("/"))) |
           [.[] | select(.id.targetConfigured and .configured.testSize) |
             (.id.targetConfigured.label | main) as $label |
@@ -215,9 +218,11 @@ runs:
             . as $configuration | $mnemonic[.] // empty |
             select(test("^[^/]+$") and . != "." and . != "..") | . as $output |
             select($finished | any(. == [$label, $configuration] or . == [$label, $output] or . == [$label, null]) | not) |
-            ["\($start[:-3]).\($start[-3:])", $label, $output, $path, $root]] |
+            ["\($start[:-3]).\($start[-3:])", $label, $output, $path, $root,
+             ($owned | map(select(startswith($path + "/")) | ltrimstr($path + "/")) |
+              if length == 0 then "" else tojson | @base64 end)]] |
           unique[] | @tsv')
-        while IFS=$'\t' read -r start label mnemonic path root; do
+        while IFS=$'\t' read -r start label mnemonic path root subtrees; do
           [ -n "$label" ] || continue
           # localExecRoot names Bazel's execution tree, not the workspace's convenience links.
           # Check each component below it before entering the source directory; find's default
@@ -240,15 +245,30 @@ runs:
             echo "bazel-test: $label has no result in $mnemonic in the BEP file, and no testlogs directory at $dir"
             continue
           fi
+          # Another configured target can own a directory below this target's logs.
+          # Prune those directories in both walks, without restricting this target's own output.
+          prune=()
+          if [ -n "$subtrees" ]; then
+            nested_paths=$(jq -nr --arg encoded "$subtrees" '$encoded | @base64d | fromjson | .[]')
+            while IFS= read -r child; do
+              [ -n "$child" ] || continue
+              child="./$child"
+              child=${child//\\/\\\\}
+              child=${child//\*/\\*}
+              child=${child//\?/\\?}
+              child=${child//\[/\\[}
+              prune+=(-type d -path "$child" -prune -o)
+            done <<<"$nested_paths"
+          fi
           # A file that cannot be listed or copied fails the step, naming the directory; the files
           # that can be are still kept. Only a listing and a copy that both succeeded print how
           # many files were kept, since after a failure that count is not what unfinished/ holds.
           failed=
-          count=$(cd "$dir" && find . -type f -newermt "@$start" -printf . | wc -c) || failed=listed
+          count=$(cd "$dir" && find . "${prune[@]}" -type f -newermt "@$start" -printf . | wc -c) || failed=listed
           if [ "${count:-0}" -gt 0 ]; then
             kept="$OUT/unfinished/$mnemonic/$path"
             mkdir -p "$kept" &&
-              (cd "$dir" && find . -type f -newermt "@$start" -exec cp --parents -t "$kept" -- {} +) ||
+              (cd "$dir" && find . "${prune[@]}" -type f -newermt "@$start" -exec cp --parents -t "$kept" -- {} +) ||
               failed="${failed:+$failed and }copied"
           fi
           if [ -n "$failed" ]; then
