@@ -284,17 +284,56 @@ function sublistAt(item: Item, at: number): List | undefined {
   return list?.type === "list" && start !== undefined && start === at ? list : undefined;
 }
 
-/** The newline key on an empty item, one that holds nothing beyond its marker line and nothing
- *  there after its marker but maybe an empty task's box, `[ ]` or `[x]` (`empty`), whose line
- *  starts at `start` and whose marker `head` reads, with the caret at `caret`, as the Proof
- *  editor's Enter in an empty item. The last item of a sublist moves out one level as Shift+Tab
- *  moves it (`itemTabEdit`), and the caret ends at the end of its marker line. A bare marker gets
- *  the space after it that typing into the item needs. An empty task stays a task, as the editor
- *  lifts one: its moved line keeps the blanks after its box, which becomes unchecked, or gets one
- *  space where none follow it, so the words typed there are the task's. Where the parent item
- *  holds blocks after the sublist, the key changes nothing: the editor's Enter there puts them in
- *  a new item after the moved one, whose marker would go on a line of those blocks. Any other
- *  empty item loses its marker, a task's box with it, and its line
+/** Whether the box's own reading of a chain of empty items under an item's words
+ *  (`isEmptyItemChain`) holds `read`, the item whose marker line starts at `line` in `written`, on
+ *  that line or in the item it stands in. Dispatch's readers read no item there, so the box's
+ *  reading decides, as difference (2) of R7 lets it. */
+function chainHolds(written: string, line: number, read: Located | undefined): boolean {
+  const holder = read?.parent?.position?.start.offset;
+  return (
+    read !== undefined &&
+    (isEmptyItemChain(written, line) ||
+      (holder !== undefined && isEmptyItemChain(written, lineStart(written, holder))))
+  );
+}
+
+/** Where only the box reads a marker-only ancestor before a lift, no raw original can be the
+ *  basis for the check. The lifted item is judged at its destination in the text `edit` writes. Raw
+ *  and box readings may differ in ancestor depth there, but must name the same marker, quotes and
+ *  source holder, and end the item at the same place. Where the raw reading cannot name the box's
+ *  holder, a chain the box alone reads holds the item, and that reading decides (`chainHolds`). */
+function readsLiftedItem(text: string, edit: NewlineEdit): boolean {
+  const written = `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;
+  const line = lineStart(written, edit.caret);
+  const lifted = caretLineItem(written, line, edit.caret, boxBlocks(written));
+  if (lifted === undefined) return false;
+  const { found, head } = lifted;
+  const raw = caretLineItem(written, line, head.at + head.token.length, readerBlocks(written));
+  if (
+    raw?.head.at === head.at &&
+    raw.found.quotes === found.quotes &&
+    raw.found.parent?.position?.start.offset === found.parent?.position?.start.offset &&
+    blockEnd(written, raw.found.item) === blockEnd(written, found.item)
+  ) {
+    return true;
+  }
+  return chainHolds(written, line, found);
+}
+
+/** The newline key on an empty marker line, nothing after the marker but maybe an empty task's
+ *  box, `[ ]` or `[x]` (`empty`), whose line starts at `start` and whose marker `head` reads, with
+ *  the caret at `caret`, as the Proof editor's Enter there: on an empty item, one that holds
+ *  nothing beyond that line, or on the last item of a sublist that opens with a sublist of its
+ *  own, where its parent holds nothing after its sublist (`newlineEdit`). The last item of a
+ *  sublist moves out one level, with what it holds, as Shift+Tab moves it (`itemTabEdit`), and the
+ *  caret ends at the end of its marker line, where Dispatch's readers, or the box's reading of a
+ *  chain of empty items, must read it as that item (`readsLiftedItem`). A bare marker gets the
+ *  space after it that typing into the item needs. An empty task stays a task, as the editor lifts
+ *  one: its moved line keeps the blanks after its box, which becomes unchecked, or gets one space
+ *  where none follow it, so the words typed there are the task's. Where the parent item holds
+ *  blocks after the sublist, the key changes nothing: the editor's Enter there puts them in a new
+ *  item after the moved one, whose marker would go on a line of those blocks. Any other empty item
+ *  loses its marker, a task's box with it, and its line
  *  becomes a paragraph line: in a sublist, of the parent item, at that item's content column; at
  *  the first level, outside the list. A blank line, inside the item's quotes, then goes between
  *  that line and each line with words right before and after it, so the words typed there are a
@@ -326,12 +365,13 @@ function emptyItemEdit(
       const moved = rest === "" ? "" : `[ ]${rest.slice(3) || " "}`;
       const lineEnd = lift.map(head.end) - lift.start;
       const restStart = lineEnd - rest.length;
-      return {
+      const edit = {
         caret: lift.start + restStart + moved.length,
         end: lift.end,
         start: lift.start,
         text: `${lift.replacement.slice(0, restStart)}${moved}${lift.replacement.slice(lineEnd)}`,
       };
+      return found.item.children[0]?.type !== "list" || readsLiftedItem(text, edit) ? edit : still;
     }
   }
   // The empty item leaves no block.
@@ -807,14 +847,7 @@ function emptyMarkerEdit(
     }
   }
   const chained = intendedItem(written, boxBlocks(written), at, token, found, parent);
-  const holder = chained?.parent?.position?.start.offset;
-  if (
-    chained !== undefined &&
-    (isEmptyItemChain(written, line) ||
-      (holder !== undefined && isEmptyItemChain(written, lineStart(written, holder))))
-  ) {
-    return edit;
-  }
+  if (chainHolds(written, line, chained)) return edit;
   return { caret, end: caret, start: caret, text: "" };
 }
 
@@ -943,7 +976,9 @@ function emptyMarkerEdit(
  *  runs of both, the span keeps its fence and its code goes on the new item's first line as GFM
  *  reads it, each line ending in it written as one space and each column of a later line past
  *  its containers' kept, so GFM reads the editor's code span there (`newItemCodeSpan`).
- *  An empty item, one that holds nothing beyond its marker line, is `emptyItemEdit`'s. A list item
+ *  An empty item, one that holds nothing beyond its marker line, is `emptyItemEdit`'s, and so is
+ *  the last item of a sublist whose marker line holds nothing after its marker and that opens with
+ *  a sublist, where its parent holds nothing after its own sublist. A list item
  *  line is a line of the item's own paragraph only: undefined on a line of a heading, a quote, a
  *  table or code inside the item, its marker line included where that block starts there, as
  *  `- # Title`, `- > a b`, `- ```js` or `- | a | b |` (`blockLines`): there the newline is the
@@ -957,7 +992,14 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const { found, head, lead, nodes, offset, paragraph, start, tree } = located;
   const end = blockEnd(text, found.item);
   if (end === undefined) return undefined;
-  if (head.empty && end <= head.end) return emptyItemEdit(text, start, caret, found, head);
+  const heldList =
+    paragraph?.type === "list" &&
+    found.parent !== undefined &&
+    found.list.children.at(-1) === found.item &&
+    found.after.length === 0;
+  if (head.empty && (end <= head.end || heldList)) {
+    return emptyItemEdit(text, start, caret, found, head);
+  }
   const words = head.at + head.token.length + head.padding.length;
   // A task's box, `[ ]` or `[x]`, with words right after it, as in `[x]Zed`, as plain text: the
   // paragraph opens with a text node that starts with it, while a box that opens a link, as in

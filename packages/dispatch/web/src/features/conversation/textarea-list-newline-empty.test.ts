@@ -1,10 +1,10 @@
 /**
  * The newline key on an empty item: at the first level it ends the list, on the last item of a
- * sublist it moves the item out, in the middle of a sublist it leaves a paragraph of the parent,
- * and on a blank marker line of an item that holds more it splits the item, at the start of its
- * words where they open on the next line. Where the text it would write reads another block
- * otherwise, or the parent of an empty last item holds blocks after its sublist, it changes
- * nothing.
+ * sublist it moves the item out, with a sublist the item opens with, in the middle of a sublist it
+ * leaves a paragraph of the parent, and on a blank marker line of any other item that holds more it
+ * splits the item, at the start of its words where they open on the next line. Where the text it
+ * would write reads another block otherwise, or the parent of an empty last item holds blocks after
+ * its sublist, it changes nothing.
  */
 
 import { expect, test } from "bun:test";
@@ -16,8 +16,10 @@ import {
   gfmItems,
   gfmTree,
   itemWords,
+  type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
 import { itemRuns, pressedNewline, pressNewline, type Run, typeZed } from "./textarea-list-fixture";
+import { boxBlocks } from "./textarea-list-source";
 
 /** The blocks GFM reads in the first list item of `markdown`, in order: each paragraph as its
  *  words, a task's box not among them, and each other block as its type. */
@@ -86,6 +88,137 @@ for (const [name, before, at, after, caret, words] of [
     ).toEqual([...words]);
   });
 }
+
+// The original raw tree reads the empty ancestor as a heading underline. Lifting must establish
+// that item's own destination without splitting it or losing the list it already holds.
+for (const [name, before, at, after, caret] of [
+  [
+    "H-lift-bullet-marker",
+    "- Alpha\n  - \n    - Bravo\n      - Charlie",
+    10,
+    "- Alpha\n- \n  - Bravo\n    - Charlie",
+    10,
+  ],
+  [
+    "H-lift-bullet-end",
+    "- Alpha\n  - \n    - Bravo\n      - Charlie",
+    12,
+    "- Alpha\n- \n  - Bravo\n    - Charlie",
+    10,
+  ],
+  [
+    "H-lift-num-marker",
+    "- Alpha\n  - \n    1. Bravo\n       1. Charlie",
+    10,
+    "- Alpha\n- \n  1. Bravo\n     1. Charlie",
+    10,
+  ],
+  [
+    "H-lift-num-end",
+    "- Alpha\n  - \n    1. Bravo\n       1. Charlie",
+    12,
+    "- Alpha\n- \n  1. Bravo\n     1. Charlie",
+    10,
+  ],
+  [
+    "H-lift-quote-marker",
+    "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie",
+    14,
+    "> - Alpha\n> - \n>   - Bravo\n>     - Charlie",
+    14,
+  ],
+  [
+    "H-lift-quote-end",
+    "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie",
+    16,
+    "> - Alpha\n> - \n>   - Bravo\n>     - Charlie",
+    14,
+  ],
+  [
+    "H-lift-blank-marker",
+    "- Alpha\n  - \n    - Bravo\n\n      - Charlie",
+    10,
+    "- Alpha\n- \n  - Bravo\n\n    - Charlie",
+    10,
+  ],
+  [
+    "H-lift-blank-end",
+    "- Alpha\n  - \n    - Bravo\n\n      - Charlie",
+    12,
+    "- Alpha\n- \n  - Bravo\n\n    - Charlie",
+    10,
+  ],
+] as const) {
+  test(`${name}: the newline key lifts an empty last sub-item with its descendants`, () => {
+    const edited = pressedNewline(before, at);
+    expect(edited).toEqual({ caret, text: after });
+    expect(gfmItems(edited.text)).toEqual([
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", "", 2, null],
+      ["Charlie", "Bravo", 3, null],
+    ]);
+    const typed = typeZed(edited.text, edited.caret);
+    expect(gfmItems(typed)).toEqual([
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", "Zed", 2, null],
+      ["Charlie", "Bravo", 3, null],
+    ]);
+    expect(blockWords(firstItem(gfmTree(typed), (item) => itemWords(item) === "Zed"))).toEqual([
+      "Zed",
+      "list",
+    ]);
+  });
+}
+
+/** The list items the box reads in `markdown` (`boxBlocks`), each with its own words, its parent
+ *  item's words or null for an item in no other item, and how many items hold it with itself
+ *  counted, as `gfmItems` reads GFM's: the box reads a line of markers alone under an item's words
+ *  as empty items, where GFM reads a heading's underline. */
+function boxItems(markdown: string): readonly (readonly [string, string | null, number])[] {
+  const items: (readonly [string, string | null, number])[] = [];
+  const walk = (nodes: readonly MarkdownNode[], parent: string | null, depth: number) => {
+    for (const node of nodes) {
+      const words = node.type === "listItem" ? itemWords(node) : undefined;
+      const inner = words === undefined ? depth : depth + 1;
+      if (words !== undefined) items.push([words, parent, inner]);
+      walk(node.children ?? [], words ?? parent, inner);
+    }
+  };
+  walk(boxBlocks(markdown), null, 0);
+  return items;
+}
+
+// GFM reads no item for the chain's empty item that the lifted item's new holder is, and keeps
+// Alpha a heading, so the item's place and the list it holds are read through the box.
+test("the newline key lifts an empty sub-item with its descendants inside a chain of empty items", () => {
+  const before = "- Alpha\n  - \n    - \n      - \n        - Bravo\n          - Charlie";
+  const after = "- Alpha\n  - \n    - \n    - \n      - Bravo\n        - Charlie";
+  const edited = pressedNewline(before, 28);
+  expect(edited).toEqual({ caret: 26, text: after });
+  expect(boxItems(edited.text)).toEqual([
+    ["Alpha", null, 1],
+    ["", "Alpha", 2],
+    ["", "", 3],
+    ["", "", 3],
+    ["Bravo", "", 4],
+    ["Charlie", "Bravo", 5],
+  ]);
+  const typed = typeZed(edited.text, edited.caret);
+  expect(boxItems(typed)).toEqual([
+    ["Alpha", null, 1],
+    ["", "Alpha", 2],
+    ["", "", 3],
+    ["Zed", "", 3],
+    ["Bravo", "Zed", 4],
+    ["Charlie", "Bravo", 5],
+  ]);
+  expect(blockWords(firstItem(gfmTree(typed), (item) => itemWords(item) === "Zed"))).toEqual([
+    "Zed",
+    "list",
+  ]);
+});
 
 // On an empty item of the first level, one that holds nothing beyond its marker line, the newline
 // key ends the list wherever the caret stands on the line, as the editor's Enter does: the item's
@@ -647,11 +780,9 @@ for (const [before, at, after, caret, items] of [
   });
 }
 
-// An item is empty only when it holds nothing beyond its marker line. On a blank marker line
-// whose item holds more, but no words on the next line (below), nothing after the marker but
-// maybe a task's box, the newline key splits the item as the editor's Enter does: the line keeps
-// an empty item, and the new item of the same list takes everything the item held. The caret ends
-// at the end of the new item's marker line.
+// At the first level an empty marker line can still hold a list, so removing its marker would
+// discard that item's holder. The newline key splits it instead, leaving an empty item above the
+// new item that takes its content.
 for (const [before, after, caret, items] of [
   [
     "- \n  - B",
