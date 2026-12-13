@@ -33,9 +33,9 @@
 #     when a setting is not the one asked for, and added to the service step's services; its smoke
 #     images, built where a test of the part inherits ENVOY_SMOKE_IMAGE or
 #     ENVOY_SMOKE_HELD_PORT_IMAGE and not otherwise, the held-port image on the listener image, a
-#     failed build refused by name, and each variable passed to the ordinary run; natsd and the
-#     listener, built once where a test of the part inherits LEGION_ENVOY_STACK_BIN and not
-#     otherwise, a failed build refused by name, and the directory exported to the ordinary run,
+#     failed build refused by name, and each variable passed to the ordinary run; natsd,
+#     fixturebuckets and the listener, built once where a test of the part inherits
+#     LEGION_ENVOY_STACK_BIN and not otherwise, a failed build refused by name, and the directory exported to the ordinary run,
 #     never written to runtime.bazelrc; gh_read_test's
 #     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
 #     refused by name; the PostgreSQL 18 client, installed where the part holds api_group2_test and
@@ -952,15 +952,15 @@ check "names it" \
   "$(contains "$err" "building the image ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag (//packages/envoy/infra/host/heldportwrapper:heldport_image) failed")"
 check "records only the listener image" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test")"
 
-new_case "prepare builds natsd and the listener once where tests of the part inherit LEGION_ENVOY_STACK_BIN, and the ordinary run's environment holds the directory"
+new_case "prepare builds natsd, fixturebuckets and the listener once where tests of the part inherit LEGION_ENVOY_STACK_BIN, and the ordinary run's environment holds the directory"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$smoke_role_test\", \"$nats_stall_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "says which tests it builds them for" \
   "$(is "$(has "$out" "  $smoke_role_test") $(has "$out" "  $nats_stall_test")" "true true")"
-check "builds both once, in packages/envoy, by the command envoy-stack.ts names, into the leg's stack directory" \
-  "$(is "$go_calls" "envoy build -o $temp/$stack_bin/ ./internal/testnats/cmd/natsd ./cmd/listener")"
+check "builds the three once, in packages/envoy, by the command envoy-stack.ts names, into the leg's stack directory" \
+  "$(is "$go_calls" "envoy build -o $temp/$stack_bin/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener")"
 check "makes the directory" "$(is "$(test -d "$temp/$stack_bin" && echo yes || echo no)" yes)"
 check "runs no Bazel test for it" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
 check "records the variable, its directory and the tests it built them for" \
@@ -979,13 +979,13 @@ check "the ordinary run's environment holds the directory, for the tests that in
   "$(is "$(grep '^stack ' <<<"$calls")" "stack LEGION_ENVOY_STACK_BIN=$temp/$stack_bin")"
 check "the leg built the stack once in all, in prepare" "$(is "$(count "$go_calls" " build ")" 1)"
 
-new_case "a failed build of natsd and the listener fails prepare by name"
+new_case "a failed build of the Envoy stack binaries fails prepare by name"
 select_leg test-arm64 1 "[\"$smoke_role_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all STUB_GO_BUILD_EXIT=1
 leg prepare test-arm64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the build and the test that starts the stack" \
-  "$(contains "$err" "building natsd and the listener (go build -o $temp/$stack_bin/ ./internal/testnats/cmd/natsd ./cmd/listener in packages/envoy) failed, so the tests that start them cannot run: $smoke_role_test")"
+  "$(contains "$err" "building natsd, fixturebuckets and the listener (go build -o $temp/$stack_bin/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener in packages/envoy) failed, so the tests that start them cannot run: $smoke_role_test")"
 check "records no stack directory" "$(is "$(test -e "$temp/leg/envoy-stack" && echo yes || echo no)" no)"
 
 new_case "prepare stamps the leg's runs where a target of the part links the contract order, leaving origin/main alone"

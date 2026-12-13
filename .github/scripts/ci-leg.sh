@@ -22,8 +22,8 @@
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
 # files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
 # uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
-# SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd and the
-# listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
+# SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd,
+# fixturebuckets and the listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
 # is called from.
 #
 # The job's steps call the subcommands in this order (no step condition reads the manifest or the
@@ -76,10 +76,11 @@
 #             leg/images, one `<variable>=<tag> <label>...` line each; every later subcommand
 #             exports each variable leg/images records, so the ordinary and daily runs pass it to
 #             the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
-#             (the same query), natsd and the listener the Envoy stacks start, built once into
-#             $RUNNER_TEMP/envoy-stack-bin, before any test runs, with the command
+#             (the same query), natsd, fixturebuckets and the listener the Envoy stacks start,
+#             built once into $RUNNER_TEMP/envoy-stack-bin, before any test runs, with the command
 #             packages/envoy-client/test/envoy-stack.ts names (`go build -o <dir>/
-#             ./internal/testnats/cmd/natsd ./cmd/listener` in packages/envoy), so no stack builds
+#             ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener`
+#             in packages/envoy), so no stack builds
 #             them beside rows that read real clocks; failing the leg by name when the build fails,
 #             and recorded with those tests in leg/envoy-stack, one
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
@@ -386,8 +387,9 @@ cmd_prepare() {
       //packages/envoy/infra/host/heldportwrapper:heldport_image
   fi
   # The tests that start an Envoy stack (packages/envoy-client/test/envoy-stack.ts) and the role
-  # takeover smoke start natsd and the listener from the directory LEGION_ENVOY_STACK_BIN names and
-  # build neither, so no build runs beside their rows that read real clocks.
+  # takeover smoke start natsd, fixturebuckets and the listener from the directory
+  # LEGION_ENVOY_STACK_BIN names and build none of them, so no build runs beside their rows that
+  # read real clocks.
   local stack
   stack=$(inheritors LEGION_ENVOY_STACK_BIN)
   if [ -n "$stack" ]; then
@@ -529,7 +531,7 @@ build_image() {
   printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
 }
 
-# build_envoy_stack <tests, one a line>: builds natsd and the listener once into
+# build_envoy_stack <tests, one a line>: builds natsd, fixturebuckets and the listener once into
 # $RUNNER_TEMP/envoy-stack-bin, by the command packages/envoy-client/test/envoy-stack.ts names, in
 # packages/envoy, and fails the leg by name when the build fails. It exports LEGION_ENVOY_STACK_BIN
 # to the builds after it, and records it with the tests in leg/envoy-stack, from which each later
@@ -537,11 +539,11 @@ build_image() {
 build_envoy_stack() {
   local readers=$1 dir=$RUNNER_TEMP/envoy-stack-bin named
   named=$(paste -sd ' ' - <<<"$readers")
-  echo "ci-leg: $job leg $leg: building natsd and the listener once into $dir (LEGION_ENVOY_STACK_BIN), for:"
+  echo "ci-leg: $job leg $leg: building natsd, fixturebuckets and the listener once into $dir (LEGION_ENVOY_STACK_BIN), for:"
   sed 's/^/  /' <<<"$readers"
   mkdir -p "$dir"
-  (cd packages/envoy && go build -o "$dir/" ./internal/testnats/cmd/natsd ./cmd/listener) ||
-    fail "building natsd and the listener (go build -o $dir/ ./internal/testnats/cmd/natsd ./cmd/listener in packages/envoy) failed, so the tests that start them cannot run: $named"
+  (cd packages/envoy && go build -o "$dir/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener) ||
+    fail "building natsd, fixturebuckets and the listener (go build -o $dir/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener in packages/envoy) failed, so the tests that start them cannot run: $named"
   export "LEGION_ENVOY_STACK_BIN=$dir"
   mkdir -p "$legdir"
   printf 'LEGION_ENVOY_STACK_BIN=%s %s\n' "$dir" "$named" > "$legdir/envoy-stack"
