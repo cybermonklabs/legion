@@ -340,10 +340,11 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	}
 	deleted, answered, err := m.consumers.DeleteAnswered(ctx, sessionID, listed)
 	// The messages the consumer still owed are expired, session_gone, counted here where the
-	// delete took them: the clean stop's, the reaper's and the sweep's deletes all come through
-	// here, even when the selection record's later clear fails. A delete that found no consumer,
-	// or whose own answer was lost, proves no expiry. A session that registers again within the
-	// stream's age receives the messages again from the recorded floor, after a hand-over.
+	// delete took them: the clean stop's, the reaper's, the sweep's and the retry's deletes all
+	// come through here, even when the selection record's later clear fails. A delete that found no
+	// consumer, or whose own answer was lost, proves no expiry. A session that registers again
+	// within the stream's age receives the messages again from the recorded floor, after a
+	// hand-over.
 	if deleted.Deleted {
 		m.outcomes.expired(expirySessionGone, deleted.Owed)
 	}
