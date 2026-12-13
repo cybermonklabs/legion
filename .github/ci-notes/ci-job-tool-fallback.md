@@ -14,9 +14,7 @@ In the text moved here, "this file" refers to the workflow,
 The steps of `.github/workflows/ci.yaml#tool-fallback` job, in a file of its own.
 ci.yaml's job of the same id calls this file, and that caller keeps `needs: [changes, ci-images]`
 and the whole `if:` that decides whether these steps run, so this file carries no `if:` of its
-own. The notes on that job,
-.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
-say what the proof is and why it is permanent.
+own.
 
 The split keeps this job's steps out of ci.yaml: on a pull request a change to this file runs
 this job whole, beside tool-fallback-arm and the jobs whose targets read every workflow file
@@ -142,8 +140,9 @@ says what keeps this checkout here.
 On a pull request it is the event's `base.sha`.
 On a merge group it is main's commit under the group, which the step before the checkout finds
 with .github/scripts/edited-migrations-base.sh, and not the event's `base_sha`, the head of the
-group ahead: every step that checks a merge group's change against a base reads that one commit
-(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+group ahead: every step that checks a merge group's change against a base reads that one commit.
+On a staging dispatch it is the changes job's resolved `migration-base`; the job refuses an empty base before checkout.
+An ordinary dispatch continues to use the head.
 
 ## Why the package's blob is read for every mirrored row
 
@@ -288,9 +287,8 @@ change lands on main: the base would then be this tree, each primary would meet 
 fault, each second source would reach the real ghcr — whose blobs redirect to
 pkg-containers.githubusercontent.com, which this fault leaves alone on purpose — or the
 real npm, PyPI or get.pulumi.com, every one of them would succeed, and this step would
-fail every pull request and merge group that selects this job. On a workflow_dispatch
-the `ref:` of the `Check out the merge base the negative control installs from` step falls through to github.sha, the head itself, so that control is wrong
-already.
+fail every pull request and merge group that selects this job. On an ordinary workflow dispatch
+the checkout falls through to github.sha, the head itself, so that control is wrong already.
 A dead port rather than a manifest with its `second_source` rows deleted: a row with no
 second source makes ci_tools__second_source refuse the empty field, so the install would
 fail for the wrong reason — it would prove the helper rejects an empty field, not that

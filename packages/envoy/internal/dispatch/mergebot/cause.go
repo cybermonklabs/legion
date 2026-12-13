@@ -60,9 +60,8 @@ const (
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
 //     rules, macros and module extensions, and the files the module extensions read).
-//     These match the GlobalFile rule in tools/bazelci/repositoryinputs/global.go.
-//   - global_dirs: optional directories whose files reach every target. The current producer
-//     writes an empty list and adds the files actually executed by CI to each target's inputs.
+//   - global_dirs: optional directories whose files reach every target. The producer
+//     may write an empty list and add the files actually executed by CI to each target's inputs.
 //   - packages: every Bazel package of the job's checkout, as the directory, relative to the
 //     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
 //     command's --deleted_packages names is no package (its files are plain files of the package
@@ -71,9 +70,8 @@ const (
 //     status (the test summary's overall status: FLAKY, FAILED, TIMEOUT, REMOTE_FAILURE or
 //     FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and failed to build)
 //     and inputs: the repository files the target reads, sorted, relative to the workspace.
-//     They must cover the walk of tools/bazelci/cmd/bazel-replay/graph.go (Graph.Files) over
-//     `bazel query 'deps(<the leg's failed targets>)' --output=streamed_jsonproto` at the job's
-//     checkout: each source file of the main repository in the target's transitive closure, and
+//     They must cover `bazel query 'deps(<the leg's failed targets>)' --output=streamed_jsonproto`
+//     at the job's checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
 //     the file each ends at, and each file under a directory among them; and the files and tools
 //     executed by the staging CI, since changes there change how the target runs.

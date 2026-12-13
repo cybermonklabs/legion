@@ -147,14 +147,19 @@ unmatched_selects=$(with_units "$selects" typecheck worker-image)
 # harness, and step_summary is what ci-ok.sh wrote to it.
 run_ci_ok() {
   local merge_group=()
+  local observed=$1
+  if [ "${bot_staging:-false}" = true ] && [ "${private_names_result:-success}" != absent ]; then
+    observed=$(jq --arg result "${private_names_result:-success}" '. + {"private-names": {result: $result, outputs: {}}}' <<<"$observed")
+  fi
   [ -z "${merge_group_only+set}" ] || merge_group=("MERGE_GROUP_ONLY=$merge_group_only")
   local pr_schedule=()
   [ -z "${pull_request_on_schedule+set}" ] || pr_schedule=("PULL_REQUEST_ON_SCHEDULE=$pull_request_on_schedule")
   : > "$work/step-summary"
   set +e
   out=$(env PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS="$1" EVENT="${2:-pull_request}" SELECTED_BY="$selected_by" \
+    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS="$observed" EVENT="${2:-pull_request}" SELECTED_BY="$selected_by" \
     PULL_REQUEST_ONLY="$pull_request_only" "${pr_schedule[@]}" "${merge_group[@]}" ALWAYS_RUN="${3:-$always_run}" \
+    BOT_STAGING="${bot_staging:-false}" \
     GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
   status=$?
   set -e
@@ -274,6 +279,42 @@ for event in pull_request workflow_dispatch; do
     "$(contains "$out" "^worker-image: skipped (not selected: it runs only on merge_group or schedule, and this run is $event)\$")"
   check "$event: reports no error" "$(is "$(contains "$out" '::error::')" false)"
 done
+echo "case: a staging dispatch requires merge-group-only work"
+bot_staging=true
+for result in skipped failure; do
+  run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped "worker-image=$result" docs=skipped)" workflow_dispatch
+  check "$result fails" "$(is "$status" 1)"
+  check "$result names worker-image" "$(contains "$out" "^::error::worker-image ended $result, but changes selected it")"
+done
+run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)" workflow_dispatch
+check "a successful image passes" "$(is "$status" 0)"
+unset bot_staging
+echo "case: staging requires the public private-name scan"
+bot_staging=true
+for result in skipped failure absent; do
+  private_names_result=$result
+  run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)" workflow_dispatch
+  check "$result fails" "$(is "$status" 1)"
+done
+unset bot_staging private_names_result
+echo "case: a selected staging two-builds caller fails the verdict"
+saved_selected_by=$selected_by
+selected_by=$(jq -c '. + {"dispatch-two-builds":"dispatch_two_builds"}' <<<"$selected_by")
+two_selects=$(jq -c '. + {"dispatch_two_builds":"true"}' <<<"$selects")
+bot_staging=true
+for result in success failure; do
+  run_ci_ok "$(needs success "$two_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped "dispatch-two-builds=$result")" workflow_dispatch
+  if [ "$result" = success ]; then expected=0; else expected=1; fi
+  check "$result gives verdict $expected" "$(is "$status" "$expected")"
+done
+unset bot_staging
+selected_by=$saved_selected_by
+echo "case: the public scan remains outside an ordinary dispatch verdict"
+ordinary=$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped private-names=skipped)
+run_ci_ok "$ordinary" workflow_dispatch
+check "ordinary dispatch passes" "$(is "$status" 0)"
+
+
 
 echo "case: worker-image's output is true on a merge group, so changes selected it"
 run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)" merge_group
@@ -617,12 +658,11 @@ check "keeps it a failure" \
 # The memory-guard case-proof consumer waits for its producer, but reads its artifacts through the
 # shared evaluator rather than running tests again or only forwarding a result; its gate on its
 # producer's plan, with its evaluator, proof and dependency identity, is checked below.
-# .github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller
 gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml
 sys.path.insert(0, sys.argv.pop(1))
-from ci_ok_classes import pull_request_held_back
+from ci_ok_classes import _needs, pull_request_held_back
 from workflow_expressions import Evaluator, resolved_matrix
 from workflow_conditions import condition_text, enclosed, top_level_conjuncts
 root, caller, legs, removed = pathlib.Path(sys.argv[1]).resolve(), *sys.argv[2:]
@@ -641,21 +681,38 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"CONFIGURED_GROUP(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
-def case_proof_consumer(job, condition):
-    if (caller != "daemon-go" or units(job) or job.get("needs") != "daemon-go-legs"
-            or condition != "!cancelled() && needs.daemon-go-legs.outputs.memory_guard_kill_retry == 'planned'"):
+# A stable proof's job (.github/ci-notes/ci-job-daemon-go.md#the-held-merge-close-proof)
+# runs no unit: it waits for the one job of this file that produces the proof's unit and runs while
+# that job's plan step planned the proof, so its if: reads that step's state and no unit, and
+# ci_ok_classes validates it as a receipt of that producer. It counts as no gate of its own only
+# in exactly that shape: `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where
+# <output> is the state of the producer's ci-unit-result step in plan mode for the proof the job
+# evaluates, and the job holds no unit of its own. It contains only checkout and the evaluator,
+# whose inputs bind the same proof, changes and producer result.
+PLANNED = re.compile(r"!cancelled\(\) && needs\.([\w-]+)\.outputs\.([\w-]+) == 'planned'")
+CI_UNIT_RESULT = "./.github/actions/ci-unit-result"
+def proof_job(job, condition):
+    match = PLANNED.fullmatch(condition)
+    if not match or _needs(job) != [match[1]] or not isinstance(called.get(match[1]), dict) or units(job):
         return False
     steps = job.get("steps") or []
-    readers = [step for step in steps if step.get("uses") == "./.github/actions/ci-unit-result"]
-    return (len(readers) == 1 and readers[0].get("with") == {
-        "proof": "memory-guard-kill-retry",
-        "changes": "${{ inputs.ci-ok-changes }}",
-        "result": "${{ needs.daemon-go-legs.result }}",
-    } and all(step.get("uses") == "./.github/actions/ci-unit-result"
-              or str(step.get("uses", "")).startswith("actions/checkout@") for step in steps))
+    readers = [step.get("with") or {} for step in steps
+               if isinstance(step, dict) and step.get("uses") == CI_UNIT_RESULT]
+    producer = called[match[1]]
+    state = re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.outputs\.state \}\}", str((producer.get("outputs") or {}).get(match[2], "")))
+    plans = [step.get("with") or {} for step in producer.get("steps") or []
+             if isinstance(step, dict) and state and step.get("id") == state[1] and step.get("uses") == CI_UNIT_RESULT]
+    return (len(readers) == 1 and bool(readers[0].get("proof")) and len(plans) == 1
+            and plans[0].get("mode") == "plan" and readers[0] == {
+                "proof": plans[0].get("proof"),
+                "changes": "${{ inputs.ci-ok-changes }}",
+                "result": f"${{{{ needs.{match[1]}.result }}}}",
+            } and all(isinstance(step, dict) and (
+                step.get("uses") == CI_UNIT_RESULT
+                or str(step.get("uses", "")).startswith("actions/checkout@")) for step in steps))
 def own_if(job_id, job):
     condition = condition_text(job.get("if", ""))
-    if not condition or case_proof_consumer(job, condition):
+    if not condition or proof_job(job, condition):
         return False
     if job_id in holds:
         if holds[job_id] is None:
@@ -745,7 +802,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "every gate preserves its source units or the exact validated placement guard/projection; only the identified evidence consumer may gate on its producer's plan" \
+  check "every gate preserves its source units or the exact validated placement guard/projection; only the identified evidence consumers may gate on their producer's plan" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'
@@ -831,6 +888,7 @@ from workflow_conditions import condition_text
 from workflow_expressions import Evaluator
 document = yaml.safe_load((Path(sys.argv[1]).parent / "workflows/ci.yaml").read_text())
 context = {"github": {"event_name": sys.argv[2], "run_attempt": sys.argv[3]},
+           "inputs": {"merge-bot-staging": "false"},
            "needs": {"changes": {"result": "success", "outputs": {"worker_image": sys.argv[4]}}}}
 print(str(Evaluator(context).evaluate(condition_text(document["jobs"]["worker-image"]["if"]))).lower())
 PY

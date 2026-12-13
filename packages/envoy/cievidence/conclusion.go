@@ -84,3 +84,11 @@ func (c Conclusion) IsExactFailure() bool { return c == ConclusionFailure }
 // Recovery uses this distinction to retain its own-timeout evidence rather
 // than treating it as an outside cancellation.
 func (c Conclusion) IsExactTimeout() bool { return c == ConclusionTimedOut }
+
+// RanNothing reports whether the run did no work: GitHub concluded it skipped. This is narrower
+// than ClassNoResult, which also includes neutral: a neutral run ran and its job chose that
+// conclusion. A skipped run says nothing of its check's verdict beside a run of the same name that
+// did run, so readers that keep that verdict use this test rather than the no-result class.
+func (c Conclusion) RanNothing() bool {
+	return c == ConclusionSkipped
+}

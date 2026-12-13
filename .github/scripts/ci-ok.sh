@@ -48,9 +48,8 @@
 # the failed job again, and ci-ok passed both times. A merge_group run of ci.yaml is never
 # re-run at all: every job of a re-run attempt of a merge-group run but the `ci-ok` and `pr-title`
 # jobs skips, each held back by a term of its own `if:`, deliberately, because a group is tested
-# once, and a pull request the queue removed is tested again when it is added again
-# (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries says
-# which term). Those two jobs run on such an attempt, because each is named for a required check and
+# once, and a pull request the queue removed is tested again when it is added again. Those two
+# jobs run on such an attempt, because each is named for a required check and
 # a skipped job's check run is a passing required check; a step of each fails the attempt before
 # this script judges anything, so the run of skips it leaves never reaches this verdict.
 #
@@ -230,7 +229,8 @@ fi
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
 (.changes.outputs // {}) as $out
-| def selection($job): selection($job; $map; $out; $pr; $pr_schedule; $mg; $event);
+| def selection($job): selection($job; $map; $out; $pr; $pr_schedule; $mg;
+    if $event == "workflow_dispatch" and $bot_staging == "true" then "merge_bot_staging" else $event end);
   def killed($job): $shutdown | any(. == $job);
   def result($job; $result):
     if $result == "failure" and killed($job) then "cancelled" else $result end;
@@ -259,6 +259,9 @@ include "ci-ok";
        | ["error", "changes did not produce a complete configured plan (needs.changes.outputs.planner_failed is not false), so this run cannot pass"]),
       (select(($out.held_back | try (fromjson | type == "object") catch false) != true)
        | ["error", "changes has no valid held-work projection, so this run cannot pass"])
+    elif $job == "private-names" and $event == "workflow_dispatch" and $bot_staging == "true" then
+      ["info", "private-names: \($result)"],
+      (select($result != "success") | ["error", "private-names ended \($result); staging requires its public scan"])
     elif ($always | any(. == $job)) then
       ["info", "\($job): \($result)"],
       (select($result != "success")
@@ -279,13 +282,14 @@ include "ci-ok";
     end;
   . as $needs
   | ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
-    ($needs | to_entries[] | rows(.key; .value.result // "absent")),
+    ($needs | to_entries[] | select(.key != "private-names" or ($event == "workflow_dispatch" and $bot_staging == "true")) | rows(.key; .value.result // "absent")),
+    (select($event == "workflow_dispatch" and $bot_staging == "true" and ($needs | has("private-names") | not)) | rows("private-names"; "absent")),
     ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
     (($needs | keys_unsorted[]) as $job | $held_names[$job][]?
      | ["not_run", "not run at this head: \(.) (reached by the tool, held back on a pull request; \(queue_runs))"])
 | @tsv
 JQ
-rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
+rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --arg bot_staging "${BOT_STAGING:-false}" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
   --argjson pr_schedule "$PULL_REQUEST_ON_SCHEDULE" --argjson mg "$MERGE_GROUP_ONLY" \
   --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" \
   --argjson held_names "$held_names" "$program" <<<"$NEEDS")
