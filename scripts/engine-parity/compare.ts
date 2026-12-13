@@ -41,7 +41,7 @@ import {
   vocabularyOf,
 } from "./closed.ts";
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
-import { dataProof } from "./data-proof.ts";
+import { tagClasses } from "./data-proof.ts";
 import { createParityEngine, type JSONNode, readBlockSchema } from "./engine.ts";
 import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
 import { holdsStandaloneBR, type ReplacementConsequence, tagAlone } from "./html-paragraph.ts";
@@ -913,8 +913,14 @@ function readTree(record: DumpRecord | undefined): JSONNode | undefined {
   return record?.reads?.parse?.tree ?? record?.reads?.display_latest?.tree;
 }
 
-/** The stored-text classes of a text in both parsers' trees at the base. */
-function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONNode) {
+/** The stored-text classes of a text in both parsers' trees at the base, and the head's writing of
+ *  it where the head wrote one. */
+function treeClasses(
+  markdown: string,
+  reference: DumpRecord,
+  engineTree?: JSONNode,
+  headWriting?: string
+) {
   const pmdocTree = readTree(reference);
   const blockHtml = reference.reads?.parse?.refusal?.classes?.includes("ErrBlockHTML") ?? false;
   return {
@@ -933,7 +939,7 @@ function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONN
       ? replacementConsequence(replacementReference?.edit, replacementCandidate?.edit)
       : undefined,
     tableRowLine: tableRowLine(markdown, pmdocTree, engineTree),
-    dataProof: dataProof(pmdocTree, engineTree),
+    ...tagClasses(pmdocTree, engineTree, headWriting),
   };
 }
 
@@ -1102,7 +1108,10 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
     // candidate.
     const engine = browsers ? browser : stage === 1 ? candidate : undefined;
     if (engine && input.md !== undefined) {
-      Object.assign(result, treeClasses(input.md, reference, readTree(engine)));
+      Object.assign(
+        result,
+        treeClasses(input.md, reference, readTree(engine), candidate.write?.markdown)
+      );
     }
     if (input.md !== undefined) {
       const fieldsOf = (record: DumpRecord): Record<string, FieldAnswer | undefined> => {

@@ -13,7 +13,13 @@ import {
   QUOTE_MARKER_LINE_CLASS,
 } from "./autolink-ends.ts";
 import { BLOCK_CUT_CLASS, type BlockCuts, TRAILING_CODE_LINES_CLASS } from "./block-cuts.ts";
-import { DATA_PROOF_CLASS, type DataProof } from "./data-proof.ts";
+import {
+  DATA_DISPATCH_CLASS,
+  DATA_PROOF_CLASS,
+  type DataProof,
+  type DataProofResult,
+  PROOF_KINDS,
+} from "./data-proof.ts";
 import {
   HTML_AFTER_BREAK_CLASS,
   HTML_BLOCK_LINE_CLASS,
@@ -56,12 +62,16 @@ export interface RecordResult {
   /** "A paragraph read as code, a table, a list, a quote or a heading": a line right after a
    *  table's last row. */
   tableRowLine?: TableRowLine;
-  /** Written authored, flagged or approved tags, read as inline HTML or as marks. */
-  dataProof?: { reading: DataProof; kinds: ("authored" | "flagged" | "approved")[] };
+  /** Written data-proof tags and written data-dispatch="ask" tags, read as inline HTML or as
+   *  marks, and whether the head's writing keeps them. */
+  dataProof?: DataProofResult;
+  dataDispatch?: DataProofResult;
+  /** A written data-dispatch tag of a kind the schema has no mark for: a defect, counted apart. */
+  dispatchUnknown?: true;
   /** Each class main refuses by its own words: [class, field, main's answer, the head's]. */
   mainRefusals?: [string, string, MainAnswer, HeadAnswer][];
   /** A text within the store's 1 MiB bound: whether each revision's rendering is over it. */
-  rendering?: { base: boolean; head: boolean };
+  rendering?: { base?: boolean; head: boolean };
   /** A text the head stores as other bytes it reads back: each class main refuses those bytes
    *  with, and whether main refused the original text with it too. */
   mixedBuild?: [string, boolean][];
@@ -96,6 +106,14 @@ interface HardBreakHtml extends Presence {
   indentationAlone: number;
 }
 
+const READING_COLUMNS: Record<DataProof, string> = {
+  pmdocHtmlEngineMark: "main HTML, engine mark",
+  bothMark: "both mark",
+  bothHtml: "both HTML",
+  other: "other",
+};
+const TAG_COLUMNS = ["texts", ...Object.values(READING_COLUMNS)];
+
 const presence = (): Presence => ({ texts: 0, pmdocOnly: 0, engineOnly: 0, both: 0 });
 
 /** Counts a text held by one tree, the other or both. */
@@ -124,14 +142,17 @@ export class Counts {
   tagAlone: Record<string, Record<TagAlone | "texts", number>> = {};
   brReplacements: Record<string, Partial<Record<ReplacementConsequence, number>>> = {};
   tableRowLine: Record<string, Record<TableRowLine | "texts", number>> = {};
-  dataProof: Record<
-    string,
-    Record<DataProof | "texts" | "authored" | "flagged" | "approved", number>
-  > = {};
-  dataProofOutcomes: Record<string, number> = {};
+  /** Per tag class (data-proof.ts), per input class: the texts by reading and kind, and whether
+   *  the head's writing kept a tag. */
+  tags: Record<string, Record<string, Record<string, number>>> = {};
+  tagOutcomes: Record<string, number> = {};
+  dispatchUnknown: Record<string, number> = {};
   mainRefusalTexts: Record<string, number> = {};
   mainRefusalFields: Record<string, number> = {};
-  rendering: Record<string, { texts: number; base: number; head: number; headOnly: number }> = {};
+  rendering: Record<
+    string,
+    { texts: number; base: number; head: number; headOnly: number; baseMissing: number }
+  > = {};
   mixedRewritten: Record<string, number> = {};
   mixedRefusals: Record<string, { texts: number; originalRead: number; originalRefused: number }> =
     {};
@@ -208,12 +229,13 @@ export class Counts {
         (this.mainRefusalTexts[`${group}\t${name}`] ?? 0) + 1;
     }
     if (result.rendering) {
-      this.rendering[group] ??= { texts: 0, base: 0, head: 0, headOnly: 0 };
+      this.rendering[group] ??= { texts: 0, base: 0, head: 0, headOnly: 0, baseMissing: 0 };
       const row = this.rendering[group];
       row.texts++;
       if (result.rendering.base) row.base++;
       if (result.rendering.head) row.head++;
-      if (result.rendering.head && !result.rendering.base) row.headOnly++;
+      if (result.rendering.head && result.rendering.base === false) row.headOnly++;
+      if (result.rendering.head && result.rendering.base === undefined) row.baseMissing++;
     }
     if (result.mixedBuild) {
       this.mixedRewritten[group] = (this.mixedRewritten[group] ?? 0) + 1;
@@ -226,10 +248,14 @@ export class Counts {
         else row.originalRead++;
       }
     }
-    if (result.dataProof) {
+    for (const [name, tags] of [
+      [DATA_PROOF_CLASS, result.dataProof],
+      [DATA_DISPATCH_CLASS, result.dataDispatch],
+    ] as const) {
+      if (!tags) continue;
       for (const [field, kind] of result.outcomes) {
-        const key = `${group}\t${field}\t${kind}`;
-        this.dataProofOutcomes[key] = (this.dataProofOutcomes[key] ?? 0) + 1;
+        const key = `${name}\t${group}\t${field}\t${kind}`;
+        this.tagOutcomes[key] = (this.tagOutcomes[key] ?? 0) + 1;
       }
     }
     if (result.snippetFence) {
@@ -327,21 +353,31 @@ export class Counts {
       this.tableRowLine[group].texts++;
       this.tableRowLine[group][result.tableRowLine]++;
     }
-    this.dataProof[group] ??= {
-      texts: 0,
-      pmdocHtmlEngineMark: 0,
-      bothMark: 0,
-      bothHtml: 0,
-      other: 0,
-      authored: 0,
-      flagged: 0,
-      approved: 0,
-    };
-    if (result.dataProof) {
-      this.dataProof[group].texts++;
-      this.dataProof[group][result.dataProof.reading]++;
-      for (const kind of result.dataProof.kinds) this.dataProof[group][kind]++;
+    for (const [name, tags, kinds] of [
+      [DATA_PROOF_CLASS, result.dataProof, PROOF_KINDS],
+      [DATA_DISPATCH_CLASS, result.dataDispatch, ["ask"]],
+    ] as const) {
+      this.tags[name] ??= {};
+      const byGroup = this.tags[name];
+      byGroup[group] ??= Object.fromEntries(
+        [...TAG_COLUMNS, ...kinds, "head keeps a tag", "head drops the tag"].map((column) => [
+          column,
+          0,
+        ])
+      );
+      const row = byGroup[group];
+      if (!tags) continue;
+      row.texts = (row.texts ?? 0) + 1;
+      const reading = READING_COLUMNS[tags.reading];
+      row[reading] = (row[reading] ?? 0) + 1;
+      for (const kind of tags.kinds) row[kind] = (row[kind] ?? 0) + 1;
+      if (tags.headKeepsTag !== undefined) {
+        const column = tags.headKeepsTag ? "head keeps a tag" : "head drops the tag";
+        row[column] = (row[column] ?? 0) + 1;
+      }
     }
+    this.dispatchUnknown[group] ??= 0;
+    if (result.dispatchUnknown) this.dispatchUnknown[group]++;
   }
 
   /** The printed tables: the kinds and the table of input class and field, then in a counts-only
@@ -381,10 +417,13 @@ export class Counts {
       lines.push(
         "",
         `${RENDERING_LIMIT_CLASS}: stored texts within the 1 MiB bound whose rendering is over it`,
-        "input class\ttexts compared\tmain's rendering over\tthe head's rendering over\tthe head's alone"
+        "input class\ttexts the head renders\tmain's rendering over\tthe head's rendering over\t" +
+          "the head's alone\tmain did not render but the head's is over"
       );
       for (const [group, row] of byKey(this.rendering)) {
-        lines.push(`${group}\t${row.texts}\t${row.base}\t${row.head}\t${row.headOnly}`);
+        lines.push(
+          `${group}\t${row.texts}\t${row.base}\t${row.head}\t${row.headOnly}\t${row.baseMissing}`
+        );
       }
     }
     if (Object.keys(this.mixedRewritten).length > 0) {
@@ -509,20 +548,29 @@ export class Counts {
     for (const [group, row] of byKey(this.blockCuts)) {
       lines.push(`${group}\t${row.trailingWhitespaceTexts}\t${row.trailingWhitespaceCodeLines}`);
     }
+    for (const [name, heading] of [
+      [DATA_PROOF_CLASS, "literal data-proof authored, flagged, approved or comment tags"],
+      [DATA_DISPATCH_CLASS, "literal data-dispatch ask tags"],
+    ] as const) {
+      const byGroup = this.tags[name] ?? {};
+      const columns = Object.keys(Object.values(byGroup)[0] ?? {});
+      lines.push("", `${name}: ${heading} in stored text`, ["input class", ...columns].join("\t"));
+      for (const [group, row] of byKey(byGroup)) {
+        lines.push([group, ...columns.map((column) => row[column] ?? 0)].join("\t"));
+      }
+      const prefix = `${name}\t`;
+      const outcomes = byKey(this.tagOutcomes).filter(([key]) => key.startsWith(prefix));
+      if (outcomes.length > 0) {
+        lines.push("", `${name}: caller outcomes`, "input class\tfield\tkind\ttexts");
+        for (const [key, texts] of outcomes) lines.push(`${key.slice(prefix.length)}\t${texts}`);
+      }
+    }
     lines.push(
       "",
-      `${DATA_PROOF_CLASS}: literal data-proof authored, flagged or approved tags in stored text`,
-      "input class\ttexts\tmain HTML, engine mark\tboth mark\tboth HTML\tother\tauthored\tflagged\tapproved"
+      "data-dispatch tags of a kind with no mark (a defect, no reading class)",
+      "input class\ttexts"
     );
-    for (const [group, row] of byKey(this.dataProof)) {
-      lines.push(
-        `${group}\t${row.texts}\t${row.pmdocHtmlEngineMark}\t${row.bothMark}\t${row.bothHtml}\t${row.other}\t${row.authored}\t${row.flagged}\t${row.approved}`
-      );
-    }
-    if (Object.keys(this.dataProofOutcomes).length > 0) {
-      lines.push("", `${DATA_PROOF_CLASS}: caller outcomes`, "input class\tfield\tkind\ttexts");
-      for (const [key, texts] of byKey(this.dataProofOutcomes)) lines.push(`${key}\t${texts}`);
-    }
+    for (const [group, texts] of byKey(this.dispatchUnknown)) lines.push(`${group}\t${texts}`);
     return lines;
   }
 }

@@ -59,7 +59,7 @@ test("the tests set unions head and base files, including removed engine answers
   }
 });
 
-test("inventories retain every address probe and every attention projection", () => {
+test("inventories retain every address probe, attention projection and inherited refusal", () => {
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "parity-archive-test."));
   try {
     const command = Bun.spawnSync(
@@ -94,6 +94,22 @@ test("inventories retain every address probe and every attention projection", ()
       false
     );
     expect(matrix.some((row) => row.id.endsWith("named/feff-fdd0-go-regression"))).toBe(true);
+    const refused = inputs.filter((row) => row.source === "inherited:projection-read-error");
+    const written = inputs.filter(
+      (row) => row.source === "inherited:projection-read-error-written"
+    );
+    expect(refused).toHaveLength(162);
+    expect(written).toHaveLength(162);
+    expect(refused.some((row) => JSON.stringify(row.tree).includes('"type":"math_inline"'))).toBe(
+      false
+    );
+    expect(
+      written.find(
+        (row) =>
+          row.id ===
+          "inherited:projection-read-error-written:nested/footnote/strike:space/whole/quote/adjacent"
+      )?.md
+    ).toBe("> $x$[^n1]\n\n[^n1]: ~~~~&#x20;\n");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
