@@ -876,6 +876,17 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if len(slots) != 1 || slots[0].Issue != slot.Issue || slots[0].Index != slot.Index || !slots[0].AdmittedAt.Equal(slot.AdmittedAt) {
 			t.Fatalf("slots = %#v, want %#v", slots, slot)
 		}
+		// The read of one issue's slot (HoldsSlot) answers the same as a scan of every slot for
+		// that issue, and is no project read: a fact of one tree asks it under its own key
+		// (RelayParkedDecision's WaitsForSlot).
+		holds, err := records.HoldsSlot(ctx, tx, slot.Issue)
+		must(t, err)
+		if !holds {
+			t.Fatalf("HoldsSlot(%s) = false, want true: it holds slot %d", slot.Issue, slot.Index)
+		}
+		if holds, err := records.HoldsSlot(ctx, tx, "LEGION-NOSLOT"); err != nil || holds {
+			t.Fatalf("HoldsSlot(LEGION-NOSLOT) = %t, %v, want false and no error", holds, err)
+		}
 		// The slotted read admission makes on every pass (the pass rule on admit's
 		// Admission.Apply) returns the whole issue record, every column the issue read returns, so
 		// a column added to the issue is never left out of it.
