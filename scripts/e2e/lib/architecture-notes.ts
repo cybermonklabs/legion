@@ -12,7 +12,7 @@ export const noKind = "-";
  *  text, so a note behind two opens no front matter. A note that opens with no front matter, or
  *  whose depends_on is neither form, throws naming `file`. */
 export function edgesOf(file: string, text: string): Map<string, string> {
-  const front = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?(?:\n|$)/.exec(text);
+  const front = /^\uFEFF?---\r?\n((?:[^\n]*\n)*?)---\r?(?:\n|$)/.exec(text);
   if (front === null) throw new Error(`${file} opens with no front matter`);
   let fields: unknown;
   try {
