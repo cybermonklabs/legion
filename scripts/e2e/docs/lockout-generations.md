@@ -29,9 +29,9 @@ In an issue pod, use a clone under `$TMPDIR` and the pod's own `LEGION_TEST_PG_D
 | --- | --- |
 | 1 | Runtime reports A gone while A stays connected; A receives no shutdown before B's first hello, then receives shutdown and ends within its grace plus five seconds; B binds after A closes and within two minutes of its first hello, and answers `get_state`; refusals and the one successful stop-write record name the claim and both generations; A's one stale `StreamClosed` is dropped, with no process probe from A's close until B is ready |
 | 2 | A second shim C using B's boot token is refused with the claim and both generations, receives no frame, keeps running, and does not replace B's registration |
-| 3 | Stubborn A2 stays running and bound for ten minutes while the newer shim stays refused; A2's reported end charges exactly one launch failure, logged before the newer's first hello, as any death does; from that hello no later generation or launch failure appears; the registration deadline is held; one fleet alert names both generations five minutes after the first hello, with a ninety-second allowance; the same controller session holds its role live at both ends, receives at least one stored tick in the window and receives no daemon notice naming the claim; a stored message that names a source session was sent by an agent session, not the daemon, and is counted and left out |
+| 3 | Stubborn A2 stays running and bound for ten minutes while the newer shim stays refused; A2's reported end charges exactly one launch failure, logged before the newer's first hello, as any death does; from that hello no later generation or launch failure appears; the registration deadline is held; one fleet alert names both generations five minutes after the first hello, with a ninety-second allowance; the same controller session holds its role live at both ends, receives at least one stored tick in the window and receives no daemon notice naming the claim; a stored message that names a source session was sent by an agent session, not the daemon, and is left out, each with a line naming its stream sequence, its session, when and on which subject it was stored, and whether it names the claim |
 | 4 | Hold A2's redials and cut its connection; the newer binds within two minutes; release A2, whose stale redial receives shutdown before closing and whose process ends within its grace plus five seconds; the newer remains bound |
-| 5 | Repeat the lock-out on the third claim, restarting the daemon between cut and release; the newer binds after restart; A3 is recognised as stale, told to stop and ends, with no `unknown boot token` refusal |
+| 5 | Repeat the lock-out on the third claim, restarting the daemon between cut and release; the newer binds after restart; A3 is recognised as stale, told to stop and ends, with no `unknown boot token` refusal; where A3 gets no stop frame, as over the base, the step reads twenty seconds of A3's redials after the restart instead, each refused with nothing sent, and fails at `stop-frame` saying how they were refused and whether A3 still runs |
 | 6 | A never-minted token gets at least three `unknown boot token` refusals over twenty seconds, no frame, and leaves its shim running |
 
 The controller wakes every thirty seconds during the proof.
@@ -53,14 +53,15 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 The revision must be in the checkout's history.
 The script creates a detached worktree under `$TMPDIR` and lays this checkout's `internal/testenvoy`, every `rig_*_test.go`, `localruntime_live_test.go`, `lockout_live_test.go`, `testdata/rig` and `lib/live-rig-grants.go` over it.
 The daemon, `legion` and plugins remain the base's.
-It installs the worktree's Bun dependencies and runs step 1 alone, then removes the worktree.
+It installs the worktree's Bun dependencies and runs step 1 alone, then step 5 alone, each on a rig of its own, then removes the worktree.
 No new production Go symbol appears in the driver, so it compiles over the base.
 
-The control passes only when step 1 fails at `stop-frame`, with both `got no stop frame` and `already bound to a live stream` in its failure sentence.
-The sentence also says whether A's connection ended during the ninety-second wait or remained open through it.
-A build failure, a skipped test, a different assertion failure, an unexpected step-1 pass or failed teardown fails the control.
+The control passes only when both steps fail at `stop-frame`.
+Step 1's failure sentence holds both `got no stop frame` and `already bound to a live stream`, and says whether A's connection ended during the ninety-second wait or remained open through it.
+Step 5's sentence says that after the daemon restart A3's redials were refused `` `unknown boot token` `` and that A3 was still running at the window's end: the base's restarted daemon no longer knows a replaced launch's boot token.
+A build failure, a skipped test, a different assertion failure, an unexpected pass of either step or failed teardown fails the control.
 Its final line is `lockout generations negative control: PASS in <n>s (evidence: <dir>)` on success.
 
 `LOCKOUT_GENERATIONS_EVIDENCE_DIR` selects the kept evidence directory; otherwise the script creates one under `$TMPDIR`.
-It holds `negative-control.log` for the control, plus `base-tree.log`, and the rig's `transcript.log`, `proof.log`, `daemon.log`, `model.txt`, listener build and pin records, `grants.json`, `nats.log` and pane logs.
+It holds `negative-control.log` for the control, plus `base-tree.log`, and the rig's `transcript.log`, `proof.log`, `daemon.log`, `model.txt`, listener build and pin records, `grants.json`, `nats.log` and pane logs of step 1's run; `step5/` holds the same records of step 5's run.
 `LIVE_RIG_TEST_TIMEOUT` sets the driver's timeout, default ninety minutes, and `LEGION_E2E_NATS_BIN` can name an existing `nats-server` instead of installing the shared library's pin.

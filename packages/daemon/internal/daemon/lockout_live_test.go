@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -314,8 +315,9 @@ func (r *lockoutLive) olderHoldsTenMinutes() {
 		// The rig's agents run on a model and may message the controller themselves, naming their
 		// claim in the sender's roles. Such a message names its source session; the daemon's
 		// publishes name none (rig_launch_test.go), and only those are its notices.
-		if storedSourceSession(stored.data) != "" {
+		if session := storedSourceSession(stored.data); session != "" {
 			sessions++
+			r.note("left out stored message %d of session %s: stored %s on %s, names %s: %v", stored.seq, session, clockAt(stored.at), stored.subject, token, strings.Contains(string(stored.data), string(token)))
 			continue
 		}
 		notice, ok := noticeIn(stored.data)
@@ -363,14 +365,14 @@ func (r *lockoutLive) olderHoldsTenMinutes() {
 	r.a2, r.b2 = a2, b2
 }
 
-// storedSourceSession is the source session a stored envelope names (listenerwire.Envelope's
-// source_session): the session that sent it, and "" for a publish that names none, as the
-// daemon's do.
+// storedSourceSession is the source session a stored envelope names: the session that sent it, and
+// "" for a publish that names none, as the daemon's do, or for data that is no envelope, which the
+// strict check then reads.
 func storedSourceSession(data []byte) string {
-	var envelope struct {
-		SourceSession string `json:"source_session"`
+	var envelope listenerwire.Envelope
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return ""
 	}
-	_ = json.Unmarshal(data, &envelope)
 	return envelope.SourceSession
 }
 
@@ -429,7 +431,8 @@ func (r *lockoutLive) restartKeepsTheOlderRefused() {
 	r.rt.detach(token)
 	b3 := r.awaitNextLaunch(token, a3)
 	bHello := r.awaitHello(b3.spec.BootToken, b3.at, launchWait)
-	if stop, told := r.awaitFrameOn(a3.spec.BootToken, bound.id, shimwire.TypeShutdown, bHello, stopFrameWait); !told || !stop.dropped {
+	stop, told := r.awaitFrameOn(a3.spec.BootToken, bound.id, shimwire.TypeShutdown, bHello, stopFrameWait)
+	if told && !stop.dropped {
 		r.fails("stop-frame", "A3 got no dropped stop frame after the newer hello")
 	}
 	r.relay.hold(a3.spec.BootToken)
@@ -446,6 +449,9 @@ func (r *lockoutLive) restartKeepsTheOlderRefused() {
 	}
 	released := time.Now()
 	r.relay.release(a3.spec.BootToken)
+	if !told {
+		r.baseRedialsUnknown(a3, b3, bHello, from, released)
+	}
 	redial := r.awaitRedialToldToStop(a3, released)
 	ended := r.awaitEnd(a3, redial.stop.Add(shimGrace+rigAllowance))
 	refused := r.awaitRefusal(from, token, refusedStale, a3.spec.Generation, time.Minute)
@@ -456,6 +462,43 @@ func (r *lockoutLive) restartKeepsTheOlderRefused() {
 		r.fails("stale-after-restart", "the restarted daemon logged unknown boot token: %s", describe(unknown[0]))
 	}
 	r.note("A3 cut %s, daemon stopped %s, serving %s; newer bound %s; A3 redial %s, stop %s, ended %s; %s", clockAt(cut), clockAt(stopped), clockAt(serving), clockAt(bConn.ackAt), clockAt(redial.conn.helloAt), clockAt(redial.stop), clockAt(ended), describe(*refused))
+}
+
+// baseRedialsUnknown reads, over production code that sent A3 no stop frame, what the restarted
+// daemon makes of A3's redials: it no longer knows A3's replaced boot token, so it refuses each as
+// unknown and sends nothing, and A3's shim keeps running. It always ends the step at stop-frame,
+// saying what it read, which the script's base control holds the base to.
+func (r *lockoutLive) baseRedialsUnknown(a3, b3 *localPane, bHello time.Time, from int, released time.Time) {
+	time.Sleep(unknownTokenWindow)
+	windowEnd := time.Now()
+	var redials []relayConn
+	for _, c := range r.relay.connsOf(a3.spec.BootToken) {
+		if c.held || c.helloAt.Before(released) || c.closedAt.IsZero() {
+			continue
+		}
+		if !c.ackAt.IsZero() || len(c.toShim) != 0 {
+			r.fails("base-redial-refused", "%s was answered: acked %s, sent %s", c.label(), clockAt(c.ackAt), c.typesToShim())
+		}
+		r.note("A3 redial %s: hello %s, closed %s", c.label(), clockAt(c.helloAt), clockAt(c.closedAt))
+		redials = append(redials, c)
+	}
+	refusals := r.logsFrom(from, func(rec loggedRecord) bool {
+		return strings.HasPrefix(rec.Message, rejectedHelloPrefix) && !rec.at.Before(released)
+	})
+	for _, rec := range refusals {
+		if rec.Message != refusedUnknown {
+			r.fails("base-redial-refused", "a hello after A3's release was refused for another reason: %s", describe(rec))
+		}
+		r.note("%s", describe(rec))
+	}
+	if len(redials) < 3 || len(refusals) < len(redials) {
+		r.fails("base-redial-refused", "A3 made %d refused redials and the daemon logged %d refused hellos in %s after its release; want at least three redials, each refused", len(redials), len(refusals), unknownTokenWindow)
+	}
+	if !a3.running() {
+		r.fails("base-older-keeps-running", "A3 (pid %d) ended while its redials were refused", a3.pid)
+	}
+	r.fails("stop-frame", "A3 (generation %d) got no stop frame within %s of the newer's (generation %d) first hello at %s; after the daemon restart its %d redials were refused `unknown boot token`, %d refusals from %s to %s, with nothing sent, and A3 was still running at the window's end at %s",
+		a3.spec.Generation, stopFrameWait, b3.spec.Generation, clockAt(bHello), len(redials), len(refusals), clockAt(refusals[0].at), clockAt(refusals[len(refusals)-1].at), clockAt(windowEnd))
 }
 
 func (r *lockoutLive) unmintedTokenRuns() {

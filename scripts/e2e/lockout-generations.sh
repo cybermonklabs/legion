@@ -24,9 +24,11 @@
 # TMPDIR. lib/live-rig.sh describes the remaining inputs and the checks around the proof.
 #
 # --base-commit <rev> makes a temporary worktree with this checkout's rig and driver laid over
-# the base's production code and plugins, and runs step 1 alone. The control passes only if the
-# step fails at stop-frame, saying both "got no stop frame" and "already bound to a live stream",
-# through its ninety-second window or until A's connection ends. Evidence is kept and named.
+# the base's production code and plugins, and runs step 1 alone, then step 5 alone, each on a rig
+# of its own. The control passes only if each step fails at stop-frame: step 1 saying both "got no
+# stop frame" and "already bound to a live stream", through its ninety-second window or until A's
+# connection ends; step 5 saying that after the daemon restart A3's redials were refused
+# "unknown boot token" and A3 was still running. Evidence is kept and named.
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
 . "$(dirname "$0")/lib/subreaper.sh"
@@ -54,6 +56,7 @@ fi
 
 test_name=TestTheCurrentProcessWinsItsWorkerStreamLive
 step1='step1-the-older-process-is-told-to-stop-and-the-newer-binds'
+step5='step5-after-a-daemon-restart-the-older-process-is-still-refused-and-told'
 rig_files=(
   "$root"/packages/daemon/internal/testenvoy
   "$root"/packages/daemon/internal/daemon/rig_*_test.go
@@ -77,8 +80,27 @@ control_cleanup() {
     "lockout generations negative control: FAIL at $check after $((SECONDS - started))s (evidence: $base_evidence)"
 }
 
+# stop_frame_failure STEP LABEL LOG holds that STEP failed at its stop frame in LOG, and sets
+# stop_line to its outcome line and stop_detail to its stop-frame sentence.
+stop_frame_failure() {
+  local step=$1 label=$2 log=$3
+  grep -q "^== $step\$" "$log" 2>/dev/null ||
+    fail "the run over $base_sha reached no $label; see $(dirname "$log")/transcript.log"
+  stop_line=$(grep -m1 -E "^(ok|FAIL) $step( |$)" "$log") ||
+    fail "$label over $base_sha came to no outcome; see $log"
+  case "$stop_line" in
+    "FAIL $step at stop-frame ("*) ;;
+    "ok $step "*) fail "$label passed over $base_sha, so the control did not distinguish the base" ;;
+    *) fail "$label failed over $base_sha elsewhere than at its stop frame: $stop_line" ;;
+  esac
+  stop_detail=$(grep -m1 -E 'lockout_live_test\.go:[0-9]+: stop-frame: ' "$log") ||
+    fail "$label's failure carries no stop-frame sentence; see $log"
+  note "$stop_line"
+  note "${stop_detail#"${stop_detail%%[![:space:]]*}"}"
+}
+
 negative_control() {
-  local base_sha status file line detail
+  local base_sha file
   started=$SECONDS
   base_evidence=${LOCKOUT_GENERATIONS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-lockout-generations-base-evidence.XXXXXXXX")}
   mkdir -p "$base_evidence"
@@ -103,11 +125,37 @@ negative_control() {
   note "worktree $base_sha in $base_tree, with this checkout's rig and driver: ${rig_files[*]}"
   pass
 
+  base_proof "$step1" lockout-generations-base "$base_evidence"
+  begin negative-control
+  stop_frame_failure "$step1" 'step 1' "$base_evidence/proof.log"
+  case "$stop_detail" in
+    *"got no stop frame"*"already bound to a live stream"*"until A's connection ended at"*) ;;
+    *"got no stop frame"*"already bound to a live stream"*"through the window, and A's connection had not ended"*) ;;
+    *) fail "step 1's stop-frame sentence does not describe the expected lock-out: $stop_detail" ;;
+  esac
+  pass
+
+  mkdir -p "$base_evidence/step5"
+  base_proof "$step5" lockout-generations-base-step5 "$base_evidence/step5"
+  begin negative-control-step5
+  stop_frame_failure "$step5" 'step 5' "$base_evidence/step5/proof.log"
+  case "$stop_detail" in
+    *"got no stop frame"*"redials were refused \`unknown boot token\`"*"A3 was still running at the window's end"*) ;;
+    *) fail "step 5's stop-frame sentence does not describe the expected restart: $stop_detail" ;;
+  esac
+  pass
+  run_end
+}
+
+# base_proof STEP SLUG EVIDENCE runs STEP alone over the base tree, ending the control where the
+# run itself failed.
+base_proof() {
+  local step=$1 slug=$2 evidence=$3 status
   set +e
   (
     set -e
     root=$base_tree
-    live_rig_proof "lockout generations at ${base_sha:0:12}" lockout-generations-base "^$test_name\$/^$step1\$" "$base_evidence" fail gateway
+    live_rig_proof "lockout generations at ${base_sha:0:12}" "$slug" "^$test_name\$/^$step\$" "$evidence" fail gateway
   )
   status=$?
   set -e
@@ -115,28 +163,6 @@ negative_control() {
     check='base-run'
     exit "$status"
   fi
-
-  begin negative-control
-  grep -q "^== $step1\$" "$base_evidence/proof.log" 2>/dev/null ||
-    fail "the run over $base_sha reached no step 1; see $base_evidence/transcript.log"
-  line=$(grep -m1 -E "^(ok|FAIL) $step1( |$)" "$base_evidence/proof.log") ||
-    fail "step 1 over $base_sha came to no outcome; see $base_evidence/proof.log"
-  case "$line" in
-    "FAIL $step1 at stop-frame ("*) ;;
-    "ok $step1 "*) fail "step 1 passed over $base_sha, so the control did not distinguish the base" ;;
-    *) fail "step 1 failed over $base_sha elsewhere than at its stop frame: $line" ;;
-  esac
-  detail=$(grep -m1 -E 'lockout_live_test\.go:[0-9]+: stop-frame: ' "$base_evidence/proof.log") ||
-    fail "step 1's failure carries no stop-frame sentence; see $base_evidence/proof.log"
-  case "$detail" in
-    *"got no stop frame"*"already bound to a live stream"*"until A's connection ended at"*) ;;
-    *"got no stop frame"*"already bound to a live stream"*"through the window, and A's connection had not ended"*) ;;
-    *) fail "step 1's stop-frame sentence does not describe the expected lock-out: $detail" ;;
-  esac
-  note "$line"
-  note "${detail#"${detail%%[![:space:]]*}"}"
-  pass
-  run_end
 }
 
 if [ -z "$base_commit" ]; then
