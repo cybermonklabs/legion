@@ -212,10 +212,12 @@ test("a send held through a reload is resumed under its key, and delivered once 
 // A broadcast is keyed too, and the same loss of an answer is the same outcome: Dispatch made the
 // broadcast and sent every recipient their copy, and the repeat under that key is answered with it
 // rather than making a second one.
-// No `@pr` tag: this row's claim is made on the lane by broadcast.e2e.ts's identical-send row,
-// whose repeat under the same key is answered the original broadcast, and by the send row above,
-// whose answer is lost and tried again under its key, and on the client by the broadcast's unit
-// rows. It runs on the full lane at the merge queue and the nightly.
+// This row carries no `@pr` tag, because the pull-request lane is at its row budget, so it runs on
+// the full lane alone. No row of the pull-request lane drives a broadcast whose answer is lost
+// through to the replayed broadcast's page: the lost-answer send above is a session message, and
+// broadcast.e2e.ts's second identical send repeats it from the test after the page has moved on.
+// SLOW(>=2s): the row seeds two live sessions, opens the Agents page, and waits until the server
+// has delivered the replayed broadcast to both of them.
 test("a broadcast whose answer is lost is tried again under its key, and each agent hears it once", async ({
   browser,
 }) => {
