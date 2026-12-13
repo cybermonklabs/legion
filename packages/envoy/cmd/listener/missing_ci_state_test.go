@@ -36,6 +36,7 @@ func TestAWriteThatNeedsTheCIStateBucketAnswers503WhileItIsMissing(t *testing.T)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
+	provisionCIEvidence(t, conn)
 	listener := startListenerProcess(t, binary, uri, "ci-state-missing",
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+secret, "ENVOY_REVIEWER_APP_ID=1")
 	t.Cleanup(func() {
