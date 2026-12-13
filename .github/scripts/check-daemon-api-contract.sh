@@ -59,8 +59,7 @@
 # base instead and no event is read: a merge group's run sets it, and a test, or an author, checks
 # a commit of a scratch repository with it. The head is HEAD, read as committed, not off the disk.
 #
-# With the no-base fact CI_COMPARISON_KIND=none
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), rules 1, 2, 5 and 6, which
+# With the no-base fact CI_COMPARISON_KIND=none, rules 1, 2, 5 and 6, which
 # compare the change with its base, print that they have none and refuse nothing; rules 3 and 4,
 # which read HEAD alone, and the read of L run as ever. The check then exits 0 where HEAD passes
 # them and 1 where it does not.
@@ -131,7 +130,7 @@ CORRECTION = re.compile(r"^//\s+Correction:")
 # range), whatever the case. The one number is also named with the verbs the repository's
 # fragments use, `contract is <n>`, `contract stays <n>` and `contract moves to <n>`, and with up to
 # three words before the verb that say which number it is (`contract fixture is <n>`, `contract
-# this plugin declares is <n>`): a fragment that says its number so names it as surely.
+# this plugin declares is <n>`). Fourteen-digit values are entry ids, not contract numbers.
 # check-fragment-contracts.sh reads fragments with the same pattern.
 NAMED = re.compile(
     r"\bcontract(?:(?:\s+[a-z]+){0,3}?\s+(?:is|stays|moves\s+to))?\s+(\d+)"
@@ -524,6 +523,8 @@ def named(text: str) -> list[tuple[int, int, int]]:
     for match in NAMED.finditer(text):
         group = 1 if match.group(1) is not None else 2
         for number in re.finditer(r"\d+", match.group(group)):
+            if len(number.group()) == 14:
+                continue
             at = match.start(group) + number.start()
             found.append((int(number.group()), at, text.count("\n", 0, at) + 1))
     return found

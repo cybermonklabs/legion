@@ -2,9 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
-The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
 
 ## What the unit step counts and skips
 
@@ -18,7 +16,7 @@ A missing run of a table package is `database_skips=UNKNOWN` and fails.
 A leg holding no table package reports `database_skips=NONE`, while a failed test of any package fails the leg.
 The other units of this workflow keep their Bazel execution.
 
-The native command's anchored `--skip` leaves the following rows to the existing modelled units:
+The native command's anchored `--skip` leaves the following rows out of the unit legs:
 
 - the two tests of the web app's display-tree fixture: without `--check`
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
@@ -29,7 +27,13 @@ The native command's anchored `--skip` leaves the following rows to the existing
   targets of its skips unit, in one build and environment, and whose `test.log` its count step reads
   ([What the backend count counts](#what-the-backend-count-counts));
 
-- the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
+- the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads;
+
+- the two released-client tests of `cmd/cipherd`.
+  `TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs an actual released scalar introspection client against this checkout's broker.
+  `TestThePreviousScalarProducerResponse` runs that client against the same release's own broker and captures its answers.
+  Each skips unless `BROKER_TEST_RELEASED_CLIENT` names a built release, so here each would be a skip the count fails on.
+  No CI job runs them: they run against each release that production serves on a build Job, by the commands of [build-released-scalar-client.sh](../../packages/envoy/scripts/README.md#build-released-scalar-clientsh).
 
 ## How the native package assignments are validated
 
@@ -136,7 +140,8 @@ Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-r
 the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
 internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
 internal/testnats in both -
-so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
-source at run time, and no test name is spelled here.
-Each assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+so the configured plan gives the unit a `--test_filter` that `bazel-shards plan` reads off the
+source when it plans (`tools/bazelci/configurations/tagged.go#TaggedFilter`), and no test name
+is spelled here.
+A package of the unit with no test of the bare tag, or a file whose constraint names the tag in
+any other shape, fails planning, so the step never runs a filter that matches every test.

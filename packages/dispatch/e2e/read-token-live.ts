@@ -104,6 +104,8 @@ const accessTokenType = "urn:ietf:params:oauth:token-type:access_token";
 /** How far the introspection answer's `exp` may be from the expiry the trade's answer gave: the
  *  client counts `expires_in` from its own clock, once the answer is read. */
 const expirySlackS = 5;
+/** How far a machine login's credential creation time may be from the script's clock, in seconds. */
+const credentialTimeSlackS = 60;
 
 /** `name`'s value, trimmed, or a refusal that says where it comes from. */
 function required(name: string, from: string): string {
@@ -406,7 +408,10 @@ async function machineReadToken(
 
 /** Introspects `token` at the broker as the caller "dispatch" does, and reports the answer against
  *  the golden answer `kind`, its placeholders filled in with the holder key's thumbprint, this
- *  run's session and the expiry the trade answered. */
+ *  run's session and the expiry the trade answered. Also reports `valid_for` against the earliest
+ *  of eight seconds, the expiry less a second and any not-held deadline, rounded down on the
+ *  script's clock. For a machine login, `credential_created_at` must be a whole number within a
+ *  minute of now before it is put into the wanted answer. */
 async function introspects(
   what: string,
   brokerUrl: string,
@@ -415,6 +420,7 @@ async function introspects(
   kind: string
 ): Promise<void> {
   const accountToken = readFileSync(join(brokerDir, "account-token"), "utf8").trim();
+  const sent = Date.now();
   const answer = await brokerJson(
     "POST /v1/oauth/introspect",
     await fetch(`${brokerUrl}/v1/oauth/introspect`, {
@@ -423,6 +429,27 @@ async function introspects(
       method: "POST",
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     })
+  );
+  const received = Date.now() + 1;
+  // Allow the millisecond precision of Date.now(), but never round validity upwards.
+  // These are test expectations, independent of the producer's shared Go constant.
+  const validityAt = (now: number): number => {
+    if (typeof answer.exp !== "number" || !Number.isInteger(answer.exp)) return 0;
+    const until =
+      typeof answer.not_held_until === "number" ? answer.not_held_until - now / 1000 : Infinity;
+    return Math.max(0, Math.floor(Math.min(8, answer.exp - 1 - now / 1000, until)));
+  };
+  const validFor = answer.valid_for;
+  const validityMatches =
+    typeof validFor === "number" &&
+    Number.isInteger(validFor) &&
+    validFor >= validityAt(received) &&
+    validFor <= validityAt(sent);
+  report(
+    `POST /v1/oauth/introspect [${what}] validity`,
+    validityMatches,
+    `valid_for=${String(validFor)}`,
+    `${validityAt(received)} to ${validityAt(sent)} whole seconds`
   );
   const golden = asObject(asObject(jsonObject(readFileSync(goldenFile, "utf8"))?.answers)?.[kind]);
   if (golden === undefined) throw new Error(`${goldenFile} holds no answer ${kind}`);
@@ -441,6 +468,22 @@ async function introspects(
       return [name, placeholder === null ? value : values[placeholder[1] ?? ""]];
     })
   );
+  if (validityMatches) want.valid_for = validFor;
+  if (kind === "machine-login" || kind === "machine-login-with-a-cut") {
+    // credential_created_at is this run's own, held to a minute of now as the Go fixture holds it.
+    const made = answer.credential_created_at;
+    const madeMatches =
+      typeof made === "number" &&
+      Number.isInteger(made) &&
+      Math.abs(made - Date.now() / 1000) <= credentialTimeSlackS;
+    report(
+      `POST /v1/oauth/introspect [${what}] credential time`,
+      madeMatches,
+      `credential_created_at=${String(made)}`,
+      `an integer within ${credentialTimeSlackS} seconds of now`
+    );
+    if (madeMatches) want.credential_created_at = made;
+  }
   const differ = [...new Set([...Object.keys(want), ...Object.keys(answer)])]
     .filter((name) => JSON.stringify(want[name]) !== JSON.stringify(answer[name]))
     .sort();

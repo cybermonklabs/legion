@@ -83,7 +83,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the edge repository loop to return once its context ended", done)
 	})
 	rig.relays.setOwned(true)
 	edge.broker = ciphertokentest.NewStubBroker(t)
@@ -115,7 +115,7 @@ func (r *scopeRig) openSocket(t *testing.T, session, token string) *relaySocketC
 	t.Helper()
 	signed := r.caller.Signed(t, http.MethodGet, listenerBrokerOrigin+relaySocketPath(session), token)
 	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
-	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 5 * time.Second}
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
 	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(r.socketServer.URL, "http")+relaySocketPath(session), header)
 	if err != nil {
 		t.Fatalf("open the relay socket of %s: %v (%s)", session, err, describeUpgrade(response))
@@ -139,8 +139,8 @@ type scopeFrame struct {
 	raw     string
 }
 
-// take reads the socket's next n msg frames within the bound, answering each received and done
-// as a session that wrote it does, and fails the test on any other frame or a close.
+// takeScopeFrames reads the socket's next n msg frames within the bound, answering each received
+// and done as a session that wrote it does, and fails the test on any other frame or a close.
 func takeScopeFrames(t *testing.T, client *relaySocketClient, n int, within time.Duration) []scopeFrame {
 	t.Helper()
 	deadline := time.After(within)
@@ -226,7 +226,7 @@ func publishScopeFrame(t *testing.T, conn *natsgo.Conn, session, subject string)
 	if err := conn.PublishMsg(msg); err != nil {
 		t.Fatalf("publish a frame on %s: %v", msg.Subject, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frame on %s: %v", msg.Subject, err)
 	}
 	return item
@@ -243,7 +243,7 @@ func watchRelay(t *testing.T, rig *scopeRig, session string) *natsgo.Subscriptio
 	if err != nil {
 		t.Fatalf("watch %s: %v", bus.DeliverSubject(session), err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch of %s: %v", bus.DeliverSubject(session), err)
 	}
 	return sub
@@ -322,7 +322,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		issue := storeScopeEvent(t, rig, ownIssue, "")
 		github := storeScopeEvent(t, rig, "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`)
 
-		frames := takeScopeFrames(t, client, 5, 15*time.Second)
+		frames := takeScopeFrames(t, client, 5, testwait.UntilGiveUp(t))
 		var events, topics []string
 		for _, frame := range frames {
 			events = append(events, frame.item.EventID)
@@ -364,7 +364,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		store([]byte("not an envelope"))
 		direct := storeScopeEvent(t, rig, own, "")
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
 		if frames[0].item.EventID != direct.EventID {
 			t.Fatalf("the socket's first frame is %s, want the message %s to the session: a frame stored before it reached the socket", frames[0].raw, direct.EventID)
 		}
@@ -386,7 +386,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		own := publishScopeFrame(t, publisher, session, ownIssue)
 		// One connection's publishes reach a subscriber in the order they were sent, so the
 		// first frame being the second publish shows the first never reached the socket.
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
 		if frames[0].item.EventID != own.EventID {
 			t.Fatalf("the socket's first frame is %s on %s, want %s's frame %s: the frame of %s published on the relay subject reached it",
 				frames[0].item.EventID, frames[0].subject, scopeProject, own.EventID, other.Topic)
@@ -411,7 +411,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 			t.Fatalf("publish the relabelled frame: %v", err)
 		}
 		own := publishScopeFrame(t, publisher, session, ownIssue)
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
 		if frames[0].item.EventID != own.EventID {
 			t.Fatalf("the socket's first frame is %s, its envelope's topic %s under the relay header %s, want %s's frame %s: an event of %s under a header of %s reached it",
 				frames[0].item.EventID, frames[0].item.Topic, frames[0].subject, scopeProject, own.EventID, scopeOtherProject, scopeProject)
@@ -449,7 +449,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		publishRole(own)
 		// The forwards are stored in the order they were made, and the relay sends in stream
 		// order, so the first frame being the second forward shows the first was withheld.
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
 		if want := contracts.RoleSubject(scopeProject, own); frames[0].item.Topic != want {
 			t.Fatalf("the socket's first frame carries %s, want the role message of %s: the role message of %s reached its socket",
 				frames[0].item.Topic, want, contracts.RoleSubject(scopeOtherProject, other))
@@ -478,7 +478,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 	// publish, is own, stored after the other project's forward: the forward was withheld.
 	requireOnlyOwnIssue := func(t *testing.T, rig *scopeRig, client *relaySocketClient, relay *natsgo.Subscription, own contracts.Envelope, other string) {
 		t.Helper()
-		frames := takeScopeFrames(t, client, 1, 15*time.Second)
+		frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
 		if frames[0].item.EventID != own.EventID {
 			t.Fatalf("the socket's first frame is %s on %s (topic %s), want %s's event %s: the role message of %s reached its socket",
 				frames[0].item.EventID, frames[0].subject, frames[0].item.Topic, scopeProject, own.EventID, other)
@@ -549,7 +549,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		// the update below waits for a frame of that run: the restart has happened, and the
 		// update is the consumer's filter from then on.
 		first := storeScopeEvent(t, rig, ownIssue, "")
-		if frames := takeScopeFrames(t, client, 1, 10*time.Second); frames[0].item.EventID != first.EventID {
+		if frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t)); frames[0].item.EventID != first.EventID {
 			t.Fatalf("the socket's first frame is %s, want the event %s", frames[0].raw, first.EventID)
 		}
 		relay := watchRelay(t, rig, session)
@@ -575,7 +575,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		other := storeScopeEvent(t, rig, otherIssue, "")
 		own := storeScopeEvent(t, rig, ownIssue, "")
-		frames := takeScopeFrames(t, client, 1, 10*time.Second)
+		frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
 		if frames[0].item.EventID != own.EventID {
 			t.Fatalf("the socket's first frame is %s on %s, want %s's event %s: the event of %s (%s) the consumer was given reached it",
 				frames[0].item.EventID, frames[0].subject, scopeProject, own.EventID, scopeOtherProject, other.EventID)
@@ -671,18 +671,18 @@ func TestARelaySocketWithNoFreshAnswerHoldsAGitHubEventForItsSession(t *testing.
 			github := storeScopeEvent(t, rig, "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`)
 			issue := storeScopeEvent(t, rig, ownIssue, "")
 			if !cold {
-				requireFrames := takeScopeFrames(t, client, 2, 15*time.Second)
+				requireFrames := takeScopeFrames(t, client, 2, testwait.UntilGiveUp(t))
 				if requireFrames[0].item.EventID != github.EventID || requireFrames[1].item.EventID != issue.EventID {
 					t.Fatalf("the socket received %v, want the GitHub event %s and then the issue event %s", scopeFrameTopics(requireFrames), github.EventID, issue.EventID)
 				}
 				return
 			}
-			first := takeScopeFrames(t, client, 1, 15*time.Second)
+			first := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
 			if first[0].item.EventID != issue.EventID {
 				t.Fatalf("the cold socket's first frame is %s, want the issue event %s: it judged the GitHub event with no answer", first[0].raw, issue.EventID)
 			}
 			socketReader.refresh(context.Background())
-			again := takeScopeFrames(t, client, 1, 15*time.Second)
+			again := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
 			if again[0].item.EventID != github.EventID {
 				t.Fatalf("after the socket's replica read the answer, the socket received %s, want the GitHub event %s sent again", again[0].raw, github.EventID)
 			}

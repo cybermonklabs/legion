@@ -260,6 +260,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_DEFINE_BOUND": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.DefineBound != 0 {
+			t.Errorf("DISPATCH_TEST_DEFINE_BOUND unset: DefineBound = %v, want 0 (the server's own 150 seconds)", boot.DefineBound)
+		}
+		const shortBound = 10 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":        "1",
+			"DISPATCH_TEST_DEFINE_BOUND": shortBound.String(),
+		})
+		if boot.DefineBound != shortBound {
+			t.Errorf("DISPATCH_TEST_DEFINE_BOUND: DefineBound = %v, want %v", boot.DefineBound, shortBound)
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.DefineBound != shortBound {
+			t.Errorf("DISPATCH_TEST_DEFINE_BOUND: the router is handed DefineBound = %v, want %v", options.DefineBound, shortBound)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DEFINE_BOUND": "150s"}); boot.DefineBound != 150*time.Second {
+			t.Errorf("DISPATCH_TEST_DEFINE_BOUND=150s: DefineBound = %v, want 2m30s", boot.DefineBound)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DEFINE_BOUND": "150.001s"},
+			`DISPATCH_TEST_DEFINE_BOUND="150.001s" (expected at most 2m30s`)
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DEFINE_BOUND": invalid},
+				fmt.Sprintf("DISPATCH_TEST_DEFINE_BOUND=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DEFINE_BOUND": "10s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_HORIZON_STALL_AFTER": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.HorizonStallAfter != 0 {
 			t.Errorf("DISPATCH_TEST_HORIZON_STALL_AFTER unset: HorizonStallAfter = %v, want 0 (the horizon's own horizonStallAfter, five seconds)", boot.HorizonStallAfter)
@@ -610,6 +636,39 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "11s"},
 			name+`="11s" (expected at most 10s`)
+		refusedWith(t, map[string]string{name: "500ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.SearchIndexBackground {
+			t.Errorf("%s=1: SearchIndexBackground false", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.SearchIndexBackground {
+			t.Errorf("%s=true: SearchIndexBackground true, want only 1 to set it", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.SearchIndexBackground {
+			t.Errorf("%s unset: SearchIndexBackground true", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		// Its reader, a boot that leaves the search indexes to the background task, is
+		// TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes.
+	},
+	"DISPATCH_TEST_SEARCH_INDEX_RETRY": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SEARCH_INDEX_RETRY"
+		if boot := resolveWith(t, nil); boot.SearchIndexRetry != 0 {
+			t.Errorf("%s unset: SearchIndexRetry = %v, want 0 (api.SearchIndexBuildRetry)", name, boot.SearchIndexRetry)
+		}
+		for _, want := range []time.Duration{200 * time.Millisecond, time.Minute} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()}); boot.SearchIndexRetry != want {
+				t.Errorf("%s=%s: SearchIndexRetry = %v, want %v", name, want, boot.SearchIndexRetry, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"},
+			name+`="61s" (expected at most 1m0s`)
 		refusedWith(t, map[string]string{name: "500ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_HTTP_DRAIN": func(t *testing.T) {

@@ -5,3 +5,5 @@
  * module of its own, importing nothing, so naming it costs no caller the document chunk's own
  * dependencies. */
 export const BLOCK_ID_ATTRIBUTE = "data-block-id";
+/** The selector of every block the editor draws: each carries its id in that attribute. */
+export const BLOCK_ID_SELECTOR = `[${BLOCK_ID_ATTRIBUTE}]`;

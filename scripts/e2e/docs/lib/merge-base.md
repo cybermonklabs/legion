@@ -4,6 +4,10 @@
 On any other answer it returns 1 with the status and the first 500 bytes of the response on stderr.
 It does not parse a non-`200` body.
 
+`fetch_base_commit ROOT SHA` leaves the checkout at ROOT untouched when it already has commit SHA.
+Otherwise it fetches SHA from `origin`: `--depth=1` into a shallow checkout, and with its history into a full one, which stays full.
+It returns the fetch's status, so each caller prints its own refusal.
+
 [`lib/merge-base.test.ts`](../../lib/merge-base.test.ts) reads the [captured comparisons](../../testdata/github-compare/) for a branch head one empty commit ahead of its merge base with `main`, and for an unknown commit:
 
 ```sh
