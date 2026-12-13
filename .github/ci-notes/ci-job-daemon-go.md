@@ -108,8 +108,7 @@ The rules the legs keep under Bazel:
   the flags are the unit's and no leg's own.
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
   whose result GitHub makes out of every job of this file, legs included.
-  The producers run independently; only the stable memory-guard case proof waits for the plain legs
-  ([ci.md](ci.md#the-stable-proof-names-and-what-each-one-covers)).
+  The producers run independently; only the stable memory-guard case proof waits for the plain legs.
   It judges the selected legs' artifacts and every case its declaration in
   `.github/ci/stable-proofs.json` requires, without running tests again, and refuses a producer
   matrix whose result is not success.
@@ -201,10 +200,16 @@ Each target therefore belongs to one unit.
 The graph, fail-open term and lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.
 Inside it, the job runs when `bazel_units` lists either of its units, or when `changes` did not succeed, as every sub-job of the file does.
 Each proof step tests its own unit the same way.
-`.github/ci/configurations.json` marks both units `whole_once_selected`, and both run in this one executor job.
+A reached label selects a unit only if it survives the leg filters.
+A missing base, a changed workflow or a reached `_steps` target can also select a unit whole, as for any unit.
+
+`.github/ci/configurations.json` marks both units `whole_once_selected`, grouped by executor workflow and job.
 Reach selects each of them as it selects any unit, and the plan then selects them together: once reach selects either unit, both run every target they declare, not the reached subset.
 A change that reaches one unit alone therefore runs both steps, the plain step and the race step.
 A head that reaches neither unit skips the job.
+Unmarked units keep their own selection, and a unit of another executor workflow or job cannot select this group.
+An empty label expansion fails planning, as it does for any unit.
+
 A skipped job or a pass at an earlier head proves nothing at the current head.
 The job always prepares the Postgres ceiling, tmux, jj, Oh My Pi and NATS images that its daemon boot tests need.
 
