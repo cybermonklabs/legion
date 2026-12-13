@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -25,6 +28,45 @@ const elRouteVerification = ":::check{#engine-limits surface=\"cli\" run=\"loadg
 	"The server reads the generated document.\n:::\n"
 
 const elRouteCommit = "0123456789abcdef0123456789abcdef01234567"
+
+// liveOpen opens the page's live socket as person, subscribes to the event feed and waits for the
+// feed to start, as a dashboard tab does on load.
+func (r *elRun) liveOpen(ctx context.Context, person string) elAnswer {
+	target, err := liveSocketURL(r.base)
+	if err != nil {
+		return elAnswer{err: err}
+	}
+	started := time.Now()
+	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	conn, resp, err := dialer.DialContext(ctx, target, http.Header{"X-Dispatch-User": {person}})
+	if err != nil {
+		answer := elAnswer{err: err, elapsed: time.Since(started)}
+		if resp != nil {
+			answer.status = resp.StatusCode
+			_ = resp.Body.Close()
+		}
+		return answer
+	}
+	defer conn.Close()
+	opened := elAnswer{status: http.StatusSwitchingProtocols}
+	if err := conn.WriteJSON(liveSubscribe(0)); err != nil {
+		opened.code, opened.err, opened.elapsed = "SUBSCRIBE_FAILED", err, time.Since(started)
+		return opened
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			opened.code, opened.err, opened.elapsed = "NO_EVENTS_START", err, time.Since(started)
+			return opened
+		}
+		var message liveMessage
+		if json.Unmarshal(data, &message) == nil && message.Sub == liveSub && message.Type == "events_start" {
+			opened.elapsed = time.Since(started)
+			return opened
+		}
+	}
+}
 
 // elRouteCost is one route driven as a batch on one seeded issue: after one first request, n
 // requests sent one after another, with Dispatch's CPU from quiet before the first of them to
@@ -160,7 +202,7 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN int) error {
 	if result.status/100 != 2 {
 		return fmt.Errorf("seed the result of %s: %s", name, result)
 	}
-	_, guideSlug, err := r.routeUpload(ctx, "/api/v1/projects/"+r.project, "engine-limits-"+name+".md", text)
+	guideID, guideSlug, err := r.routeUpload(ctx, "/api/v1/projects/"+r.project, "engine-limits-"+name+".md", text)
 	if err != nil {
 		return err
 	}
@@ -170,12 +212,21 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN int) error {
 	if priority.status/100 != 2 {
 		return fmt.Errorf("seed the priority of %s: %s", name, priority)
 	}
-	handoffText, err := elGenerate(min(size, contracts.DispatchHandoffBodyMax))
+	// A handoff body is one JSON object of at most contracts.DispatchHandoffBodyMax bytes, so the
+	// generated text rides in it as a string, cut to leave room for its escapes.
+	handoffNote, err := elGenerate(min(size, contracts.DispatchHandoffBodyMax*9/10))
 	if err != nil {
 		return err
 	}
+	handoffBody, err := json.Marshal(map[string]string{"note": handoffNote})
+	if err != nil {
+		return err
+	}
+	if len(handoffBody) > contracts.DispatchHandoffBodyMax {
+		return fmt.Errorf("the handoff of %s is %d bytes, over the %d-byte limit", name, len(handoffBody), contracts.DispatchHandoffBodyMax)
+	}
 	handoff := r.request(ctx, http.MethodPost, issuePath+"/handoffs/implement", "", map[string]any{
-		"body": handoffText, "actor": sessionActor(elRouteSession),
+		"body": string(handoffBody), "actor": sessionActor(elRouteSession),
 	}, nil)
 	var handed struct {
 		ID string `json:"id"`
@@ -266,6 +317,10 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN int) error {
 		{"GET /api/v1/messages/{id}", "Dispatch-Trees", get("/api/v1/messages/"+directSent.ID, "person-0", trees)},
 		{"GET /api/v1/agents/{session_id}/messages", "Dispatch-Trees", get("/api/v1/agents/"+elRouteSession+"/messages", "person-0", trees)},
 		{"GET /api/v1/projects/{key}/artifacts/{slug}/text", "", get("/api/v1/projects/"+r.project+"/artifacts/"+guideSlug+"/text", "", nil)},
+		{"GET /auth/whoami", "", get("/auth/whoami", "person-0", nil)},
+		{"GET unmatched", "a path no route serves", get("/api/v1/engine-limits/unmatched", "person-0", nil)},
+		{"GET /api/v1/settings/repo-projects", "a route this build does not serve", get("/api/v1/settings/repo-projects", "person-0", nil)},
+		{"GET /ws/live", "events subscription start", func(ctx context.Context, _ int) elAnswer { return r.liveOpen(ctx, "person-0") }},
 		{"POST /api/v1/markdown/round-trip", "a comment body", func(ctx context.Context, i int) elAnswer {
 			return r.request(ctx, http.MethodPost, "/api/v1/markdown/round-trip", "", map[string]any{"markdown": elCommentBody(made.Key, i)}, nil)
 		}},
@@ -286,7 +341,7 @@ func (r *elRun) routeDocument(ctx context.Context, size, n, writeN int) error {
 	} else {
 		r.lg.Printf("%s: the question map answered %d with no ETag, so its 304 is not driven", name, tagged.status)
 	}
-	return r.routeWrites(ctx, doc, text, commentID, directSent.ID, writeN)
+	return r.routeWrites(ctx, doc, text, commentID, directSent.ID, guideID, writeN)
 }
 
 // routeCost measures route's first request alone, then its batch of n.
@@ -338,13 +393,8 @@ func (r *elRun) routeCost(ctx context.Context, doc elDocument, route elRoute, n 
 		cost.ElapsedP50, cost.ElapsedP95, elFloat(cost.CPUPerRequestMs), elCalls(cost.EngineCallsPerRequest))
 }
 
-// engineCalls is Dispatch's engine call count as its /metrics holds it, false where the stack
-// records no metrics port or the scrape holds no sample of it.
 func (r *elRun) engineCalls(ctx context.Context) (float64, bool) {
-	if r.metrics == "" {
-		return 0, false
-	}
-	body, err := getOK(ctx, shortClient, r.metrics+"/metrics")
+	body, err := getOK(ctx, shortClient, r.base+"/metrics")
 	if err != nil {
 		r.lg.Printf("read the engine call count: %v", err)
 		return 0, false

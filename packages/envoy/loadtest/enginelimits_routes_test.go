@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -63,20 +64,20 @@ func TestARouteBatchReadsEachRequestsEngineCalls(t *testing.T) {
 	var calls atomic.Int64
 	var sample atomic.Bool
 	sample.Store(true)
-	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if sample.Load() {
-			_, _ = io.WriteString(w, "# TYPE envoy_dispatch_markdown_engine_calls gauge\nenvoy_dispatch_markdown_engine_calls "+strconv.FormatInt(calls.Load(), 10)+"\n")
-		}
-	}))
-	defer metrics.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/metrics" {
+			if sample.Load() {
+				_, _ = io.WriteString(w, "# TYPE envoy_dispatch_markdown_engine_calls gauge\nenvoy_dispatch_markdown_engine_calls "+strconv.FormatInt(calls.Load(), 10)+"\n")
+			}
+			return
+		}
 		if req.URL.Path == "/api/v1/markdown/round-trip" {
 			calls.Add(2)
 		}
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer server.Close()
-	r := &elRun{base: server.URL, client: server.Client(), metrics: metrics.URL, pid: os.Getpid(), lg: log.New(io.Discard, "", 0)}
+	r := &elRun{base: server.URL, client: server.Client(), pid: os.Getpid(), lg: log.New(io.Discard, "", 0)}
 	doc := elDocument{Name: "routes-1", Bytes: 1}
 	send := func(path string) func(context.Context, int) elAnswer {
 		return func(ctx context.Context, _ int) elAnswer {
@@ -115,7 +116,19 @@ func TestTheRouteDriveMeasuresTheCensusEngineReads(t *testing.T) {
 		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/asks"):
 			_, _ = io.WriteString(w, `{"id":"ask-id","edited_at":null}`)
 		case req.Method == http.MethodPost && strings.Contains(req.URL.Path, "/handoffs/"):
+			// The server takes a handoff body only as one JSON object (handoffs.go).
+			var input struct {
+				Body string `json:"body"`
+			}
+			if json.NewDecoder(req.Body).Decode(&input) != nil || !json.Valid([]byte(input.Body)) || !strings.HasPrefix(strings.TrimLeft(input.Body, " \t\r\n"), "{") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"code":"HANDOFF_INPUT"}`)
+				return
+			}
 			_, _ = io.WriteString(w, `{"id":"handoff-id"}`)
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/artifacts/spec-id/comments":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"code":"ARTIFACT_LINKED"}`)
 		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/comments"):
 			_, _ = io.WriteString(w, `{"id":"comment-id"}`)
 		case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/messages"):
@@ -133,6 +146,11 @@ func TestTheRouteDriveMeasuresTheCensusEngineReads(t *testing.T) {
 	if err := r.routeDocument(context.Background(), 25_600, 1, 1); err != nil {
 		t.Fatal(err)
 	}
+	for _, row := range r.file.Routes {
+		if !strings.HasPrefix(row.Route, "GET ") && (row.First.Status != http.StatusOK || row.Statuses["200"] != row.N) {
+			t.Errorf("%s answered first %d and %v, want every write taken", row.Route, row.First.Status, row.Statuses)
+		}
+	}
 	measured := map[string]bool{}
 	for _, row := range r.file.Routes {
 		measured[row.Route] = true
@@ -148,6 +166,7 @@ func TestTheRouteDriveMeasuresTheCensusEngineReads(t *testing.T) {
 		"GET /api/v1/handoffs/{id}", "GET /api/v1/issues/{key}/messages/{id}", "GET /api/v1/messages/{id}",
 		"GET /api/v1/search/results", "GET /api/v1/projects/{key}/artifacts/{slug}/blocks", "GET /api/v1/schema/blocks",
 		"GET /api/v1/agents/{session_id}/messages", "GET /api/v1/artifacts/{id}/changes", "GET /api/v1/projects/{key}/artifacts/{slug}/text",
+		"GET /auth/whoami", "GET unmatched", "GET /api/v1/settings/repo-projects", "GET /ws/live",
 		"POST /api/v1/markdown/round-trip", "PUT /api/v1/issues/{key}/role-holders", "POST /api/v1/issues/{key}/results",
 		"POST /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/artifacts", "POST /api/v1/artifacts/{id}/edits",
 		"PUT /api/v1/issues/{key}/steps/{id}", "POST /api/v1/markdown/file-round-trip", "PATCH /api/v1/issues/{key}",

@@ -415,16 +415,6 @@ func TestTablesRenderRefusalsPoolsAndRecovery(t *testing.T) {
 			Routes: map[string]routeSummary{
 				"browser GET /api/v1/issues/{key}": {Count: 100, Failures: 10, LatencyMs: stat{N: 100, P50: 5, P99: 80}, Refusals: map[string]int{"OVERLOADED": 8, "REQUEST_TIMEOUT": 2}},
 			}},
-		Metrics: metricsSummary{
-			Scraped: 49, Skipped: 1,
-			Pools: map[string]poolMetrics{
-				"background": {WaitingMax: f(0), InUseMax: f(2), AcquireP99AboveMs: f(30000), Checkouts: f(10)},
-				"requests":   {WaitingMax: f(40), InUseMax: f(64), AcquireP99Ms: f(250), Checkouts: f(2400)},
-			},
-			CheckoutsPerRequest: f(1.5), HTTPQueuedMax: map[string]float64{"read": 12, "write": 3},
-			HTTPInFlightMax: map[string]float64{"read": 16, "write": 4}, HTTPRefused: map[string]float64{"queue_full": 1200},
-			DocWriterQueuedMax: f(2), SettlementsRunningMax: f(1), SettlementsWaitingMax: f(0), LogDropped: f(0),
-		},
 		Recovery: &recoverySummary{
 			Schedule: sched.String(), DropS: 120, FactorBefore: 5, FactorAfter: 1, WindowS: 10, RefP99Ms: f(90), RefSource: recoveryRefLast,
 			RecoverySeconds: f(10),
@@ -482,17 +472,6 @@ func TestTablesRenderRefusalsPoolsAndRecovery(t *testing.T) {
 	routes := section(md, "Requests by route")
 	if !strings.Contains(routes, "| 5 / 80 (10/100; OVERLOADED 8, REQUEST_TIMEOUT 2) |") {
 		t.Errorf("the route table lacks the route's refusals:\n%s", routes)
-	}
-
-	pools := section(md, "Pools and admission")
-	if got, want := rowCells(pools, "burst"), []string{"burst", "49 / 1", "requests 40, background 0", "requests 64, background 2",
-		"requests 250, background >30,000", "1.50", "12 / 3", "16 / 4", "1,200 / -", "2", "1 / 0", "0"}; strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Errorf("pools row %q, want %q", got, want)
-	}
-	for column, cell := range map[string]string{"metrics samples scraped / skipped": "0 / 0", "pool waiting max": "-", "log records dropped": "-"} {
-		if got := cellOf(t, pools, "old", column); got != cell {
-			t.Errorf("the %s cell of a step without metrics: %q, want %q", column, got, cell)
-		}
 	}
 
 	recovery := section(md, "Recovery")

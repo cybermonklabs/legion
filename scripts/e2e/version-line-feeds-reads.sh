@@ -26,7 +26,9 @@
 # createdb, pg_isready and flock, the PostgreSQL server packages and extensions the checkout's
 # packages/daemon/docker/legion-testpg starts its cluster with (pgvector and pg_textsearch; a Legion
 # worker image of the checkout's release holds them), and network access for `bun install` and Go's
-# module downloads.
+# module downloads. A commit whose Dispatch links the Markdown engine also needs cgo and the pinned
+# clang (README.md, "Development"): the archived tree's packages/envoy/scripts/markdown-engine.sh
+# builds the engine bundle before `go build` and refuses a build without cgo.
 #
 # Before it reads anything, the run compares the blob of this file, and the blob of
 # packages/daemon/docker/legion-testpg, the one other file of the checkout it runs, with each
@@ -63,7 +65,8 @@
 #
 # Exit 0: every assertion passed. Exit 1 otherwise: a guard or an argument refused the run, a step
 # stopped it, or an assertion failed. exit-status in the evidence directory keeps the status the
-# run stopped with, and `statuses` names the status of the steps install, build and route: route=1
+# run stopped with, and `statuses` names the status of the steps install, engine (for a commit
+# whose Dispatch links the Markdown engine), build and route: route=1
 # is a CHECK assertion that failed or a probe that stopped before its results (route.log says
 # which), and route=2 a PROBE assertion alone.
 set -euo pipefail
@@ -191,6 +194,9 @@ db="dispatch_tcr_$(date +%s)"
 createdb -h 127.0.0.1 -p "$port" -U legion_vlf "$db"
 export DATABASE_URL="$pg_url/$db?sslmode=disable"
 vlf_step install bun install --cwd "$work/src" --frozen-lockfile
+if [ -f "$work/src/packages/envoy/scripts/markdown-engine.sh" ]; then
+  vlf_step engine bash "$work/src/packages/envoy/scripts/markdown-engine.sh" "$work/src"
+fi
 vlf_step build go -C "$work/src/packages/envoy" build -o "$work/dispatch-e2e" ./cmd/dispatch
 [ "$FAILED" = 0 ] || fail "setup: a step failed; see $OUT/statuses"
 cd "$work/src/packages/dispatch"

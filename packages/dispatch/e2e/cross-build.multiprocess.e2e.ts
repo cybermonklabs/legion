@@ -1878,7 +1878,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
 // SLOW(>=2s): a tab of B saves both writers' documents and waits for a durable version.
 test("a previous tab saves a table document from either writer", async ({ browser }) => {
   test.setTimeout(120_000);
-  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  test.skip(binaryB === undefined, "the table comparison requires a previous build of Dispatch");
   const input = readFileSync(
     join(
       envoyDir,

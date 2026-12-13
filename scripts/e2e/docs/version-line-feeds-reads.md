@@ -20,6 +20,7 @@ It needs a full checkout of this repository that holds the commit it builds, whi
 A CI checkout is shallow and carries none but its own head, so the script runs by hand, or in a build Job, from a full checkout.
 It runs on a Linux host with `git`, `tar`, `go`, `bun`, `python3`, `psql`, `createdb`, `pg_isready` and `flock`, the PostgreSQL server packages and extensions the checkout's [`packages/daemon/docker/legion-testpg`](../../../packages/daemon/docker/legion-testpg) starts its cluster with (pgvector and `pg_textsearch`), and network access for `bun install` and Go's module downloads.
 A Legion worker image of the checkout's release holds each of them; an older image whose PostgreSQL has no `pg_textsearch` fails the run at the cluster's start.
+A commit whose Dispatch links the Markdown engine also needs cgo and the pinned clang ([README.md, "Development"](../../../README.md#development)): the archived tree's [`packages/envoy/scripts/markdown-engine.sh`](../../../packages/envoy/scripts/markdown-engine.sh) builds the engine bundle before `go build`, and refuses a build without cgo.
 
 Each item below names an input and its default, then what it means.
 
@@ -72,6 +73,6 @@ A probe that stops before then writes none.
 
 It exits 0 when every assertion passed, and 1 otherwise: when a guard or an argument refused the run, a step stopped it, or an assertion failed.
 `exit-status` in the evidence directory keeps the status the run stopped with.
-`statuses` names the status of the steps `install`, `build` and `route`.
+`statuses` names the status of the steps `install`, `engine` (for a commit whose Dispatch links the Markdown engine), `build` and `route`.
 `route=1` is a CHECK assertion that failed, or a probe that stopped before its results, such as on a refused setup request or an exception, which `route.log` names.
 `route=2` is a PROBE assertion alone.

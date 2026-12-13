@@ -37,14 +37,14 @@ beforeAll(async () => {
 
 type Run = { type: "text"; text: string; marks?: { type: string; attrs?: object }[] };
 
-/** A table of 50 rows behind a header cell holding `header`, and `a` in every other row. */
-function table(header: Run[]): DocumentJSON {
+/** A table of `count` rows behind a header cell holding `header`, and `a` in every other row. */
+function table(header: Run[], count = 50): DocumentJSON {
   const cell = (type: string, content: Run[]) => ({
     type,
     attrs: { alignment: null, colspan: 1, colwidth: null, rowspan: 1 },
     content: [{ type: "paragraph", content }],
   });
-  const rows = Array.from({ length: 49 }, () => ({
+  const rows = Array.from({ length: count - 1 }, () => ({
     type: "table_row",
     content: [cell("table_cell", [{ type: "text", text: "a" }])],
   }));
@@ -84,24 +84,31 @@ function headers(): Run[][] {
 }
 
 test("a write held to the kept writing's length skips a first writing that passes it", () => {
-  const longerFirst = headers()
-    .map(table)
-    .find((doc) => {
-      writings = [];
-      const kept = recording.serializeMarkdown(documentFromJSON(recording.schema, doc));
-      return (writings[0]?.length ?? 0) > kept.length;
-    });
+  let seed = 11;
+  const next = (below: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return seed % below;
+  };
+  const trees = [
+    ...headers().map((header) => table(header)),
+    ...Array.from({ length: 400 }, () => randomTree(next)),
+  ];
+  const longerFirst = trees.find((doc) => {
+    writings = [];
+    const kept = recording.serializeMarkdown(documentFromJSON(recording.schema, doc));
+    return (writings[0]?.length ?? 0) >= kept.length;
+  });
   if (longerFirst === undefined) {
-    throw new Error("no header searched writes a first writing longer than the kept one");
+    throw new Error("no tree searched writes a first writing longer than the kept one");
   }
   const unbounded = host.call({ op: "write", doc: longerFirst });
   if (!("markdown" in unbounded)) throw new Error(JSON.stringify(unbounded));
-  expect(host.call({ op: "write", doc: longerFirst, ceiling: unbounded.markdown.length })).toEqual(
-    unbounded
-  );
-  expect(
-    host.call({ op: "write", doc: longerFirst, ceiling: unbounded.markdown.length >> 1 })
-  ).toMatchObject({ refusal: { kind: "ceiling" } });
+  // The ceiling counts the root writing, which the line ending after it is not part of.
+  const kept = unbounded.markdown.length - 1;
+  expect(host.call({ op: "write", doc: longerFirst, ceiling: kept })).toEqual(unbounded);
+  expect(host.call({ op: "write", doc: longerFirst, ceiling: kept >> 1 })).toMatchObject({
+    refusal: { kind: "ceiling" },
+  });
 });
 
 /** A paragraph, or a 20-row table's header, of runs drawn from `next`: words beside U+0085 and
@@ -437,4 +444,58 @@ test("standalone trials stay within their bound", () => {
     ).toMatchObject({ markdown });
   }
   console.log(ratios);
+});
+
+/** Pairs of an emphasis held with `_` over `a` and U+0085, then `~` under a strong held with `_`
+ *  and an emphasis held with `*`. The first writing drops the marks whose runs cannot stand beside
+ *  U+0085; the engine reads them as held, so the writer keeps a second writing about three times
+ *  as long. pmdoc's render_built_tree_test.go builds the same pairs. */
+function nextLineRuns(pairs: number): Run[] {
+  const pair: Run[] = [
+    { type: "text", text: "a\u0085", marks: [{ type: "emphasis", attrs: { marker: "_" } }] },
+    {
+      type: "text",
+      text: "~",
+      marks: [
+        { type: "strong", attrs: { marker: "_" } },
+        { type: "emphasis", attrs: { marker: "*" } },
+      ],
+    },
+  ];
+  return Array.from({ length: pairs }, () => pair).flat();
+}
+
+const DOCUMENT_BYTES = 1 << 20;
+const BUILT_TREE_CEILING = (DOCUMENT_BYTES * 9) / 4;
+const utf8Bytes = (markdown: string) => new TextEncoder().encode(markdown).length;
+
+test("a second writing more than 9/4 the first, within the cap, is the writing kept", () => {
+  const doc = paragraph(nextLineRuns(100), 1);
+  writings = [];
+  const kept = recording.serializeMarkdown(documentFromJSON(recording.schema, doc));
+  const first = `${writings[0] ?? ""}\n`;
+  expect(kept).not.toBe(first);
+  expect(4 * kept.length).toBeGreaterThan(9 * first.length);
+  expect(
+    host.call({ op: "write", doc, ceiling: BUILT_TREE_CEILING, cap: DOCUMENT_BYTES })
+  ).toMatchObject({ markdown: kept });
+});
+
+test("a table whose second writing passes the cap answers its first, within the ceiling or past it", () => {
+  for (const [rows, pastCeiling] of [
+    [1_500, false],
+    [2_400, true],
+  ] as const) {
+    const doc = table(nextLineRuns(100), rows);
+    writings = [];
+    const kept = recording.serializeMarkdown(documentFromJSON(recording.schema, doc));
+    const first = `${writings[0] ?? ""}\n`;
+    expect(utf8Bytes(first), `${rows} rows`).toBeLessThanOrEqual(DOCUMENT_BYTES);
+    expect(utf8Bytes(kept), `${rows} rows`).toBeGreaterThan(DOCUMENT_BYTES);
+    expect(kept.length - 1 > BUILT_TREE_CEILING, `${rows} rows`).toBe(pastCeiling);
+    expect(
+      host.call({ op: "write", doc, ceiling: BUILT_TREE_CEILING, cap: DOCUMENT_BYTES }),
+      `${rows} rows`
+    ).toMatchObject({ markdown: first });
+  }
 });

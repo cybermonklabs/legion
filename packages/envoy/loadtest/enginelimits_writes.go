@@ -16,7 +16,7 @@ func elRouteRecordID(kind, size, i int) string {
 	return fmt.Sprintf("%08x-%04x-4000-8000-%012x", size, kind, i)
 }
 
-func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID, messageID string, n int) error {
+func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID, messageID, projectDocID string, n int) error {
 	issuePath := "/api/v1/issues/" + doc.Issue
 	actor := sessionActor(elRouteSession)
 	daemon := sessionActor("legion-daemon:" + r.project)
@@ -93,8 +93,9 @@ func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID
 		{"PATCH /api/v1/issues/{key}", "title", post(http.MethodPatch, issuePath, "person-0", func(i int) any {
 			return map[string]any{"title": fmt.Sprintf("Engine limits %s sample %d", doc.Name, i)}
 		})},
-		{"POST /api/v1/issues/{key}/handoffs/{phase}", "", post(http.MethodPost, issuePath+"/handoffs/implement", "", func(i int) any {
-			return map[string]any{"body": elCommentBody(doc.Issue, i), "actor": actor}
+		{"POST /api/v1/issues/{key}/handoffs/{phase}", "JSON object", post(http.MethodPost, issuePath+"/handoffs/implement", "", func(i int) any {
+			note, _ := json.Marshal(map[string]any{"round": i, "note": elCommentBody(doc.Issue, i)})
+			return map[string]any{"body": string(note), "actor": actor}
 		})},
 		{"PUT /api/v1/issues/{key}/design-gates", "", post(http.MethodPut, issuePath+"/design-gates", "", func(i int) any {
 			return map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": doc.ID, "holds": i%2 == 0}}, "actor": daemon}
@@ -182,7 +183,7 @@ func (r *elRun) routeWrites(ctx context.Context, doc elDocument, text, commentID
 			return map[string]any{"name": fmt.Sprintf("%s-project-%d.md", doc.Name, i), "content": text, "actor": actor}
 		})},
 		{"DELETE /api/v1/issues/{key}/claim", "person", post(http.MethodDelete, issuePath+"/claim", "person-0", func(int) any { return map[string]any{} })},
-		{"POST /api/v1/artifacts/{id}/comments", "", post(http.MethodPost, "/api/v1/artifacts/"+doc.ID+"/comments", "person-0", func(i int) any {
+		{"POST /api/v1/artifacts/{id}/comments", "project document", post(http.MethodPost, "/api/v1/artifacts/"+projectDocID+"/comments", "person-0", func(i int) any {
 			return map[string]any{"body": elCommentBody(doc.Issue, i)}
 		})},
 		{"POST /api/v1/messages/{id}/reply", "", post(http.MethodPost, "/api/v1/messages/"+messageID+"/reply", "", func(i int) any {
