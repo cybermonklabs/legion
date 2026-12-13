@@ -727,10 +727,9 @@ describe("the control's seam files", () => {
 });
 
 /** Runs control_compat over a scratch base tree that defines all four seams of package daemon
- * and none of the head's seams of other packages, whose Dispatch refuses an issue on a repository
- * no mapping gives its project, and that holds part one's driver files as COPIED gives each by its
- * path. DEFINED overrides the base's files to isolate an adaptation family. Answers the tree, the
- * run's output and its exit. */
+ * and none of the head's seams of other packages, and that holds part one's driver files as
+ * COPIED gives each by its path. DEFINED overrides the base's files to isolate an adaptation
+ * family. Answers the tree, the run's output and its exit. */
 function controlAdapt(copied: (path: string) => string, defined: Record<string, string> = {}) {
   const tree = scratch();
   writeTree(tree, {
@@ -741,8 +740,6 @@ function controlAdapt(copied: (path: string) => string, defined: Record<string, 
     "packages/daemon/internal/daemon/claims_test.go":
       "package daemon\n\nfunc versionNewsPluginContract() int { return 0 }\n",
     "packages/daemon/internal/daemon/seed_at_test.go": "package daemon\n\nfunc seedIssueAt() {}\n",
-    "packages/envoy/internal/dispatch/api/issue_repo.go":
-      'package api\n\nconst refusal = "REPO_NOT_MAPPED"\n',
     ...defined,
   });
   writeTree(tree, Object.fromEntries(partOneDriverFiles.map((path) => [path, copied(path)])));
@@ -750,24 +747,23 @@ function controlAdapt(copied: (path: string) => string, defined: Record<string, 
 }
 
 // The copied part-one files call seams of other packages, and of the base's own test shim, that
-// an older base lacks and no file of package daemon can add to, and a base's Dispatch may refuse
-// the repository the boot creates its trees on. Where the base tree lacks one, the control writes
-// a function of its own for it, from its .go.txt file under scripts/e2e/lib, and points every call
-// of the copied files at that function (control_adapt). record.TodaysRole needs no file: its calls
-// use the base's phase.RoleFor. A call the copied files no longer make fails the run, naming it,
-// since the head then calls that seam in a way the control does not adapt.
+// an older base lacks and no file of package daemon can add to. Where the base tree lacks one, the
+// control writes a function of its own for it, from its .go.txt file under scripts/e2e/lib, and
+// points every call of the copied files at that function (control_adapt), naming each in its
+// transcript. record.TodaysRole needs no file: its calls use the base's phase.RoleFor. A call the
+// copied files no longer make fails the run, naming it, since the head then calls that seam in a
+// way the control does not adapt.
 describe("the control's adaptations", () => {
   const withoutTodaysRole = {
     ...headSeams,
     "packages/daemon/internal/record/record.go": "package record\n",
-    "packages/envoy/internal/dispatch/api/issue_repo.go": "package api\n",
   };
 
   test("point the checkout's part-one files at the control's own functions where the base lacks each seam", () => {
     const run = controlAdapt((path) => readFileSync(join(checkout, path), "utf8"));
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
-    for (const seam of ["verifying", "promoted", "fact", "architect", "serve", "repository"]) {
+    for (const seam of ["verifying", "promoted", "fact", "architect", "serve"]) {
       const written = join(
         run.tree,
         `packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go`
@@ -792,7 +788,6 @@ describe("the control's adaptations", () => {
       "versionNewsStartArchitect(engine, ",
       "versionNewsServe(c.sh, ",
       "versionNewsServing(c.sh).",
-      "\tversionNewsMapRepository(r); fixture()\n",
     ]) {
       expect(adapted).toContain(call);
     }

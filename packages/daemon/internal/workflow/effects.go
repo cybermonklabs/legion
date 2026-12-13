@@ -257,11 +257,12 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 
 // queuedRow builds an outbox row. A worker start passes through startRowOnPlan here or through
 // startOrOwe, which already has the started task's plan. Both paths give the worker its branch and,
-// for the reviewer and a role of the deployment (NamesTheRound), name the review round in its task
-// when the text does not already name it. The reviewer's task ends with the daemon's two sentences
-// of the review round (namingTheReviewRound) in each phase, and a review step of a role of the
-// deployment with the one sentence of the commit it read last, so a kind of task added later
-// cannot be queued without them.
+// for the reviewer and a role of the deployment or of the plan (NamesTheRound), name the review
+// round in its task when the text does not already name it. The reviewer's task ends with the
+// daemon's two sentences of the review round (namingTheReviewRound) in each phase, and a review
+// step of a role of the deployment or of the plan with the one sentence of the commit it read
+// last, or of the commit another agent's review read, so a kind of task added later cannot be
+// queued without them.
 //
 // The selected run owns the entry and the reviewed-head row. RoundNamed carries the composition
 // fact through the queue, so neither a later row update nor task text can compose it twice.
@@ -320,7 +321,7 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 		return "", err
 	}
 	if standing == nil {
-		return namingTheReviewRound(start.Task, start.Role, "", "", 0), nil
+		return namingTheReviewRound(start.Task, start.Role, "", nil, record.PhaseRow{}, ""), nil
 	}
 	project, err := claim.ProjectToken(standing.Project)
 	if err != nil {
@@ -343,7 +344,7 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 		return "", err
 	}
 	if !found || run.Role != start.Role || start.PlanTask != "" && run.Ref.Task().String() != start.PlanTask {
-		return namingTheReviewRound(start.Task, start.Role, "", "", 0), nil
+		return namingTheReviewRound(start.Task, start.Role, "", nil, record.PhaseRow{}, ""), nil
 	}
 	if stored == nil {
 		stored, err = store.Plan(ctx, tx, issue, standing.Generation)
@@ -360,15 +361,20 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 	if scope, ok := scopeOn(*standing, stored, run.Ref.Task().String()); ok {
 		at = scope.at()
 	}
-	return namingReviewRun(start.Task, run.Role, at, row, run), nil
+	row = reviewRunRow(row, run)
+	other, err := otherReviewForRound(*standing, at, stored, rows, row)
+	if err != nil {
+		return "", err
+	}
+	return namingReviewRun(start.Task, run.Role, at, stored, row, run, other), nil
 }
 
 // namingReviewRun uses the entry of the run and the reviewed head of its own phase row.
-func namingReviewRun(task string, role claim.Role, at phase.Phase, row record.PhaseRow, run record.Run) string {
+func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, run record.Run, other string) string {
 	if claim.IsDeploymentRole(role) && plan.Type(run.Kept.Type) != plan.TypeReview {
 		return task
 	}
-	return namingTheReviewRound(task, role, at, row.ReviewedHead, roundEntry(run))
+	return namingTheReviewRound(task, role, at, stored, reviewRunRow(row, run), other)
 }
 
 // status queues the Dispatch write for a status the workflow has just given issue. reason is the
@@ -1182,15 +1188,17 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		}
 		if NamesTheRound(role) {
 			at := s.at()
-			var reviewer record.PhaseRow
 			if rows == nil {
-				if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, role); err != nil {
+				if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
 					return err
 				}
-			} else {
-				reviewer = phaseRowIn(rows, s.issue, s.walk, role)
 			}
-			work, marks.roundNamed = namingReviewRun(work, role, at, reviewer, run), true
+			row := reviewRunRow(phaseRowIn(rows, s.issue, s.walk, role), run)
+			other, err := otherReviewForRound(s.issue, at, s.plan, rows, row)
+			if err != nil {
+				return err
+			}
+			work, marks.roundNamed = namingReviewRun(work, role, at, s.plan, row, run, other), true
 		}
 	}
 	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)
@@ -1848,7 +1856,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	held, _ := record.RoleEntryRun(entries, issue.Key, role)
 	entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1
-	row, err := e.stepRunRow(ctx, tx, *s, rows, entries, record.RoleRowNow(rows, entries, issue.Key, role), role)
+	token, err := placeClaim(*s, s.workPhase())
+	if err != nil {
+		return 0, "", err
+	}
+	row, err := e.stepRunRow(ctx, tx, *s, rows, entries, record.RoleRowNow(rows, entries, issue.Key, role), role, token)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1861,35 +1873,20 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if err != nil {
 		return 0, "", err
 	}
-	// The entry's sentence is named only while the run holds the task of that entry, as the run
-	// this start inserts does: its task is the text the worker is sent, given its sentences once.
-	var named int64
-	if sent != "" {
-		named = entry
-	}
-	reviewed := row.ReviewedHead
-	if claim.IsDeploymentRole(role) && step.typ != plan.TypeReview {
-		reviewed = ""
-	}
-	sent = namingTheReviewRound(sent, role, works, reviewed, named)
-	// A new run records its assigned claim once. Later readers use that stored claim.
-	var token claim.Token
-	agent := claim.RoleAgentName(role)
-	place, placed := w.placeIn(works)
-	if placed {
-		agent = agentOf(w, place)
-	}
-	// An entry that moves the role's worker to another claim republishes the issue's role holders,
-	// so Dispatch's fold, which picks the holder by works_step (record.RoleHolders, over the open
-	// runs), reaches the claim that now works the step: the publication putClaim queues on a role
-	// holder's change (store's roleHolder) does not see a works_step that the run this start opens
-	// alone moved. before is the role's worker as the open runs give it before that run opens
-	// (issueRoleWorker).
-	var before claim.Token
-	if token, err = placeClaim(*s, works); err != nil {
+	raised := row
+	raised.Entry, raised.EntryTask, raised.Claim = entry, sent, token
+	other, err := otherReviewForRound(issue, works, s.plan, rows, raised)
+	if err != nil {
 		return 0, "", err
 	}
-	if before, err = issueRoleWorker(ctx, e.store, tx, issue, role); err != nil {
+	sent = namingTheReviewRound(sent, role, works, s.plan, raised, other)
+	agent := claim.RoleAgentName(role)
+	if place, placed := w.placeIn(works); placed {
+		agent = agentOf(w, place)
+	}
+	// The new run can change the role holder without changing a claim's own role.
+	before, err := issueRoleWorker(ctx, e.store, tx, issue, role)
+	if err != nil {
 		return 0, "", err
 	}
 	if err := e.baselineTold(ctx, tx, issue, w, agent, stepAgent(w, issue), token); err != nil {
@@ -1921,10 +1918,33 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 // new row carries the record the role named last and the counts of its rounds, and the row of the
 // role's other step keeps its report. A reviewer's previous head belongs to its task alone.
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, entries []record.Run,
-	now record.PhaseRow, role claim.Role,
+	now record.PhaseRow, role claim.Role, token claim.Token,
 ) (record.PhaseRow, error) {
 	issue, w := s.issue, s.walk
+	perAgent := recordsSteps(issue) && !e.keepsOneCommit(w, role)
+	var project string
+	if perAgent {
+		var err error
+		if project, err = claim.ProjectToken(issue.Project); err != nil {
+			return record.PhaseRow{}, err
+		}
+		for i, row := range rows {
+			if row.Role != role || row.StepTask != w.Task || len(row.Reviews) != 0 || row.ReviewedHead == "" {
+				continue
+			}
+			step := record.RunningStep{Task: row.StepTask, Place: record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace}}
+			if run, ok := record.RunOfStep(entries, issue.Key, step); ok && run.Ref.Generation() == issue.Generation && run.Role == role {
+				rows[i] = reviewRunRow(row, run)
+			}
+		}
+	}
 	row, place, found := roleRowIn(rows, w, role)
+	if perAgent && found != record.NoRowOfTheStep {
+		var err error
+		if row.Reviews, err = record.ReviewHistory(project, row); err != nil {
+			return record.PhaseRow{}, err
+		}
+	}
 	switch found {
 	case record.RowOfTheStep:
 		row.LastHandoff = now.LastHandoff
@@ -1936,27 +1956,24 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 	case record.NoRowOfTheStep:
 		row = phaseHandoff{}.onto(now)
 		row.StepTask, row.StepPlace = w.Task, place
+		row.Reviews = nil
+		row.ReviewedHead = ""
 	case record.RowNow:
 		return row, nil
 	}
-	if role == claim.RoleReviewer {
-		var latest record.Run
-		reviewed := false
-		for _, run := range entries {
-			if run.Ref.Issue() == issue.Key && run.Ref.Task().String() == w.Task && run.Role == role &&
-				(!reviewed || run.Entry.Entry > latest.Entry.Entry) {
-				latest, reviewed = run, true
+	if perAgent && token != "" && w.Stored {
+		row.Issue, row.Role = issue.Key, role
+		own, err := record.LatestReview(project, rows, row, token)
+		if err != nil {
+			return record.PhaseRow{}, err
+		}
+		row.ReviewedHead = own.Head
+		if own.Head != "" {
+			if row.Reviews == nil {
+				row.Reviews = make(map[claim.Token]record.ReviewRead, 1)
 			}
+			row.Reviews[token] = own
 		}
-		if reviewed {
-			previous, _ := record.StepRowOf(rows, role, w.Task, latest.Ref.Position())
-			row.ReviewedHead = previous.ReviewedHead
-		} else if found == record.NoRowOfTheStep {
-			row.ReviewedHead = ""
-		}
-	}
-	if claim.IsDeploymentRole(role) && found == record.NoRowOfTheStep {
-		row.ReviewedHead = ""
 	}
 	return row, nil
 }

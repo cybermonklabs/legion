@@ -440,8 +440,16 @@ func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Is
 		return scope, issue.Running, false, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
+	if err != nil {
 		return scope, issue.Running, false, err
+	}
+	return e.settlementReachOn(ctx, tx, issue, pr, stored)
+}
+
+// settlementReachOn reuses the plan a caller also needs to select the implementation worker.
+func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, stored *record.StoredPlan) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
+	if pr.Task == "" || stored == nil {
+		return scope, issue.Running, false, nil
 	}
 	scope, selected = pullRequestScopeOn(issue, stored, pr)
 	if !selected {

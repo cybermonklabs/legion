@@ -26,6 +26,14 @@ const (
 
 var planGivenAt = time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
 
+// planRole fills every stored role field so round trips expose a dropped column.
+func planRole(issue string, generation uint64, version int, name string) PlanRole {
+	return PlanRole{
+		Issue: issue, Generation: generation, Role: name, PlanVersion: version,
+		Type: "testing", Model: "listed-model", Prompt: "# " + name + "\n\nProbe the change.\n",
+	}
+}
+
 // ownersPlan is a plan of one task, a, with two steps, the implementer and the reviewer, as an
 // owner gives it at version: every field of each of its rows is written, so a round trip that
 // drops a column is a round trip the plan tests can fail for.

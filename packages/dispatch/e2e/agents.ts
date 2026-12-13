@@ -96,6 +96,25 @@ export function listedSession(sessionID: string, title: string): FakeSession {
   };
 }
 
+/** A session on the machine `box-1`, in `/srv/<id>`, that takes asides and btws and holds no
+ *  role; `fields` replaces any of those. With no `last_seen` the fake Envoy stamps each read's own
+ *  time on it (`asSeen`, `fake-envoy.ts`), so it never ages. */
+export function boxSession(
+  sessionID: string,
+  title: string,
+  fields: Partial<FakeSession> = {}
+): FakeSession {
+  return {
+    capabilities: ["aside", "btw"],
+    dir: `/srv/${sessionID}`,
+    machine_id: "box-1",
+    roles: [],
+    session_id: sessionID,
+    title,
+    ...fields,
+  };
+}
+
 /** One unread reply of the session `sessionID` to the reader, which is what keeps a row for a
  *  session that has since left the registry. */
 export async function seedUnreadReply(sessionID: string, body = "Done and gone."): Promise<void> {

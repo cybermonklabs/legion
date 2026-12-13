@@ -187,6 +187,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [step-records.sh](docs/step-records.md)
 
+## [plan-roles.sh](docs/plan-roles.md)
+
 ## [step-records-read.sh](docs/step-records-read.md)
 
 ## [plan-ratings.sh](docs/plan-ratings.md)

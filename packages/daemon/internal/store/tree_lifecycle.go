@@ -385,16 +385,24 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 // starts and App (pods.AgentRoleSQL). An existing claim keeps its recorded role after plan edits;
 // before a claim exists, the first current planned step supplies the role. A retained name
 // reserved for another configured role gets no named slot: its steps use canonical role slots.
-// Owner and unnamed migrated steps, issues without a current plan and records from another project
-// have none. Resolve each distinct agent once, before checking its role's reserved identities.
+// A plan-defined role's cross-role or unnamed step also needs its canonical slot, because the
+// runtime's configured roles do not provide one. Owner steps, absent plans and other projects
+// contribute none. Resolve each distinct named agent once before checking reserved identities.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
-		rows, err := tx.Query(ctx, `with role_steps as (
-			select s.issue, s.generation, s.agent, s.agent_key from plan_steps s
+		rows, err := tx.Query(ctx, (`with role_steps as materialized (
+			select s.issue, s.generation, s.role, s.agent, s.agent_key from plan_steps s
 			join issues i on i.key = s.issue and i.generation = s.generation
-			where i.key = $2 and lower(i.project) = $1)
-			select role, agent from (`+pods.AgentRolesSQL("role_steps")+`) agent_roles`, project, issue)
+			where i.key = $2 and lower(i.project) = $1), `+
+			pods.AgentRolesCTE("role_steps"))+
+			(` select role, agent from agent_roles
+			union
+			select s.role, s.role from role_steps s
+			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role `+
+				pods.AgentRoleJoinSQL("s")+
+				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)`),
+			project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
@@ -406,8 +414,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
 			name := claim.Agent(stored)
-			// A retained name reserved for another configured role never gets a plan slot.
-			// Its steps use their own canonical role slots instead (record.PlaceAgents).
+			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
 			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
 				continue
 			}
