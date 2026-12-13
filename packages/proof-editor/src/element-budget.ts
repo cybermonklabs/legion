@@ -20,12 +20,14 @@ import type { SyntaxNode } from "./engine-host.js";
 
 /** One read's share of its write's budget: how many elements it may make, how many bytes the
  *  markdown opens with that the server wrote (which make none), the write's whole element limit,
- *  and how many nodes the write's earlier parses already counted against the guard. */
+ *  how many nodes the write's earlier parses already counted against the guard, and how many
+ *  empty cells the write's tables may still add to their short rows. */
 export interface ElementBudget {
   readonly remaining: number;
   readonly server: number;
   readonly limit: number;
   readonly nodes: number;
+  readonly padding: number;
 }
 
 const INLINE = 1;

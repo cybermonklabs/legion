@@ -21,7 +21,7 @@ import { appendContentRun, type ContentRun } from "./container-content-starts.js
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { blockIdOf } from "./editor/schema/block-ids.js";
 import { countElements, type ElementBudget } from "./element-budget.js";
-import { EarlyElementStop, waitingRefusal, weighing } from "./element-stop.js";
+import { EarlyElementStop, refusedPadding, waitingRefusal, weighing } from "./element-stop.js";
 import type { EngineReadOptions } from "./engine-read-options.js";
 import { joinSplitReferences } from "./inline-attention.js";
 import {
@@ -273,11 +273,13 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           };
         }
         // The refusal a weighed read kept for after its weight is the one it gives, unless the
-        // weight is refused: a step after the check that refused it met a tree no read had
-        // reached before.
+        // weight or a table's padding is refused: a step after the check that refused it met a
+        // tree no read had reached before.
         const waiting = waitingRefusal();
         const weightRefused =
-          error instanceof Error && "kind" in error && error.kind === "elements";
+          error instanceof Error &&
+          "kind" in error &&
+          (error.kind === "elements" || error.kind === "tablePadding");
         if (waiting !== undefined && !weightRefused) {
           return { answer: refusalOrError(waiting, true) };
         }
@@ -828,6 +830,9 @@ class ReadTrace {
     if (count.passedAt >= 0) {
       throw readRefusal(JSON.stringify({ at: count.passedAt }), "elements");
     }
+    // The service refuses a table's padding before it walks the tree for its other refusals.
+    const padding = refusedPadding();
+    if (padding !== undefined) throw readRefusal(JSON.stringify(padding), "tablePadding");
     const waiting = waitingRefusal();
     if (waiting !== undefined) throw waiting;
     this.elements = count.weight;

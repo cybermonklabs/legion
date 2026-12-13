@@ -75,10 +75,22 @@ index 983d0556e2713dc92982faa6a09b1093ef4d02db..0da29799150b81a3d7181db962a92413
  
  // /**
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
-index 71693081622ef30d536e339eb11147488b067fdd..40238e3a55f1942ed55513e01f61a92e51e18f2c 100644
+index 71693081622ef30d536e339eb11147488b067fdd..7c5d6982966a7cc2a80d9d7b4c394b93bf7f5493 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
-@@ -491,7 +491,14 @@ function tokenizeTable(effects, ok, nok) {
+@@ -46,6 +46,11 @@ function tokenizeTable(effects, ok, nok) {
+   let sizeB = 0
+   /** @type {boolean | undefined} */
+   let seen
++  // The body row being read, for the cells `resolveTable` makes of it: one before each divider
++  // but a leading one, and one after the last divider where content follows it, or one alone
++  // where the row holds no other divider.
++  let rowDividers = 0
++  let rowEndsInContent = false
+ 
+   return start
+ 
+@@ -491,7 +496,14 @@ function tokenizeTable(effects, ok, nok) {
  
        // Note: in markdown-rs`, a reset is needed here.
        effects.exit('tableDelimiterRow')
@@ -94,19 +106,48 @@ index 71693081622ef30d536e339eb11147488b067fdd..40238e3a55f1942ed55513e01f61a92e
        // To do: in `markdown-rs`, resolvers need to be registered manually.
        // effects.register_resolver(ResolveName::GfmTable)
        return ok(code)
-@@ -559,7 +566,11 @@ function tokenizeTable(effects, ok, nok) {
+@@ -533,6 +545,8 @@ function tokenizeTable(effects, ok, nok) {
+     // but in `micromark-js` that is done for us, so if we’re here, we’re
+     // never at whitespace.
+     effects.enter('tableRow')
++    rowDividers = code === codes.verticalBar ? -1 : 0
++    rowEndsInContent = false
+     return bodyRowBreak(code)
+   }
+ 
+@@ -552,6 +566,8 @@ function tokenizeTable(effects, ok, nok) {
+    */
+   function bodyRowBreak(code) {
+     if (code === codes.verticalBar) {
++      rowDividers++
++      rowEndsInContent = false
+       effects.enter('tableCellDivider')
+       effects.consume(code)
+       effects.exit('tableCellDivider')
+@@ -559,7 +575,14 @@ function tokenizeTable(effects, ok, nok) {
      }
  
      if (code === codes.eof || markdownLineEnding(code)) {
 -      effects.exit('tableRow')
 +      const row = effects.exit('tableRow')
++      // The strict read weighs the table's padding on each row's cells, and leaves uncharged a
++      // table whose padding the write's budget refuses.
 +      const counters = self.parser.constructs.elementCount
 +      if (counters && counters.null) {
-+        for (const count of counters.null) count('tableRow', row.start.offset, 0)
++        const cells = rowDividers > 0 ? rowDividers + (rowEndsInContent ? 1 : 0) : 1
++        for (const count of counters.null) count('tableRow', row.start.offset, cells)
 +      }
        return ok(code)
      }
  
+@@ -568,6 +591,7 @@ function tokenizeTable(effects, ok, nok) {
+     }
+ 
+     // Anything else is cell content.
++    rowEndsInContent = true
+     effects.enter(types.data)
+     return bodyRowData(code)
+   }
 diff --git a/lib/edit-map.js b/lib/edit-map.js
 index ecc8bce784d29a48e0869be1c4a2dd5ccf1d3d01..86d9b8d513649490163721c0896f568eb4a214db 100644
 --- a/lib/edit-map.js
@@ -182,10 +223,22 @@ index ecc8bce784d29a48e0869be1c4a2dd5ccf1d3d01..86d9b8d513649490163721c0896f568e
  
  // /**
 diff --git a/lib/syntax.js b/lib/syntax.js
-index 00b45b02adb80dd2daf12a4a5dbf78ee80e0e83a..1a348d006ba9cfd63d637992c7f2af4439592836 100644
+index 00b45b02adb80dd2daf12a4a5dbf78ee80e0e83a..1bdd596a8456f726dada985b7e9125c471412a04 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
-@@ -441,7 +441,14 @@ function tokenizeTable(effects, ok, nok) {
+@@ -44,6 +44,11 @@ function tokenizeTable(effects, ok, nok) {
+   let sizeB = 0;
+   /** @type {boolean | undefined} */
+   let seen;
++  // The body row being read, for the cells `resolveTable` makes of it: one before each divider
++  // but a leading one, and one after the last divider where content follows it, or one alone
++  // where the row holds no other divider.
++  let rowDividers = 0;
++  let rowEndsInContent = false;
+   return start;
+ 
+   /**
+@@ -441,7 +446,14 @@ function tokenizeTable(effects, ok, nok) {
  
        // Note: in markdown-rs`, a reset is needed here.
        effects.exit('tableDelimiterRow');
@@ -201,16 +254,44 @@ index 00b45b02adb80dd2daf12a4a5dbf78ee80e0e83a..1a348d006ba9cfd63d637992c7f2af44
        // To do: in `markdown-rs`, resolvers need to be registered manually.
        // effects.register_resolver(ResolveName::GfmTable)
        return ok(code);
-@@ -507,7 +514,11 @@ function tokenizeTable(effects, ok, nok) {
+@@ -482,6 +494,8 @@ function tokenizeTable(effects, ok, nok) {
+     // but in `micromark-js` that is done for us, so if we’re here, we’re
+     // never at whitespace.
+     effects.enter('tableRow');
++    rowDividers = code === 124 ? -1 : 0;
++    rowEndsInContent = false;
+     return bodyRowBreak(code);
+   }
+ 
+@@ -501,13 +515,22 @@ function tokenizeTable(effects, ok, nok) {
+    */
+   function bodyRowBreak(code) {
+     if (code === 124) {
++      rowDividers++;
++      rowEndsInContent = false;
+       effects.enter('tableCellDivider');
+       effects.consume(code);
+       effects.exit('tableCellDivider');
        return bodyRowBreak;
      }
      if (code === null || markdownLineEnding(code)) {
 -      effects.exit('tableRow');
 +      const row = effects.exit('tableRow');
++      // The strict read weighs the table's padding on each row's cells, and leaves uncharged a
++      // table whose padding the write's budget refuses.
 +      const counters = self.parser.constructs.elementCount;
 +      if (counters && counters.null) {
-+        for (const count of counters.null) count('tableRow', row.start.offset, 0);
++        const cells = rowDividers > 0 ? rowDividers + (rowEndsInContent ? 1 : 0) : 1;
++        for (const count of counters.null) count('tableRow', row.start.offset, cells);
 +      }
        return ok(code);
      }
      if (markdownSpace(code)) {
+@@ -515,6 +538,7 @@ function tokenizeTable(effects, ok, nok) {
+     }
+ 
+     // Anything else is cell content.
++    rowEndsInContent = true;
+     effects.enter("data");
+     return bodyRowData(code);
+   }
