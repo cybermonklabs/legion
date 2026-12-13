@@ -252,7 +252,16 @@ test("each list item is an item of its list, numbered from its place in the list
   ]);
 });
 
-for (const row of [
+/** A drawn source to quote, the quote whose reading the caller keeps (`main`), and in document
+ *  order each list's and item's `spread` in that reading. */
+interface QuoteSpacingCase {
+  readonly name: string;
+  readonly source: string;
+  readonly main: string;
+  readonly spreads: (readonly [string, boolean])[];
+}
+
+const QUOTE_SPACING_CASES: readonly QuoteSpacingCase[] = [
   {
     name: "tight two-item list",
     source: "- **skip** and `one`\n- *stale* and `two`",
@@ -325,7 +334,9 @@ for (const row of [
       ["list_item", false],
     ],
   },
-]) {
+];
+
+for (const row of QUOTE_SPACING_CASES) {
   test(`quoting a ${row.name} keeps main's list and item spacing, text, marks and blocks`, () => {
     const shape = (node: ProseMirrorNode): unknown => {
       const { blockId: _blockId, ...attrs } = node.attrs;
@@ -355,7 +366,7 @@ for (const row of [
     });
     const actual = engine().read(quoteMarkdown(engine(), selected));
     if (actual === undefined) throw new Error("the engine refused its quote");
-    const spreads: [string, boolean][] = [];
+    const spreads: (readonly [string, boolean])[] = [];
     actual.descendants((node) => {
       if (typeof node.attrs.spread === "boolean") {
         spreads.push([node.type.name, node.attrs.spread]);
