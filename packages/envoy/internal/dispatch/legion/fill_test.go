@@ -1129,7 +1129,22 @@ func TestALegacyCursorWithNoRetainedRunAnchorRecordsNoSnapshot(t *testing.T) {
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	rig.start()
 	rig.awaitWholeReadsOf("INFRA", 2)
-	rig.settledHolding(1)
+	last := rig.lastStreamSeq()
+	// A message past the cap can hold the owed read before the runner makes it, and the first one
+	// past the cap during that read takes the hold of the read after it (cursor.readFor). The holder
+	// it replaced stays parked on the rig's clock until its hand-back is due, and its redelivery is
+	// acknowledged.
+	if !rig.runUntil(func() bool {
+		info, c, parked := rig.consumerInfo(), cursorOf(t, rig.database, "INFRA"), rig.parked()
+		if c.readHolder == nil || len(parked) != 1 {
+			return false
+		}
+		_, holds := parked[uint64(*c.readHolder)]
+		return holds && info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == 1
+	}, ReadRetryAfter, 30*time.Second) {
+		t.Fatalf("the failed authority did not settle with its holder alone in hand: cursor %s, parked %v, durable %+v",
+			cursorOf(t, rig.database, "INFRA"), rig.parked(), rig.consumerInfo())
+	}
 	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
 		t.Fatalf("a failed authority wrote %v, want unchanged %v", got, want)
 	}
@@ -1193,6 +1208,230 @@ func TestARestoredSnapshotPreservesBothRunsAcrossAMissingSequence(t *testing.T) 
 	requireCaughtUp(t, rig.database, 51)
 	if c := cursorOf(t, rig.database, "INFRA"); c.run == nil || *c.run != otherRun {
 		t.Errorf("rollover cursor = %s, want the restored run", c)
+	}
+}
+
+// TestAThirdRunOfTheCursorsStoreIsRecordedBeforeARestoredSnapshotsPrefix: the stream holds the
+// cursor's run at 202, a third run's 1 in the same store, then the restored run's 48 to 50, and the
+// snapshot is the restored run at 50. Each retained message is recorded once where the stream holds
+// it, before the snapshot's remaining values. The third run moves no baseline counter, and the
+// stream position ends at the restored run's 50, so a new intake drains the deliveries and takes the
+// next live move.
+func TestAThirdRunOfTheCursorsStoreIsRecordedBeforeARestoredSnapshotsPrefix(t *testing.T) {
+	t.Parallel()
+	const thirdRun = "b7e3c1d9-4f2a-4c6e-9a8b-5d0f3e2c1a74"
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 200, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	rig.stop()
+	want := append(storedRows(t, rig.database, "INFRA"), rig.publishMoves(202, 202)...)
+	rig.publishIn("INFRA", thirdRun, rigStateID, time.Now().UTC(), false, change(1, "INFRA-1", moved("phase", "third run 1")))
+	want = append(want, `INFRA-1/phase="third run 1"`)
+	for seq := 48; seq <= 50; seq++ {
+		phase := fmt.Sprintf("restored %d", seq)
+		rig.publishIn("INFRA", otherRun, rigStateID, time.Now().UTC(), false, change(seq, "INFRA-1", moved("phase", phase)))
+		want = append(want, fmt.Sprintf("INFRA-1/phase=%q", phase))
+	}
+	at50 := int64(rig.lastStreamSeq())
+	daemon.serves(daemonStateIn("INFRA", 50, inPhase("restored baseline"), rigStateID, otherRun))
+	first := newIntake(rig.database.Pool, nil)
+	first.clock, first.log, first.stored = rig.clock, rig.logger, rig.publisher
+	var pending *wholeRead
+	read, err := first.readWhole(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), &pending)
+	if err != nil || read == nil || read.failure != nil {
+		t.Fatalf("the restored run's read = %+v, %v", read, err)
+	}
+	want = append(want, `INFRA-1/phase="restored baseline"`)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Fatalf("history across a third run =\n%v\nwant\n%v", got, want)
+	}
+	position, _ := streamPositionOf(t, rig.database, "INFRA")
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 50 || c.run == nil || *c.run != otherRun ||
+		position == nil || *position != at50 {
+		t.Fatalf("the cursor is %s at stream position %s, want the restored run at 50 at stream position %d", c, orNone(position), at50)
+	}
+
+	rig.start()
+	rig.publishIn("INFRA", otherRun, rigStateID, time.Now().UTC(), false, change(51, "INFRA-1", moved("phase", "live restored 51")))
+	rig.settled()
+	want = append(want, `INFRA-1/phase="live restored 51"`)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("history after a new intake's live move =\n%v\nwant\n%v", got, want)
+	}
+	requireCaughtUp(t, rig.database, 51)
+}
+
+// TestAThirdRunAfterARestoredRunsLiveMoveIsLeftToItsDeliveryAndThenRecorded: the restored run's 51
+// above the snapshot, then a third run's 1, arrive while the restored run's snapshot at 50 is
+// fetched. The read records the prefix and the snapshot, and its stream position stays at the
+// restored run's 50, short of both. A new intake takes 51 live; the third run's delivery owes a boot
+// read, whose replay records it as its own change and leaves the restored run's baseline.
+func TestAThirdRunAfterARestoredRunsLiveMoveIsLeftToItsDeliveryAndThenRecorded(t *testing.T) {
+	t.Parallel()
+	const thirdRun = "b7e3c1d9-4f2a-4c6e-9a8b-5d0f3e2c1a74"
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 200, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	rig.stop()
+	want := append(storedRows(t, rig.database, "INFRA"), rig.publishMoves(202, 202)...)
+	for seq := 48; seq <= 50; seq++ {
+		phase := fmt.Sprintf("restored %d", seq)
+		rig.publishIn("INFRA", otherRun, rigStateID, time.Now().UTC(), false, change(seq, "INFRA-1", moved("phase", phase)))
+		want = append(want, fmt.Sprintf("INFRA-1/phase=%q", phase))
+	}
+	at50 := int64(rig.lastStreamSeq())
+	daemon.serves(daemonStateIn("INFRA", 50, inPhase("restored baseline"), rigStateID, otherRun))
+	release := daemon.holds(t)
+	first := newIntake(rig.database.Pool, nil)
+	first.clock, first.log, first.stored = rig.clock, rig.logger, rig.publisher
+	recorded := make(chan error, 1)
+	go func() {
+		var pending *wholeRead
+		read, err := first.readWhole(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), &pending)
+		if err == nil && (read == nil || read.failure != nil) {
+			err = fmt.Errorf("the restored run's read = %+v", read)
+		}
+		recorded <- err
+	}()
+	daemon.awaitServed(t, "the restored run's snapshot captured before its live move", 2)
+	rig.publishIn("INFRA", otherRun, rigStateID, time.Now().UTC(), false, change(51, "INFRA-1", moved("phase", "live restored 51")))
+	rig.publishIn("INFRA", thirdRun, rigStateID, time.Now().UTC(), false, change(1, "INFRA-1", moved("phase", "third run 1")))
+	release()
+	if err := testwait.Receive(t, "the restored run's read", recorded); err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, `INFRA-1/phase="restored baseline"`)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Fatalf("history before the live move =\n%v\nwant\n%v", got, want)
+	}
+	position, _ := streamPositionOf(t, rig.database, "INFRA")
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 50 || position == nil || *position != at50 {
+		t.Fatalf("the cursor is %s at stream position %s, want 50 at stream position %d, short of the live move and the third run", c, orNone(position), at50)
+	}
+
+	daemon.serves(daemonStateIn("INFRA", 51, inPhase("live restored 51"), rigStateID, otherRun))
+	rig.start()
+	if !rig.runUntil(func() bool {
+		c := cursorOf(t, rig.database, "INFRA")
+		return rig.acknowledgedAll() && c.lastSeq != nil && *c.lastSeq == 51 && !c.readOwed
+	}, 2*ReadRetryAfter, 30*time.Second) {
+		t.Fatalf("the third run's delivery did not settle: %s", cursorOf(t, rig.database, "INFRA"))
+	}
+	want = append(want, `INFRA-1/phase="live restored 51"`, `INFRA-1/phase="third run 1"`, `INFRA-1/phase="live restored 51"`)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("history after the third run's read =\n%v\nwant\n%v", got, want)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.run == nil || *c.run != otherRun {
+		t.Errorf("the cursor is %s, want the restored run's baseline", c)
+	}
+	if served := daemon.served(); served != 3 {
+		t.Errorf("the daemon served %d reads, want the starting read, the restored run's and the third run's boot read", served)
+	}
+	requireCaughtUp(t, rig.database, 51)
+}
+
+// TestAnotherRunOfTheSnapshotsChangedStoreIsRecordedWhereTheStreamHoldsIt: the cursor is the rig's
+// run in the rig's store at 200 with a stream position, the stream holds the other store's run at 5,
+// a third run's 1 in that store, and the other store's run at 6 to 8, and the snapshot is the other
+// store's run at 8. Each of those messages is recorded once where the stream holds it, before the
+// snapshot's remaining values. The third run moves no baseline counter: the cursor ends at the
+// other store's run at 8 with the stream position at its message, so a new intake drains the
+// deliveries and takes the next live move with no read. Where the third run's message is a part
+// whose continuation the stream does not hold, that part is recorded as its own change all the same.
+// Where the cursor marked the snapshot's store as no daemon of the project before the read, the good
+// read's own store is recorded all the same and unmarked, while a message of another marked store
+// between its messages stays skipped.
+func TestAnotherRunOfTheSnapshotsChangedStoreIsRecordedWhereTheStreamHoldsIt(t *testing.T) {
+	t.Parallel()
+	const (
+		thirdRun     = "6a2f9d14-8c3b-4e7a-b1d5-0e9c7f3a2b68"
+		droppedStore = "d41e7b93-0a6c-4f25-8e1b-3c9f5a7d2e06"
+		droppedRun   = "2c8b5e1f-7d3a-4b96-a0e4-9f1d6c3b8a57"
+	)
+	for _, tc := range []struct {
+		name          string
+		marked, split bool
+	}{
+		{name: "changed store"},
+		{name: "a third run's part whose continuation is missing", split: true},
+		{name: "changed store the cursor marked as no daemon of the project", marked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIntakeRig(t)
+			daemon := newFakeDaemon(t, daemonState("INFRA", 200, planning("INFRA")))
+			seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+			rig.start()
+			rig.awaitStartingRead("INFRA")
+			rig.stop()
+			if position, _ := streamPositionOf(t, rig.database, "INFRA"); position == nil {
+				t.Fatal("control: the starting read left INFRA's cursor no stream position")
+			}
+			if tc.marked {
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					update legion_event_cursors set foreign_state_ids = $2 where project = $1
+				`, "INFRA", []string{otherStateID, droppedStore}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := storedRows(t, rig.database, "INFRA")
+			publish := func(run, store string, seq int, phase string) {
+				rig.publishIn("INFRA", run, store, time.Now().UTC(), false, change(seq, "INFRA-1", moved("phase", phase)))
+			}
+			publish(otherRun, otherStateID, 5, "new store 5")
+			rig.publishIn("INFRA", thirdRun, otherStateID, time.Now().UTC(), tc.split, change(1, "INFRA-1", moved("phase", "third run 1")))
+			want = append(want, `INFRA-1/phase="new store 5"`, `INFRA-1/phase="third run 1"`)
+			if tc.marked {
+				publish(droppedRun, droppedStore, 3, "dropped store 3")
+			}
+			for seq := 6; seq <= 8; seq++ {
+				phase := fmt.Sprintf("new store %d", seq)
+				publish(otherRun, otherStateID, seq, phase)
+				want = append(want, fmt.Sprintf("INFRA-1/phase=%q", phase))
+			}
+			at8 := int64(rig.lastStreamSeq())
+			daemon.serves(daemonStateIn("INFRA", 8, inPhase("new store baseline"), otherStateID, otherRun))
+			first := newIntake(rig.database.Pool, nil)
+			first.clock, first.log, first.stored = rig.clock, rig.logger, rig.publisher
+			var pending *wholeRead
+			read, err := first.readWhole(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), &pending)
+			if err != nil || read == nil || read.failure != nil {
+				t.Fatalf("the new store's read = %+v, %v", read, err)
+			}
+			want = append(want, `INFRA-1/phase="new store baseline"`)
+			if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+				t.Fatalf("history across another run of the snapshot's store =\n%v\nwant\n%v", got, want)
+			}
+			position, _ := streamPositionOf(t, rig.database, "INFRA")
+			c := cursorOf(t, rig.database, "INFRA")
+			if c.lastSeq == nil || *c.lastSeq != 8 || c.run == nil || *c.run != otherRun || c.stateID == nil || *c.stateID != otherStateID ||
+				position == nil || *position != at8 {
+				t.Fatalf("the cursor is %s at stream position %s, want the new store's run at 8 at stream position %d", c, orNone(position), at8)
+			}
+			wantMarks := []string{}
+			if tc.marked {
+				wantMarks = []string{droppedStore}
+			}
+			if !slices.Equal(c.foreignStateIDs, wantMarks) {
+				t.Errorf("the cursor marks %v as no daemon of the project, want %v", c.foreignStateIDs, wantMarks)
+			}
+
+			rig.start()
+			publish(otherRun, otherStateID, 9, "live new store 9")
+			rig.settled()
+			want = append(want, `INFRA-1/phase="live new store 9"`)
+			if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+				t.Errorf("history after a new intake's live move =\n%v\nwant\n%v", got, want)
+			}
+			if served := daemon.served(); served != 2 {
+				t.Errorf("the daemon served %d reads, want the starting read and the new store's alone", served)
+			}
+			requireCaughtUp(t, rig.database, 9)
+		})
 	}
 }
 
@@ -1506,6 +1745,9 @@ func TestADeferredCrossBaselineSnapshotRetriesInOrderAndRetiresTheAddress(t *tes
 			rig := newIntakeRig(t)
 			daemon := newFakeDaemon(t, daemonState("INFRA", tc.cursor, planning("INFRA")))
 			seedTypedProject(t, rig.database, "INFRA", daemon.URL)
+			// The starting read waits this out before it reads the address; each later bus answer has it
+			// to begin, so no answer falls back to the address the test says the read never takes.
+			rig.acceptBound = 3 * time.Second
 			daemons := rig.snapshotDaemons()
 			rig.start()
 			rig.awaitStartingRead("INFRA")
@@ -1591,6 +1833,9 @@ func TestADeferredCrossBaselineSnapshotRetriesInOrderAndRetiresTheAddress(t *tes
 				return rig.acknowledgedAll() && c.lastSeq != nil && *c.lastSeq == int64(last) && !c.readOwed
 			}, 2*ReadRetryAfter, 30*time.Second) {
 				t.Fatalf("the deferred read did not finish through its ordinary retry: %s", cursorOf(t, rig.database, "INFRA"))
+			}
+			if served := daemon.served(); served != 1 {
+				t.Fatalf("the address served %d reads, want the starting read's alone: a bus answer fell back to it", served)
 			}
 			want = append(want, live...)
 			want = append(want, tail...)

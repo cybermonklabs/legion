@@ -1531,9 +1531,14 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 // a gap read the cursor owed before it began, the message whose redelivery makes it holds it. The
 // first message past the cap since that read began takes the hold of the read after it, and every
 // later one joins that hold (judgeCrowded, inFlight). So while the read is in flight, INFRA holds
-// the messages that wait on its runner and that first message; once the read lands short of the
-// messages past the cap, the gap read stays owed, that first message still holds it, and the
-// message that made the read is acknowledged, so INFRA holds that one message.
+// the messages that wait on its runner and that first message. Work the test queues holds INFRA's
+// runner (holdRunner) behind those messages and ahead of the fill the messages past the cap queue,
+// so once the read lands short of them the test sees what the read leaves: the gap read stays owed,
+// that first message still holds it, gone back once, and the message that made the read is
+// acknowledged, so INFRA holds that one message. Once the runner is let go, the fill takes the
+// messages past the cap from the stream, each its own change, owes nothing more and clears the
+// holder, with no further read: the first message past the cap stays the one message of the window
+// INFRA holds until its hand-back is due, and its redelivery is acknowledged.
 //
 // The setup is TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet's, with
 // 20 s of the read's minute left when 41 to 43 arrive past the cap, so the first of them is still
@@ -1591,6 +1596,8 @@ func TestMessagesPastTheCapDuringAnOwedGapReadHoldOneMessageOfTheWindow(t *testi
 	}, func() string {
 		return fmt.Sprintf("control: INFRA holds %+v, want %d messages waiting on its runner", rig.consumerInfo(), stateMaxWaiting)
 	})
+	awaitWaiting(t, rig, "INFRA", stateMaxWaiting)
+	letRunner := rig.holdRunner("INFRA")
 	rig.clock.advance(ReadRetryAfter - 20*time.Second)
 	var first uint64
 	for i, phase := range []string{"merging", "accepting", "reviewing"} {
@@ -1615,23 +1622,56 @@ func TestMessagesPastTheCapDuringAnOwedGapReadHoldOneMessageOfTheWindow(t *testi
 		t.Errorf("the hand-backs by stream sequence are %v, want the message at 17 (%d) once, before it made the read, and the first message past the cap (%d) once", handBacks, maker, first)
 	}
 
+	want := append(storedRows(t, rig.database, "INFRA"), `INFRA-1/phase="testing"`, `INFRA-1/phase="merging"`,
+		`INFRA-1/phase="accepting"`, `INFRA-1/phase="reviewing"`)
 	release()
-	rig.waitFor(20*time.Second, func() bool {
-		c := cursorOf(t, rig.database, "INFRA")
-		return c.lastSeq != nil && *c.lastSeq >= 40
-	}, func() string {
-		return fmt.Sprintf("control: the owed gap read did not land at 40: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
+	testwait.Until(t, "the owed gap read to land at 40 and the messages that waited on INFRA's runner to be acknowledged", func() (string, bool) {
+		info, c := rig.consumerInfo(), cursorOf(t, rig.database, "INFRA")
+		return fmt.Sprintf("cursor %s, %d waiting on INFRA's runner, durable %+v", c, rig.waitingOn("INFRA"), info),
+			c.lastSeq != nil && *c.lastSeq == 40 && rig.waitingOn("INFRA") == 0 && info.NumAckPending == 1
 	})
-	if !testwait.Holds(20*time.Second, 25*time.Millisecond, func() bool { return rig.consumerInfo().NumAckPending == 1 }) {
-		t.Errorf("INFRA holds %d messages of the window after the read at 40, want the first message past the cap alone", rig.consumerInfo().NumAckPending)
-	}
-	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonGap}) || c.readHolder == nil ||
-		*c.readHolder != int64(first) || c.readHolds != 1 {
+	if c := cursorOf(t, rig.database, "INFRA"); !c.readOwed || !slices.Equal(c.readReasons, []string{ReadReasonGap}) ||
+		c.readHolder == nil || *c.readHolder != int64(first) || c.readHolds != 1 {
 		t.Errorf("INFRA's cursor after the read at 40 is %s, want the gap read owed and held by the first message past the cap (%d), gone back once", c, first)
 	}
 	if handBacks := rig.handBacksOf(); handBacks[maker] != 1 {
 		t.Errorf("the message at 17 went back %d times, want once: once its read lands it holds nothing", handBacks[maker])
 	}
+
+	most := 0
+	letRunner()
+	// The rig's clock stands still here, so 41's hand-back stays parked: only the fill 42 and 43
+	// queued can take 41 to 43.
+	if !rig.runUntil(func() bool {
+		most = max(most, len(rig.parked()))
+		c := cursorOf(t, rig.database, "INFRA")
+		return c.lastSeq != nil && *c.lastSeq == 43 && !c.readOwed && c.readHolder == nil
+	}, 0, 20*time.Second) {
+		t.Fatalf("INFRA's cursor after the read at 40 is %s, want the fill the messages past the cap queued to have taken 41 to 43 and owe nothing",
+			cursorOf(t, rig.database, "INFRA"))
+	}
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("INFRA's history after the fill is\n%v\nwant\n%v", got, want)
+	}
+	if !rig.runUntil(func() bool {
+		most = max(most, len(rig.parked()))
+		return rig.acknowledgedAll()
+	}, ReadRetryAfter, 30*time.Second) {
+		t.Fatalf("41's redelivery was not acknowledged once its hand-back was due: %+v, parked %v", rig.consumerInfo(), rig.parked())
+	}
+	if most > 1 {
+		t.Errorf("INFRA held %d messages parked at once after the read at 40, want the first message past the cap alone", most)
+	}
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("INFRA's history after 41's redelivery is\n%v\nwant\n%v", got, want)
+	}
+	if served := daemon.served(); served != 3 {
+		t.Errorf("INFRA's daemon served %d reads, want the starting read, the gap reads at 12 and at 17, and none for 41 to 43", served)
+	}
+	if handBacks := rig.handBacksOf(); handBacks[maker] != 1 || handBacks[first] != 1 {
+		t.Errorf("the hand-backs by stream sequence are %v, want the message at 17 (%d) and the first message past the cap (%d) once each", handBacks, maker, first)
+	}
+	requireCaughtUp(t, rig.database, 43)
 }
 
 // TestAMessageOfANewStorePastTheCapDuringAReadOfTheOldStoreIsFound: R3 keeps a project that goes
