@@ -69,7 +69,7 @@ func restartDispatchBot(r *stagingRig, d *stagingDispatchFake) {
 }
 
 func dispatchJobs(conclusion string) []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: conclusion}}
+	return []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: conclusion}}
 }
 
 func TestDispatchStagingStartsOnceOnPushedRefAndResumesRecordedRun(t *testing.T) {
@@ -133,6 +133,29 @@ func TestDispatchStagingRequiresItsOwnDispatchCIOK(t *testing.T) {
 			r.step(t)
 			if s := r.first(t); s.Verdict == mergebot.StagingPassed || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
 				t.Fatalf("unrelated or missing dispatch check passed: %+v", s)
+			}
+		})
+	}
+}
+
+func TestDispatchStagingRequiresCIOKAtItsStagingHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, head string
+		pass       bool
+	}{
+		{"other_head", "other", false},
+		{"missing_head", "", false},
+		{"staging_head", "sha", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, d := dispatchStagingRig(t)
+			d.completed, d.conclusion = true, "success"
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: tc.head, Status: "completed", Conclusion: "success"}}
+			r.step(t)
+			s := r.first(t)
+			if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || (s.Verdict == mergebot.StagingPassed) != tc.pass {
+				t.Fatalf("check head %q: staging=%+v; want pass=%t; %s", tc.head, s, tc.pass, r.logs.String())
 			}
 		})
 	}

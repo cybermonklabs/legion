@@ -55,13 +55,13 @@ func judgeRun(jobs []RunJob) RunState {
 	return RunGreen
 }
 
-func judgeDispatchRun(jobs []RunJob) RunState {
+func judgeDispatchRun(jobs []RunJob, head string) RunState {
 	found := false
 	for _, job := range jobs {
 		if job.Name != "ci-ok (dispatch)" {
 			continue
 		}
-		if found || job.Status != "completed" {
+		if found || job.Status != "completed" || head == "" || job.HeadSHA != head {
 			return RunIncomplete
 		}
 		found = true

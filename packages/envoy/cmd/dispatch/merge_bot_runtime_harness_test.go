@@ -626,7 +626,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				}
 			}
 		}
-		job := map[string]any{"id": run.ID*100 + int64(i), "name": name, "check_run_url": fmt.Sprintf("%s%s/check-runs/%d", h.githubURL, runtimeRepoPath, run.ID*100+int64(i)), "status": status, "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": status, "conclusion": conclusion}}}
+		job := map[string]any{"id": run.ID*100 + int64(i), "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s%s/check-runs/%d", h.githubURL, runtimeRepoPath, run.ID*100+int64(i)), "status": status, "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": status, "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs

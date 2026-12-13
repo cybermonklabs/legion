@@ -25,12 +25,12 @@ type StagingRun struct {
 	Branch string
 }
 type RunJob struct {
-	CheckRunID               int64
-	Name, Status, Conclusion string
-	CompletedAt              time.Time
-	Steps, FailedSteps       int
-	FailedInGroupsStep       bool
-	FailedInSetupStep        bool
+	CheckRunID                        int64
+	Name, HeadSHA, Status, Conclusion string
+	CompletedAt                       time.Time
+	Steps, FailedSteps                int
+	FailedInGroupsStep                bool
+	FailedInSetupStep                 bool
 }
 
 type stagingLogState struct {
@@ -394,7 +394,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 	var state RunState
 	if b.CIMode == "dispatch" {
-		state = judgeDispatchRun(jobs)
+		state = judgeDispatchRun(jobs, s.SHA)
 		if dispatchRun.Completed && cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassFail {
 			state = RunRed
 		}
