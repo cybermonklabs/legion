@@ -2,6 +2,7 @@ package runtimeinputs
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -507,5 +508,15 @@ func TestBrowserRuntimeDiscoveryBound(t *testing.T) {
 				t.Fatalf("oversized discovery was truncated or accepted: %#v, %v", value, err)
 			}
 		})
+	}
+}
+
+func TestBrowserRuntimeLoaderDiscoveryOutputBound(t *testing.T) {
+	root, host := fixtureRunner(t)
+	writeFixture(t, root+"/program", "\x7fELF", 0o755)
+	writeFixture(t, root+"/bin1/ldd", "#!/bin/sh\nprintf '%s' '"+strings.Repeat("x", browserDiscoveryBytes+1)+"'\n", 0o755)
+	c := newBrowserClosure(newRunner(host), 100, browserRuntimeBytes)
+	if err := c.add(root+"/program", false); !errors.Is(err, errInspectionOutputLimit) {
+		t.Fatalf("loader discovery bypassed the selected response bound: %v", err)
 	}
 }

@@ -241,7 +241,12 @@ func (r *runner) resolvedLibrariesVisiting(program string, elf bool, visit func(
 		return nil, fmt.Errorf("%s: no ldd on PATH to resolve its runtime libraries", program)
 	}
 	// ldd exits nonzero for a program that is not dynamic, and prints no library for it.
-	out, _, err := command("", nil, ldd, program)
+	var out []byte
+	if visit == nil {
+		out, _, err = command("", nil, ldd, program)
+	} else {
+		out, _, err = commandWithinLimit(commandTimeout, browserDiscoveryBytes, "", nil, ldd, program)
+	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		return nil, inspectionError(err)
