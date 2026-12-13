@@ -96,16 +96,14 @@
 // one whose warm-up has the lower pid, ends first, whatever the others' growth, tier or size, all
 // of it in one batch, the warm-up first and each process by its own pidfd (sendRanked). A warm-up
 // is a cache fill whose end costs one build at a later start, while each command of a role that
-// the order puts first fails: an issue pod measured on 2026-12-06 lost five short commands of a
-// role to the guard, each new to the stay, while a steady warm-up held 2.9 GiB in the order's last
-// tier. The rest decides as with no set: the urgent rule ends beside the batch each process it
-// ends with none, a second set's among them; a set is no reason to act in the wait; the give-up's
-// ends (endAgent, endSinceStop) take no set first; and the next decision the order ranks takes the
-// next set. The guard hands its sink no report of the kill of a process of a set, whatever rule
-// ended it, and keeps each process's mark by pid and start time until it ends, so a process whose
-// warm-up has ended, which the classifier no longer places under it, ranks as any process and
-// still sends none (warmUps). Every kill's line names the decision's largest set and
-// whether it is the decision's first kill (lines.go).
+// the order puts first fails. The rest decides as with no set: the urgent rule ends beside the
+// batch each process it ends with none, a second set's among them; a set is no reason to act in
+// the wait; the give-up's ends (endAgent, endSinceStop) take no set first; and the next decision
+// the order ranks takes the next set. The guard hands its sink no report of the kill of a process
+// of a set, whatever rule ended it, and keeps each process's mark by pid and start time until it
+// ends, so a process whose warm-up has ended, which the classifier no longer places under it,
+// ranks as any process and still sends none (warmUps). Every kill's line names the decision's
+// largest set and whether it is the decision's first kill (lines.go).
 //
 // So that it knows what grew when the reading reaches the mark, an armed guard reads those sizes
 // at each interval already in the band, the bandPercent (10%) of the limit below the mark, keeps
