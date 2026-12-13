@@ -40,7 +40,7 @@ Each route's line then begins with the label padded to 26 characters, the cohort
 - `n=<count> p50=<ms> p90=<ms> p99=<ms> | db_ms p90=<ms> db_wait_ms p90=<ms> db_calls p90=<calls> | over 100 ms: <count>`
 
   `n` counts the lines that carry a number in `elapsed_ms`, and the three percentiles of `elapsed_ms` and the count over 100 ms are of those lines.
-  A percentile p is the value at rank ⌈p × n⌉ of the n values in ascending order, counting from 1, as the tree's press record and `p90_rank` in `packages/dispatch/e2e/acceptance/lib.sh` define it: the 90th percentile of 26 values is the 24th.
+  A percentile p is the value at rank ⌈p × n⌉ of the n values in ascending order, counting from 1, as the tree's press record and `p90_rank` in `packages/envoy/scripts/dispatch-acceptance/lib.sh` define it: the 90th percentile of 26 values is the 24th.
 
 - `n=<count>, fewer than 20: pending`
 

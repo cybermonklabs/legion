@@ -186,7 +186,7 @@ test("a gcloud that cannot start leaves every route not read, and the script exi
 });
 
 test("each percentile is the value at rank ceil(p × n) of the n values in ascending order", () => {
-  // The press record and p90_rank in packages/dispatch/e2e/acceptance/lib.sh read a percentile by
+  // The press record and p90_rank in packages/envoy/scripts/dispatch-acceptance/lib.sh read a percentile by
   // nearest rank. At these sizes index round(p × (n − 1)) picks another value: one rank low for the
   // 90th of 26, 28 and 29 values and the 99th of 70, and one rank high for the 50th of 28.
   const values = (index: number, n: number) => {

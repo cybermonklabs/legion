@@ -6,7 +6,7 @@
  * (`MAX_ISSUE_PAGE_LIMIT`).
  *
  * `advancesIssuePage` in `queries.ts` asks for this many rows as its page's `limit`. The production
- * probe, `packages/dispatch/e2e/acceptance/priority-page-production.sh`, reads the page's
+ * probe, `packages/envoy/scripts/dispatch-acceptance/priority-page-production.sh`, reads the page's
  * first-page request from a fixture of its own, which `issue-pages.test.ts` holds equal to this
  * count and to the request `advancesIssuePage` sends.
  */

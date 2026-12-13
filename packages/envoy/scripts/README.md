@@ -4,7 +4,7 @@
 
 `packages/envoy/scripts/BUILD.bazel` declares the `dispatch_acceptance_*` test targets and `dispatch_acceptance_typecheck`.
 The existing `envoy-go-checks/envoy-go-checks` Bazel unit runs them through its `//packages/envoy/scripts:all` selection.
-The tests and their TypeScript project are in `packages/dispatch/e2e/acceptance`; the web harness and repeat harness do not run them.
+The tests and their TypeScript project are in `packages/envoy/scripts/dispatch-acceptance`; the web harness and repeat harness do not run them.
 
 Run a test or the typecheck from the repository root:
 
@@ -15,7 +15,7 @@ bazel test //packages/envoy/scripts:dispatch_acceptance_typecheck
 
 Each test target runs one sibling-relative test file with pinned Bun, random order, a 60-second default row guard and Bun's native JUnit report.
 The inner process deadline is 360 seconds for the agent-acceptance file, 720 seconds for the edge-refusal and edge-refusal-signal files, and 240 seconds for the other six files.
-The tests keep the child bounds and row guards declared in `packages/dispatch/e2e/acceptance/bounds.ts`.
+The tests keep the child bounds and row guards declared in `packages/envoy/scripts/dispatch-acceptance/bounds.ts`.
 The receiving workflow installs zsh for the shell-refusal row, and tmux for the agent-acceptance row "a leg that its bound stops", which skips without it.
 The typecheck generates the shared API types before running `bunx tsc --noEmit -p` on the declared program, including the standalone process sources.
 

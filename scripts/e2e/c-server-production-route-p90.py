@@ -61,7 +61,7 @@ def num(line, key):
 
 def q(values, percent):
     """The value at rank ceil(percent/100 × n) of the n values in ascending order, counting from 1: the
-    nearest rank that the press record and p90_rank in packages/dispatch/e2e/acceptance/lib.sh use."""
+    nearest rank that the press record and p90_rank in packages/envoy/scripts/dispatch-acceptance/lib.sh use."""
     values = sorted(values)
     return values[(percent * len(values) + 99) // 100 - 1]
 
