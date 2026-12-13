@@ -25,7 +25,10 @@ function allInboxAssets(scope: { everyInboxAsset?: boolean }, name: unknown): bo
   return scope.everyInboxAsset === true && name === TIMING_MARK.inboxOpen;
 }
 
-function projectInboxContext(context: Record<string, unknown>, event: Record<string, unknown>) {
+function projectInboxContext(
+  context: Record<string, unknown>,
+  event: Record<string, unknown>
+): Pick<Mark, "requestStart" | "estimate" | "elementTiming" | "browser"> {
   const browser = record(event.browser);
   const name = text(browser?.name, /^[A-Za-z0-9 ._()-]{1,80}$/);
   const version = text(browser?.version, /^[A-Za-z0-9 ._-]{1,40}$/);

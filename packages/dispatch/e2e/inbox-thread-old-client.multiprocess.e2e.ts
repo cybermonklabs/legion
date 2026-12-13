@@ -18,8 +18,11 @@ test.use({ trace: "off" });
 for (const kind of PRESS_KINDS) {
   // SLOW(>=2s): the historical bundle loads in an isolated context, reads one real seeded thread and opens its live subscriptions against A.
   test(`the base client opens ${kind} against the candidate server`, async ({ browser }, info) => {
-    if (binaryB === undefined)
-      throw new Error("DISPATCH_E2E_BINARY_B and DISPATCH_E2E_WEB_DIST_B must name the base build");
+    test.skip(
+      binaryB === undefined,
+      "only the old-client command of e2e/acceptance/README.md runs this, with the frozen base build"
+    );
+    if (binaryB === undefined) return;
     const commit = (await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim();
     expect(
       commit.startsWith(BASE),

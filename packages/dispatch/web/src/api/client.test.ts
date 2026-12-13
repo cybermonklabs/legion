@@ -16,6 +16,7 @@ import {
   isNoRoute,
   type UploadImplementation,
 } from "./client";
+import type { CommentRead, MessageRead } from "./types";
 
 // While a release rolls out, an older Dispatch process answers a route only the newer build serves
 // with this 404. No handler ran, so the page sends the request again, and the next attempt may
@@ -281,10 +282,11 @@ for (const kind of ["comment", "message"] as const) {
     const originalURL = location.href;
     const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
-    const answer =
+    const answer = (
       kind === "comment"
         ? { comment: { id: "root" }, replies: [] }
-        : { message: { id: "root" }, replies: [] };
+        : { message: { id: "root" }, replies: [] }
+    ) as CommentRead | MessageRead;
     const stub = scriptedFetch([
       () => Response.json(answer),
       () =>
