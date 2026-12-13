@@ -1309,12 +1309,10 @@ test("a write that adds a check block names none stored without the rule where t
 // Catches: a text read into other blocks than Dispatch reads it: a heading and the text line after
 // it read as one block, a typed block on the line after a paragraph line taken for that
 // paragraph's text, a list whose items stand apart (a loose list) split into a block for each item,
-// or a block another holds left out of the listing. Dispatch's answer, which the case's parser
-// gives (dispatch-blocks.go `seed`): goldmark's ATX heading parser holds one line;
-// pmdoc/directive.go typedDirectiveParser.CanInterruptParagraph opens the typed block on that line;
-// goldmark's parser/list.go listParser.Continue, which pmdoc/parse.go blockParsers reads with,
-// continues a list across a blank line; and pmdoc/render.go renderer.block records each block it
-// renders, at any depth (RenderWithBlockOffsets), which GET /api/v1/artifacts/{id}/blocks lists.
+// or a block another holds left out of the listing. Dispatch's answer is the one the case's parser
+// gives (dispatch-blocks.go `seed`), which reads with pmdoc and so with Dispatch's one Markdown
+// engine, and pmdoc records each block it renders, at any depth (RenderWithBlockOffsets), which
+// GET /api/v1/artifacts/{id}/blocks lists.
 test("the blocks of a written text are the blocks Dispatch's parser reads in it", async () => {
   const plan = [
     "# Plan",
