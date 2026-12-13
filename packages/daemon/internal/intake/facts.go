@@ -268,9 +268,9 @@ type DispatchIssue struct {
 }
 
 // PullRequestLink is one pull request an issue links in Dispatch by its URL: its repository, as
-// the URL names it, lowercased, owner/name, and its number. Dispatch writes a link under the name
-// its own renames give the repository now (refs.Renames.CanonicalURL); the decoder's index of the
-// links reads one under either name of a rename the daemon is configured with (linkIndex).
+// the URL names it, lowercased, owner/name, and its number. Dispatch holds a link under the same
+// name and maps no old name of a repository to a new one; the decoder's index of the links reads
+// one under either name of a rename the daemon is configured with (linkIndex).
 type PullRequestLink struct {
 	Repo   string
 	Number int
@@ -1542,6 +1542,12 @@ type CheckRun = record.AttemptRun
 // the merge keeps a context a settlement leaves out (classify.ApplySettlement). The flag's one
 // reader is the task of a role the settlement wakes, which names the failed ones of those kept
 // statuses (workflow's wakeOnSettlement).
+//
+// Concluded is the settlement's concluded_runs: for a check whose latest run GitHub concluded
+// skipped, the newest run of that name the listener's record holds that concluded otherwise, each
+// with its id, GitHub's word and the conclusion of the group the listener put it in
+// (classify.SettlementCandidate.Concluded says what it decides and what it does not). A settlement
+// that names none, a listener's of an earlier release among them, carries none.
 type PullRequestChecks struct {
 	Repo           string
 	Number         int
@@ -1551,6 +1557,7 @@ type PullRequestChecks struct {
 	Snapshot       string
 	Failing        []string
 	Cancelled      []string
+	Concluded      []record.AttemptRun
 	Statuses       []record.CommitStatus
 	StatusesUnread bool
 }

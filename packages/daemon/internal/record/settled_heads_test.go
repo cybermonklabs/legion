@@ -132,6 +132,44 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	})
 }
 
+// The verdict a skipped run of the fence keeps (AttemptRun.Verdict: the newest run of its name
+// that was not skipped, its id and conclusion) reads back wherever the fence is kept: the pull
+// request's own check runs, the fences it remembers of its settled heads, and its open head run's
+// anchor and remembered fences.
+func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	skipped := func(head string) AttemptRun {
+		return AttemptRun{Name: "verify", ID: 300, Head: head, Conclusion: RunSkipped, GitHubConclusion: "skipped",
+			Verdict: RunVerdict{ID: 200, Conclusion: RunFailed, GitHubConclusion: "failure"}}
+	}
+	pr := mixedPullRequest(issue.Key)
+	pr.CheckedHead, pr.CheckRuns, pr.Failing = "h3", []AttemptRun{skipped("h3")}, []string{"verify"}
+	pr.SettledHeads[1].CheckRuns = append(pr.SettledHeads[1].CheckRuns, skipped(rowHead))
+	pr.Run.Settled[0].CheckRuns = append(pr.Run.Settled[0].CheckRuns, skipped(otherHead))
+	pr.Run.Anchor.CheckedHead, pr.Run.Anchor.CheckRuns = "h2", []AttemptRun{skipped("h2")}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutPullRequest(ctx, tx, pr))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.PullRequest(ctx, tx, issue.Key)
+		must(t, err)
+		switch {
+		case got == nil:
+			t.Fatal("the pull request is not read back")
+		case !reflect.DeepEqual(got.CheckRuns, pr.CheckRuns):
+			t.Errorf("its check runs read back %+v, want %+v", got.CheckRuns, pr.CheckRuns)
+		case !reflect.DeepEqual(got.SettledHeads, pr.SettledHeads):
+			t.Errorf("its settled heads read back %+v, want %+v", got.SettledHeads, pr.SettledHeads)
+		case got.Run == nil || !reflect.DeepEqual(got.Run.Settled, pr.Run.Settled) || !reflect.DeepEqual(got.Run.Anchor.CheckRuns, pr.Run.Anchor.CheckRuns):
+			t.Errorf("its head run reads back %+v, want %+v", got.Run, pr.Run)
+		}
+	})
+}
+
 // The fence a row keeps names no head of its own row's: a run or a status of the row's head is
 // kept with no head, which the row's head column names once, while one of another head keeps that
 // head and a run with no head keeps its empty one. Read as the database holds it, the row's head
