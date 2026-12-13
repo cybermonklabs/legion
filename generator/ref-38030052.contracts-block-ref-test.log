@@ -1,0 +1,502 @@
+bun test v1.4.4 (38afee6c8)
+
+src/dispatch-block-ref.test.ts:
+(pass) encodes block id {
+  id: "ship-it",
+  encoded: "ship-it",
+} [0.28ms]
+(pass) encodes block id {
+  id: "q:1",
+  encoded: "q%3A1",
+} [0.03ms]
+(pass) encodes block id {
+  id: "décision:1",
+  encoded: "d%C3%A9cision%3A1",
+} [0.01ms]
+(pass) encodes block id {
+  id: "it's",
+  encoded: "it%27s",
+}
+(pass) encodes block id {
+  id: "a.b_c~d!e*f(g)",
+  encoded: "a%2Eb%5Fc%7Ed%21e%2Af%28g%29",
+}
+(pass) encodes block id {
+  id: "x y#z%",
+  encoded: "x%20y%23z%25",
+}
+(pass) encodes block id {
+  id: "it@v2",
+  encoded: "it%40v2",
+}
+(pass) encodes block id {
+  id: "📊",
+  encoded: "%F0%9F%93%8A",
+} [0.08ms]
+(pass) an encoded id decodes back to the id [0.19ms]
+(pass) a long id is encoded byte for byte and decodes back whole [0.24ms]
+(pass) encodeBlockId writes every id byte for byte as each code point's UTF-8 does, and an id of plain characters calls no TextEncoder [6.02ms]
+(pass) decodes block id "ship-it@v2" [0.11ms]
+(pass) decodes block id "" [0.01ms]
+(pass) decodes block id "%E0%A4" [0.04ms]
+(pass) decodes block id "%0A"
+(pass) decodes block id "%00"
+(pass) decodes block id "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+(pass) decodes block id "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" [0.02ms]
+(pass) decodes block id "%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9"
+(pass) decodes block id "%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9x"
+(pass) parses block fragment "ship-it" [0.06ms]
+(pass) parses block fragment "d%C3%A9cision%3A1" [0.01ms]
+(pass) parses block fragment "d%c3%a9"
+(pass) parses block fragment "it%40v2"
+(pass) parses block fragment "ship-it@v2" [0.02ms]
+(pass) parses block fragment "d%C3%A9cision%3A1@v12" [0.01ms]
+(pass) parses block fragment "ship-it@v9223372036854775807" [0.01ms]
+(pass) parses block fragment "ship-it@v9223372036854775808"
+(pass) parses block fragment "ship-it@v10000000000000000000000"
+(pass) parses block fragment ""
+(pass) parses block fragment "%E0%A4" [0.01ms]
+(pass) parses block fragment "%0A"
+(pass) parses block fragment "@v2"
+(pass) parses block fragment "ship-it@v" [0.07ms]
+(pass) parses block fragment "ship-it@v0"
+(pass) parses block fragment "ship-it@v01"
+(pass) parses block fragment "ship-it@vx"
+(pass) parses block fragment "a@b" [0.02ms]
+(pass) parses block fragment "a@v1@v2" [0.02ms]
+(pass) parses block fragment "%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9@v2" [0.05ms]
+(pass) parses block fragment "%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9x@v2" [0.01ms]
+(pass) the Go encoder's table is the same table [0.80ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x",
+  ok: true,
+  why: "a block of an issue's primary document",
+} [0.84ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/artifact/notes-md#b-x",
+  ok: true,
+  why: "a block of an issue's document",
+} [0.04ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE/artifact/handbook-md#b-x",
+  ok: true,
+  why: "a block of a project's document",
+} [0.04ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE/artifact/spec#b-x",
+  ok: true,
+  why: "a project's document whose slug is spec",
+} [0.05ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-d%C3%A9cision%3A1",
+  ok: true,
+  why: "a Unicode id",
+} [0.08ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x@v2",
+  ok: true,
+  why: "a pinned block",
+} [0.21ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x@v9223372036854775807",
+  ok: true,
+  why: "the largest pin",
+} [0.08ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x dispatch://CORE/artifact/handbook-md#b-y",
+  ok: true,
+  why: "two references separated by one space",
+} [0.05ms]
+(pass) decides block[] value {
+  value: "",
+  ok: true,
+  why: "no pointers",
+}
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  ok: true,
+  why: "an id of exactly 256 bytes",
+} [0.05ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/artifact/spec#b-x",
+  ok: false,
+  why: "an issue's primary document is written /spec",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec",
+  ok: false,
+  why: "a document, not a block",
+}
+(pass) decides block[] value {
+  value: "dispatch://agent/s1/artifact/x#b-y",
+  ok: false,
+  why: "an agent's document has no blocks to point at",
+}
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-d%c3%a9",
+  ok: false,
+  why: "lower-case hex",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-%41",
+  ok: false,
+  why: "an over-encoded ASCII letter",
+} [0.01ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x%2Dy",
+  ok: false,
+  why: "an over-encoded -",
+} [0.03ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-%FF",
+  ok: false,
+  why: "invalid UTF-8",
+} [0.06ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-%0A",
+  ok: false,
+  why: "a control character",
+} [0.04ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#x",
+  ok: false,
+  why: "a fragment that is not b-",
+} [0.04ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#c-x",
+  ok: false,
+  why: "a fragment that is not b-",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-",
+  ok: false,
+  why: "an empty id",
+} [0.01ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  ok: false,
+  why: "an id over 256 bytes",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/artifact/notes-md@v2#b-x",
+  ok: false,
+  why: "a versioned document",
+}
+(pass) decides block[] value {
+  value: "dispatch://CORE-1#b-x",
+  ok: false,
+  why: "an issue names no document",
+}
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x@v9223372036854775808",
+  ok: false,
+  why: "a pin past the largest",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x@v01",
+  ok: false,
+  why: "a pin with a leading zero",
+} [0.01ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x@v0",
+  ok: false,
+  why: "a pin of zero",
+} [0.01ms]
+(pass) decides block[] value {
+  value: "https://dispatch.example/issues/CORE-1/spec#b-x",
+  ok: false,
+  why: "a dashboard URL of a block",
+}
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x.",
+  ok: false,
+  why: "trailing punctuation",
+} [0.03ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x)",
+  ok: false,
+  why: "a trailing parenthesis",
+} [0.01ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x,dispatch://CORE-1/spec#b-y",
+  ok: false,
+  why: "references joined by a comma",
+} [0.07ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x dispatch://CORE-1/spec#b-x",
+  ok: false,
+  why: "a repeated reference",
+} [0.06ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x  dispatch://CORE-1/spec#b-y",
+  ok: false,
+  why: "a doubled space",
+}
+(pass) decides block[] value {
+  value: " dispatch://CORE-1/spec#b-x",
+  ok: false,
+  why: "a leading space",
+} [0.03ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x ",
+  ok: false,
+  why: "a trailing space",
+}
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x\tdispatch://CORE-1/spec#b-y",
+  ok: false,
+  why: "a tab between references",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x﻿dispatch://CORE-1/spec#b-y",
+  ok: false,
+  why: "U+FEFF between references",
+} [0.18ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b2",
+  ok: false,
+  why: "a block of an issue's comment",
+  problem: "is a block of a comment: a block[] attribute points only at a block of a document",
+} [0.11ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b2@v1",
+  ok: false,
+  why: "a block of a revision of an issue's comment",
+  problem: "is a block of a comment: a block[] attribute points only at a block of a document",
+} [0.04ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE/artifact/handbook-md/comment/88888888-8888-4888-8888-888888888888#b-b2",
+  ok: false,
+  why: "a block of a project document's comment",
+  problem: "is a block of a comment: a block[] attribute points only at a block of a document",
+} [0.03ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/message/33333333-3333-4333-8333-333333333333#b-b2",
+  ok: false,
+  why: "a block of an issue message",
+  problem: "is a block of a message: a block[] attribute points only at a block of a document",
+} [0.06ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/ask/22222222-2222-4222-8222-222222222222#b-b2",
+  ok: false,
+  why: "a part of an issue's ask",
+  problem: "is a block of an ask: a block[] attribute points only at a block of a document",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/ask/22222222-2222-4222-8222-222222222222#b-b2@v1",
+  ok: false,
+  why: "a part of a revision of an issue's ask",
+  problem: "is a block of an ask: a block[] attribute points only at a block of a document",
+} [0.06ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE/artifact/handbook-md/ask/99999999-9999-4999-8999-999999999999#b-b2",
+  ok: false,
+  why: "a part of a project document's ask",
+  problem: "is a block of an ask: a block[] attribute points only at a block of a document",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE/artifact/handbook-md/ask/99999999-9999-4999-8999-999999999999#b-b2@v1",
+  ok: false,
+  why: "a part of a revision of a project document's ask",
+  problem: "is a block of an ask: a block[] attribute points only at a block of a document",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/artifact/notes-md/ask/a1#b-b2",
+  ok: false,
+  why: "an issue document's ask, a shape no reference has",
+  problem: "is not a block reference as Dispatch writes one",
+} [0.01ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/artifact/notes-md/comment/c1#b-x",
+  ok: false,
+  why: "an issue document's comment, a shape no reference has",
+  problem: "is not a block reference as Dispatch writes one",
+} [0.02ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/comment/%ZZ#b-x",
+  ok: false,
+  why: "a comment id that does not decode",
+  problem: "is not a block reference as Dispatch writes one",
+} [0.03ms]
+(pass) decides block[] value {
+  value: "dispatch://CORE-1/spec#b-x dispatch://CORE-1/message/33333333-3333-4333-8333-333333333333#b-b2",
+  ok: false,
+  why: "a document's block, then an issue message's",
+  problem: "is a block of a message: a block[] attribute points only at a block of a document",
+} [0.02ms]
+(pass) decides block[] value {
+  attribute: "parent",
+  value: "dispatch://CORE-1/spec#b-x",
+  ok: true,
+  why: "a parent of one block",
+} [0.07ms]
+(pass) decides block[] value {
+  attribute: "parent",
+  value: "",
+  ok: true,
+  why: "no parent",
+} [0.01ms]
+(pass) decides block[] value {
+  attribute: "parent",
+  value: "dispatch://CORE-1/spec#b-x dispatch://CORE/artifact/handbook-md#b-y",
+  ok: false,
+  why: "a parent of two blocks",
+  problem: "holds 2 references; a block has one parent, so it holds at most one",
+} [0.05ms]
+(pass) decides block[] value {
+  attribute: "needs",
+  value: "dispatch://CORE-1/spec#b-x dispatch://CORE/artifact/handbook-md#b-y",
+  ok: true,
+  why: "a needs of two blocks, which only the parent's rule would refuse",
+} [0.02ms]
+(pass) each reference of an accepted value is written back as it was [0.32ms]
+(pass) the Go schema's table of block[] values is the same table [0.49ms]
+(pass) writes typed block id {
+  id: "callout-1",
+  written: "#callout-1",
+} [0.18ms]
+(pass) writes typed block id {
+  id: "q:1",
+  written: "#q:1",
+} [0.02ms]
+(pass) writes typed block id {
+  id: "décision",
+  written: "#décision",
+} [0.03ms]
+(pass) writes typed block id {
+  id: "à",
+  written: "#à",
+}
+(pass) writes typed block id {
+  id: "a{b",
+  written: "#a{b",
+}
+(pass) writes typed block id {
+  id: "a\\b",
+  written: "#a\\b",
+}
+(pass) writes typed block id {
+  id: "a b",
+  written: "#a b",
+} [0.03ms]
+(pass) writes typed block id {
+  id: "a b",
+  written: "#a b",
+} [0.01ms]
+(pass) writes typed block id {
+  id: "a　b",
+  written: "#a　b",
+}
+(pass) writes typed block id {
+  id: "a�b",
+  written: "#a�b",
+}
+(pass) writes typed block id {
+  id: "a b",
+  written: "id=\"a b\"",
+}
+(pass) writes typed block id {
+  id: " a ",
+  written: "id=\" a \"",
+}
+(pass) writes typed block id {
+  id: "a\tb",
+  written: "id=\"a\tb\"",
+}
+(pass) writes typed block id {
+  id: "a.b",
+  written: "id=\"a.b\"",
+}
+(pass) writes typed block id {
+  id: "a#b",
+  written: "id=\"a#b\"",
+}
+(pass) writes typed block id {
+  id: "a}b",
+  written: "id=\"a}b\"",
+} [0.02ms]
+(pass) writes typed block id {
+  id: "a'b",
+  written: "id=\"a'b\"",
+} [0.01ms]
+(pass) writes typed block id {
+  id: "a<b",
+  written: "id=\"a<b\"",
+}
+(pass) writes typed block id {
+  id: "a=b",
+  written: "id=\"a=b\"",
+}
+(pass) writes typed block id {
+  id: "a>b",
+  written: "id=\"a>b\"",
+} [0.03ms]
+(pass) writes typed block id {
+  id: "a`b",
+  written: "id=\"a`b\"",
+} [0.01ms]
+(pass) writes typed block id {
+  id: "a<b>=`c`",
+  written: "id=\"a<b>=`c`\"",
+} [0.03ms]
+(pass) writes typed block id {
+  id: "a\"b",
+  written: "id=\"a&#x22;b\"",
+} [0.01ms]
+(pass) writes typed block id {
+  id: "a\\\"b",
+  written: "id=\"a\\&#x22;b\"",
+} [0.04ms]
+(pass) writes typed block id {
+  id: "R&D",
+  written: "id=\"R&amp;D\"",
+}
+(pass) writes typed block id {
+  id: "&amp;",
+  written: "id=\"&amp;amp;\"",
+}
+(pass) writes typed block id {
+  id: "x&amp;y",
+  written: "id=\"x&amp;amp;y\"",
+}
+(pass) writes typed block id {
+  id: "x\ny",
+  written: "id=\"x&#xA;y\"",
+}
+(pass) writes typed block id {
+  id: "x\ry",
+  written: "id=\"x&#xD;y\"",
+} [0.02ms]
+(pass) writes typed block id {
+  id: "x\r\ny",
+  written: "id=\"x&#xD;&#xA;y\"",
+}
+(pass) writes typed block id {
+  id: "",
+  written: "id=\"\"",
+}
+(pass) the Go renderer's table of typed block id spellings is the same table [0.37ms]
+(pass) askOpenerLines: a line opens the block past its indentation and its containers' markers [3.27ms]
+(pass) askOpenerLines: a line opens no ask block past what is not a container marker [0.50ms]
+(pass) askOpenerLines: no line of fenced code opens a block [0.57ms]
+(pass) askOpenerLines: a line that only starts like a fence opens none [0.10ms]
+(pass) askOpenerLines: a fence opened past a container's marker is code like any other [0.28ms]
+(pass) askOpenerLines: no line of the front matter a document opens with opens a block [0.17ms]
+(pass) askOpenerLines: front matter opens only on the first line [0.13ms]
+(pass) askOpenerLines: an opening `---` nothing closes is no front matter [0.06ms]
+(pass) askOpenerLines: after an opening `---` nothing closes, neither a callout nor an ask block in it opens [0.11ms]
+(pass) askOpenerLines: a footnote label holds an escaped bracket, and a block opens on its line [0.09ms]
+(pass) askOpenerLines: a fence opened on the line of a footnote label that holds an escaped bracket is code [0.06ms]
+(pass) askOpenerLines: a line of an inline code span four columns past its containers opens no block [0.07ms]
+(pass) askOpenerLines: a line four columns past its containers' markers opens no block [0.14ms]
+(pass) askOpenerLines: a list stays open at a line that reaches its empty last item's content column [0.08ms]
+(pass) askOpenerLines: after indented code, an item numbered 10 opens a list in the quote a line of `>` opened [0.18ms]
+(pass) askOpenerLines reads lines that end in a carriage return and a line feed [0.13ms]
+(pass) askOpenerLines reads lines of 50,000 tabs in under one second [6.48ms]
+(pass) askOpenerBlockId reads back each id as the renderer writes it, and no other spelling [0.99ms]
+(pass) askOpenerAttributes reads a state only where it is open, answered or resolved [0.43ms]
+
+ 148 pass
+ 0 fail
+ 337 expect() calls
+Ran 148 tests across 1 file. [61.00ms]
