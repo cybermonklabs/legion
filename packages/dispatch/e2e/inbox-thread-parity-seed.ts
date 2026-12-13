@@ -9,7 +9,9 @@ import {
   getMessage,
   listAgentMessages,
   listMyReplies,
+  putAgentState,
 } from "./api";
+import type { DispatchProcess } from "./harness-processes";
 import {
   PRESS_KINDS,
   type PressKind,
@@ -61,6 +63,37 @@ export function parityText(kind: PressKind, name: string): string {
 }
 function uuid(kind: number, node: number): string {
   return `38260000-${String(kind + 1).padStart(4, "0")}-4000-8000-${String(node).padStart(12, "0")}`;
+}
+
+/** Pushes the agent root out of the session list's newest-fifty window with fifty newer
+ *  conversations, and pins the session so the rail keeps a registry reader mounted. */
+export async function evictAgentRoot(): Promise<void> {
+  await putAgentState(THREAD_SESSION.session_id, { pinned: true });
+  for (let start = 0; start < 50; start += 10) {
+    await Promise.all(
+      Array.from({ length: 10 }, (_, offset) =>
+        createAgentMessage(THREAD_SESSION.session_id, {
+          body: `Newer conversation ${start + offset + 1}.`,
+          delivery: "aside",
+        })
+      )
+    );
+  }
+}
+
+/** Where the session list's window holds `root`, as `process` (either process when absent)
+ *  answers it: -1 where the window leaves the root out. */
+export async function agentRootWindow(root: string, process?: DispatchProcess) {
+  const conversations = await listAgentMessages(
+    THREAD_SESSION.session_id,
+    process === undefined ? {} : { process }
+  );
+  const position = conversations.findIndex((read) => read.message.id === root);
+  return {
+    count: conversations.length,
+    position,
+    unread: position < 0 ? null : conversations[position]?.unread === true,
+  };
 }
 
 export async function seedThreadParity(

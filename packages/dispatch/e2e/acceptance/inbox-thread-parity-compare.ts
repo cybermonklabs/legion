@@ -231,6 +231,39 @@ export function conversationStageDifferences(
   return out;
 }
 
+/** One check of the candidate's page against the build before: which build the page's API was
+ *  pinned to, the conversation read that build answered at the refresh the stage protects (null
+ *  where the page made none there), and what the pane drew beside that build's authoritative read.
+ */
+export interface ReversePinStage {
+  key: string;
+  upstream: "a" | "b";
+  answer: { path: string; upstream: "a" | "b"; holdsRoot: boolean } | null;
+  release: boolean;
+  stage: ConversationStage;
+}
+
+export function reversePinDifferences(entry: ReversePinStage, root: string): string[] {
+  const out: string[] = [];
+  const path = `new-client:${entry.key}`;
+  if (entry.upstream === "b" && entry.answer === null)
+    out.push(`${path}.answer: no observed base answer`);
+  if (entry.answer !== null)
+    differences(entry.upstream, entry.answer.upstream, `${path}.answer.upstream`, out);
+  // The build before ignores `root` and answers its window: an omission there is no absence.
+  if (entry.upstream === "b" && entry.answer?.holdsRoot === false) {
+    differences(true, entry.release, `${path}.release`, out);
+    differences(true, entry.stage.drawn.selected, `${path}.drawn.selected`, out);
+    differences(false, entry.stage.drawn.pending, `${path}.drawn.pending`, out);
+    differences(0, entry.stage.drawn.turns.length, `${path}.drawn.turns.length`, out);
+    return out;
+  }
+  differences(false, entry.release, `${path}.release`, out);
+  for (const failure of conversationStageDifferences(entry.stage, "alice", root))
+    out.push(failure.replace(`selected-agent-current:${entry.stage.key}`, path));
+  return out;
+}
+
 function withoutSelectedPresentation(record: ParityRecord): ParityRecord {
   const copy = structuredClone(record);
   delete copy.correction;

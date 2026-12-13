@@ -6,6 +6,8 @@ import {
   type Json,
   negativeControl,
   type ParitySnapshot,
+  type ReversePinStage,
+  reversePinDifferences,
   type SelectedAgentCorrection,
 } from "../acceptance/inbox-thread-parity-compare";
 
@@ -397,4 +399,80 @@ describe("the named selected-agent-current correction", () => {
       expect(compareParity(selectedBase(), snapshot, "selected-agent-current")).toEqual([]);
     });
   }
+});
+
+function reverseStage(
+  upstream: "a" | "b",
+  answer: ReversePinStage["answer"],
+  drawn: "current" | "released" | "blank" | "held"
+): ReversePinStage {
+  const stage = structuredClone(
+    selectedConversation()
+      .records.at(-1)
+      ?.correction?.stages.find((entry) => entry.key === "withdrawn")
+  );
+  if (stage === undefined) throw new Error("missing withdrawal stage");
+  stage.key = "withdrawal";
+  if (drawn === "held")
+    stage.drawn.turns = stage.drawn.turns.map((entry) => ({ ...entry, withdrawn: false }));
+  if (drawn === "released" || drawn === "blank")
+    stage.drawn = { ...stage.drawn, turns: [], unavailable: true };
+  return { key: "withdrawal", upstream, answer, release: drawn === "released", stage };
+}
+
+const omitted = {
+  path: "/api/v1/agents/s/messages?root=agent/root",
+  upstream: "b",
+  holdsRoot: false,
+} as const;
+const holding = { path: "/api/v1/agents/s/messages", upstream: "b", holdsRoot: true } as const;
+
+describe("the candidate client against the base server", () => {
+  test("accepts the release-in-progress outcome where the base's window omits the root", () => {
+    expect(reversePinDifferences(reverseStage("b", omitted, "released"), "agent/root")).toEqual([]);
+  });
+
+  test("rejects an empty pane that takes the base's window as the conversation's absence", () => {
+    expect(reversePinDifferences(reverseStage("b", omitted, "blank"), "agent/root")).toEqual([
+      "new-client:withdrawal.release: true -> false",
+    ]);
+  });
+
+  test("rejects cached turns shown as current after the base's window omitted the root", () => {
+    expect(reversePinDifferences(reverseStage("b", omitted, "held"), "agent/root")).toEqual([
+      "new-client:withdrawal.release: true -> false",
+      "new-client:withdrawal.drawn.turns.length: 0 -> 2",
+    ]);
+  });
+
+  test("accepts the root's row drawn from a base window that holds it", () => {
+    expect(reversePinDifferences(reverseStage("b", holding, "current"), "agent/root")).toEqual([]);
+  });
+
+  test("rejects a release outcome where the base's window holds the root", () => {
+    const failures = reversePinDifferences(reverseStage("b", holding, "released"), "agent/root");
+    expect(failures).toContain("new-client:withdrawal.release: false -> true");
+    expect(failures).toContain("new-client:withdrawal.drawn.turns.length: 2 -> 0");
+  });
+
+  test("rejects an answer from another build than the stage names", () => {
+    expect(
+      reversePinDifferences(
+        reverseStage("b", { ...omitted, upstream: "a" }, "released"),
+        "agent/root"
+      )
+    ).toEqual(['new-client:withdrawal.answer.upstream: "b" -> "a"']);
+  });
+
+  test("rejects a base-server stage with no observed base answer", () => {
+    expect(reversePinDifferences(reverseStage("b", null, "current"), "agent/root")).toEqual([
+      "new-client:withdrawal.answer: no observed base answer",
+    ]);
+  });
+
+  test("rejects stale content once the pin returns to the candidate", () => {
+    expect(reversePinDifferences(reverseStage("a", null, "held"), "agent/root")).toEqual([
+      "new-client:withdrawal.drawn.turns.0.withdrawn: true -> false",
+    ]);
+  });
 });

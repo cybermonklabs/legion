@@ -12,7 +12,6 @@ import type {
 import { pollAgentListEvery, setLiveSessions } from "./agents";
 import {
   baseUrl,
-  createAgentMessage,
   createArtifactComment,
   createComment,
   createMessage,
@@ -25,11 +24,12 @@ import {
   listAgentMessages,
   listMyReplies,
   patchIssue,
-  putAgentState,
   replyToMessageDelivery,
 } from "./api";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
+  agentRootWindow,
+  evictAgentRoot,
   focusedThread,
   PARITY_KINDS,
   type ParityThread,
@@ -516,6 +516,9 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
     await navigateInApp(page, `/issues/${seed.press.issue}`);
     await navigateInApp(page, "/?assignee=everyone");
     await openParityThread(page, seed, thread);
+    // The page applies the reply's event after its batch window and re-reads an open thread no
+    // sooner than a second after its last read, so the re-read lands after the thread reopens.
+    await expectBody(page, "Reader-switch refresh");
     await Promise.all(reusedView.pending);
     expect(reusedView.seen).toBe(true);
     expect(reusedView.block).toBeNull();
@@ -762,27 +765,8 @@ test("an unread agent root outside the newest fifty: read, withdrawal refresh an
   await pollAgentListEvery(context, 1_000);
   const seed = await seedThreadParity(context, baseUrl);
   const thread = seed.threads.agent;
-  // The rail must keep polling even when the selected root leaves the read window.
-  await putAgentState(THREAD_SESSION.session_id, { pinned: true });
-  for (let start = 0; start < 50; start += 10) {
-    await Promise.all(
-      Array.from({ length: 10 }, (_, offset) =>
-        createAgentMessage(THREAD_SESSION.session_id, {
-          body: `Newer conversation ${start + offset + 1}.`,
-          delivery: "aside",
-        })
-      )
-    );
-  }
-  const conversationWindow = async () => {
-    const conversations = await listAgentMessages(THREAD_SESSION.session_id);
-    const position = conversations.findIndex((read) => read.message.id === thread.id);
-    return {
-      count: conversations.length,
-      position,
-      unread: position < 0 ? null : conversations[position]?.unread === true,
-    };
-  };
+  await evictAgentRoot();
+  const conversationWindow = () => agentRootWindow(thread.id);
   const initial = await conversationWindow();
   expect(initial.position).toBeGreaterThanOrEqual(50);
   expect(initial.unread).toBe(true);

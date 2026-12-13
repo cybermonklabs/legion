@@ -1,11 +1,31 @@
 /** @stack real the base web bundle must open every Inbox thread kind against the candidate server, including its live socket and authenticated reads. */
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { baseUrl } from "./api";
-import { apiPinCookie, binaryB, pagePinCookie } from "./harness-processes";
-import { inboxPane } from "./inbox-pane";
-import { PARITY_KINDS, seedThreadParity } from "./inbox-thread-parity-seed";
-import { openParityThread, writeParity } from "./inbox-thread-parity-snapshot";
+import type { DatadogRum } from "@datadog/browser-rum-slim";
+import type { BrowserContext, Page, Response } from "@playwright/test";
+import {
+  type Json,
+  type ReversePinStage,
+  reversePinDifferences,
+} from "./acceptance/inbox-thread-parity-compare";
+import { pollAgentListEvery, setLiveSessions } from "./agents";
+import { baseUrl, rotateLiveSockets } from "./api";
+import { apiPinCookie, binaryB, pagePinCookie, processPinHeader } from "./harness-processes";
+import { inboxPane, selectRow } from "./inbox-pane";
+import {
+  agentRootWindow,
+  evictAgentRoot,
+  PARITY_KINDS,
+  seedThreadParity,
+} from "./inbox-thread-parity-seed";
+import {
+  normalizedJson,
+  openParityThread,
+  recordReversePinStage,
+  writeParity,
+} from "./inbox-thread-parity-snapshot";
+import { THREAD_SESSION } from "./inbox-threads";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { expect, test } from "./test";
 import { signIn } from "./users";
@@ -82,6 +102,289 @@ for (const kind of PARITY_KINDS) {
       ]);
     } finally {
       await context.close();
+    }
+  });
+}
+
+async function apiPin(context: BrowserContext, upstream: "a" | "b"): Promise<void> {
+  await context.addCookies([{ name: apiPinCookie, url: baseUrl, value: upstream }]);
+}
+
+async function proxied(): Promise<ProxiedRequest[]> {
+  return (await fetch(new URL("/_proxy/requests", baseUrl))).json();
+}
+
+async function liveOn(upstream: "a" | "b"): Promise<boolean> {
+  const sockets: ProxiedSocket[] = await (await fetch(new URL("/_proxy/sockets", baseUrl))).json();
+  return sockets.some(
+    (socket) => socket.open && socket.upstream === upstream && socket.path.startsWith("/ws/live")
+  );
+}
+
+async function windowAnswer(
+  response: Response,
+  root: string
+): Promise<NonNullable<ReversePinStage["answer"]>> {
+  expect(response.status()).toBe(200);
+  const rows: { message: { id: string } }[] = await response.json();
+  expect(Array.isArray(rows)).toBe(true);
+  const url = new URL(response.url());
+  const path = `${url.pathname}${url.search}`;
+  const forwarded = (await proxied()).filter(
+    (request) => request.method === "GET" && request.path === path
+  );
+  expect(forwarded.at(-1)?.upstream).toBe("b");
+  // More than one root proves this is the old window, not a server that supports `root`.
+  expect(rows.length).toBeGreaterThan(1);
+  return { path, upstream: "b", holdsRoot: rows.some((row) => row.message.id === root) };
+}
+
+async function watchCompletedOpens(page: Page): Promise<() => Promise<number>> {
+  await page.addInitScript(() => {
+    const state = { marks: 0 };
+    Object.defineProperty(window, "__reversePinOpenMarks", {
+      configurable: true,
+      get: () => state.marks,
+    });
+    let api: DatadogRum | undefined;
+    Object.defineProperty(window, "DD_RUM", {
+      configurable: true,
+      get: () => api,
+      set: (value: DatadogRum) => {
+        const addAction = value.addAction.bind(value);
+        value.addAction = (name, context) => {
+          if (name === "dispatch.inbox.open") state.marks += 1;
+          addAction(name, context);
+        };
+        api = value;
+      },
+    });
+  });
+  return () =>
+    page.evaluate(() => {
+      if (!("__reversePinOpenMarks" in window)) return 0;
+      const count = window.__reversePinOpenMarks;
+      return typeof count === "number" ? count : 0;
+    });
+}
+
+for (const change of ["withdrawal", "registry rename", "reply"] as const) {
+  // SLOW(>=2s): a real root is marked read on A, the socket and API move to B, and the protected refresh is checked against B's window.
+  test(`the candidate client handles the base server's window after ${change} of an evicted root`, async ({
+    browser,
+  }, info) => {
+    test.skip(binaryB === undefined, "the frozen-base two-build command alone supplies B");
+    if (binaryB === undefined) return;
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    expect(process.env.DISPATCH_E2E_RUM_FIXTURE, "the Job records completed-result marks").toBe(
+      "1"
+    );
+    const context = await browser.newContext();
+    const writer = await browser.newContext();
+    const releaseRoot = Promise.withResolvers<void>();
+    let upstream: "a" | "b" = "a";
+    try {
+      for (const client of [context, writer]) {
+        await client.addCookies([
+          { name: pagePinCookie, url: baseUrl, value: "a" },
+          { name: apiPinCookie, url: baseUrl, value: "a" },
+        ]);
+        await signIn(client, "alice");
+      }
+      await pollAgentListEvery(context, 1_000);
+      const seed = await seedThreadParity(context, baseUrl);
+      const thread = seed.threads.agent;
+      await evictAgentRoot();
+      expect((await agentRootWindow(thread.id, "a")).position).toBeGreaterThanOrEqual(50);
+      const page = await context.newPage();
+      const openMarks = await watchCompletedOpens(page);
+      const heldRoot = Promise.withResolvers<void>();
+      let hold = true;
+      const messagePath = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+      const isRootRead = (url: URL) =>
+        url.pathname === messagePath && url.searchParams.get("root") === thread.id;
+      // The first read by root is held until the API pin changes, as a request that reaches the
+      // load balancer after a process change does. Its answer is still B's real answer.
+      await page.route(isRootRead, async (route) => {
+        if (hold) {
+          hold = false;
+          heldRoot.resolve();
+          await releaseRoot.promise;
+          await route.continue({
+            headers: { ...route.request().headers(), [processPinHeader]: upstream },
+          });
+        } else await route.continue();
+      });
+      const marks: Json[] = [];
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("request", (request) => {
+        if (
+          upstream === "b" &&
+          request.method() === "PUT" &&
+          new URL(request.url()).pathname === `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`
+        )
+          marks.push(normalizedJson(request.postDataJSON(), seed.aliases));
+      });
+      await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" });
+      const marked = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          new URL(response.url()).pathname ===
+            `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`
+      );
+      await page.goto("/?assignee=everyone");
+      await openParityThread(page, seed, thread);
+      await inboxPane(page).locator("[data-inbox-thread-turn]").last().scrollIntoViewIfNeeded();
+      const mark = await marked;
+      expect(mark.ok()).toBe(true);
+      expect([...mark.request().postDataJSON().read_replies].sort()).toEqual(
+        thread.members.slice(6).sort()
+      );
+      await expect.poll(async () => (await agentRootWindow(thread.id, "a")).position).toBe(-1);
+      await heldRoot.promise;
+      await expect.poll(openMarks).toBeGreaterThan(0);
+      const beforeMarks = await openMarks();
+      const firstOld = page.waitForResponse((response) => isRootRead(new URL(response.url())));
+      upstream = "b";
+      await apiPin(context, "b");
+      releaseRoot.resolve();
+      const firstAnswer = await windowAnswer(await firstOld, thread.id);
+      expect(firstAnswer.holdsRoot).toBe(false);
+      await rotateLiveSockets({ process: "a" });
+      await expect.poll(() => liveOn("b"), { timeout: 15_000 }).toBe(true);
+      const entries: ReversePinStage[] = [];
+      const agreements: [string, boolean][] = [];
+      const record = async (key: string, target: "a" | "b", answer: ReversePinStage["answer"]) => {
+        const result = await recordReversePinStage(
+          key,
+          page,
+          context,
+          thread,
+          seed.aliases,
+          target,
+          answer
+        );
+        entries.push(result.entry);
+        agreements.push([key, result.agreed]);
+        return result.entry;
+      };
+      await record("base-pinned", "b", firstAnswer);
+      const protectedReads: Json[] = [];
+      let answer: NonNullable<ReversePinStage["answer"]>;
+      if (change === "withdrawal") {
+        const refreshed = page.waitForResponse(
+          (response) => response.request().method() === "GET" && isRootRead(new URL(response.url()))
+        );
+        const configured = await writer.request.post(
+          `/api/v1/agents/${THREAD_SESSION.session_id}/stream/_test/publish?as=interrupt`,
+          {
+            headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
+            data: { v: 1, outcome: "stopped", withdrawn: [thread.id] },
+          }
+        );
+        expect(configured.ok()).toBe(true);
+        const stopped = await writer.request.post(
+          `/api/v2/agents/${THREAD_SESSION.session_id}/interrupts`,
+          {
+            headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
+            data: { turn_id: "reverse-pin/withdrawal" },
+          }
+        );
+        expect(stopped.status()).toBe(200);
+        expect(await stopped.json()).toMatchObject({ outcome: "stopped", withdrawn: [thread.id] });
+        answer = await windowAnswer(await refreshed, thread.id);
+        expect(answer.holdsRoot).toBe(false);
+        protectedReads.push({ kind: "withdrawal", path: answer.path, upstream: answer.upstream });
+      } else if (change === "registry rename") {
+        const renamed = "Release bot during a two-build release";
+        const registry = page.waitForResponse(
+          async (response) =>
+            response.request().method() === "GET" &&
+            new URL(response.url()).pathname === "/api/v1/agents" &&
+            JSON.stringify(await response.json()).includes(renamed)
+        );
+        await setLiveSessions([{ ...THREAD_SESSION, title: renamed }]);
+        const refreshed = await registry;
+        expect(
+          (await proxied()).filter((request) => request.path === "/api/v1/agents").at(-1)?.upstream
+        ).toBe("b");
+        expect(refreshed.ok()).toBe(true);
+        protectedReads.push({ kind: "registry", path: "/api/v1/agents", upstream: "b" });
+        // This is a contemporaneous probe, not an app cache write: the registry's refresh above
+        // must not hide the release outcome while B still leaves the selected root out.
+        const probe = page.waitForResponse((response) => isRootRead(new URL(response.url())));
+        await page.evaluate(async (path) => {
+          const response = await fetch(path, { headers: { "Dispatch-Trees": "1" } });
+          await response.arrayBuffer();
+        }, `${messagePath}?root=${thread.id}`);
+        answer = await windowAnswer(await probe, thread.id);
+        expect(answer.holdsRoot).toBe(false);
+      } else {
+        const body = "A new reply during a two-build release.";
+        const refreshed = page.waitForResponse(
+          async (response) =>
+            response.request().method() === "GET" &&
+            new URL(response.url()).pathname === messagePath &&
+            JSON.stringify(await response.json()).includes(body)
+        );
+        const replied = await writer.request.post(
+          `/api/v1/agents/${THREAD_SESSION.session_id}/messages`,
+          {
+            headers: { Origin: new URL(baseUrl).origin, "Idempotency-Key": randomUUID() },
+            data: { body, delivery: "aside", in_reply_to: thread.id },
+          }
+        );
+        expect(replied.status()).toBe(201);
+        const reply: { id: string } = await replied.json();
+        seed.aliases[reply.id] = "reverse-pin/reply";
+        answer = await windowAnswer(await refreshed, thread.id);
+        expect(answer.holdsRoot).toBe(true);
+        protectedReads.push({ kind: "reply", path: answer.path, upstream: answer.upstream });
+      }
+      const checked = await record(change, "b", answer);
+      expect(await openMarks()).toBe(beforeMarks);
+      expect(marks).toEqual([]);
+      const control = structuredClone(checked);
+      control.release = false;
+      control.stage.drawn.turns = [];
+      const emptyWindowControl = reversePinDifferences(
+        control,
+        seed.aliases[thread.id] ?? thread.id
+      );
+      expect(emptyWindowControl.length).toBeGreaterThan(0);
+      upstream = "a";
+      await apiPin(context, "a");
+      await rotateLiveSockets({ process: "a" });
+      await expect.poll(() => liveOn("a"), { timeout: 15_000 }).toBe(true);
+      await selectRow(page, seed.threads["issue-comment"].row);
+      await openParityThread(page, seed, thread);
+      await record("candidate-return", "a", null);
+      const pages = (await proxied()).filter(
+        (request) => request.path.startsWith("/?") || request.path.startsWith("/assets/")
+      );
+      expect(pages.length).toBeGreaterThan(0);
+      expect(pages.every((request) => request.upstream === "a")).toBe(true);
+      await writeParity(info, [
+        {
+          key: `new-client-old-server/${change}`,
+          evidence: {
+            base: BASE,
+            page: "a",
+            protectedReads: normalizedJson(protectedReads, seed.aliases),
+            stages: normalizedJson(entries, seed.aliases),
+            marks,
+            completedBefore: beforeMarks,
+            emptyWindowControl,
+          },
+        },
+      ]);
+      expect(agreements.filter(([, agreed]) => !agreed).map(([key]) => key)).toEqual([]);
+      expect(errors).toEqual([]);
+    } finally {
+      releaseRoot.resolve();
+      await context.close();
+      await writer.close();
     }
   });
 }

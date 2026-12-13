@@ -502,9 +502,8 @@ records two reads made together: the reader's own Inbox row and
 The row fails after writing its evidence when a stage's two reads never agree within 15 s.
 
 The base empties this pane after the withdrawal refresh. That is a defect, not parity. The
-named correction `selected-agent-current`, which the R4 / `c-thread` amendment proposes and
-which needs its approved text before it decides acceptance, judges this row against the
-authoritative read instead of the base's pane.
+named correction `selected-agent-current`, defined by spec v5 and Verification v6, judges this
+row against the authoritative read instead of the base's pane.
 With the reader's row listed and a 200 read, the pane must stay selected, settled and expanded.
 It must draw exactly the read's messages, in order, each with the same deleted, edited,
 withdrawn and unread marks and the same rendered words.
@@ -595,16 +594,30 @@ Job checkout, fetch its ancestry first with
 packages/envoy/scripts/build-dispatch-build.sh \
   --commit d74020d5b382d8832dd4d0c84ea2475bffa7722f --out /work/base-dispatch
 cd packages/dispatch
-DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
   DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --output /work/out/old-client
 ```
 
-`dispatch-e2e-page=b` takes each page and asset from the frozen base.
-`dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate. The spec checks
+For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base,
+and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate. The spec checks
 those assignments in the proxy's request and socket records.
+
+The same file also runs the candidate page against the frozen base server. Its page stays on A.
+With the API on A, it opens an older Agent conversation, marks its replies read, and sees A's
+session window leave out the root. It holds the first read by `root` until the API moves to B,
+then rotates the live socket onto B. Each row runs one change on a conversation still outside the
+window: a withdrawal, a registry rename, or a reply.
+For each change it reads the protected refresh's answer and confirms through
+`/_proxy/requests` that B gave it. B's window omits the root after a withdrawal and a rename, so
+the pane must show `NO_ROUTE_ROLLING_RELEASE_MESSAGE`, with no cached or empty conversation.
+After a reply, B's window holds the root again, so the pane must draw that row exactly as B's
+authoritative read gives it.
+While the API is on B, no read mark and no completed `dispatch.inbox.open` mark may be sent.
+The rename row checks B's registry answer, then probes B's root read in the page. With the API
+back on A, the reopened pane must equal A's authoritative read, including the change.
 
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two

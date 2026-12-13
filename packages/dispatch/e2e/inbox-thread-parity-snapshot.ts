@@ -1,4 +1,5 @@
 import { writeFile } from "node:fs/promises";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import type { BrowserContext, Locator, Page, TestInfo } from "@playwright/test";
 import type {
   ConversationStage,
@@ -6,9 +7,13 @@ import type {
   Json,
   ParityRecord,
   ParitySnapshot,
+  ReversePinStage,
   Surface,
 } from "./acceptance/inbox-thread-parity-compare";
-import { conversationStageDifferences } from "./acceptance/inbox-thread-parity-compare";
+import {
+  conversationStageDifferences,
+  reversePinDifferences,
+} from "./acceptance/inbox-thread-parity-compare";
 import { inboxPane, selectRow } from "./inbox-pane";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
 import { THREAD_SESSION } from "./inbox-threads";
@@ -511,4 +516,42 @@ export async function recordConversationStage(
     );
   if (stage === undefined) throw new Error(`the ${key} stage was never read`);
   return { stage, agreed };
+}
+
+/**
+ * One check of the candidate's page against the build its API is pinned to: that build's
+ * authoritative read, the pane, and whether the pane says a release is in progress, read together
+ * until they meet `reversePinDifferences` or the bound passes. The last reading is returned with
+ * whether it agreed, so the row writes the evidence before it fails.
+ */
+export async function recordReversePinStage(
+  key: string,
+  page: Page,
+  context: BrowserContext,
+  thread: ParityThread,
+  aliases: Record<string, string>,
+  upstream: ReversePinStage["upstream"],
+  answer: ReversePinStage["answer"]
+): Promise<{ entry: ReversePinStage; agreed: boolean }> {
+  let entry: ReversePinStage | undefined;
+  const read = async () => {
+    await expandConversation(page);
+    const authoritative = await readAuthoritativeConversation(context, "alice", thread, aliases);
+    const drawn = await readDrawnConversation(page, thread, aliases);
+    const release = await inboxPane(page)
+      .getByRole("status")
+      .filter({ hasText: NO_ROUTE_ROLLING_RELEASE_MESSAGE })
+      .isVisible();
+    entry = { key, upstream, answer, release, stage: { key, authoritative, drawn } };
+    return reversePinDifferences(entry, aliases[thread.id] ?? thread.id);
+  };
+  const agreed = await expect
+    .poll(read, { timeout: 15_000 })
+    .toEqual([])
+    .then(
+      () => true,
+      () => false
+    );
+  if (entry === undefined) throw new Error(`the ${key} check was never read`);
+  return { entry, agreed };
 }
