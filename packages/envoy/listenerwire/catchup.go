@@ -30,7 +30,7 @@ import (
 // ignores a field it does not know, a record refuses one and any other protocol, and a context
 // value and a budget record one and any other v. The encoder writes each field in table order as
 // ECMAScript's JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
-// of native's shapes (the catch-up gap, the transfer registration, the stored-read page), native's
+// of native's shapes (the catch-up gap, the stored-read page, the context commit answer), native's
 // type and codec read and write it. Two values of a context's records are bytes rather than JSON,
 // and have codecs of their own here: a topic text (DecodeCatchupTopicText) and the authority parts
 // (DecodeCatchupAuthorityParts).
@@ -57,8 +57,8 @@ const (
 	catchupObject
 	catchupList
 	catchupGap
-	catchupTransfer
 	catchupPage
+	catchupCommit
 )
 
 // catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know; a
@@ -442,18 +442,18 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 			return catchupFail(what, "%v", err)
 		}
 		out.Set(reflect.ValueOf(gap))
-	case catchupTransfer:
-		transfer, err := native.DecodeTransferRegistration(raw)
-		if err != nil {
-			return catchupFail(what, "%v", err)
-		}
-		out.Set(reflect.ValueOf(&transfer))
 	case catchupPage:
 		page, err := decodeCatchupPage(what, raw)
 		if err != nil {
 			return err
 		}
 		setOptional(out, reflect.ValueOf(page))
+	case catchupCommit:
+		answer, err := native.DecodeContextCommitAnswer(raw)
+		if err != nil {
+			return catchupFail(what, "%v", err)
+		}
+		setOptional(out, reflect.ValueOf(answer))
 	default:
 		text, ok := catchupString(raw)
 		if !ok {
@@ -707,7 +707,7 @@ func catchupRule(what string, v any) error {
 	case *CatchupContextRecord:
 		owner, registration := v.Kind == CatchupContextOwnerRetirement, v.Kind == CatchupContextRegistration
 		return errors.Join(
-			onlyWhen(what, "request_id", v.RequestID != "", !owner, !owner),
+			onlyWhen(what, "change", v.Change != "", !owner, !owner),
 			onlyWhen(what, "registration_seq", v.RegistrationSeq != nil, !registration, !registration),
 			onlyWhen(what, "term", v.Term != nil, owner, owner),
 			onlyWhen(what, "named_seq", v.NamedSeq != nil, owner, owner),
@@ -858,11 +858,11 @@ func appendCatchupValue(dst []byte, field catchupField, v reflect.Value) ([]byte
 			return nil, err
 		}
 		return append(strconv.AppendUint(append(dst, `,"first_seq":`...), gap.FirstSeq, 10), '}'), nil
-	case catchupTransfer:
-		encoded, err := native.EncodeTransferRegistration(v.Interface().(native.TransferRegistration))
-		return append(dst, encoded...), err
 	case catchupPage:
 		encoded, err := native.EncodeStoredReadPage(v.Interface().(native.StoredReadPage))
+		return append(dst, encoded...), err
+	case catchupCommit:
+		encoded, err := native.EncodeContextCommitAnswer(v.Interface().(native.ContextCommitAnswer))
 		return append(dst, encoded...), err
 	}
 	return appendCatchupJSONString(dst, v.String())

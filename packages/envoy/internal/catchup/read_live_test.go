@@ -101,7 +101,7 @@ func (rc *readCase) registration(ctx string, projects ...string) listenerwire.Ca
 		SessionID:       rigSession,
 		ContextID:       ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
-		RequestID:       newRequestID(),
+		Change:          newChangeID(),
 		Scope:           oauthwire.ProjectScopePerson,
 		Projects:        append([]string{}, projects...),
 		Topics:          []string{},
@@ -674,7 +674,7 @@ func TestRestrictedLanesAreRefusedForEveryCallerKind(t *testing.T) {
 			registration := rc.registration(retiredCtx, catchuptest.CopyProject)
 			registered := rc.r.writer.ContextRecord(registration)
 			retirement := registration
-			retirement.Kind, retirement.RequestID, retirement.RegistrationSeq = listenerwire.CatchupContextRetirement, newRequestID(), &registered
+			retirement.Kind, retirement.Change, retirement.RegistrationSeq = listenerwire.CatchupContextRetirement, newChangeID(), &registered
 			retiredAt := rc.r.writer.ContextRecord(retirement)
 			answer := rc.r.client(1, retiredCtx).storedRead(readAfter(alphaTopic, rc.identity, 0, 10))
 			if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalRetired || answer.Refusal.RetirementSeq == nil || *answer.Refusal.RetirementSeq != retiredAt {

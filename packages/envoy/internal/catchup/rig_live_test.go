@@ -44,6 +44,9 @@ func newContext() string { return id.New() + id.New() }
 // newRequestID is a fresh request id: 128 random bits as 32 lowercase hexadecimal characters.
 func newRequestID() string { return id.New() }
 
+// newChangeID is a fresh change id, of a request id's form, kept by every retry of its change.
+func newChangeID() string { return id.New() }
+
 // own is an own-mailbox catch-up request under requestID from the cursor mailboxSeq.
 func own(requestID string, mailboxSeq uint64) listenerwire.CatchupCatchupRequest {
 	return listenerwire.CatchupCatchupRequest{RequestID: requestID, MailboxSeq: &mailboxSeq}
@@ -202,15 +205,16 @@ func (r *rig) queue(sid, ctx string, request listenerwire.CatchupCatchupRequest)
 
 // register writes a registration record of session sid's context ctx that sees
 // catchuptest.CopyProject and accepts topics, with the pair a registration keeps: ENVOY_MAILBOXES'
-// identity and tail, and the time now. It returns the record's sequence. A context a test checks
-// the tail of is registered so, since the tail check answers a context with no record unknown.
+// identity and tail, and the time now, and the registration_stream of ENVOY_NOTIFICATIONS'
+// identity now. It returns the record's sequence. A context a test checks the tail of is
+// registered so, since the tail check answers a context with no record unknown.
 func (r *rig) register(sid, ctx string, topics ...string) uint64 {
 	r.t.Helper()
 	return r.writer.ContextRecord(listenerwire.CatchupContextRecord{
 		SessionID:       sid,
 		ContextID:       ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
-		RequestID:       newRequestID(),
+		Change:          newChangeID(),
 		Scope:           "person",
 		Projects:        []string{catchuptest.CopyProject},
 		Topics:          append([]string{}, topics...),
@@ -393,6 +397,10 @@ type client struct {
 	// log is every frame and answer the client received, in the order its connection delivered
 	// them.
 	log *recorder[delivery]
+	// lose, where a test sets it, is a network that loses deliveries: catchUpBy passes over each
+	// one it reports true for, as a delivery that never reached the library. It is asked once of
+	// each delivery catchUpBy reads, in order.
+	lose func(delivery) bool
 }
 
 // delivery is one message a client received: a frame on its live subject, or an answer on the
@@ -628,6 +636,9 @@ func (c *client) catchUpBy(cursor uint64, toTail bool, request func(requestID st
 			d := waitFor(c.t, "the next delivery of attempt "+requestID, c.log, func(log []delivery) (delivery, bool) {
 				for ; from < len(log); from++ {
 					d := log[from]
+					if c.lose != nil && c.lose(d) {
+						continue
+					}
 					if d.isFrame() && d.err == nil && d.frame.Kind == native.FrameKindCatchup && d.frame.CatchupRequestID == requestID {
 						from++
 						return d, true

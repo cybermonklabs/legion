@@ -74,6 +74,7 @@ const (
 	HeaderGapSeq                                 = "Envoy-Gap-Seq"
 	HeaderGapFrom                                = "Envoy-Gap-From"
 	HeaderGapThrough                             = "Envoy-Gap-Through"
+	HeaderGapFirstSeq                            = "Envoy-Gap-First-Seq"
 	HeaderSessionContexts                        = "Envoy-Session-Contexts"
 )
 
@@ -128,14 +129,21 @@ var (
 )
 
 // The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is
-// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on. The largest
-// fan-out copy header and the largest service frame of a session copy are functions of the
-// context cap (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which
-// FanoutCopyHeaderBaseBytes and SessionServiceFrameHeaderBaseBytes are every line but
-// Envoy-Session-Contexts. NotificationsSourceLimitMinBytes is the least source limit every budget
-// takes: a sourced head of 82,589 bytes under its 4,608-byte header block, its subject not counted.
+// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.
+// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it
+// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,
+// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of
+// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header
+// and the largest service frame of a session copy are functions of the context cap
+// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and
+// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
+// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
+// 82,589 bytes under its 4,608-byte header block, its subject not counted.
 const (
 	SubjectMaxBytes                    = 4032
+	NatsMaxControlLineBytes            = 4096
+	NatsSizeFieldMaxDigits             = 9
+	NatsSubscriptionIDMaxDigits        = 19
 	StreamIDMaxBytes                   = 64
 	ProjectKeyMaxBytes                 = 10
 	JetStreamHeaderMaxBytes            = 65535
@@ -144,8 +152,8 @@ const (
 	RoleCopyHeaderMaxBytes             = 4496
 	SessionContextsMaxIDs              = 870
 	RepublishHeaderGrowthBytes         = 4206
-	SessionServiceFrameHeaderBaseBytes = 8693
-	RoleServiceFrameHeaderMaxBytes     = 12547
+	SessionServiceFrameHeaderBaseBytes = 6742
+	RoleServiceFrameHeaderMaxBytes     = 10526
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000
@@ -191,13 +199,15 @@ const (
 	ContextRefusalTextMissing       = "text_missing"
 	ContextRefusalAuthorityMissing  = "authority_missing"
 	ContextRefusalAuthorityMismatch = "authority_mismatch"
+	ContextRefusalRetired           = "retired"
+	ContextRefusalUnknown           = "unknown"
 	ContextPartTopicText            = "topic_text"
 	ContextPartStagedAuthorityPart  = "staged_authority_part"
 )
 
 var (
 	contextChangeKinds = []string{ContextChangeRegistration, ContextChangeFollow, ContextChangeUnfollow, ContextChangeRetirement}
-	contextRefusals    = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch}
+	contextRefusals    = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown}
 	contextPartKinds   = []string{ContextPartTopicText, ContextPartStagedAuthorityPart}
 )
 

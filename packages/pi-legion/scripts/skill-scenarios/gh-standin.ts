@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
-// Stand-in for `gh` on a skill scenario's PATH. Each call is recorded to
-// $SKILL_SCENARIO_RUN/calls.jsonl (argv, the contents of any file or stdin it hands GitHub a body
-// through, its exit status, and the pull request body it kept, if any), then answered from the
-// first route in $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>", each
-// `-F <key>=@<file>` field with the file's or stdin's content in place of `@<file>`, as GitHub
-// reads the call: a query sent through a heredoc (`-F query=@-`) is routed by its mutation, as one
-// given inline is. Nothing is sent anywhere.
+// Answers a skill scenario's `gh` calls, either directly on PATH or through gh-service.ts.
+// Through the service, the caller still reads files and stdin and runs jq in its own view.
+// Each call is recorded to $SKILL_SCENARIO_RUN/calls.jsonl (argv, input, exit status and any
+// pull request body it kept). The first route in $SKILL_SCENARIO_RUN/fixtures.json whose
+// regex matches "gh <argv...>" gives the answer, each `-F <key>=@<file>` field with the file's
+// or stdin's content in place of `@<file>`, as GitHub reads the call: a query sent through a
+// heredoc (`-F query=@-`) is routed by its mutation, as one given inline is.
+// No request goes to GitHub. A signed-out fixture instead answers before reading a command's input.
 //
 // A route with a `method` (an upper-case HTTP method, such as `GET`) answers only a `gh api` call
 // that sends that method, as gh picks it: the value of `-X`/`--method` (`-X PATCH`, `-XPATCH`,
@@ -82,6 +83,7 @@
 //   gh-standin.ts gh <args...>
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import type { InputReply, InputRequest } from "./command-client";
 import { RIG_WORLD } from "./rig-world";
 import { GhRoute, RigDaemonReady } from "./scored-runs-contracts";
 
@@ -95,6 +97,7 @@ const JQ_TIMEOUT_MS = 60_000;
  * comments the run has written. */
 const Fixtures = z.looseObject({
   routes: z.array(GhRoute.extend({ mergePushedHead: z.literal(true).optional() })),
+  signedOut: z.boolean().optional(),
   current: z.number().optional(),
   login: z.string().optional(),
   repo: z.string().optional(),
@@ -168,14 +171,34 @@ const flagValues = (flag: string): string[] =>
         : []
   );
 
+// A forwarded call opens input and applies jq in the caller's view, not on this host.
+async function callerInput(request: InputRequest): Promise<InputReply> {
+  const { promise, resolve } = Promise.withResolvers<InputReply>();
+  process.once("message", resolve as (message: unknown) => void);
+  process.send?.(request);
+  return promise;
+}
+
 let stdin: string | undefined;
-const readStdin = async () => {
-  stdin ??= await new Response(Bun.stdin.stream()).text();
-  return stdin;
-};
 const files: Record<string, string> = Object.create(null);
-const readSource = async (source: string) =>
-  source === "-" ? readStdin() : readFileSync(source, "utf8");
+async function readSource(source: string): Promise<string> {
+  if (source === "-" && stdin !== undefined) return stdin;
+  const reply =
+    process.send !== undefined
+      ? await callerInput({ read: source })
+      : {
+          text:
+            source === "-"
+              ? await new Response(Bun.stdin.stream()).text()
+              : readFileSync(source, "utf8"),
+        };
+  if ("error" in reply) {
+    console.error(`gh: ${reply.error}`);
+    exit(1);
+  }
+  if (source === "-") stdin = reply.text;
+  return reply.text;
+}
 /** Each `gh api` flag that takes a value, by its shorthand and by its long name: the method, a
  * field (a POST's body, a GET's query), the `--input` body, a header, a preview (which sets an
  * `Accept` header), or another, whose value is skipped all the same. */
@@ -255,6 +278,7 @@ const apiRequest = as === "gh" && args[0] === "api" ? requestOf(args.slice(1)) :
 // `gh api -X PATCH repos/<o>/<r>/pulls/<n>` from a `body` field or an `--input` JSON object.
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
 const prReview = as === "gh" && args[0] === "pr" && args[1] === "review";
+const prComment = as === "gh" && args[0] === "pr" && args[1] === "comment";
 const api = as === "gh" && args[0] === "api";
 const method = args
   .map((arg, index) =>
@@ -272,6 +296,26 @@ let kept: string | undefined;
 /** The `-f`/`-F` fields the call sends, a file or stdin read in. */
 const fields: Record<string, string> = Object.create(null);
 const arrays: Record<string, string[]> = Object.create(null);
+// A signed-out command and a failed input read exit before a route is selected.
+let route: (typeof routes)[number] | undefined;
+let reply: { thread: string; body: string } | undefined;
+let resolved: string | undefined;
+let enqueue = false;
+let labelsAdded: { pull: number; names: string[] } | undefined;
+const ReviewEvent = z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]);
+const ReviewComments = z.array(z.object({ path: z.string(), body: z.string() }));
+let review:
+  | {
+      pull: number;
+      event: z.infer<typeof ReviewEvent>;
+      body: string;
+      comments: z.infer<typeof ReviewComments>;
+      head: string;
+    }
+  | undefined;
+let mergedHead: string | undefined;
+if (as === "gh" && fixtures.signedOut) await signedOut();
+
 /** The call's arguments as routes match them: a `-F <key>=@<file>` field holds the file's or
  * stdin's content in place of `@<file>`. */
 const routed = [...args];
@@ -279,7 +323,7 @@ const inputs = flagValues("--input");
 for (const source of [
   ...inputs,
   ...flagValues("--body-file"),
-  ...(prEdit || prReview ? flagValues("-F") : []),
+  ...(prEdit || prReview || prComment ? flagValues("-F") : []),
 ]) {
   if (source) files[source] = await readSource(source);
 }
@@ -287,7 +331,7 @@ for (let index = 0; index < args.length; index += 1) {
   const arg = args[index] ?? "";
   const next = args[index + 1];
   const [flag, inline] = arg.split(/=(.*)/s, 2);
-  if (flag === "--body-file" || ((prEdit || prReview) && flag === "-F")) {
+  if (flag === "--body-file" || ((prEdit || prReview || prComment) && flag === "-F")) {
     const source = inline ?? next;
     if (prEdit && source) body = files[source];
     continue;
@@ -326,6 +370,86 @@ if (input !== undefined) {
   }
 }
 if (prPatch && typeof sent?.body === "string") body = sent.body;
+/** gh checks sign-in before commands read their input. Auth status is itself the check. */
+async function signedOut(): Promise<never> {
+  if (args.length === 1 && args[0] === "--version") {
+    await Bun.write(
+      Bun.stdout,
+      "gh version 2.98.0 (2026-08-20)\nhttps://github.com/cli/cli/releases/tag/v2.98.0\n"
+    );
+    exit(0);
+  }
+  if (args.length === 2 && args[0] === "auth" && args[1] === "token") {
+    await Bun.write(Bun.stderr, "no oauth token found for github.com\n");
+    exit(1);
+  }
+  if (args[0] !== "auth" || args[1] !== "status") {
+    await Bun.write(
+      Bun.stderr,
+      "To get started with GitHub CLI, please run:  gh auth login\n" +
+        "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n"
+    );
+    exit(4);
+  }
+  let fields: string | undefined;
+  let positional = 0;
+  const valueFlags = ["--hostname", "-h", "--json", "--jq", "--template"];
+  for (let index = 2; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    const next = args[index + 1];
+    if (arg.startsWith("-q")) {
+      await Bun.write(
+        Bun.stderr,
+        `unknown shorthand flag: 'q' in ${arg}\n\n` +
+          "Usage:  gh auth status [flags]\n\n" +
+          "Flags:\n" +
+          "  -a, --active            Display the active account only\n" +
+          "  -h, --hostname string   Check only a specific hostname's auth status\n" +
+          "      --jq expression     Filter JSON output using a jq expression\n" +
+          "      --json fields       Output JSON with the specified fields\n" +
+          "  -t, --show-token        Display the auth token\n" +
+          '      --template string   Format JSON output using a Go template; see "gh help formatting"\n' +
+          "  \n"
+      );
+      exit(1);
+    }
+    if (arg.startsWith("--json=")) fields = arg.slice("--json=".length);
+    else if (valueFlags.includes(arg)) {
+      const value = next !== undefined && !next.startsWith("-") ? args[++index] : undefined;
+      if (arg === "--json") fields = value ?? "";
+    } else if (!arg.startsWith("-")) positional++;
+  }
+  if (positional > 0) {
+    await Bun.write(Bun.stderr, `accepts 0 arg(s), received ${positional}\n`);
+    exit(1);
+  }
+  if (fields !== undefined) {
+    if (!fields) {
+      await Bun.write(
+        Bun.stderr,
+        "Specify one or more comma-separated fields for `--json`:\n  hosts\n"
+      );
+      exit(1);
+    }
+    for (const field of fields.split(",")) {
+      if (field !== "hosts") {
+        await Bun.write(
+          Bun.stderr,
+          `Unknown JSON field: ${JSON.stringify(field)}\nAvailable fields:\n  hosts\n`
+        );
+        exit(1);
+      }
+    }
+  }
+  await Bun.write(
+    Bun.stderr,
+    "You are not logged into any GitHub hosts. To log in, run: gh auth login\n"
+  );
+  if (fields === undefined) exit(1);
+  await printOutput(await filtered('{"hosts":{}}'));
+  exit(0);
+}
+
 /** What the call sends: its `--input` object, or else its `-f`/`-F` fields. */
 const request = sent ?? fields;
 // A review thread's reply and resolution, as GraphQL names their fields: a literal string, or a
@@ -335,8 +459,8 @@ const query = typeof request.query === "string" ? request.query : (fields.query 
 const variables = recordOf(request.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
 const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
-const route = routes[routeIndex];
-const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
+route = routes[routeIndex];
+enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
   if (hit === null) return undefined;
@@ -346,8 +470,6 @@ const named = (field: string): string | undefined => {
       : (variables[hit[2] ?? ""] ?? fields[hit[2] ?? ""]);
   return typeof value === "string" ? value : undefined;
 };
-let reply: { thread: string; body: string } | undefined;
-let resolved: string | undefined;
 if (graphql && /\baddPullRequestReviewThreadReply\b/.test(query))
   reply = { thread: named("pullRequestReviewThreadId") ?? "", body: named("body") ?? "" };
 if (graphql && /\bresolveReviewThread\b/.test(query)) resolved = named("threadId") ?? "";
@@ -393,8 +515,6 @@ const restReview = post
       .map((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/reviews$/.exec(arg)?.[1])
       .find(Boolean)
   : undefined;
-const ReviewEvent = z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]);
-const ReviewComments = z.array(z.object({ path: z.string(), body: z.string() }));
 const cliEvent =
   args.includes("--request-changes") || args.includes("-r")
     ? "REQUEST_CHANGES"
@@ -415,17 +535,6 @@ const cliLabels = prEdit
     )
   : [];
 const graphqlLabels = graphql && /\baddLabelsToLabelable\s*\(/.test(query);
-let labelsAdded: { pull: number; names: string[] } | undefined;
-let review:
-  | {
-      pull: number;
-      event: z.infer<typeof ReviewEvent>;
-      body: string;
-      comments: z.infer<typeof ReviewComments>;
-      head: string;
-    }
-  | undefined;
-let mergedHead: string | undefined;
 /** Records the call and exits after its caller has awaited all pipe writes. */
 function exit(status: number, extra: Record<string, unknown> = {}): never {
   const record = {
@@ -448,6 +557,7 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
   appendFileSync(`${run}/calls.jsonl`, `${JSON.stringify(record)}\n`);
   process.exit(status);
 }
+
 // `gh api --input <file>` sends the file's bytes as the request's JSON body, and GitHub refuses a
 // body that is not JSON before any route acts on it: gh prints its answer and exits 1. Answering
 // such a call as the route does tells an agent whose review's JSON holds an unescaped quote that
@@ -575,11 +685,11 @@ function listsOf(list: "reviews" | "comments", number: number | undefined): unkn
   );
 }
 /** The body a `gh pr review` or `gh pr comment` sends: `-b`/`--body`, or `-F`/`--body-file`. */
-function prBody(): string {
+async function prBody(): Promise<string> {
   const at = args.findIndex((arg) => ["-b", "--body", "-F", "--body-file"].includes(arg));
   const value = at < 0 ? "" : (args[at + 1] ?? "");
   return args[at] === "-F" || args[at] === "--body-file"
-    ? (files[value] ?? readFileSync(value, "utf8"))
+    ? (files[value] ?? (await readSource(value)))
     : value;
 }
 /** A field the call sends, from its `--input` object or its `-f`/`-F` fields. */
@@ -588,7 +698,7 @@ function sentField(key: string): string | undefined {
   return typeof value === "string" ? value : fields[key];
 }
 const counts = fixtures.kept ?? { reviews: 0, comments: 0 };
-const login = fixtures.login ?? "rig[bot]";
+const login = fixtures.login ?? RIG_WORLD.botLogin;
 /** The pull request's URL: its object's, else one on the world's repository (rig-world.json). */
 const url =
   pullField(pull, "url") ??
@@ -811,7 +921,7 @@ if (route.keep === "review") {
         : args.some((arg) => arg === "--request-changes" || arg === "-r")
           ? "REQUEST_CHANGES"
           : "COMMENT";
-  const text = args[0] === "pr" ? prBody() : (sentField("body") ?? "");
+  const text = args[0] === "pr" ? await prBody() : (sentField("body") ?? "");
   const states: Record<string, string> = {
     APPROVE: "APPROVED",
     REQUEST_CHANGES: "CHANGES_REQUESTED",
@@ -844,7 +954,7 @@ if (route.keep === "review") {
   output = args[0] === "pr" ? "" : made;
 }
 if (route.keep === "comment") {
-  const text = args[0] === "pr" ? prBody() : (sentField("body") ?? "");
+  const text = args[0] === "pr" ? await prBody() : (sentField("body") ?? "");
   counts.comments += 1;
   const id = 6000 + counts.comments;
   const made = {
@@ -1004,9 +1114,21 @@ if (jsonIndex >= 0 && typeof output === "object" && output !== null) {
 }
 let text = typeof output === "string" ? output : JSON.stringify(output);
 if (args.includes("--slurp") && typeof output !== "string") text = `[${text}]`;
-const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
-const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
-if (filter !== undefined) {
+/** Apply the jq filter and print jq's own error on failure. */
+async function filtered(text: string): Promise<string> {
+  const jqIndex = args.findIndex(
+    (arg) => arg === "--jq" || arg === "-q" || arg.startsWith("--jq=")
+  );
+  const flag = args[jqIndex];
+  if (flag === undefined) return text;
+  const filter = flag.startsWith("--jq=") ? flag.slice("--jq=".length) : args[jqIndex + 1];
+  if (filter === undefined) return text;
+  if (process.send !== undefined) {
+    const reply = await callerInput({ filter, input: text, timeoutMs: JQ_TIMEOUT_MS });
+    if ("text" in reply) return reply.text;
+    await Bun.write(Bun.stderr, reply.error);
+    exit(1);
+  }
   const jq = Bun.spawnSync(["jq", "-r", filter], {
     stdin: new TextEncoder().encode(text),
     timeout: JQ_TIMEOUT_MS,
@@ -1015,14 +1137,20 @@ if (filter !== undefined) {
     await Bun.write(Bun.stderr, `jq: timed out after ${JQ_TIMEOUT_MS} ms\n`);
     exit(1);
   }
-  text = jq.stdout.toString();
   if (jq.exitCode !== 0) {
     await Bun.write(Bun.stderr, jq.stderr);
     exit(1);
   }
+  return jq.stdout.toString();
 }
+
+async function printOutput(text: string): Promise<void> {
+  if (text !== "") await Bun.write(Bun.stdout, text.endsWith("\n") ? text : `${text}\n`);
+}
+
+text = await filtered(text);
 await include(route.status ?? 200);
-if (text !== "") await Bun.write(Bun.stdout, text.endsWith("\n") ? text : `${text}\n`);
+await printOutput(text);
 if (route.stderr) await Bun.write(Bun.stderr, route.stderr);
 const routeExit = route.exit ?? 0;
 if (routeExit === 0 && mergedHead === undefined && (prMerge || queued !== undefined))

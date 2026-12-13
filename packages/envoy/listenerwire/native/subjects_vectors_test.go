@@ -10,11 +10,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -166,6 +170,21 @@ type boundCase struct {
 	Refuses *bool    `json:"refuses"`
 }
 
+// sessionIDBound is the session_id_bound section of the shared vectors: the two session-id bounds,
+// the inputs from which both languages derive the native one, and a case of each builder that
+// takes a session id.
+type sessionIDBound struct {
+	NativeMaxBytes          int         `json:"native_max_bytes"`
+	LegacyMaxBytes          int         `json:"legacy_max_bytes"`
+	ControlLineMaxBytes     int         `json:"control_line_max_bytes"`
+	ReplySuffixMaxBytes     int         `json:"reply_suffix_max_bytes"`
+	SizeFieldMaxDigits      int         `json:"size_field_max_digits"`
+	SubscriptionIDMaxDigits int         `json:"subscription_id_max_digits"`
+	Fill                    string      `json:"fill"`
+	Native                  []boundCase `json:"native"`
+	Legacy                  []boundCase `json:"legacy"`
+}
+
 // at is the case's subject for a session id of bytes bytes of fill.
 func (c boundCase) at(fill string, bytes int) (string, error) {
 	sid := strings.Repeat(fill, bytes)
@@ -184,14 +203,13 @@ func (c boundCase) at(fill string, bytes int) (string, error) {
 // every native family and the transfer key subject answer no project while a presence or position
 // key subject names no row of SubjectProject, a role mailbox holds its project as a token of its
 // own, and a session id is one the vectors take on the native path and on the legacy path. The
-// native session-id bound is computed from the builders: each session subject's length at a
-// one-byte and a two-byte session id gives what each byte of the id adds, and so the longest id
-// for which it fits SubjectMaxBytes; a digest key adds nothing and bounds nothing. The least is
-// NativeSessionIDMaxBytes, so a builder whose subject grows fails here, and so does a bound taken
-// from the session mailbox subject alone, 3,931 bytes. Each native builder takes a 254-byte session
-// id and one at the bound, to its want and to at most SubjectMaxBytes, the presence key of the
-// longest instance id among them, and refuses one a byte longer; the legacy key takes
-// LegacySessionIDMaxBytes and refuses a byte more.
+// session-id bounds and the inputs of the native one are the shared ones (the native libraries'
+// reply suffix of 66 bytes and nats-server's control line of 4,096 among them), and every builder
+// that takes a session id has a case of the session_id_bound section, which
+// TestNativeSessionIDBoundFitsEveryLine derives the native bound from. Each native builder takes a
+// 254-byte session id and one at the bound, to its want and to at most SubjectMaxBytes, the
+// presence key of the longest instance id among them, and refuses one a byte longer; the legacy
+// key takes LegacySessionIDMaxBytes and refuses a byte more.
 func TestNativeSubjectVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -203,13 +221,7 @@ func TestNativeSubjectVectors(t *testing.T) {
 			Native bool   `json:"native"`
 			Legacy bool   `json:"legacy"`
 		} `json:"sessionIds"`
-		Bound struct {
-			NativeMaxBytes int         `json:"native_max_bytes"`
-			LegacyMaxBytes int         `json:"legacy_max_bytes"`
-			Fill           string      `json:"fill"`
-			Native         []boundCase `json:"native"`
-			Legacy         []boundCase `json:"legacy"`
-		} `json:"session_id_bound"`
+		Bound sessionIDBound `json:"session_id_bound"`
 	}
 	readVectors(t, "subjects", &vectors)
 	atLeast(t, "builders", len(vectors.Builders), 31)
@@ -266,9 +278,12 @@ func TestNativeSubjectVectors(t *testing.T) {
 	}
 
 	bound := vectors.Bound
-	if native.NativeSessionIDMaxBytes != bound.NativeMaxBytes || native.LegacySessionIDMaxBytes != bound.LegacyMaxBytes || native.NativeSessionIDMaxBytes > 3926 {
-		t.Errorf("NativeSessionIDMaxBytes, LegacySessionIDMaxBytes = %d, %d; want the shared %d, %d, the native at most 3926",
-			native.NativeSessionIDMaxBytes, native.LegacySessionIDMaxBytes, bound.NativeMaxBytes, bound.LegacyMaxBytes)
+	exported := []int{native.NativeSessionIDMaxBytes, native.LegacySessionIDMaxBytes, native.NatsMaxControlLineBytes, native.NativeReplySuffixMaxBytes, native.NatsSizeFieldMaxDigits, native.NatsSubscriptionIDMaxDigits}
+	if shared := []int{bound.NativeMaxBytes, bound.LegacyMaxBytes, bound.ControlLineMaxBytes, bound.ReplySuffixMaxBytes, bound.SizeFieldMaxDigits, bound.SubscriptionIDMaxDigits}; !slices.Equal(exported, shared) {
+		t.Errorf("NativeSessionIDMaxBytes, LegacySessionIDMaxBytes, NatsMaxControlLineBytes, NativeReplySuffixMaxBytes, NatsSizeFieldMaxDigits, NatsSubscriptionIDMaxDigits = %v; want the shared %v", exported, shared)
+	}
+	if native.NativeReplySuffixMaxBytes != 66 || native.NatsMaxControlLineBytes != 4096 {
+		t.Errorf("NativeReplySuffixMaxBytes, NatsMaxControlLineBytes = %d, %d; want 66, 4096", native.NativeReplySuffixMaxBytes, native.NatsMaxControlLineBytes)
 	}
 	named := map[string]bool{}
 	for _, row := range append(slices.Clone(bound.Native), bound.Legacy...) {
@@ -276,23 +291,6 @@ func TestNativeSubjectVectors(t *testing.T) {
 	}
 	if got := slices.Sorted(maps.Keys(named)); !slices.Equal(got, sessionIDBuilders) {
 		t.Errorf("the session_id_bound cases name %q, want every builder that takes a session id, %q", got, sessionIDBuilders)
-	}
-	computed := -1
-	for _, row := range bound.Native {
-		one, errOne := row.at(bound.Fill, 1)
-		two, errTwo := row.at(bound.Fill, 2)
-		if errOne != nil || errTwo != nil {
-			t.Errorf("%s at a one- and a two-byte session id: %v, %v", row.Fn, errOne, errTwo)
-			continue
-		}
-		if perByte := len(two) - len(one); perByte > 0 {
-			if longest := (native.SubjectMaxBytes-len(one))/perByte + 1; computed < 0 || longest < computed {
-				computed = longest
-			}
-		}
-	}
-	if computed != native.NativeSessionIDMaxBytes {
-		t.Errorf("the largest session id for which every session subject fits %d bytes is %d, want NativeSessionIDMaxBytes %d", native.SubjectMaxBytes, computed, native.NativeSessionIDMaxBytes)
 	}
 	for _, row := range bound.Native {
 		for _, bytes := range []int{native.LegacySessionIDMaxBytes + 1, native.NativeSessionIDMaxBytes} {
@@ -327,6 +325,155 @@ func TestNativeSubjectVectors(t *testing.T) {
 		if project, _, ok := contracts.SubjectProject(subject); project != contracts.NoProject || !ok {
 			t.Errorf("SubjectProject(%q) = %q, %t; want no project", subject, project, ok)
 		}
+	}
+}
+
+// sentLine is one subject or one whole protocol line a session's client sends, and its limit.
+type sentLine struct {
+	name  string
+	text  string
+	limit int
+}
+
+// clientLine is one whole protocol line a client sends: its verb, each argument after a space, and
+// the closing CRLF.
+func clientLine(verb string, args ...string) string {
+	return verb + " " + strings.Join(args, " ") + "\r\n"
+}
+
+// boundContext is the context id of the reply prefixes the bound's lines carry.
+const boundContext = "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+
+// sentAt is what a session's client sends for a session id of bytes bytes of the fill: each
+// session subject the bound's native cases build, the reply subject (the session's reply prefix and
+// suffix) and each PUB, HPUB and SUB line that carries them, each size field size and the
+// subscription id subscriptionID. Past NativeSessionIDMaxBytes the builders refuse the session id,
+// so each subject is the one at the bound with the longer session id put in by string. A builder
+// that refuses a session id at or below the bound is an entry no limit admits, as in the
+// TypeScript twin.
+func sentAt(t *testing.T, bound sessionIDBound, bytes int, suffix, size, subscriptionID string) []sentLine {
+	t.Helper()
+	at := min(bytes, native.NativeSessionIDMaxBytes)
+	atBound := strings.Repeat(bound.Fill, native.NativeSessionIDMaxBytes)
+	withSID := func(built string) string {
+		if bytes <= native.NativeSessionIDMaxBytes {
+			return built
+		}
+		return strings.Replace(built, atBound, strings.Repeat(bound.Fill, bytes), 1)
+	}
+	prefix, err := native.SessionReplyPrefix(strings.Repeat(bound.Fill, at), boundContext)
+	if err != nil {
+		t.Fatalf("SessionReplyPrefix at a %d-byte session id: %v", at, err)
+	}
+	reply := withSID(prefix) + suffix
+	limit := native.NatsMaxControlLineBytes
+	sent := []sentLine{{"the reply subject", reply, native.SubjectMaxBytes}}
+	for _, row := range bound.Native {
+		name := row.Fn + "(" + strings.Join(row.Args, ", ") + ")"
+		built, err := row.at(bound.Fill, at)
+		if err != nil {
+			// A builder that refuses a session id at or below the bound is an entry no limit admits.
+			sent = append(sent, sentLine{fmt.Sprintf("%s refused at %d bytes (%v)", name, at, err), "x", 0})
+			continue
+		}
+		subject := withSID(built)
+		sent = append(sent,
+			sentLine{name, subject, native.SubjectMaxBytes},
+			sentLine{"PUB of " + name, clientLine("PUB", subject, reply, size), limit},
+			sentLine{"HPUB of " + name, clientLine("HPUB", subject, reply, size, size), limit},
+			sentLine{"SUB of " + name, clientLine("SUB", subject, subscriptionID), limit},
+		)
+	}
+	return append(sent, sentLine{"SUB of the reply subject", clientLine("SUB", reply, subscriptionID), limit})
+}
+
+// The native session-id bound fits every subject and every line a session's client sends, and is
+// the largest that does. Each line is measured whole: its verb, its spaces and its closing CRLF, a
+// few bytes more than the argument nats-server measures against its max_control_line. The inputs
+// are built as their sources build them: the native libraries' reply suffix (a dot and a 128-bit
+// hexadecimal inbox id, then a dot and a request id of the same form), within which nats.go's own
+// request reply falls; nats-server's largest size field, 999,999,999 (parseSize reads at most nine
+// digits); and nats.go's largest subscription id, the largest int64. The bound is derived from the
+// two limits with the builders: each subject's, reply subject's and line's length at a one-byte
+// and a two-byte session id gives what each byte of the id adds, and so the longest id for which it
+// fits its limit. The least is NativeSessionIDMaxBytes, below 3,926 and at least 254. At it every
+// subject and whole line fits, a presence put's request on the presence key of the longest
+// instance id among them; one byte past it every native builder refuses the session id, and the
+// same subjects and lines built by string break a limit, so the bound is the largest that fits.
+func TestNativeSessionIDBoundFitsEveryLine(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Bound sessionIDBound `json:"session_id_bound"`
+	}
+	readVectors(t, "subjects", &vectors)
+	bound := vectors.Bound
+	atLeast(t, "session-id bound cases", len(bound.Native), 14)
+
+	suffix := "." + strings.Repeat("a", 32) + "." + strings.Repeat("b", 32)
+	size := "999999999"
+	subscriptionID := strconv.FormatInt(math.MaxInt64, 10)
+	if len(suffix) != native.NativeReplySuffixMaxBytes || len(size) != native.NatsSizeFieldMaxDigits || len(subscriptionID) != native.NatsSubscriptionIDMaxDigits {
+		t.Errorf("the native reply suffix, the largest size field and the largest subscription id are %d, %d and %d bytes; want NativeReplySuffixMaxBytes %d, NatsSizeFieldMaxDigits %d and NatsSubscriptionIDMaxDigits %d",
+			len(suffix), len(size), len(subscriptionID), native.NativeReplySuffixMaxBytes, native.NatsSizeFieldMaxDigits, native.NatsSubscriptionIDMaxDigits)
+	}
+	prefix, err := native.SessionReplyPrefix(bound.Fill, boundContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goReply := (&natsgo.Conn{Opts: natsgo.Options{InboxPrefix: prefix}}).NewRespInbox()
+	if !strings.HasPrefix(goReply, prefix+".") || len(goReply)-len(prefix) > native.NativeReplySuffixMaxBytes {
+		t.Errorf("nats.go's request reply under %q is %q, a suffix of %d bytes; want one of at most NativeReplySuffixMaxBytes %d", prefix, goReply, len(goReply)-len(prefix), native.NativeReplySuffixMaxBytes)
+	}
+
+	one := sentAt(t, bound, 1, suffix, size, subscriptionID)
+	two := sentAt(t, bound, 2, suffix, size, subscriptionID)
+	derived := -1
+	for i, line := range one {
+		if perByte := len(two[i].text) - len(line.text); perByte > 0 {
+			if longest := (line.limit-len(line.text))/perByte + 1; derived < 0 || longest < derived {
+				derived = longest
+			}
+		}
+	}
+	if derived != native.NativeSessionIDMaxBytes || derived != bound.NativeMaxBytes {
+		t.Errorf("the largest session id for which every subject fits %d bytes and every whole line %d is %d; want NativeSessionIDMaxBytes %d and the shared %d",
+			native.SubjectMaxBytes, native.NatsMaxControlLineBytes, derived, native.NativeSessionIDMaxBytes, bound.NativeMaxBytes)
+	}
+	if native.NativeSessionIDMaxBytes >= 3926 || native.NativeSessionIDMaxBytes < native.LegacySessionIDMaxBytes+1 {
+		t.Errorf("NativeSessionIDMaxBytes = %d; want below 3926 and at least %d", native.NativeSessionIDMaxBytes, native.LegacySessionIDMaxBytes+1)
+	}
+
+	presencePut := ""
+	for _, row := range bound.Native {
+		if row.Fn == "presenceKeySubject" && len(row.Args) == 2 && len(row.Args[1]) == native.PresenceClientInstanceIDMaxBytes {
+			presencePut = "HPUB of " + row.Fn + "(" + strings.Join(row.Args, ", ") + ")"
+		}
+	}
+	atTheBound := sentAt(t, bound, native.NativeSessionIDMaxBytes, suffix, size, subscriptionID)
+	if !slices.ContainsFunc(atTheBound, func(line sentLine) bool { return presencePut != "" && line.name == presencePut }) {
+		t.Errorf("no presence put's request line on the presence key of a %d-byte instance id", native.PresenceClientInstanceIDMaxBytes)
+	}
+	for _, line := range atTheBound {
+		if len(line.text) > line.limit {
+			t.Errorf("%s at the bound, measured whole with its verb, spaces and CRLF, is %d bytes; want at most %d", line.name, len(line.text), line.limit)
+		}
+	}
+	for _, row := range bound.Native {
+		if row.Refuses != nil && !*row.Refuses {
+			continue
+		}
+		if got, err := row.at(bound.Fill, native.NativeSessionIDMaxBytes+1); err == nil {
+			t.Errorf("%s at a session id a byte past the bound = %d bytes, want a refusal", row.Fn, len(got))
+		}
+	}
+	broken := 0
+	for _, line := range sentAt(t, bound, native.NativeSessionIDMaxBytes+1, suffix, size, subscriptionID) {
+		if len(line.text) > line.limit {
+			broken++
+		}
+	}
+	if broken == 0 {
+		t.Errorf("one byte past NativeSessionIDMaxBytes %d every subject and every whole line still fits its limit; the bound is not the largest that fits", native.NativeSessionIDMaxBytes)
 	}
 }
 

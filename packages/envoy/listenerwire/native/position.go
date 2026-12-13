@@ -124,6 +124,19 @@ func checkContext(sid, ctx string) error {
 	return err
 }
 
+// RegistrationStream is the registration_stream a native position names for identity, the
+// identity of ENVOY_NOTIFICATIONS under which the registration's commit record landed: the SHA-256
+// of the identity's bytes as 64 lowercase hexadecimal characters, with no domain tag and no length
+// prefix (plainDigest), so catch-up and both native libraries name one stream by one digest. An
+// identity that ValidStreamID refuses is refused. The TypeScript twin is registrationStream in
+// packages/contracts' src/envoy-native-records.ts.
+func RegistrationStream(identity string) (string, error) {
+	if !ValidStreamID(identity) {
+		return "", fmt.Errorf("native: %q is not a stream identity", identity)
+	}
+	return plainDigest(identity), nil
+}
+
 // Key is p's key, read from its mailbox subject.
 func (p NativePosition) Key() (string, error) {
 	sid, ctx, ok := parseSessionMailbox(p.MailboxSubject)

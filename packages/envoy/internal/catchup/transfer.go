@@ -2,8 +2,11 @@ package catchup
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -13,8 +16,9 @@ import (
 
 // The transfer gate of a registration: before it admits a native session's registration, the
 // service reads the session's verified transition history (ProfileHistory) and, for a moved
-// session, its transfer key in envoy_transfers (native.DecodeTransfer), and answers by the parent
-// design's "Cohorts and rollback".
+// session, its transfer key in envoy_transfers (native.DecodeTransfer) and, for an activation, the
+// transfer's topic keys (native.TransferTopicKeySubject), and answers by the parent design's
+// "Cohorts and rollback".
 
 // The names of the two admission profiles of the transition contract: legacy, the baseline of
 // today's listener path, and native.
@@ -142,18 +146,29 @@ func (s *Service) readProfile(ctx context.Context, sid string) (profileGate, err
 	return profileGate{moved: true, transferID: transferID}, nil
 }
 
+// activation is what a registration that activates a transfer takes from it: the head's
+// activation member, the transfer id, start and floor_unknown of the open transfer key, which the
+// registration's record and answer carry; and the subjects of the transfer's topic keys, which the
+// registration follows whatever its request asks.
+type activation struct {
+	transfer listenerwire.CatchupHeadTransfer
+	followed []string
+}
+
 // admitTransfer is the transfer gate of a registration of session sid, a moved session whose
 // newest move names transferID: it reads the session's transfer key (transferKey) and answers the
-// transfer the registration activates, nil for an ordinary registration, or the refusal. A key that
+// activation the registration makes, nil for an ordinary registration, or the refusal. A key that
 // is missing, or that holds another transfer id, is refused transfer_pending and raises the alert:
 // the counter envoy_catchup_transfer_key_missing_total and an error log naming the session. Under
 // prepared, committed and aborted the registration is refused transfer_pending; under activated it
-// is ordinary, whatever records of the session have expired; under open with another
-// source_stream_id than ENVOY_NOTIFICATIONS' identity now it is refused transfer_pending, and with
-// that identity it is ordinary when a registration record of the session has already activated the
-// transfer (activationRecorded), and otherwise the activation, which takes the start and the
-// followed subjects from the key (native.Transfer.Registration).
-func (s *Service) admitTransfer(ctx context.Context, sid, transferID string) (*native.TransferRegistration, error) {
+// is ordinary, whatever records of the session have expired; under open whose source_stream is not
+// the digest of ENVOY_NOTIFICATIONS' identity now (native.TransferDigest) it is refused
+// transfer_pending, and under open with that digest it is ordinary when a registration record of
+// the session has already activated the transfer (activationRecorded), and otherwise the
+// activation: the start and floor_unknown are the key's, and the followed subjects those of the
+// transfer's topic keys (transferTopics), refused too_many_topics past
+// listenerwire.CatchupTopicsMax.
+func (s *Service) admitTransfer(ctx context.Context, sid, transferID string) (*activation, error) {
 	key, held, err := s.transferKey(ctx, sid)
 	if err != nil {
 		return nil, err
@@ -172,18 +187,28 @@ func (s *Service) admitTransfer(ctx context.Context, sid, transferID string) (*n
 		if err != nil {
 			return nil, err
 		}
-		if key.SourceStreamID != identity {
+		source, err := native.TransferDigest(identity)
+		if err != nil {
+			return nil, fmt.Errorf("the digest of %s's identity: %w", bus.Stream, err)
+		}
+		if key.SourceStream != source {
 			return nil, transferPendingRefusal()
 		}
 		recorded, err := s.activationRecorded(ctx, sid, key.TransferID)
 		if err != nil || recorded {
 			return nil, err
 		}
-		registration, err := key.Registration()
+		followed, err := s.transferTopics(ctx, sid, key.TransferID)
 		if err != nil {
 			return nil, err
 		}
-		return &registration, nil
+		if len(followed) > listenerwire.CatchupTopicsMax {
+			return nil, refusedWith(listenerwire.CatchupRefusalTooManyTopics)
+		}
+		return &activation{
+			transfer: listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start, FloorUnknown: key.Commit.FloorUnknown()},
+			followed: followed,
+		}, nil
 	default:
 		return nil, transferPendingRefusal()
 	}
@@ -209,8 +234,53 @@ func (s *Service) transferKey(ctx context.Context, sid string) (native.Transfer,
 	return key, true, nil
 }
 
+// transferTopics is the subjects of the topic keys of transfer transferID of session sid,
+// t.<tkey>.<topic> of envoy_transfers (native.TransferTopicKeySubject), in bytewise order: each
+// key's newest value as the leader of the bucket's stream holds it, read against the topic digest
+// its key names (native.DecodeTransferTopic). The keys are the subjects of the bucket's stream
+// under the transfer's own prefix (bus.Client.StreamStatus), so every topic key the transfer holds
+// counts toward the topic limit; one whose newest write is a delete or a purge holds no subject. A
+// key under that prefix that is no topic key of the transfer, and a value its key's digest does
+// not name, are errors, and the registration is answered unavailable.
+func (s *Service) transferTopics(ctx context.Context, sid, transferID string) ([]string, error) {
+	// Every topic key of the transfer is the subject of any one of them less its last token, its
+	// topic digest, followed by another digest.
+	some := strings.Repeat("0", 2*sha256.Size)
+	subject, err := native.TransferTopicKeySubject(sid, transferID, some)
+	if err != nil {
+		return nil, err
+	}
+	prefix := strings.TrimSuffix(subject, some)
+	status, err := s.store.StreamStatus(ctx, transfersStream, prefix+"*")
+	if err != nil {
+		return nil, fmt.Errorf("read the topic keys of transfer %s of session %s: %w", transferID, sid, err)
+	}
+	var followed []string
+	for key := range status.Subjects {
+		topic := strings.TrimPrefix(key, prefix)
+		if want, err := native.TransferTopicKeySubject(sid, transferID, topic); err != nil || want != key {
+			return nil, fmt.Errorf("transfer %s of session %s holds %s, which is no topic key of it", transferID, sid, key)
+		}
+		msg, held, err := s.keyValue(ctx, transfersStream, key)
+		if err != nil {
+			return nil, fmt.Errorf("read the topic key %s: %w", key, err)
+		}
+		if !held {
+			continue
+		}
+		subject, err := native.DecodeTransferTopic(msg.Data, topic)
+		if err != nil {
+			return nil, fmt.Errorf("read the topic key %s: %w", key, err)
+		}
+		followed = append(followed, subject)
+	}
+	slices.Sort(followed)
+	return followed, nil
+}
+
 // notificationsIdentity is ENVOY_NOTIFICATIONS' identity now, from its stream metadata, which its
-// leader answers (bus.Client.StreamStatus): the source stream a transfer's source_stream_id names.
+// leader answers (bus.Client.StreamStatus): the source stream whose digest a transfer's
+// source_stream names, and whose digest a registration's registration_stream is.
 func (s *Service) notificationsIdentity(ctx context.Context) (string, error) {
 	status, err := s.store.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
@@ -236,7 +306,7 @@ func (s *Service) activationRecorded(ctx context.Context, sid, transferID string
 			return false, fmt.Errorf("read the context records of session %s from %d: %w", sid, next, err)
 		}
 		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
-		if err == nil && record.Kind == listenerwire.CatchupContextRegistration && record.Transfer != nil && record.Transfer.TransferID == transferID {
+		if err == nil && record.Kind == listenerwire.CatchupContextRegistration && record.Transfer != nil && record.Transfer.ID == transferID {
 			return true, nil
 		}
 		next = msg.Sequence + 1

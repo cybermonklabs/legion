@@ -17,22 +17,26 @@ import (
 // JSON writes as two, a client instance id (so instance_missing is false), PresenceCapabilitiesMax
 // capability words of PresenceCapabilityMaxBytes, and a tmux place at every bound, zoomed false,
 // its indexes at PresenceTmuxIndexMax and its layout at PresenceTmuxLayoutMaxBytes.
-const PresenceMaxBytes = 24221
+const PresenceMaxBytes = 22200
 
 // PositionMaxBytes is the encoded maximum of a native position (EncodeNativePosition), above the
 // legacy position's: both stream identities at StreamIDMaxBytes, the mailbox subject of a session
 // id at NativeSessionIDMaxBytes, whose characters JSON writes as they are, a registration_stream
 // of 64 hexadecimal characters, every sequence and count at JSONSequenceMax, an accounted_at with
 // nine fractional digits, and the longest outcome, OutcomeRegistered.
-const PositionMaxBytes = 4580
+const PositionMaxBytes = 2559
 
-// TransferMaxBytes is the encoded maximum of a transfer value (EncodeTransfer):
-// TransferValueMaxBytes, whose derivation is in packages/contracts' ENVOY_TRANSFER_VALUE_MAX_BYTES.
-// The followed subjects are bounded by that value rather than by a count: they are the session's
-// consumer filter subjects, which the listener already sends in one consumer create request
-// within NATS's 1 MiB max payload (refused in cmd/listener/session_delivery.go), and the transfer
-// value is one KV message under the same max payload, less the compare-and-set headers' room.
-const TransferMaxBytes = TransferValueMaxBytes
+// TransferMaxBytes is the encoded maximum of a transfer state (EncodeTransfer), the most a
+// transfer key's value in envoy_transfers holds, which the provisioning sizes that bucket's value
+// limit by: the largest of the exported state maxima, TransferActivatedMaxBytes. Those are
+// TransferCommittedMaxBytes, 41,880 bytes, the size with the session id at SubjectMaxBytes as a
+// subject token, each byte written as JSON's longest escape, and the digests of TransferMaxTopics
+// followed subjects; TransferActivatedMaxBytes, that and the role-side cut's field at
+// TransferRoleCutMaxBytes, each byte written as two; and TransferOpenMaxBytes, five bytes fewer
+// for the shorter state word. Their derivation is in packages/contracts'
+// ENVOY_TRANSFER_COMMITTED_MAX_BYTES. A transfer's topic key holds a followed subject of at most
+// SubjectMaxBytes.
+const TransferMaxBytes = TransferActivatedMaxBytes
 
 // presenceRoomFactor is how many times the live client instances the envoy_presence bucket holds
 // room for: ten times the instances measured.

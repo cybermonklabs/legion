@@ -38,6 +38,11 @@ import {
 } from "./envoy-catchup-shapes";
 import { ENVOY_CONTEXT_DOMAIN } from "./envoy-native-context";
 import {
+  decodeEnvoyContextCommitAnswer,
+  type EnvoyContextCommitAnswer,
+  encodeEnvoyContextCommitAnswer,
+} from "./envoy-native-context-records";
+import {
   type CatchupGap,
   decodeCatchupGap,
   encodeStoredReadPage,
@@ -51,10 +56,6 @@ import {
   type StoredReadItem,
   type StoredReadPage,
 } from "./envoy-native-frames";
-import {
-  decodeEnvoyTransferRegistration,
-  type EnvoyTransferRegistration,
-} from "./envoy-native-records";
 import {
   ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
@@ -139,15 +140,19 @@ export interface CatchupAuthority {
 
 export interface CatchupRegisterRequest extends CatchupAuthority {
   readonly request_id: string;
+  readonly change: string;
   readonly topics: readonly string[];
   readonly start?: number;
 }
 
-export interface CatchupRegisterResult extends CatchupTailResult {
+/** What a registration answers: its commit answer, whose watermark is the pair it captured and
+ *  keeps, with what the commit answer does not hold. */
+export interface CatchupRegisterResult {
+  readonly commit: EnvoyContextCommitAnswer;
+  readonly mailbox_stream_id: string;
   readonly accounted_seq: number;
   readonly accounted_at?: string;
-  readonly registration_seq: number;
-  readonly transfer?: EnvoyTransferRegistration;
+  readonly transfer?: CatchupHeadTransfer;
 }
 
 export type CatchupRegisterAnswer = CatchupAnswer<CatchupRegisterResult>;
@@ -158,14 +163,20 @@ export interface CatchupRecordResult {
 
 export interface CatchupFollowRequest {
   readonly request_id: string;
+  readonly change: string;
   readonly topics: readonly string[];
 }
 
-export type CatchupFollowAnswer = CatchupAnswer<CatchupRecordResult>;
+export type CatchupFollowAnswer = CatchupAnswer<EnvoyContextCommitAnswer>;
 export type CatchupUnfollowRequest = CatchupFollowRequest;
-export type CatchupUnfollowAnswer = CatchupAnswer<CatchupRecordResult>;
-export type CatchupRetireRequest = CatchupTailRequest;
-export type CatchupRetireAnswer = CatchupAnswer<CatchupRecordResult>;
+export type CatchupUnfollowAnswer = CatchupAnswer<EnvoyContextCommitAnswer>;
+
+export interface CatchupRetireRequest {
+  readonly request_id: string;
+  readonly change: string;
+}
+
+export type CatchupRetireAnswer = CatchupAnswer<EnvoyContextCommitAnswer>;
 
 export interface CatchupDeadLetterRequest {
   readonly request_id: string;
@@ -255,13 +266,14 @@ export interface CatchupContextRecord extends CatchupAuthority {
   readonly session_id: string;
   readonly context_id: string;
   readonly kind: CatchupContextRecordKind;
-  readonly request_id?: string;
+  readonly change?: string;
   readonly topics: readonly string[];
   readonly registration_seq?: number;
+  readonly registration_stream: string;
   readonly mailbox_stream_id: string;
   readonly tail_seq: number;
   readonly tail_at: string;
-  readonly transfer?: EnvoyTransferRegistration;
+  readonly transfer?: CatchupHeadTransfer;
   readonly term?: number;
   readonly named_seq?: number;
 }
@@ -467,8 +479,8 @@ function fail(what: string, reason: string): never {
  * Whether `subject` is a followed subject: under `notifications.`, of at most
  * CATCHUP_LIMITS.topic_bytes, its tokens non-empty with `*` and `>` only as whole tokens and `>`
  * only last, with no white space as Go's `unicode.IsSpace` reads it or control character. The rule
- * a transfer's followed subjects keep (`decodeEnvoyTransfer`), restated here because its module
- * does not export it.
+ * a transfer's topic key holds its subject to (`decodeEnvoyTransferTopic`), restated here because
+ * its module does not export it.
  */
 function isTopic(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > CATCHUP_LIMITS.topic_bytes) {
@@ -651,16 +663,16 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown): unkn
       if (gap === undefined) fail(what, "not a catch-up gap or null");
       return gap;
     }
-    case "transfer": {
+    case "page":
+      return decodePage(what, value);
+    case "commit": {
       const text = JSON.stringify(asObject(what, value));
       try {
-        return decodeEnvoyTransferRegistration(text);
+        return decodeEnvoyContextCommitAnswer(text);
       } catch (error) {
         return fail(what, (error as Error).message);
       }
     }
-    case "page":
-      return decodePage(what, value);
   }
 }
 
@@ -795,7 +807,7 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
   CatchupContextRecord(what, out) {
     const { kind } = out as Named<"kind">;
     const owner = kind === "owner_retirement";
-    onlyWhen(what, out, "request_id", !owner, !owner);
+    onlyWhen(what, out, "change", !owner, !owner);
     onlyWhen(what, out, "registration_seq", kind !== "registration", kind !== "registration");
     onlyWhen(what, out, "term", owner, owner);
     onlyWhen(what, out, "named_seq", owner, owner);
@@ -881,15 +893,10 @@ function encodeValue(type: CatchupFieldType, value: unknown): string {
       const gap = value as CatchupGap;
       return `{"kind":${jsonText(gap.kind)},"first_seq":${jsonNumber(Number(gap.first_seq))}}`;
     }
-    case "transfer": {
-      const transfer = value as EnvoyTransferRegistration;
-      const followed = transfer.followed.map(
-        (f) => `{"subject":${jsonText(f.subject)},"after":${jsonNumber(f.after)}}`
-      );
-      return `{"transfer_id":${jsonText(transfer.transfer_id)},"start":${jsonNumber(transfer.start)},"floor_unknown":${String(transfer.floor_unknown)},"followed":[${followed.join(",")}]}`;
-    }
     case "page":
       return encodeStoredReadPage(value as StoredReadPage);
+    case "commit":
+      return encodeEnvoyContextCommitAnswer(value as EnvoyContextCommitAnswer);
     default:
       if (typeof value !== "string") throw new TypeError("not a string");
       return jsonText(value);

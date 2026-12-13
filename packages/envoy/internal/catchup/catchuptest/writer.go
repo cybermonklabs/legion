@@ -4,8 +4,6 @@ package catchuptest
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -258,7 +256,21 @@ func (w *Writer) mailboxes() *jetstream.StreamInfo {
 // restore.
 func (w *Writer) SetMailboxIdentity(identity string) {
 	w.t.Helper()
-	config := w.mailboxes().Config
+	w.setIdentity(w.mailboxes().Config, identity)
+}
+
+// SetNotificationsIdentity gives ENVOY_NOTIFICATIONS the identity identity in its stream metadata,
+// as the restore of the stream does, and keeps every message it holds: a record stored before it
+// landed under the identity before.
+func (w *Writer) SetNotificationsIdentity(identity string) {
+	w.t.Helper()
+	w.setIdentity(w.notifications().Config, identity)
+}
+
+// setIdentity gives the stream that config declares the identity identity under the metadata key
+// consumernames.StreamIdentityMetadataKey, keeping the rest of its metadata and settings.
+func (w *Writer) setIdentity(config jetstream.StreamConfig, identity string) {
+	w.t.Helper()
 	metadata := map[string]string{}
 	for key, value := range config.Metadata {
 		metadata[key] = value
@@ -266,7 +278,7 @@ func (w *Writer) SetMailboxIdentity(identity string) {
 	metadata[consumernames.StreamIdentityMetadataKey] = identity
 	config.Metadata = metadata
 	if _, err := w.js.UpdateStream(testnats.Context(w.t), config); err != nil {
-		w.t.Fatalf("give %s the identity %s: %v", native.MailboxStream, identity, err)
+		w.t.Fatalf("give %s the identity %s: %v", config.Name, identity, err)
 	}
 }
 
@@ -312,12 +324,17 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 
 // ContextRecord stores r on its context's subject of ENVOY_NOTIFICATIONS
 // (native.ContextSubject), as the catch-up service or fan-out stores a context record, and returns
-// the sequence the stream stored it at, which is a registration's cut.
+// the sequence the stream stored it at, which is a registration's cut. An r that names no
+// registration_stream names RegistrationStream, that of a registration whose record lands in the
+// stream as it stands now.
 func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	w.t.Helper()
 	subject, err := native.ContextSubject(r.SessionID, r.ContextID)
 	if err != nil {
 		w.t.Fatalf("the subject of a context record: %v", err)
+	}
+	if r.RegistrationStream == "" {
+		r.RegistrationStream = w.RegistrationStream()
 	}
 	data, err := listenerwire.EncodeCatchup(r)
 	if err != nil {
@@ -358,8 +375,17 @@ func (w *Writer) NotificationUnderID(subject, msgID string, data []byte) uint64 
 }
 
 // NotificationsIdentity is ENVOY_NOTIFICATIONS' identity now, from its stream metadata: the
-// source stream a transfer key's source_stream_id names.
+// source stream whose digest (native.TransferDigest) a transfer state's source_stream names.
 func (w *Writer) NotificationsIdentity() string {
+	w.t.Helper()
+	identity := w.notifications().Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		w.t.Fatalf("%s names no identity", bus.Stream)
+	}
+	return identity
+}
+
+func (w *Writer) notifications() *jetstream.StreamInfo {
 	w.t.Helper()
 	stream, err := w.js.Stream(testnats.Context(w.t), bus.Stream)
 	if err != nil {
@@ -369,25 +395,30 @@ func (w *Writer) NotificationsIdentity() string {
 	if err != nil {
 		w.t.Fatalf("read %s's information: %v", bus.Stream, err)
 	}
-	identity := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if identity == "" {
-		w.t.Fatalf("%s names no identity", bus.Stream)
-	}
-	return identity
+	return info
 }
 
 // RegistrationStream is the registration_stream of a registration whose commit record landed in
-// ENVOY_NOTIFICATIONS under its identity now (NotificationsIdentity): the SHA-256 of that identity,
-// as 64 lowercase hexadecimal characters, which a native position names with registration_seq.
+// ENVOY_NOTIFICATIONS under its identity now (NotificationsIdentity), which a native position names
+// with registration_seq: native.RegistrationStream of that identity. An identity it refuses fails
+// the test.
 func (w *Writer) RegistrationStream() string {
 	w.t.Helper()
-	sum := sha256.Sum256([]byte(w.NotificationsIdentity()))
-	return hex.EncodeToString(sum[:])
+	identity := w.NotificationsIdentity()
+	stream, err := native.RegistrationStream(identity)
+	if err != nil {
+		w.t.Fatalf("the registration_stream of %s's identity %q: %v", bus.Stream, identity, err)
+	}
+	return stream
 }
 
-// Transfer puts transfer in envoy_transfers under its session's key (native.TransferKey), as the
-// move tool writes a session's transfer key, and returns the key's revision.
-func (w *Writer) Transfer(transfer native.Transfer) uint64 {
+// Transfer puts transfer in envoy_transfers under its session's key (native.TransferKey), and a
+// topic key of the transfer for each of followed (native.TransferTopicKey of the subject's
+// native.TopicDigest), whose value is the subject, as the move tool writes a session's transfer
+// state and its topic keys, and returns the state key's revision. The move tool writes them in one
+// atomic batch; the writer puts the topic keys first, so a reader that finds the state finds them.
+// The state's own topics are the caller's, which a test may set apart from followed.
+func (w *Writer) Transfer(transfer native.Transfer, followed ...string) uint64 {
 	w.t.Helper()
 	key, err := native.TransferKey(transfer.SessionID)
 	if err != nil {
@@ -400,6 +431,19 @@ func (w *Writer) Transfer(transfer native.Transfer) uint64 {
 	transfers, err := w.js.KeyValue(testnats.Context(w.t), native.TransfersBucket)
 	if err != nil {
 		w.t.Fatalf("open %s: %v", native.TransfersBucket, err)
+	}
+	for _, subject := range followed {
+		topic, err := native.TopicDigest(subject)
+		if err != nil {
+			w.t.Fatalf("the topic digest of %s: %v", subject, err)
+		}
+		topicKey, err := native.TransferTopicKey(transfer.SessionID, transfer.TransferID, topic)
+		if err != nil {
+			w.t.Fatalf("the topic key of %s: %v", subject, err)
+		}
+		if _, err := transfers.Put(testnats.Context(w.t), topicKey, []byte(subject)); err != nil {
+			w.t.Fatalf("put the topic key %s: %v", topicKey, err)
+		}
 	}
 	revision, err := transfers.Put(testnats.Context(w.t), key, raw)
 	if err != nil {

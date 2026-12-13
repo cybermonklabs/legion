@@ -1,11 +1,14 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
+import { envoyTopicDigest } from "./envoy-native-context-records";
 import { textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
 import {
+  ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
+  ENVOY_TRANSFERS_BUCKET,
   isContextId,
   isLegacySessionId,
   isNativeSessionId,
@@ -24,26 +27,31 @@ import {
   readNativeJson,
   textBytes,
 } from "./envoy-native-text";
+import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
  * The records of Envoy's native delivery that services, Dispatch, the daemon and the client
  * libraries share: a client instance's presence in `envoy_presence`, a session's positions in
- * `envoy_session_positions` and a session's transfer key in `envoy_transfers`, with their keys and
- * the predecessor-progress key of `envoy_session_positions`. Each is a JSON object with snake_case
- * names. A decoder here refuses an unknown protocol version, a missing field, a field it does not
- * know and a value past its bound; the Go twins in `packages/envoy/listenerwire/native`
- * (`presence.go`, `position.go`, `transfer.go`) encode the same objects in one fixed field order,
- * and the presence and native position encoders here write the same bytes, for a client that
- * writes its own presence and positions. `fixtures/envoy-native/presence.json`, `position.json`
- * and `transfer.json` hold both languages to the same bytes. Every constant here is written into Go
- * by `scripts/gen-go-envoy-native-records.ts`.
+ * `envoy_session_positions` and a session's transfer state and its topic keys in `envoy_transfers`,
+ * with their keys and the predecessor-progress key of `envoy_session_positions`. Each is a JSON
+ * object with snake_case names. A decoder here refuses an unknown protocol version, a missing
+ * field, a field it does not know and a value past its bound; the Go twins in
+ * `packages/envoy/listenerwire/native` (`presence.go`, `position.go`, `transfer.go`) encode the
+ * same objects in one fixed field order, and the presence, native position and transfer encoders
+ * here write the same bytes. A transfer state is JSON in the rules of the context records (`v`
+ * first, no white space, digests of 64 lowercase hexadecimal characters, ids of 32, whole numbers
+ * in decimal, times as their canonical RFC 3339 text in UTC, and every other string a word of this
+ * module). `fixtures/envoy-native/presence.json`, `position.json` and `transfer.json` hold both
+ * languages to the same bytes. Every constant here is written into Go by
+ * `scripts/gen-go-envoy-native-records.ts`.
  */
 
 /** The protocol version each record carries; a decoder refuses any other. */
 export const ENVOY_PRESENCE_PROTOCOL = 1;
 export const ENVOY_POSITION_PROTOCOL = 1;
-export const ENVOY_TRANSFER_PROTOCOL = 1;
+/** The version a transfer state carries in `v`; a decoder refuses any other. */
+export const ENVOY_TRANSFER_VERSION = 1;
 
 /** The presence key's instance token for a client that sent no instance id: base64url of any
  *  bytes is never one character, so no encoded id is this. */
@@ -94,14 +102,44 @@ export type EnvoyTransferState = (typeof ENVOY_TRANSFER_STATES)[number];
 /** The reason of the Cipher transition a move appends: this prefix, then the transfer id. */
 export const ENVOY_TRANSFER_REASON_PREFIX = "envoy-transfer:" as const;
 
+/** The name of a transfer's target profile: one of Cipher's two delivery profiles. */
+export const ENVOY_TRANSFER_PROFILES = ["legacy", "native"] as const;
+export type EnvoyTransferProfileName = (typeof ENVOY_TRANSFER_PROFILES)[number];
+
+/**
+ * Why a committed transfer's start is the source stream's retained start rather than the legacy
+ * consumer's acknowledgement floor, the word its `reason` names beside `floor_unknown`: no legacy
+ * consumer of the session stands on the server, so no server record holds its floor
+ * (`consumer_missing`); the floor is below the source stream's first retained sequence, so mail
+ * after it may have expired unread (`expired`); or the source stream's identity is no longer the
+ * one the floor was recorded under, so a restore may have reused the sequences at and below it
+ * (`stream_replaced`).
+ */
+export const ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS = [
+  "consumer_missing",
+  "expired",
+  "stream_replaced",
+] as const;
+export type EnvoyTransferFloorUnknownReason = (typeof ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS)[number];
+
+/** The first token of a transfer's topic key, `t.<tkey>.<topic>`. A transfer key is a session id
+ *  alone, one token, so no transfer key is a topic key. */
+export const ENVOY_TRANSFER_TOPIC_KEY_TOKEN = "t" as const;
+/** The domain tag of a transfer's tkey (`textDigest`) over the session id and the transfer id. */
+export const ENVOY_TRANSFER_KEY_TAG = "envoy-transfer-key-v1" as const;
+/** The most followed subjects a committed transfer names: a context's topic limit. */
+export const ENVOY_TRANSFER_MAX_TOPICS = 256;
+/** The longest role-side cut's identity, in bytes of visible ASCII. */
+export const ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES = 256;
+
 /**
  * The bound of each presence field, in UTF-8 bytes unless it says otherwise. Each text field also
  * holds no control character, so its JSON is at most twice its bytes and two quotes.
  */
 export const ENVOY_PRESENCE_LIMITS = {
-  /** Twice the 32 hexadecimal characters every client mints (`newClientInstanceID` in
-   *  `@legion/envoy-client`'s transport). */
-  client_instance_id: 64,
+  /** ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES: twice the 32 hexadecimal characters every client mints
+   *  (`newClientInstanceID` in `@legion/envoy-client`'s transport). */
+  client_instance_id: ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
   /** npm's limit on a package name. */
   plugin: 214,
   /** node-semver's limit on a version. */
@@ -127,28 +165,36 @@ export const ENVOY_PRESENCE_LIMITS = {
   tmux_index: 2_147_483_647,
 } as const;
 
-/** The bound of each transfer field, in UTF-8 bytes. The profile's name and version and the
- *  role-side cut are visible ASCII; the reason of an unknown floor is text a person reads. */
-export const ENVOY_TRANSFER_LIMITS = {
-  target_profile: 64,
-  target_profile_version: 64,
-  floor_unknown_reason: 1024,
-  role_cut: 256,
-} as const;
-
 /**
- * The largest encoded transfer value. Its followed subjects are a session's consumer filter
- * subjects, which the listener sends in one consumer create request and so already holds within
- * NATS's 1 MiB max payload: a registration whose filter does not fit is refused
- * (`refused` in packages/envoy/cmd/listener/session_delivery.go, and the max payload in
- * `apiBodyLimit`'s comment in packages/envoy/cmd/listener/body_limit.go). The transfer value is
- * one KV message under the same max payload, less the room a compare-and-set write's headers
- * take (`kvchunk.HeaderBytes`, 1 KiB), so the move tool refuses a session whose value does not fit
- * rather than lose a followed subject.
+ * The encoded maxima of a transfer's states, in the context records' JSON rules, where a number
+ * takes at most 20 digits and a time 30 characters:
+ * - a `committed` state, 41,880 bytes, the size with the session id at its bound as a subject
+ *   token, SUBJECT_MAX_BYTES (4,032 bytes), each byte written as JSON's longest escape (`\u00xx`),
+ *   and the digests of ENVOY_TRANSFER_MAX_TOPICS followed subjects:
+ *   `{"v":1,"state":"committed","transfer":…,"session":…,"source_stream":…,"profile":{"name":"native","version":…},"start":…,"floor_unknown":true,"reason":…,"topics":[…],"transition":{"place":…,"link":…,"at":…}}`.
+ *   All of it but the reason word and the topic digests is 24,696 bytes, the topic digests 17,151
+ *   (66 bytes each and a comma between two), and that leaves 33 for the reason word. A session id
+ *   holds no character JSON escapes and is at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, and the
+ *   longest word of ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS is 16 bytes, so no state written here
+ *   comes near it;
+ * - an `activated` state, 42,406 bytes: the committed maximum, whose state word is as long, and the
+ *   526 bytes of `,"role_cut":…` with a cut of ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES, each byte written
+ *   as two (a quote or a backslash);
+ * - an `open` state, 42,401 bytes: the activated maximum less the five bytes by which `open` is
+ *   shorter than `activated`.
+ * A `prepared` or `aborted` state holds a subset of a committed one's fields. ENVOY_TRANSFER_MAX_BYTES
+ * is the largest of them, past which no state is read: the most a transfer key's value holds.
  */
-export const ENVOY_TRANSFER_VALUE_MAX_BYTES = (1 << 20) - (1 << 10);
+export const ENVOY_TRANSFER_COMMITTED_MAX_BYTES = 41_880;
+export const ENVOY_TRANSFER_ACTIVATED_MAX_BYTES =
+  ENVOY_TRANSFER_COMMITTED_MAX_BYTES +
+  `,"role_cut":""`.length +
+  2 * ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES;
+export const ENVOY_TRANSFER_OPEN_MAX_BYTES =
+  ENVOY_TRANSFER_ACTIVATED_MAX_BYTES - ("activated".length - "open".length);
+export const ENVOY_TRANSFER_MAX_BYTES = ENVOY_TRANSFER_ACTIVATED_MAX_BYTES;
 
-/** A profile's name and version and a role-side cut's identity: visible ASCII alone. */
+/** A role-side cut's identity: visible ASCII alone. */
 export const ENVOY_VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/;
 /** One capability word a session advertises (`aside`, `btw`, `steer`, `shell-input`). */
 export const ENVOY_CAPABILITY_PATTERN = /^[a-z][a-z0-9-]*$/;
@@ -157,8 +203,10 @@ const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 /** A character no followed subject holds: a control character as Go's `unicode.IsControl` reads
  *  one, or white space as its `unicode.IsSpace` does. */
 const BLANK_OR_CONTROL = new RegExp(`[\\p{Cc}${GO_SPACE_CLASS}]`, "u");
-/** The field every record names its protocol version in. */
+/** The field a presence or position names its protocol version in, and the one a record in the
+ *  context records' JSON rules, a transfer state, names its version in. */
 const PROTOCOL_FIELD = "protocol";
+const VERSION_FIELD = "v";
 
 type Fields = Record<string, unknown>;
 
@@ -230,6 +278,12 @@ class RecordReader {
   protocol(version: number): void {
     const value = this.fields[PROTOCOL_FIELD];
     if (value !== version) this.fail(`unknown protocol version ${JSON.stringify(value)}`);
+  }
+
+  /** Refuses a record in the context records' JSON rules whose `v` is not `version`. */
+  version(version: number): void {
+    const value = this.fields[VERSION_FIELD];
+    if (value !== version) this.fail(`unknown version ${JSON.stringify(value)}`);
   }
 
   /** A text field: well-formed, with no control character, of at most max bytes. */
@@ -610,6 +664,19 @@ export function predecessorProgressKeySubject(
   return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyPredecessorProgressKey(sid, ctx, predecessor)}`;
 }
 
+/**
+ * The `registration_stream` a native position names for `identity`, the identity of
+ * ENVOY_NOTIFICATIONS under which the registration's commit record landed: the SHA-256 of the
+ * identity's bytes as 64 lowercase hexadecimal characters, with no domain tag and no length prefix
+ * (`sha256Hex`, as `envoyTransferDigest` hashes), so catch-up and both native libraries name one
+ * stream by one digest. Throws for an identity that is no stream identity (`isStreamId`). The Go
+ * twin is `native.RegistrationStream`.
+ */
+export function registrationStream(identity: string): string {
+  if (!isStreamId(identity)) throw new Error(`not a stream identity: ${JSON.stringify(identity)}`);
+  return sha256Hex(textBytes(identity));
+}
+
 export function decodeEnvoyLegacyPosition(text: string): EnvoyLegacyPosition {
   const reader = RecordReader.parse("legacy position", text).keys([
     "protocol",
@@ -714,28 +781,30 @@ export function encodeEnvoyNativePosition(position: EnvoyNativePosition): string
   return text;
 }
 
-/** One followed subject of a transfer and its one eligibility interval: the sources after
- *  `after`, which is at or after the transfer's start. */
-export interface EnvoyFollowedSubject {
-  readonly subject: string;
-  readonly after: number;
+/** A transfer's target profile: its name and the SHA-256 of its version (`envoyTransferDigest`),
+ *  since no rule bounds a profile version's length. */
+export interface EnvoyTransferProfile {
+  readonly name: EnvoyTransferProfileName;
+  readonly version: string;
 }
 
 /** The identity of the Cipher transition a forward move appended: its place in the chain, its
  *  link digest and its commit time. */
 export interface EnvoyTransition {
   readonly place: number;
-  readonly digest: string;
-  readonly committed_at: string;
+  readonly link: string;
+  readonly at: string;
 }
 
+/** What every state of a transfer holds: the transfer id, 128 random bits; the session; the
+ *  SHA-256 of the source stream's identity (`envoyTransferDigest`), since no rule bounds a stream
+ *  identity's length; and the target profile. */
 interface EnvoyTransferBase {
-  readonly protocol: typeof ENVOY_TRANSFER_PROTOCOL;
-  readonly transfer_id: string;
-  readonly session_id: string;
-  readonly source_stream_id: string;
-  readonly target_profile: string;
-  readonly target_profile_version: string;
+  readonly v: typeof ENVOY_TRANSFER_VERSION;
+  readonly transfer: string;
+  readonly session: string;
+  readonly source_stream: string;
+  readonly profile: EnvoyTransferProfile;
 }
 
 /** A transfer before its start is known, or after a move back. */
@@ -743,18 +812,22 @@ export interface EnvoyTransferUncommitted extends EnvoyTransferBase {
   readonly state: "prepared" | "aborted";
 }
 
-/** A committed transfer: its start (the floor, or with `floor_unknown` and its reason the
- *  retained start), the session's followed subjects and the transition's identity. */
+/** A committed transfer: its start, which is the legacy consumer's acknowledgement floor or, with
+ *  `floor_unknown` and its `reason`, the source stream's retained start; the topic digest
+ *  (`envoyTopicDigest`) of each of the session's followed subjects, each subject under its own
+ *  topic key (`envoyTransferTopicKey`), each with one eligibility interval, the sources after the
+ *  start; and the transition's identity. */
 export interface EnvoyTransferCommitted extends EnvoyTransferBase {
   readonly state: "committed";
   readonly start: number;
   readonly floor_unknown: boolean;
-  readonly floor_unknown_reason?: string;
-  readonly followed: readonly EnvoyFollowedSubject[];
+  readonly reason?: EnvoyTransferFloorUnknownReason;
+  readonly topics: readonly string[];
   readonly transition: EnvoyTransition;
 }
 
-/** An open or activated transfer: the committed fields and the role-side cut's identity. */
+/** An open or activated transfer: the committed fields and the identity of the role-side cut for
+ *  the session's cohort, as the role side names it. */
 export interface EnvoyTransferOpen extends Omit<EnvoyTransferCommitted, "state"> {
   readonly state: "open" | "activated";
   readonly role_cut: string;
@@ -762,13 +835,18 @@ export interface EnvoyTransferOpen extends Omit<EnvoyTransferCommitted, "state">
 
 export type EnvoyTransfer = EnvoyTransferUncommitted | EnvoyTransferCommitted | EnvoyTransferOpen;
 
-/** The fields a registration record that activates a transfer copies from its `open` state, as
- *  that record's `transfer` member. */
-export interface EnvoyTransferRegistration {
-  readonly transfer_id: string;
-  readonly start: number;
-  readonly floor_unknown: boolean;
-  readonly followed: readonly EnvoyFollowedSubject[];
+/** `transferId`, refused unless it is 128 random bits as 32 lowercase hexadecimal characters. */
+function transferId(id: string): string {
+  if (!isRandomId(id)) throw new Error(`not a transfer id: ${JSON.stringify(id)}`);
+  return id;
+}
+
+/** The SHA-256 of `value`'s UTF-8 bytes, in lowercase hexadecimal: how a transfer state names its
+ *  source stream's identity (`source_stream`) and its target profile's version
+ *  (`profile.version`). Throws for a value that holds a lone surrogate, which has no UTF-8 bytes.
+ *  The Go twin is `native.TransferDigest`. */
+export function envoyTransferDigest(value: string): string {
+  return sha256Hex(textBytes(value));
 }
 
 /** The key of a session's transfer in `envoy_transfers`: the session id alone. */
@@ -776,24 +854,46 @@ export function envoyTransferKey(sid: string): string {
   return sessionId(sid);
 }
 
-export function envoyTransitionReason(transferId: string): string {
-  if (!isRandomId(transferId)) {
-    throw new Error(`not a transfer id: ${JSON.stringify(transferId)}`);
-  }
-  return `${ENVOY_TRANSFER_REASON_PREFIX}${transferId}`;
+/** A transfer's tkey: `textDigest` of ENVOY_TRANSFER_KEY_TAG over the session id and the transfer
+ *  id, which every topic key of the transfer holds. The Go twin is `native.TransferTkey`. */
+export function envoyTransferTkey(sid: string, transfer: string): string {
+  return textDigest(ENVOY_TRANSFER_KEY_TAG, [sessionId(sid), transferId(transfer)]);
+}
+
+/**
+ * The topic key of one followed subject of a transfer, `t.<tkey>.<topic>`, where `topic` is the
+ * subject's topic digest (`envoyTopicDigest`): 131 bytes, and 151 as a subject
+ * (`transferTopicKeySubject`), whatever the session id's length. Its value is the subject
+ * (`decodeEnvoyTransferTopic`). The Go twin is `native.TransferTopicKey`.
+ */
+export function envoyTransferTopicKey(sid: string, transfer: string, topic: string): string {
+  if (!isDigestHex(topic)) throw new Error(`not a topic digest: ${JSON.stringify(topic)}`);
+  return `${ENVOY_TRANSFER_TOPIC_KEY_TOKEN}.${envoyTransferTkey(sid, transfer)}.${topic}`;
+}
+
+/** The subject of a transfer's topic key in the `envoy_transfers` bucket,
+ *  `$KV.envoy_transfers.t.<tkey>.<topic>`, 151 bytes. The Go twin is
+ *  `native.TransferTopicKeySubject`. */
+export function transferTopicKeySubject(sid: string, transfer: string, topic: string): string {
+  return `$KV.${ENVOY_TRANSFERS_BUCKET}.${envoyTransferTopicKey(sid, transfer, topic)}`;
+}
+
+export function envoyTransitionReason(transfer: string): string {
+  return `${ENVOY_TRANSFER_REASON_PREFIX}${transferId(transfer)}`;
 }
 
 /** The transfer id a transition's reason names, and undefined for a reason of any other form,
  *  which names no transfer. */
 export function parseEnvoyTransitionReason(reason: string): string | undefined {
   if (!reason.startsWith(ENVOY_TRANSFER_REASON_PREFIX)) return undefined;
-  const transferId = reason.slice(ENVOY_TRANSFER_REASON_PREFIX.length);
-  return isRandomId(transferId) ? transferId : undefined;
+  const transfer = reason.slice(ENVOY_TRANSFER_REASON_PREFIX.length);
+  return isRandomId(transfer) ? transfer : undefined;
 }
 
-/** Whether `subject` is a followed subject: a NATS subject under `notifications.`, whose tokens are
- *  non-empty, with `*` and `>` only as whole tokens and `>` only last, and no white space as Go's
- *  `unicode.IsSpace` reads it or control character (`BLANK_OR_CONTROL`). */
+/** Whether `subject` is a followed subject: a NATS subject under `notifications.` of at most
+ *  SUBJECT_MAX_BYTES, whose tokens are non-empty, with `*` and `>` only as whole tokens and `>`
+ *  only last, and no white space as Go's `unicode.IsSpace` reads it or control character
+ *  (`BLANK_OR_CONTROL`). */
 function isFollowedSubject(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return false;
   if (!isWellFormedText(subject) || BLANK_OR_CONTROL.test(subject)) return false;
@@ -806,59 +906,71 @@ function isFollowedSubject(subject: string): boolean {
   );
 }
 
-function decodeFollowed(reader: RecordReader, start: number): EnvoyFollowedSubject[] {
+/** The followed subject a transfer's topic key of `topic` holds, its value: refused unless it is a
+ *  followed subject, at most SUBJECT_MAX_BYTES, whose topic digest is `topic`. The Go twin is
+ *  `native.DecodeTransferTopic`. */
+export function decodeEnvoyTransferTopic(value: string, topic: string): string {
+  if (!isFollowedSubject(value)) {
+    throw new Error(
+      `transfer topic: ${JSON.stringify(value)} is not a subject under notifications.`
+    );
+  }
+  if (envoyTopicDigest(value) !== topic) {
+    throw new Error(`transfer topic: the subject's topic digest is not ${JSON.stringify(topic)}`);
+  }
+  return value;
+}
+
+function decodeProfile(reader: RecordReader): EnvoyTransferProfile {
+  reader.keys(["name", "version"]);
+  return {
+    name: reader.oneOf("name", ENVOY_TRANSFER_PROFILES),
+    version: reader.matching("version", isDigestHex, "a SHA-256 digest of the profile's version"),
+  };
+}
+
+/** The topic digests of a committed transfer: each once, at most ENVOY_TRANSFER_MAX_TOPICS. */
+function decodeTopics(reader: RecordReader): string[] {
+  const values = reader.array("topics");
+  if (values.length > ENVOY_TRANSFER_MAX_TOPICS) {
+    reader.fail(`more than ${ENVOY_TRANSFER_MAX_TOPICS} topics`);
+  }
   const seen = new Set<string>();
-  return reader.array("followed").map((entry, i) => {
-    const item: RecordReader = RecordReader.of(`${reader.what} followed[${i}]`, entry).keys([
-      "subject",
-      "after",
-    ]);
-    const subject = item.matching("subject", isFollowedSubject, "a subject under notifications.");
-    if (seen.has(subject)) item.fail(`subject ${subject} is followed twice`);
-    seen.add(subject);
-    const after = item.integer("after");
-    if (after < start) item.fail(`its eligibility interval begins before the start ${start}`);
-    return { subject, after };
+  return values.map((value, i) => {
+    if (typeof value !== "string" || !isDigestHex(value)) {
+      reader.fail(`topics[${i}] is not a topic digest of 64 lowercase hexadecimal characters`);
+    }
+    if (seen.has(value)) reader.fail(`topic ${value} is named twice`);
+    seen.add(value);
+    return value;
   });
 }
 
 function decodeTransition(reader: RecordReader): EnvoyTransition {
-  reader.keys(["place", "digest", "committed_at"]);
+  reader.keys(["place", "link", "at"]);
   return {
     place: reader.integer("place"),
-    digest: reader.matching(
-      "digest",
-      isDigestHex,
-      "a digest of 64 lowercase hexadecimal characters"
-    ),
-    committed_at: reader.time("committed_at"),
+    link: reader.matching("link", isDigestHex, "a digest of 64 lowercase hexadecimal characters"),
+    at: reader.time("at"),
   };
 }
 
-const TRANSFER_BASE_FIELDS = [
-  "protocol",
-  "state",
-  "transfer_id",
-  "session_id",
-  "source_stream_id",
-  "target_profile",
-  "target_profile_version",
-] as const;
-const TRANSFER_COMMIT_FIELDS = ["start", "floor_unknown", "followed", "transition"] as const;
+const TRANSFER_BASE_FIELDS = ["v", "state", "transfer", "session", "source_stream", "profile"];
+const TRANSFER_COMMIT_FIELDS = ["start", "floor_unknown", "topics", "transition"];
 
 /**
  * Decodes a session's transfer key. A `prepared` or `aborted` state carries no start, transition
  * or role-side cut; a `committed` state carries the start and the transition and no role-side
- * cut; an `open` or `activated` state carries all three; `floor_unknown` carries its reason, and
- * a reason comes with nothing else.
+ * cut; an `open` or `activated` state carries all three; `floor_unknown` carries its `reason`, and
+ * a reason comes with nothing else. An encoding past ENVOY_TRANSFER_MAX_BYTES is refused.
  */
 export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
-  const reader = RecordReader.parse("transfer", text, ENVOY_TRANSFER_VALUE_MAX_BYTES);
-  reader.protocol(ENVOY_TRANSFER_PROTOCOL);
+  const reader = RecordReader.parse("transfer", text, ENVOY_TRANSFER_MAX_BYTES);
+  reader.version(ENVOY_TRANSFER_VERSION);
   const state = reader.oneOf("state", ENVOY_TRANSFER_STATES);
   const committed = state !== "prepared" && state !== "aborted";
   const opened = state === "open" || state === "activated";
-  for (const key of [...TRANSFER_COMMIT_FIELDS, "floor_unknown_reason", "role_cut"]) {
+  for (const key of [...TRANSFER_COMMIT_FIELDS, "reason", "role_cut"]) {
     const allowed = key === "role_cut" ? opened : committed;
     if (!allowed && reader.has(key)) reader.fail(`a ${state} state carries ${key}`);
   }
@@ -868,64 +980,78 @@ export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
       ...(committed ? TRANSFER_COMMIT_FIELDS : []),
       ...(opened ? ["role_cut"] : []),
     ],
-    committed ? ["floor_unknown_reason"] : []
+    committed ? ["reason"] : []
   );
-  const limits = ENVOY_TRANSFER_LIMITS;
-  const base: EnvoyTransferBase = {
-    protocol: ENVOY_TRANSFER_PROTOCOL,
-    transfer_id: reader.matching("transfer_id", isRandomId, "a transfer id"),
-    session_id: reader.session("session_id"),
-    source_stream_id: reader.streamIdentity("source_stream_id"),
-    target_profile: reader.visibleText("target_profile", limits.target_profile, "a profile name"),
-    target_profile_version: reader.visibleText(
-      "target_profile_version",
-      limits.target_profile_version,
-      "a profile version"
+  const v = ENVOY_TRANSFER_VERSION;
+  const base = {
+    transfer: reader.matching("transfer", isRandomId, "a transfer id"),
+    session: reader.session("session"),
+    source_stream: reader.matching(
+      "source_stream",
+      isDigestHex,
+      "a SHA-256 digest of the source stream's identity"
     ),
+    profile: decodeProfile(reader.object("profile")),
   };
-  if (!committed) return { ...base, state };
+  if (!committed) return { v, state, ...base };
   const start = reader.integer("start");
   const floorUnknown = reader.boolean("floor_unknown");
-  if (floorUnknown !== reader.has("floor_unknown_reason")) {
-    reader.fail("floor_unknown and floor_unknown_reason come together");
-  }
+  if (floorUnknown !== reader.has("reason")) reader.fail("floor_unknown and reason come together");
   const commit = {
     ...base,
     start,
     floor_unknown: floorUnknown,
     ...(floorUnknown
-      ? {
-          floor_unknown_reason: reader.text(
-            "floor_unknown_reason",
-            limits.floor_unknown_reason,
-            true
-          ),
-        }
+      ? { reason: reader.oneOf("reason", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS) }
       : {}),
-    followed: decodeFollowed(reader, start),
+    topics: decodeTopics(reader),
     transition: decodeTransition(reader.object("transition")),
   };
-  if (!opened) return { ...commit, state: "committed" };
-  return {
-    ...commit,
-    state,
-    role_cut: reader.visibleText("role_cut", limits.role_cut, "a role-side cut's identity"),
-  };
+  if (!opened) return { v, state: "committed", ...commit };
+  const cut = reader.visibleText(
+    "role_cut",
+    ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES,
+    "a role-side cut's identity"
+  );
+  return { v, state, ...commit, role_cut: cut };
 }
 
-/** Decodes the `transfer` member of a registration record that activated a transfer, from its JSON
- *  text. */
-export function decodeEnvoyTransferRegistration(text: string): EnvoyTransferRegistration {
-  const reader = RecordReader.parse(
-    "transfer registration",
-    text,
-    ENVOY_TRANSFER_VALUE_MAX_BYTES
-  ).keys(["transfer_id", "start", "floor_unknown", "followed"]);
-  const start = reader.integer("start");
-  return {
-    transfer_id: reader.matching("transfer_id", isRandomId, "a transfer id"),
-    start,
-    floor_unknown: reader.boolean("floor_unknown"),
-    followed: decodeFollowed(reader, start),
-  };
+/**
+ * Writes `transfer` as the bucket stores it: the bytes `native.EncodeTransfer` writes, its fields
+ * in the order `v`, `state`, `transfer`, `session`, `source_stream`, `profile` (`name`, `version`),
+ * `start`, `floor_unknown`, `reason`, `topics`, `transition` (`place`, `link`, `at`) and
+ * `role_cut`, each one its state carries. It refuses what decodeEnvoyTransfer refuses, so the move
+ * tool stores no state a reader cannot read.
+ */
+export function encodeEnvoyTransfer(transfer: EnvoyTransfer): string {
+  const commit =
+    transfer.state === "committed" || transfer.state === "open" || transfer.state === "activated"
+      ? {
+          start: transfer.start,
+          floor_unknown: transfer.floor_unknown,
+          reason: transfer.reason,
+          topics: [...transfer.topics],
+          transition: {
+            place: transfer.transition.place,
+            link: transfer.transition.link,
+            at: transfer.transition.at,
+          },
+        }
+      : {};
+  const cut =
+    transfer.state === "open" || transfer.state === "activated"
+      ? { role_cut: transfer.role_cut }
+      : {};
+  const text = encodeRecord({
+    v: transfer.v,
+    state: transfer.state,
+    transfer: transfer.transfer,
+    session: transfer.session,
+    source_stream: transfer.source_stream,
+    profile: { name: transfer.profile.name, version: transfer.profile.version },
+    ...commit,
+    ...cut,
+  });
+  decodeEnvoyTransfer(text);
+  return text;
 }

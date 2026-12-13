@@ -64,7 +64,7 @@ func (v *viewCase) registration(ctx string, topics ...string) listenerwire.Catch
 		SessionID:       rigSession,
 		ContextID:       ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
-		RequestID:       newRequestID(),
+		Change:          newChangeID(),
 		Scope:           native.ProjectScopePerson,
 		Projects:        []string{catchuptest.CopyProject},
 		Topics:          append([]string{}, topics...),
@@ -362,7 +362,7 @@ func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 		SessionID:       rigSession,
 		ContextID:       n,
 		Kind:            listenerwire.CatchupContextRegistration,
-		RequestID:       newRequestID(),
+		Change:          newChangeID(),
 		Scope:           native.ProjectScopePublic,
 		Projects:        []string{visibilityListed},
 		Topics:          []string{},
@@ -712,7 +712,7 @@ func TestAMergedReadTakesTheRecordInForce(t *testing.T) {
 	owner := func(ctx string, registered, named uint64) listenerwire.CatchupContextRecord {
 		record := v.change(ctx, listenerwire.CatchupContextOwnerRetirement, registered, alphaTopic)
 		term := uint64(1)
-		record.RequestID, record.Term, record.NamedSeq = "", &term, &named
+		record.Change, record.Term, record.NamedSeq = "", &term, &named
 		return record
 	}
 
