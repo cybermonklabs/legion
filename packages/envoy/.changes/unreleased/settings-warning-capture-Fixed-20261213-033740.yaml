@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch settings-reader tests validate each legacy App ID warning without treating unrelated process-default log records as part of that warning.
-time: 2026-12-13T03:37:40Z
-custom:
-  Issue: settings-warning-capture
