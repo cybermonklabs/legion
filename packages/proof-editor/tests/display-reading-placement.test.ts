@@ -141,7 +141,7 @@ test("independent display spans share one element budget", () => {
       markdown,
       policy: {
         ...policy("latest"),
-        elements: { remaining, server: 0, limit: 20, nodes: 0 },
+        elements: { remaining, server: 0, limit: 20, nodes: 0, padding: 0 },
       },
     });
   expect(limited(20)).toMatchObject({ doc: { type: "doc" }, elements: 20 });

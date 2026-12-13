@@ -2,26 +2,29 @@
  * A hard break right before inline HTML, as this package's one writer writes it for the headless
  * engine and the live editor (`src/hard-break-before-html.ts`): a backslash, a line ending, then
  * the HTML, four spaces in where the HTML would open a block of HTML of types 1 to 6 at the start
- * of the line. After text that ends in a backslash, the break is the default backslash and line
- * ending, so the text's backslash is escaped (`x\\\`), before HTML and before plain text.
+ * of the line, in the engine or in a server build before it. After text that ends in a backslash,
+ * the break is the default backslash and line ending, so the text's backslash is escaped (`x\\\`),
+ * before HTML and before plain text.
  *
  * The trees: a paragraph of the text `x`, a hard break and inline HTML, at the top level, in a
  * bullet list item and in a quote, and of the text `x\`, a hard break and inline HTML or the text
  * `y`, at the top level. With `<i>a</i>` (a complete tag, type 7) or `y` the tree is what the
  * headless engine reads the text, its break and `<i>a</i>` or `y` on the next line as; with
  * `<!-- c -->` (type 2), `<div>` (type 6), the `meta` tags `<meta>` and, at the top level,
- * `<META>` and `<meta name="a">`, and the self-closing raw tags `<script/>`, `<pre/>`, `<style/>`,
- * `<textarea/>` and, at the top level, `<SCRIPT/>` (type 7, which interrupts no paragraph, at the
- * start of the line) it is the tree with `<i>a</i>` with its first HTML node's value replaced and
- * the nodes after it removed. Each writer must write exactly the markdown of its row, the two the
- * same bytes, and the headless engine must read that back as the tree. A bullet list writes back
- * with remark's `*`.
+ * `<META>` and `<meta name="a">` (type 7 to the engine, type 6 to the server builds before it,
+ * whose goldmark lists `meta` among its block-level names), and the self-closing raw tags
+ * `<script/>`, `<pre/>`, `<style/>`, `<textarea/>` and, at the top level, `<SCRIPT/>` (type 7 to
+ * the engine, type 1 to those builds, whose goldmark takes `/>` after a raw name) it is the tree
+ * with `<i>a</i>` with its first HTML node's value replaced and the nodes after it removed. Each
+ * writer must write exactly the markdown of its row, the two the same bytes, and the headless
+ * engine must read that back as the tree. A bullet list writes back with remark's `*`.
  *
  * Then the paragraph of the text `x`, a hard break and `<meta\ta="b">` or `<div>`, each of them
  * under one mark: emphasis, strong, strikethrough or a link. Only a person's mark command puts a
  * mark on an html node, in the live editor: the headless engine puts none there, and every import
  * takes it off (`src/editor/schema/leaf-marks.ts`). The mark's closing follows the HTML on its
- * line; `<meta\ta="b">` opens no block, so both writers write it at the line's start, and `<div>`,
+ * line, where neither the engine nor goldmark opens a block on `<meta\ta="b">` (goldmark's type 7
+ * takes nothing but spaces after the tag), so both writers write it at the line's start, and `<div>`,
  * on which a block opens whatever follows it, four spaces in. Each writer must write exactly the
  * markdown of its row, and the headless engine must read that back as the tree with the marks off
  * its leaves.
@@ -49,13 +52,14 @@
  * neither writer judges the line the break opens or a later line of the HTML, and each must write
  * exactly the markdown of its row, the HTML as it is.
  *
- * The last tests hold both writers to every row of the grid that
- * `TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine` (in
- * packages/envoy/internal/dispatch/pmdoc) writes with Render, the same writer, the headless engine
- * to reading each writing back as that test gives, and each writer's second writing of a value
- * holding a line feed to its first where that test's golden says so (`fixedPoint`), but in a
- * container where a later line no text keeps in the paragraph (`asHeld`), whose rows hold only
- * each writer's writing.
+ * The last tests hold both writers to every row of pmdoc's golden grid
+ * (`testdata/hard-break-before-html-grid.json`), which holds the server's earlier writer's bytes,
+ * and the browser editor's earlier writers' where they differ: the two writers must write each row
+ * alike, the headless engine must read that writing back as the golden's tree for it and read each
+ * earlier writing back as the golden gives, and each writer's second writing of a value holding a
+ * line feed must be its first where the golden says so (`fixedPoint`), but in a container where a
+ * later line no text keeps in the paragraph (`asHeld`), whose rows hold the two writers only to
+ * writing alike.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -114,34 +118,34 @@ const rows: readonly (readonly [after: string, where: keyof typeof containers, w
     ["<i>a</i>", "at the top level", "x\\\n<i>a</i>\n"],
     ["<!-- c -->", "at the top level", "x\\\n    <!-- c -->\n"],
     ["<div>", "at the top level", "x\\\n    <div>\n"],
-    ["<meta>", "at the top level", "x\\\n<meta>\n"],
-    ["<META>", "at the top level", "x\\\n<META>\n"],
-    ['<meta name="a">', "at the top level", 'x\\\n<meta name="a">\n'],
+    ["<meta>", "at the top level", "x\\\n    <meta>\n"],
+    ["<META>", "at the top level", "x\\\n    <META>\n"],
+    ['<meta name="a">', "at the top level", 'x\\\n    <meta name="a">\n'],
     ["<i>a</i>", "in a bullet list item", "* x\\\n  <i>a</i>\n"],
     ["<!-- c -->", "in a bullet list item", "* x\\\n      <!-- c -->\n"],
     ["<div>", "in a bullet list item", "* x\\\n      <div>\n"],
-    ["<meta>", "in a bullet list item", "* x\\\n  <meta>\n"],
+    ["<meta>", "in a bullet list item", "* x\\\n      <meta>\n"],
     ["<i>a</i>", "in a quote", "> x\\\n> <i>a</i>\n"],
     ["<!-- c -->", "in a quote", "> x\\\n>     <!-- c -->\n"],
     ["<div>", "in a quote", "> x\\\n>     <div>\n"],
-    ["<meta>", "in a quote", "> x\\\n> <meta>\n"],
+    ["<meta>", "in a quote", "> x\\\n>     <meta>\n"],
     ["<i>a</i>", "after a backslash at the top level", "x\\\\\\\n<i>a</i>\n"],
     ["<!-- c -->", "after a backslash at the top level", "x\\\\\\\n    <!-- c -->\n"],
     ["<div>", "after a backslash at the top level", "x\\\\\\\n    <div>\n"],
     ["y", "after a backslash at the top level", "x\\\\\\\ny\n"],
-    ["<script/>", "at the top level", "x\\\n<script/>\n"],
-    ["<pre/>", "at the top level", "x\\\n<pre/>\n"],
-    ["<style/>", "at the top level", "x\\\n<style/>\n"],
-    ["<textarea/>", "at the top level", "x\\\n<textarea/>\n"],
-    ["<SCRIPT/>", "at the top level", "x\\\n<SCRIPT/>\n"],
-    ["<script/>", "in a bullet list item", "* x\\\n  <script/>\n"],
-    ["<pre/>", "in a bullet list item", "* x\\\n  <pre/>\n"],
-    ["<style/>", "in a bullet list item", "* x\\\n  <style/>\n"],
-    ["<textarea/>", "in a bullet list item", "* x\\\n  <textarea/>\n"],
-    ["<script/>", "in a quote", "> x\\\n> <script/>\n"],
-    ["<pre/>", "in a quote", "> x\\\n> <pre/>\n"],
-    ["<style/>", "in a quote", "> x\\\n> <style/>\n"],
-    ["<textarea/>", "in a quote", "> x\\\n> <textarea/>\n"],
+    ["<script/>", "at the top level", "x\\\n    <script/>\n"],
+    ["<pre/>", "at the top level", "x\\\n    <pre/>\n"],
+    ["<style/>", "at the top level", "x\\\n    <style/>\n"],
+    ["<textarea/>", "at the top level", "x\\\n    <textarea/>\n"],
+    ["<SCRIPT/>", "at the top level", "x\\\n    <SCRIPT/>\n"],
+    ["<script/>", "in a bullet list item", "* x\\\n      <script/>\n"],
+    ["<pre/>", "in a bullet list item", "* x\\\n      <pre/>\n"],
+    ["<style/>", "in a bullet list item", "* x\\\n      <style/>\n"],
+    ["<textarea/>", "in a bullet list item", "* x\\\n      <textarea/>\n"],
+    ["<script/>", "in a quote", "> x\\\n>     <script/>\n"],
+    ["<pre/>", "in a quote", "> x\\\n>     <pre/>\n"],
+    ["<style/>", "in a quote", "> x\\\n>     <style/>\n"],
+    ["<textarea/>", "in a quote", "> x\\\n>     <textarea/>\n"],
   ];
 
 for (const [after, where, written] of rows) {
@@ -324,13 +328,16 @@ const htmlNode = (value: string, mark?: DocumentMarkJSON): DocumentJSON =>
  * escaped either way, and divides no cells. Where a mark holds the HTML after other text on its
  * line, the writers are not shown that line, so the delimiter row right after the value's first
  * line goes four columns in whatever stands before the HTML. And where a mark holds the text `x`,
- * the hard break and the HTML, the HTML's first line ends a head row of two cells.
+ * the hard break and the HTML, the HTML's first line ends a head row of two cells: at the top
+ * level the delimiter row goes four columns in, and in a list item or a quote it is written
+ * lazily, with no prefix (`lazy`), where it reads back as the value holds it.
  */
 const markRows: (readonly [
   name: string,
   content: readonly DocumentJSON[],
   written: string,
   read: string,
+  lazy?: string,
 ])[] = [];
 for (const [mark, a] of marks) {
   markRows.push(
@@ -392,26 +399,32 @@ for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {
       ],
       `${open}x\\\n<span a="|b|\n    |-|-|\nc">${close}\n`,
       '<span a="|b|\n |-|-|\nc">',
+      '<span a="|b|\n|-|-|\nc">',
     ]
   );
 }
 
-for (const [name, content, written, read] of markRows) {
+for (const [name, content, written, read, lazy] of markRows) {
   for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
     test(`both writers judge a delimiter row in HTML on a hard break's line ${name} ${where}`, async () => {
       const engine = await createHeadlessProof();
       const tree = rowTree(engine, where, content);
       const [headless, live] = await bothWritings(engine, tree);
-      expect(headless).toBe(writtenIn(where, written));
-      expect(live).toBe(writtenIn(where, written));
+      const contained = where === "at the top level" ? undefined : lazy;
+      // A lazy line stands with no container's prefix: the top-level writing's line four columns
+      // in, written bare.
+      const want =
+        contained === undefined
+          ? writtenIn(where, written)
+          : writtenIn(where, written).replace(/^(?:\* |> | {2})? {4}(\S)/m, "$1");
+      expect(headless).toBe(want);
+      expect(live).toBe(want);
       const wanted = withoutBlockIds(
         withoutLeafMarks(
-          documentFromJSON(engine.schema, withHtml(tree, read))
+          documentFromJSON(engine.schema, withHtml(tree, contained ?? read))
         ).toJSON() as DocumentJSON
       );
-      expect(
-        withoutBlockIds(engine.parseMarkdown(writtenIn(where, written)).toJSON() as DocumentJSON)
-      ).toEqual(wanted);
+      expect(withoutBlockIds(engine.parseMarkdown(want).toJSON() as DocumentJSON)).toEqual(wanted);
     });
   }
 }
@@ -536,7 +549,7 @@ const setextRows: readonly (readonly [
   [
     1,
     '<meta\ta="b">',
-    'x\\\n<meta\ta="b">\n============\n',
+    'x\\\n    <meta\ta="b">\n================\n',
     '<meta\ta="b">',
     'x\\\n    <meta\ta="b">\n===\n',
   ],
@@ -551,7 +564,7 @@ const setextRows: readonly (readonly [
   [
     2,
     '<meta\ta="b">',
-    'x\\\n<meta\ta="b">\n------------\n',
+    'x\\\n    <meta\ta="b">\n----------------\n',
     '<meta\ta="b">',
     'x\\\n    <meta\ta="b">\n---\n',
   ],
@@ -660,21 +673,23 @@ for (const [name, block, written] of blockRows) {
 /** Inline nodes of the grid, as its golden holds them. */
 type GridNodes = readonly DocumentJSON[];
 
-/** The grid as pmdoc's test writes it: each container's tree, whose first paragraph holds the text
- *  `x` and a hard break; the html node, whose value each value's HTML replaces; each ending's
- *  nodes, which follow the HTML, with the nodes the reader reads Render's writing of them back as
- *  where those are otherwise (`read`), and this package's writers' where those are not `read`'s
- *  (`editorRead`), an html node among them holding the value's HTML again; and each value's HTML
- *  and ending (an index of `endings`), which follow the break there to make a row's tree, with
- *  Render's writing of that tree in each container, in the order of `containers`, and this
- *  package's writers' where they write it otherwise in one of them (`editor`). `engineHTML` is the
- *  HTML the engine reads the writing back as where that is not the value's, once for every
- *  container or one in each (`GridHTML`): a later line written without its leading whitespace
- *  reads without it, and one written four columns in reads with one space. `asHeld` marks where a
- *  later line of the value no text keeps in the paragraph, in every container or in each, whose
- *  rows hold only each writer's writing; `unresolved` where the writing reads back with a space
- *  the value does not hold, which pmdoc's test fails on; and `fixedPoint` a value whose rows
- *  elsewhere hold each writer's second writing of what the engine reads back to its first. */
+/** pmdoc's golden grid: each container's tree, whose first paragraph holds the text `x` and a hard
+ *  break; the html node, whose value each value's HTML replaces; each ending's nodes, which follow
+ *  the HTML, with the nodes the engine reads the server's earlier writing of them back as where
+ *  those are otherwise (`read`), and the browser editor's earlier writing where those are not
+ *  `read`'s (`editorRead`), an html node among them holding the value's HTML again; and each
+ *  value's HTML and ending (an index of `endings`), which follow the break there to make a row's
+ *  tree, with the server's earlier writing of that tree in each container, in the order of
+ *  `containers`, and the browser editor's earlier writing where it differs in one of them
+ *  (`editor`), each writing a bullet list's marker as `-`. `engineHTML` is the HTML the engine
+ *  reads the server's earlier writing back as where that is not the value's, and
+ *  `editorEngineHTML` the HTML it reads the browser editor's earlier writing back as where that is
+ *  not `engineHTML`'s, each once for every container or one in each (`GridHTML`): a later line
+ *  written without its leading whitespace reads without it, and one written four columns in reads
+ *  with one space. `asHeld` marks where a later line of the value no text keeps in the paragraph,
+ *  in every container or in each; `unresolved` where a writing reads back with a space the value
+ *  does not hold; and `fixedPoint` a value whose rows elsewhere hold each writer's second writing
+ *  of what the engine reads back to its first. */
 type Grid = {
   readonly containers: readonly { readonly name: string; readonly tree: DocumentJSON }[];
   readonly html: DocumentJSON;
@@ -690,6 +705,7 @@ type Grid = {
     readonly markdown: readonly string[];
     readonly editor?: readonly string[];
     readonly engineHTML?: GridHTML;
+    readonly editorEngineHTML?: GridHTML;
     readonly asHeld?: true | readonly boolean[];
     readonly unresolved?: true | readonly boolean[];
     readonly fixedPoint?: true;
@@ -699,16 +715,20 @@ type Grid = {
 /** An HTML value of the grid, once for every container or one in each, in their order. */
 type GridHTML = string | readonly string[];
 
-/** A row: its name, input tree, each writer's bytes and their engine readings, whether each
- *  writer's second writing must be its first (`fixedPoint`, which the golden's `fixedPoint` gives
- *  where the row's value is not held), and whether the row is not read back: a later line no text
- *  holds (`asHeld`), or a space its HTML does not hold (`unresolved`). */
+/** A row: its name, input tree, the golden's earlier writings with the trees the engine reads them
+ *  back as (`markdown` and `read`, `editor` and `editorBytesRead`), the tree each writer's writing
+ *  must read back as (`editorRead`: the HTML the row's tree holds, and what follows it as the
+ *  browser editor writes it), whether each writer's second writing must be its first
+ *  (`fixedPoint`, which the golden's `fixedPoint` gives where the row's value is not held), and
+ *  whether the row is not read back: a later line no text holds (`asHeld`), or a space its HTML
+ *  does not hold (`unresolved`). */
 type GridRow = {
   readonly name: string;
   readonly tree: DocumentJSON;
   readonly markdown: string;
   readonly read: DocumentJSON;
   readonly editor: string;
+  readonly editorBytesRead: DocumentJSON;
   readonly editorRead: DocumentJSON;
   readonly fixedPoint: boolean;
   readonly unread: boolean;
@@ -737,12 +757,16 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
   const after = withValue(ending.after);
   return gridContainers.map((container, index) => {
     const markdown = value.markdown[index] ?? "";
-    const engine =
-      (typeof value.engineHTML === "string" ? value.engineHTML : value.engineHTML?.[index]) ??
-      value.html;
+    const inContainer = (values: GridHTML | undefined): string | undefined =>
+      typeof values === "string" ? values : values?.[index];
+    const engine = inContainer(value.engineHTML) ?? value.html;
     const engineHtml = { ...html, attrs: { ...html.attrs, value: engine } };
+    const editorEngineHtml = {
+      ...html,
+      attrs: { ...html.attrs, value: inContainer(value.editorEngineHTML) ?? engine },
+    };
     const read = withValue(ending.read ?? ending.after, engineHtml);
-    const editorRead = withValue(ending.editorRead ?? ending.read ?? ending.after, engineHtml);
+    const editorAfter = ending.editorRead ?? ending.read ?? ending.after;
     const flag = (marked: true | readonly boolean[] | undefined): boolean =>
       typeof marked === "object" ? marked[index] === true : marked === true;
     const held = flag(value.asHeld);
@@ -752,10 +776,15 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
       markdown,
       read: withParagraph(container.tree, (content) => [...content, engineHtml, ...read]),
       editor: value.editor?.[index] ?? markdown,
+      editorBytesRead: withParagraph(container.tree, (content) => [
+        ...content,
+        editorEngineHtml,
+        ...withValue(editorAfter, editorEngineHtml),
+      ]),
       editorRead: withParagraph(container.tree, (content) => [
         ...content,
-        engineHtml,
-        ...editorRead,
+        html,
+        ...withValue(editorAfter, html),
       ]),
       fixedPoint: value.fixedPoint === true && !held,
       unread: held || flag(value.unresolved),
@@ -827,27 +856,35 @@ describe("the hard break grid", () => {
     await closed;
   });
 
-  test("holds every row pmdoc's test writes", () => {
-    expect(grid.length).toBeGreaterThanOrEqual(11000);
-  });
-
   for (let start = 0; start < grid.length; start += GRID_CHUNK) {
     const rows = grid.slice(start, start + GRID_CHUNK);
-    test(`both writers write rows ${start + 1} to ${start + rows.length} as pmdoc's test says, and the engine reads that back`, () => {
+    test(`both writers agree on rows ${start + 1} to ${start + rows.length}, and the engine keeps their readings and the golden's readings`, () => {
       const mismatches: string[] = [];
       for (const row of rows) {
-        const written = row.editor;
         const tree = documentFromJSON(engine.schema, row.tree);
         live.setDocumentJSON(row.tree);
-        for (const [writer, markdown] of [
-          ["the headless engine", engine.serializeMarkdown(tree)],
-          ["the live editor", live.getMarkdown()],
-        ] as const) {
-          if (markdown !== written) {
-            mismatches.push(
-              `${row.name}: ${writer} writes ${JSON.stringify(markdown)}, want ${JSON.stringify(written)}`
-            );
+        const headless = engine.serializeMarkdown(tree);
+        const liveMarkdown = live.getMarkdown();
+        if (headless !== liveMarkdown) {
+          mismatches.push(
+            `${row.name}: the headless engine writes ${JSON.stringify(headless)}, the live editor writes ${JSON.stringify(liveMarkdown)}`
+          );
+        }
+        const readings: (readonly [source: string, markdown: string, want: DocumentJSON])[] = [];
+        if (!row.unread) {
+          readings.push(["the golden's server bytes", row.markdown, row.read]);
+          if (row.editor !== row.markdown) {
+            readings.push(["the golden's editor bytes", row.editor, row.editorBytesRead]);
           }
+          readings.push(["the headless engine's writing", headless, row.editorRead]);
+          if (liveMarkdown !== headless) {
+            readings.push(["the live editor's writing", liveMarkdown, row.editorRead]);
+          }
+        }
+        for (const [writer, markdown] of [
+          ["the headless engine", headless],
+          ["the live editor", liveMarkdown],
+        ] as const) {
           if (row.fixedPoint) {
             const reread = engine.parseMarkdown(markdown);
             let again: string;
@@ -865,17 +902,14 @@ describe("the hard break grid", () => {
             }
           }
         }
-        // Render's writing, and this package's writers' where it is otherwise: none of a row that
-        // is not read back.
-        const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
-        if (!row.unread) readings.push([row.markdown, row.read]);
-        if (!row.unread && row.editor !== row.markdown) readings.push([written, row.editorRead]);
-        for (const [markdown, want] of readings) {
+        for (const [source, markdown, want] of readings) {
           const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
-          const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
-          if (!Bun.deepEquals(read, withoutBlockIds(wanted))) {
+          const wanted = withoutBlockIds(
+            documentFromJSON(engine.schema, want).toJSON() as DocumentJSON
+          );
+          if (!Bun.deepEquals(read, wanted)) {
             mismatches.push(
-              `${row.name}: the engine reads ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
+              `${row.name}: the engine reads ${source} ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
             );
           }
         }

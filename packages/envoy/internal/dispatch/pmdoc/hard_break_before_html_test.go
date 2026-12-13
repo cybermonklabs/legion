@@ -15,9 +15,10 @@ import (
 // `<pre/>`, `<style/>`, `<textarea/>` and, at the top level, `<SCRIPT/>`). A comment or a `<div>`
 // at the start of the line after the break opens a block of HTML of kind 2 or 6, which interrupts
 // the paragraph, so the writer writes it four columns past the paragraph's content, where no
-// block opens. Any other tag there, a `meta` tag and a self-closing raw tag included, is a
-// complete tag of kind 7, which interrupts no paragraph, so the writer writes it at the start of
-// the line.
+// block opens. A `meta` tag and a self-closing raw tag are complete tags of kind 7 to the engine,
+// but the server builds before it opened a block on them and refused the paragraph, so the writer
+// writes them four columns in too, where those builds read them back. Any other tag there
+// interrupts no paragraph, so the writer writes it at the start of the line.
 //
 // The same trees with the text `x\` before the break, and the reading of `x\`, a hard break and the
 // text `y`, stand at the top level too: the text's backslash is written escaped, and the break
@@ -33,34 +34,34 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		{"a complete tag at the top level", "x\\\n<i>a</i>\n", "", "x\\\n<i>a</i>\n", "x\\\n<i>a</i>\n"},
 		{"a comment at the top level", "x\\\n<i>a</i>\n", "<!-- c -->", "x\\\n    <!-- c -->\n", "x\\\n    <!-- c -->\n"},
 		{"a block-level tag at the top level", "x\\\n<i>a</i>\n", "<div>", "x\\\n    <div>\n", "x\\\n    <div>\n"},
-		{"a meta tag at the top level", "x\\\n<i>a</i>\n", "<meta>", "x\\\n<meta>\n", "x\\\n    <meta>\n"},
-		{"an upper-case meta tag at the top level", "x\\\n<i>a</i>\n", "<META>", "x\\\n<META>\n", "x\\\n    <META>\n"},
-		{"a meta tag with an attribute at the top level", "x\\\n<i>a</i>\n", "<meta name=\"a\">", "x\\\n<meta name=\"a\">\n", "x\\\n    <meta name=\"a\">\n"},
+		{"a meta tag at the top level", "x\\\n<i>a</i>\n", "<meta>", "x\\\n    <meta>\n", "x\\\n    <meta>\n"},
+		{"an upper-case meta tag at the top level", "x\\\n<i>a</i>\n", "<META>", "x\\\n    <META>\n", "x\\\n    <META>\n"},
+		{"a meta tag with an attribute at the top level", "x\\\n<i>a</i>\n", "<meta name=\"a\">", "x\\\n    <meta name=\"a\">\n", "x\\\n    <meta name=\"a\">\n"},
 		{"a complete tag in a bullet list item", "- x\\\n  <i>a</i>\n", "", "* x\\\n  <i>a</i>\n", "- x\\\n  <i>a</i>\n"},
 		{"a comment in a bullet list item", "- x\\\n  <i>a</i>\n", "<!-- c -->", "* x\\\n      <!-- c -->\n", "- x\\\n      <!-- c -->\n"},
 		{"a block-level tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<div>", "* x\\\n      <div>\n", "- x\\\n      <div>\n"},
-		{"a meta tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<meta>", "* x\\\n  <meta>\n", "- x\\\n      <meta>\n"},
+		{"a meta tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<meta>", "* x\\\n      <meta>\n", "- x\\\n      <meta>\n"},
 		{"a complete tag in a quote", "> x\\\n> <i>a</i>\n", "", "> x\\\n> <i>a</i>\n", "> x\\\n> <i>a</i>\n"},
 		{"a comment in a quote", "> x\\\n> <i>a</i>\n", "<!-- c -->", "> x\\\n>     <!-- c -->\n", "> x\\\n>     <!-- c -->\n"},
 		{"a block-level tag in a quote", "> x\\\n> <i>a</i>\n", "<div>", "> x\\\n>     <div>\n", "> x\\\n>     <div>\n"},
-		{"a meta tag in a quote", "> x\\\n> <i>a</i>\n", "<meta>", "> x\\\n> <meta>\n", "> x\\\n>     <meta>\n"},
+		{"a meta tag in a quote", "> x\\\n> <i>a</i>\n", "<meta>", "> x\\\n>     <meta>\n", "> x\\\n>     <meta>\n"},
 		{"a complete tag after a backslash at the top level", "x\\  \n<i>a</i>\n", "", "x\\\\\\\n<i>a</i>\n", "x\\\\  \n<i>a</i>\n"},
 		{"a comment after a backslash at the top level", "x\\  \n<i>a</i>\n", "<!-- c -->", "x\\\\\\\n    <!-- c -->\n", "x\\\\  \n    <!-- c -->\n"},
 		{"a block-level tag after a backslash at the top level", "x\\  \n<i>a</i>\n", "<div>", "x\\\\\\\n    <div>\n", "x\\\\  \n    <div>\n"},
 		{"plain text after a backslash at the top level", "x\\  \ny\n", "", "x\\\\\\\ny\n", "x\\\\  \ny\n"},
-		{"a self-closing script tag at the top level", "x\\\n<i>a</i>\n", "<script/>", "x\\\n<script/>\n", "x\\\n    <script/>\n"},
-		{"a self-closing pre tag at the top level", "x\\\n<i>a</i>\n", "<pre/>", "x\\\n<pre/>\n", "x\\\n    <pre/>\n"},
-		{"a self-closing style tag at the top level", "x\\\n<i>a</i>\n", "<style/>", "x\\\n<style/>\n", "x\\\n    <style/>\n"},
-		{"a self-closing textarea tag at the top level", "x\\\n<i>a</i>\n", "<textarea/>", "x\\\n<textarea/>\n", "x\\\n    <textarea/>\n"},
-		{"an upper-case self-closing script tag at the top level", "x\\\n<i>a</i>\n", "<SCRIPT/>", "x\\\n<SCRIPT/>\n", "x\\\n    <SCRIPT/>\n"},
-		{"a self-closing script tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<script/>", "* x\\\n  <script/>\n", "- x\\\n      <script/>\n"},
-		{"a self-closing pre tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<pre/>", "* x\\\n  <pre/>\n", "- x\\\n      <pre/>\n"},
-		{"a self-closing style tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<style/>", "* x\\\n  <style/>\n", "- x\\\n      <style/>\n"},
-		{"a self-closing textarea tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<textarea/>", "* x\\\n  <textarea/>\n", "- x\\\n      <textarea/>\n"},
-		{"a self-closing script tag in a quote", "> x\\\n> <i>a</i>\n", "<script/>", "> x\\\n> <script/>\n", "> x\\\n>     <script/>\n"},
-		{"a self-closing pre tag in a quote", "> x\\\n> <i>a</i>\n", "<pre/>", "> x\\\n> <pre/>\n", "> x\\\n>     <pre/>\n"},
-		{"a self-closing style tag in a quote", "> x\\\n> <i>a</i>\n", "<style/>", "> x\\\n> <style/>\n", "> x\\\n>     <style/>\n"},
-		{"a self-closing textarea tag in a quote", "> x\\\n> <i>a</i>\n", "<textarea/>", "> x\\\n> <textarea/>\n", "> x\\\n>     <textarea/>\n"},
+		{"a self-closing script tag at the top level", "x\\\n<i>a</i>\n", "<script/>", "x\\\n    <script/>\n", "x\\\n    <script/>\n"},
+		{"a self-closing pre tag at the top level", "x\\\n<i>a</i>\n", "<pre/>", "x\\\n    <pre/>\n", "x\\\n    <pre/>\n"},
+		{"a self-closing style tag at the top level", "x\\\n<i>a</i>\n", "<style/>", "x\\\n    <style/>\n", "x\\\n    <style/>\n"},
+		{"a self-closing textarea tag at the top level", "x\\\n<i>a</i>\n", "<textarea/>", "x\\\n    <textarea/>\n", "x\\\n    <textarea/>\n"},
+		{"an upper-case self-closing script tag at the top level", "x\\\n<i>a</i>\n", "<SCRIPT/>", "x\\\n    <SCRIPT/>\n", "x\\\n    <SCRIPT/>\n"},
+		{"a self-closing script tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<script/>", "* x\\\n      <script/>\n", "- x\\\n      <script/>\n"},
+		{"a self-closing pre tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<pre/>", "* x\\\n      <pre/>\n", "- x\\\n      <pre/>\n"},
+		{"a self-closing style tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<style/>", "* x\\\n      <style/>\n", "- x\\\n      <style/>\n"},
+		{"a self-closing textarea tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<textarea/>", "* x\\\n      <textarea/>\n", "- x\\\n      <textarea/>\n"},
+		{"a self-closing script tag in a quote", "> x\\\n> <i>a</i>\n", "<script/>", "> x\\\n>     <script/>\n", "> x\\\n>     <script/>\n"},
+		{"a self-closing pre tag in a quote", "> x\\\n> <i>a</i>\n", "<pre/>", "> x\\\n>     <pre/>\n", "> x\\\n>     <pre/>\n"},
+		{"a self-closing style tag in a quote", "> x\\\n> <i>a</i>\n", "<style/>", "> x\\\n>     <style/>\n", "> x\\\n>     <style/>\n"},
+		{"a self-closing textarea tag in a quote", "> x\\\n> <i>a</i>\n", "<textarea/>", "> x\\\n>     <textarea/>\n", "> x\\\n>     <textarea/>\n"},
 	}
 	trees := make([]*Node, len(rows))
 	docs := make([]string, len(rows))
@@ -159,9 +160,9 @@ func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 // tab kept. Then the text `x`, a soft line break or a line feed in text, and HTML whose later line
 // opens with two spaces stand in each container: the writer writes the soft break as a space, and
 // the line feed in text as the line break it is drawn as, after which the HTML stands on the line
-// a hard break opens and its later line loses the spaces no reader keeps. So does the text `x`, a
-// hard break, and inline code holding a line feed, which ends the break's line, before HTML whose
-// later line is `-- `.
+// a hard break opens and its later line goes three columns further in, which the reader takes off,
+// so its two spaces read back. The text `x`, a hard break, and inline code holding a line feed,
+// which ends the break's line, stand before HTML whose later line is `-- `.
 func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ markdown, writes string }{
@@ -188,9 +189,9 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	code := &Node{Type: "text", Text: "a\nb", Marks: []Mark{{Type: "inlineCode"}}}
 	dashes := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span a=\"\n-- \n\">")}}}
 	writings := map[string][3]string{
-		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\nfoo\n\">\n", "x\\\n`a\nb`<span a=\"\n-- \n\">\n"},
-		"in a bullet list item": {"* x <span a=\"\n    foo\n  \">\n", "* x\\\n  <span a=\"\n  foo\n  \">\n", "* x\\\n  `a\n  b`<span a=\"\n  -- \n  \">\n"},
-		"in a quote":            {"> x <span a=\"\n>   foo\n> \">\n", "> x\\\n> <span a=\"\n> foo\n> \">\n", "> x\\\n> `a\n> b`<span a=\"\n> -- \n> \">\n"},
+		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\n     foo\n\">\n", "x\\\n`a\nb`<span a=\"\n-- \n\">\n"},
+		"in a bullet list item": {"* x <span a=\"\n    foo\n  \">\n", "* x\\\n  <span a=\"\n       foo\n  \">\n", "* x\\\n  `a\n  b`<span a=\"\n  -- \n  \">\n"},
+		"in a quote":            {"> x <span a=\"\n>   foo\n> \">\n", "> x\\\n> <span a=\"\n>      foo\n> \">\n", "> x\\\n> `a\n> b`<span a=\"\n> -- \n> \">\n"},
 	}
 	for _, container := range hardBreakGridContainers {
 		for form, children := range [][]*Node{
@@ -213,8 +214,9 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 // open a block of HTML at the line's start, and each later line of the HTML judged by the
 // paragraph's rule. Each tree holds the text `x`, a hard break and `<div>`, which opens a block of
 // HTML at a line's start; HTML whose second line, `- y`, opens a list there, so the writer writes
-// that line four columns in and the line after it bare; or `<meta\ta="b">`, a complete tag, which
-// opens none. The underline is as long as the heading's last line. Each writing, and what the
+// that line four columns in and the line after it bare; or `<meta\ta="b">`, a complete tag on which
+// only the server builds before the engine opened a block, which the writer writes four columns in
+// too. The underline is as long as the heading's last line. Each writing, and what the
 // server stored before, must read back as the tree. The `- y` rows read back with one of the four
 // spaces kept in the HTML's second line, so they fail: no spelling of that line reads back exactly.
 // tests/hard-break-before-html.test.ts in packages/proof-editor pins the same bytes.
@@ -225,10 +227,10 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph
 	rows := []struct{ name, markdown, html, writes, stored string }{
 		{"a block-level tag in a heading of level 1", "# h\n", "<div>", "x\\\n    <div>\n=========\n", "x\\\n    <div>\n===\n"},
 		{"a list on HTML's second line in a heading of level 1", "# h\n", "<span a=\"\n- y\n\">", "x\\\n<span a=\"\n    - y\n\">\n==\n", "x\\\n<span a=\"\n    - y\n\">\n===\n"},
-		{"a meta tag a tab ends in a heading of level 1", "# h\n", "<meta\ta=\"b\">", "x\\\n<meta\ta=\"b\">\n============\n", "x\\\n    <meta\ta=\"b\">\n===\n"},
+		{"a meta tag a tab ends in a heading of level 1", "# h\n", "<meta\ta=\"b\">", "x\\\n    <meta\ta=\"b\">\n================\n", "x\\\n    <meta\ta=\"b\">\n===\n"},
 		{"a block-level tag in a heading of level 2", "## h\n", "<div>", "x\\\n    <div>\n---------\n", "x\\\n    <div>\n---\n"},
 		{"a list on HTML's second line in a heading of level 2", "## h\n", "<span a=\"\n- y\n\">", "x\\\n<span a=\"\n    - y\n\">\n--\n", "x\\\n<span a=\"\n    - y\n\">\n---\n"},
-		{"a meta tag a tab ends in a heading of level 2", "## h\n", "<meta\ta=\"b\">", "x\\\n<meta\ta=\"b\">\n------------\n", "x\\\n    <meta\ta=\"b\">\n---\n"},
+		{"a meta tag a tab ends in a heading of level 2", "## h\n", "<meta\ta=\"b\">", "x\\\n    <meta\ta=\"b\">\n----------------\n", "x\\\n    <meta\ta=\"b\">\n---\n"},
 	}
 	trees := make([]*Node, len(rows))
 	docs := make([]string, len(rows))
