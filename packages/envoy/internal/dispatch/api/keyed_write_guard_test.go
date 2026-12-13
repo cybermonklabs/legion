@@ -619,9 +619,16 @@ func (s *server) writeOnTheOwnerHandleInATransaction(ctx any) {
 `,
 }
 
+// plantedImports refuses every import from outside the planted module, which imports none.
+type plantedImports struct{}
+
+func (plantedImports) Import(path string) (*types.Package, error) {
+	return nil, fmt.Errorf("the planted module imports nothing from outside it, not %s", path)
+}
+
 // plantedKeyedWriteGraph type-checks plantedKeyedWriteSources, written into a directory of the
 // test's own, through the copy-lock guard's importer, and builds the graph over it as
-// buildCopyLockGraph builds the server's (newLockGraph), as plantedSpecWriterGraph builds its own.
+// buildCopyLockGraph builds the server's (newLockGraph).
 func plantedKeyedWriteGraph(t *testing.T) *lockGraph {
 	t.Helper()
 	root := t.TempDir()

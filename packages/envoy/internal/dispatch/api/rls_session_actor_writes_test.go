@@ -1094,8 +1094,33 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	suggested := func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{path: map[string]string{"id": sweep.suggestion(t, sweep.issue(t), true)}}
 	}
-	v1(http.MethodPost, "/comments/{id}/accept", scoped(suggested))
-	v1(http.MethodPost, "/comments/{id}/reject", scoped(suggested))
+	// A suggestion's accept and reject, and a thread's reopen, record the session that makes them
+	// (correctionActor) and need no scope.
+	v1(http.MethodPost, "/comments/{id}/accept", sessionActorWrite{setup: suggested})
+	v1(http.MethodPost, "/comments/{id}/reject", sessionActorWrite{setup: suggested})
+	v1(http.MethodPost, "/comments/{id}/reopen", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+		comment := sweep.routeTour.comment(t, sweep.issue(t))
+		if resolved := dispatchRequest(t, sweep.handler, http.MethodPost, "/api/v1/comments/"+comment+"/resolve", map[string]any{}, "alice"); resolved.Code != http.StatusOK {
+			t.Fatalf("resolve alice's thread %s: %d %s", comment, resolved.Code, resolved.Body.String())
+		}
+		return actorRequest{path: map[string]string{"id": comment}}
+	}})
+	// A document's title correction records the session that makes it (correctionActor).
+	both(http.MethodPatch, "/artifacts/{id}", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+		return actorRequest{path: map[string]string{"id": sweep.document(t)}, body: map[string]any{"name": "Renamed by " + session + ".md"}}
+	}})
+	// A session removes its own subscription with no scope: the session the write names is the
+	// one the setup subscribed (subscriptionRemover).
+	both(http.MethodDelete, "/issues/{key}/subscribers/{session_id}", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+		issue := sweep.issue(t)
+		subscribed := sweep.routeTour.subscribeToIssue(t, issue.Key)
+		return actorRequest{path: map[string]string{"key": issue.Key, "session_id": subscribed}, session: subscribed}
+	}})
+	both(http.MethodDelete, "/artifacts/{id}/subscribers/{session_id}", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+		document := sweep.document(t)
+		subscribed := sweep.routeTour.subscribeToDocument(t, document)
+		return actorRequest{path: map[string]string{"id": document, "session_id": subscribed}, session: subscribed}
+	}})
 	followed := func(follows bool) sessionActorWrite {
 		return sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
 			comment := sweep.routeTour.comment(t, sweep.issue(t))

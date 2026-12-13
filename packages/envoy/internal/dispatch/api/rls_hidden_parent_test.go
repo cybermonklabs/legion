@@ -35,9 +35,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -78,8 +80,16 @@ func newHiddenParentWorld(t *testing.T, private bool) hiddenParentWorld {
 // while every project is still public: a row that needs more of the world files it there.
 func newHiddenParentWorldThen(t *testing.T, private bool, then func(hiddenParentWorld)) hiddenParentWorld {
 	t.Helper()
+	return newHiddenParentWorldOn(t, private, testServerOptions{}, then)
+}
+
+// newHiddenParentWorldOn is newHiddenParentWorldThen on a server built from serving, whose store
+// and identity it sets.
+func newHiddenParentWorldOn(t *testing.T, private bool, serving testServerOptions, then func(hiddenParentWorld)) hiddenParentWorld {
+	t.Helper()
 	database := storetest.Open(t)
-	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+	serving.store, serving.identity = database, headerIdentity(database)
+	handler, _, deps, served := newRegisteredTestServer(t, serving)
 	w := hiddenParentWorld{handler: handler, database: database, served: served}
 	w.file(t)
 	if then != nil {
@@ -440,6 +450,121 @@ func TestWithEveryProjectPublicAReaderReadsTheParent(t *testing.T) {
 	w.ok(t, "bob", http.MethodPatch, "/api/v1/issues/PUBA-6", map[string]any{"parent": nil}, http.StatusOK)
 	if parent := w.storedParent(t, "PUBA-6"); parent != "" {
 		t.Errorf("bob's PATCH sending PUBA-6's parent null left it %q, want none, as on main", parent)
+	}
+}
+
+// eventPagesGet is login's GET of target on w, as equalEventPagesToIssueRoute sends its reads.
+func (w hiddenParentWorld) eventPagesGet(t *testing.T, login string) func(string) *httptest.ResponseRecorder {
+	return func(target string) *httptest.ResponseRecorder {
+		t.Helper()
+		return w.send(t, login, http.MethodGet, target, nil)
+	}
+}
+
+// childAddedSeq is the seq of the child.added that filing child under parent appended on parent,
+// as alice's GET /api/v2/issues/{parent}/events reads it.
+func (w hiddenParentWorld) childAddedSeq(t *testing.T, parent, child string) int {
+	t.Helper()
+	events := decodeBody[struct {
+		Items []struct {
+			Seq     int    `json:"seq"`
+			Type    string `json:"type"`
+			Payload struct {
+				ChildKey string `json:"child_key"`
+			} `json:"payload"`
+		} `json:"items"`
+	}](t, w.ok(t, "alice", http.MethodGet, "/api/v2/issues/"+parent+"/events?sort=-seq&limit=200", nil, http.StatusOK)).Items
+	for _, event := range events {
+		if event.Type == "child.added" && event.Payload.ChildKey == child {
+			return event.Seq
+		}
+	}
+	t.Fatalf("alice's feed of %s holds no child.added of %s: %+v", parent, child, events)
+	return 0
+}
+
+// pageHoldsSeq reports whether page holds the event seq.
+func pageHoldsSeq(t *testing.T, page eventPagesTestPage, seq int) bool {
+	t.Helper()
+	for _, event := range page.Events {
+		var held int
+		if err := json.Unmarshal(event["seq"], &held); err != nil {
+			t.Fatal(err)
+		}
+		if held == seq {
+			return true
+		}
+	}
+	return false
+}
+
+// TestEventPagesAnswerAHiddenIssueAsAMissingOne: bob, who does not see PRIV, reads PUBA-1, PRIV-1
+// and NOPE-9, a key no issue holds, in one GET /api/v2/events/pages. PRIV-1's page is NOPE-9's,
+// byte for byte but for the key. PUBA-1's page is the same page bob reads alone, and that is his
+// GET /api/v2/issues/PUBA-1/events projected: it leaves out the child.added that filing PRIV-2 under
+// PUBA-1 appended, which alice's page of PUBA-1 keeps. alice, who owns PRIV, reads PRIV-1's and
+// PUBA-1's pages as her own per-issue reads give them.
+//
+// A server that reads the pages past the request's row security (the system store) answers bob
+// PRIV-1's events and no error, and one that does not run the per-issue reader's masks over the
+// pages gives bob the child.added of PRIV-2.
+func TestEventPagesAnswerAHiddenIssueAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	w := newHiddenParentWorld(t, true)
+	mixed := w.ok(t, "bob", http.MethodGet, "/api/v2/events/pages?issue=PUBA-1&issue=PRIV-1&issue=NOPE-9", nil, http.StatusOK)
+	var raw struct {
+		Pages []json.RawMessage `json:"pages"`
+	}
+	if err := json.Unmarshal(mixed.Body.Bytes(), &raw); err != nil || len(raw.Pages) != 3 {
+		t.Fatalf("bob's pages of PUBA-1, PRIV-1 and NOPE-9: %v, %s", err, mixed.Body.String())
+	}
+	hidden, missing := string(raw.Pages[1]), string(raw.Pages[2])
+	if want := `{"issue_key":"NOPE-9","events":[],"error":{"code":"ISSUE_NOT_FOUND","error":"no issue NOPE-9"}}`; missing != want {
+		t.Fatalf("bob's page of a key no issue holds is %s, want %s", missing, want)
+	}
+	if strings.ReplaceAll(hidden, "PRIV-1", "NOPE-9") != missing {
+		t.Errorf("bob's page of PRIV-1 is %s, want the page of a key no issue holds, %s, with PRIV-1 for NOPE-9", hidden, missing)
+	}
+	alone := w.ok(t, "bob", http.MethodGet, "/api/v2/events/pages?issue=PUBA-1", nil, http.StatusOK)
+	var aloneRaw struct {
+		Pages []json.RawMessage `json:"pages"`
+	}
+	if err := json.Unmarshal(alone.Body.Bytes(), &aloneRaw); err != nil || len(aloneRaw.Pages) != 1 || string(aloneRaw.Pages[0]) != string(raw.Pages[0]) {
+		t.Errorf("bob's page of PUBA-1 beside PRIV-1 and NOPE-9 is %s, want his page of PUBA-1 alone, %s", raw.Pages[0], alone.Body.String())
+	}
+	bob := equalEventPagesToIssueRoute(t, w.eventPagesGet(t, "bob"), []string{"PUBA-1"}, nil, 200, alone)
+	alice := equalEventPagesToIssueRoute(t, w.eventPagesGet(t, "alice"), []string{"PRIV-1", "PUBA-1"}, nil, 200,
+		w.ok(t, "alice", http.MethodGet, "/api/v2/events/pages?issue=PRIV-1&issue=PUBA-1", nil, http.StatusOK))
+	if len(alice.Pages[0].Events) == 0 {
+		t.Errorf("alice's page of PRIV-1 holds no event, want PRIV-1's own")
+	}
+	added := w.childAddedSeq(t, "PUBA-1", "PRIV-2")
+	if pageHoldsSeq(t, bob.Pages[0], added) || !pageHoldsSeq(t, alice.Pages[1], added) {
+		t.Errorf("the child.added of PRIV-2 (seq %d) is on bob's page of PUBA-1: %t, on alice's: %t; want only alice's",
+			added, pageHoldsSeq(t, bob.Pages[0], added), pageHoldsSeq(t, alice.Pages[1], added))
+	}
+}
+
+// TestWithEveryProjectPublicEventPagesAnswerAsOnMain: with every project public nothing is
+// hidden, and bob's GET /api/v2/events/pages of PUBA-1 and PRIV-1 is alice's byte for byte, each
+// page the per-issue route's projected, as on main: PUBA-1's holds the child.added of PRIV-2, and a
+// key no issue holds still answers ISSUE_NOT_FOUND.
+func TestWithEveryProjectPublicEventPagesAnswerAsOnMain(t *testing.T) {
+	t.Parallel()
+	w := newHiddenParentWorld(t, false)
+	target := "/api/v2/events/pages?issue=PUBA-1&issue=PRIV-1"
+	bob := w.ok(t, "bob", http.MethodGet, target, nil, http.StatusOK).Body.String()
+	if alice := w.ok(t, "alice", http.MethodGet, target, nil, http.StatusOK).Body.String(); bob != alice {
+		t.Errorf("bob's %s is not alice's:\n bob   %s\n alice %s", target, cutBody(bob), cutBody(alice))
+	}
+	pages := equalEventPagesToIssueRoute(t, w.eventPagesGet(t, "bob"), []string{"PUBA-1", "PRIV-1"}, nil, 200,
+		w.ok(t, "bob", http.MethodGet, target, nil, http.StatusOK))
+	if added := w.childAddedSeq(t, "PUBA-1", "PRIV-2"); !pageHoldsSeq(t, pages.Pages[0], added) {
+		t.Errorf("bob's page of PUBA-1 leaves out the child.added of PRIV-2 (seq %d), want it as on main", added)
+	}
+	missing := w.ok(t, "bob", http.MethodGet, "/api/v2/events/pages?issue=NOPE-9", nil, http.StatusOK).Body.String()
+	if !strings.Contains(missing, `"error":{"code":"ISSUE_NOT_FOUND","error":"no issue NOPE-9"}`) {
+		t.Errorf("bob's page of a key no issue holds is %s, want ISSUE_NOT_FOUND", missing)
 	}
 }
 
@@ -2309,4 +2434,487 @@ func TestLegionRestrictedCurrentWaitKeepsMalformedKnownFieldRejection(t *testing
 			}
 		}
 	}
+}
+
+// agentWorkSpec is the spec of each project's agent work issue: a passage an anchored suggestion
+// quotes.
+const agentWorkSpec = "A passage the agent reads.\n"
+
+// agentMissingKey is an issue key no issue holds.
+const agentMissingKey = "NOPE-9"
+
+// The sessions of the agent world that no credential proves, each of which wrote one remark under
+// its title (titledActor): agentPrivSession on PRIV's agent work issue alone, agentPubSession on
+// PUBA's. The listener holds agentPrivSession as a subscriber of PUBA's work issue and project
+// document.
+const (
+	agentPrivSession = "session-agent-priv"
+	agentPubSession  = "session-agent-puba"
+)
+
+// agentAskActs are the acts on a block ask that the shared token's rows make, each of an ask of its
+// own, whose block id is "ask-" and the act.
+var agentAskActs = []string{"reword", "retract", "resolve"}
+
+// agentAskQuestion is the question of the block ask act is made on.
+func agentAskQuestion(act string) string { return "Does the agent " + act + " this?" }
+
+// agentAskBlock is the `:::ask` block of the ask act is made on.
+func agentAskBlock(act string) string {
+	return ":::ask{#ask-" + act + " urgency=\"high\" multiple=\"false\"}\n" + agentAskQuestion(act) + "\n\n- Yes: Go ahead\n- No: Hold it\n:::\n"
+}
+
+// agentSubscriber is the session the listener holds as a subscriber of side's owner, "work" for
+// its agent work issue or "document" for its project document. version is the API version of the
+// session's own removal, "" for PRIV's, which no removal reaches.
+func agentSubscriber(side, owner, version string) string {
+	session := "session-agent-sub-" + side + "-" + owner
+	if version != "" {
+		session += "-" + version
+	}
+	return session
+}
+
+// agentWorld is the hidden-parent world on a server that asks an Envoy listener stand-in, with
+// what the shared token's writes and reads name on each side of PRIV's visibility, filed while
+// every project is public (seed). ids names each target by "<side> <what>", side "priv" or
+// "puba". public is what the shared token and alice read while every project was public, by
+// "shared <target>" and "alice <target>".
+type agentWorld struct {
+	hiddenParentWorld
+	listener *fakeListener
+	ids      map[string]string
+	public   map[string]string
+}
+
+// newAgentWorld files the agent world and makes PRIV private.
+func newAgentWorld(t *testing.T) *agentWorld {
+	t.Helper()
+	envoyURL, listener := newFakeListener(t, nil, []map[string]any{
+		{"session_id": agentPrivSession, "title": sessionTitle(agentPrivSession), "last_seen": 200},
+	})
+	world := &agentWorld{listener: listener, ids: map[string]string{}, public: map[string]string{}}
+	world.hiddenParentWorld = newHiddenParentWorldOn(t, true, testServerOptions{envoyURL: envoyURL}, func(w hiddenParentWorld) {
+		world.hiddenParentWorld = w
+		world.seed(t)
+	})
+	return world
+}
+
+// seed files, while every project is public, an agent work issue of each project with a spec that
+// holds a block ask for each act of agentAskActs; on it a suggestion anchored to the spec, a
+// floating one, a thread and a resolved thread, each alice's, and a document uploaded to it; a
+// project document of each project; PRIV's work issue's Verification document; PUBA issues to
+// close, edit, claim and move; each session's remark; and the listener's subscribers. It then
+// reads what the shared token and alice read (agentReads).
+func (w *agentWorld) seed(t *testing.T) {
+	t.Helper()
+	if _, err := w.database.Pool.Exec(t.Context(), `insert into session_projects_filled default values`); err != nil {
+		t.Fatalf("fill the session ties: %v", err)
+	}
+	for _, project := range []string{"PRIV", "PUBA"} {
+		side := strings.ToLower(project)
+		work := createdIssue(t, "file "+project+"'s agent work", w.send(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "The agent's work in " + project, "spec": agentWorkSpec, "force": true,
+		}))
+		w.ids[side+" work"], w.ids[side+" spec"] = work.Key, work.PrimaryArtifactID
+		awaitSettled(t, w.database, work.PrimaryArtifactID)
+		blocks := make([]string, 0, len(agentAskActs))
+		for _, act := range agentAskActs {
+			blocks = append(blocks, agentAskBlock(act))
+		}
+		requireTaken(t, "the session's ask blocks in "+work.Key+"'s spec", w.write(t, http.MethodPost, "/api/v1/artifacts/"+work.PrimaryArtifactID+"/edits", map[string]any{
+			"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": strings.Join(blocks, "\n")}},
+		}), http.StatusOK)
+		for _, act := range agentAskActs {
+			awaitIndexedAskBlock(t, w.handler, work.PrimaryArtifactID, "ask-"+act, agentAskQuestion(act))
+			w.ids[side+" ask-"+act] = blockAskID(t, w.handler, work.Key, "ask-"+act)
+		}
+		awaitSettled(t, w.database, work.PrimaryArtifactID)
+		w.ids[side+" suggestion"] = w.comment(t, work.Key, map[string]any{
+			"body": "Say it plainer.", "suggestion": map[string]any{"replace_with": "A paragraph"},
+			"anchor": map[string]any{"artifact": "spec", "quote": "A passage"},
+		})
+		w.ids[side+" floating"] = w.comment(t, work.Key, map[string]any{"body": "Say it another way.", "suggestion": map[string]any{"replace_with": "Another passage"}})
+		w.ids[side+" thread"] = w.comment(t, work.Key, map[string]any{"body": "A thread the agent resolves."})
+		resolved := w.comment(t, work.Key, map[string]any{"body": "A thread the agent reopens."})
+		w.ok(t, "alice", http.MethodPost, "/api/v1/comments/"+resolved+"/resolve", map[string]any{}, http.StatusOK)
+		w.ids[side+" resolved"] = resolved
+		awaitSettled(t, w.database, work.PrimaryArtifactID)
+		w.ids[side+" notes"] = uploadDocument(t, w.handler, "/api/v1/issues/"+work.Key, "Launch notes", "# Notes\n").Artifact.ID
+		document := createProjectDocument(t, w.handler, project, "agent-notes.md", "# Notes\n")
+		w.ids[side+" document"], w.ids[side+" slug"] = document.ID, document.Slug
+	}
+	w.ids["priv verification"] = uploadDocument(t, w.handler, "/api/v1/issues/"+w.ids["priv work"], "verification.md", "# Verification\n").Artifact.ID
+	for _, what := range []string{"close", "edit", "claim", "move"} {
+		w.ids["puba "+what] = w.fileIssue(t, "PUBA", "The agent's issue to "+what, nil)
+	}
+	for side, session := range map[string]string{"priv": agentPrivSession, "puba": agentPubSession} {
+		requireTaken(t, session+"'s remark", w.write(t, http.MethodPost, "/api/v1/issues/"+w.ids[side+" work"]+"/comments", map[string]any{
+			"body": "A remark of the session's own.", "actor": titledActor(session),
+		}), http.StatusCreated)
+	}
+	issueTopic := func(side string) string { return issueSubscriberBase(w.ids[side+" work"]) + ".>" }
+	documentTopic := func(side, project string) string { return documentSubscriberBase(project, w.ids[side+" slug"]) + ".>" }
+	w.listener.mu.Lock()
+	w.listener.interests[agentPrivSession] = []string{issueTopic("puba"), documentTopic("puba", "PUBA")}
+	for _, side := range []struct {
+		name, project string
+		versions      []string
+	}{{"priv", "PRIV", []string{""}}, {"puba", "PUBA", []string{"v1", "v2"}}} {
+		for _, version := range side.versions {
+			w.listener.interests[agentSubscriber(side.name, "work", version)] = []string{issueTopic(side.name)}
+			w.listener.interests[agentSubscriber(side.name, "document", version)] = []string{documentTopic(side.name, side.project)}
+		}
+	}
+	w.listener.mu.Unlock()
+	for _, targets := range w.agentReads() {
+		for _, target := range targets {
+			w.public["shared "+target] = w.read(t, "", target)
+			w.public["alice "+target] = w.read(t, "alice", target)
+		}
+	}
+}
+
+// write is the shared token's request, naming in the body the session sessionActor gives where
+// body names no actor.
+func (w *agentWorld) write(t *testing.T, method, target string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	if _, named := body["actor"]; !named {
+		body["actor"] = sessionActor()
+	}
+	return agentRequest(t, w.handler, method, target, body, "agent-token")
+}
+
+// upload is the shared token's multipart upload of a text file to key's issue, as an agent files
+// one: each member a field, the actor its JSON.
+func (w *agentWorld) upload(t *testing.T, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	actor, err := json.Marshal(sessionActor())
+	if err != nil {
+		t.Fatalf("encode the actor: %v", err)
+	}
+	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "evidence.txt", "actor": string(actor)}, "evidence.txt", "text/plain", []byte("The evidence the agent files.\n"))
+	if err != nil {
+		t.Fatalf("build the upload: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+key+"/artifacts", body)
+	request.Header.Set("Content-Type", bodyType)
+	request.Header.Set("Authorization", "Bearer agent-token")
+	response := httptest.NewRecorder()
+	w.handler.ServeHTTP(response, request)
+	return response
+}
+
+// comment is alice's comment on key's issue with body, answering its id.
+func (w *agentWorld) comment(t *testing.T, key string, body map[string]any) string {
+	t.Helper()
+	return decodeBody[struct {
+		ID string `json:"id"`
+	}](t, w.ok(t, "alice", http.MethodPost, "/api/v1/issues/"+key+"/comments", body, http.StatusCreated)).ID
+}
+
+// read is login's GET of target, the shared token's where login is empty, failing t unless it
+// answers 200, and answers its body.
+func (w *agentWorld) read(t *testing.T, login, target string) string {
+	t.Helper()
+	var response *httptest.ResponseRecorder
+	if login == "" {
+		response = dispatchRequestBearer(t, w.handler, target)
+	} else {
+		response = w.send(t, login, http.MethodGet, target, nil)
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s as %q: status=%d body=%s, want 200", target, login, response.Code, response.Body.String())
+	}
+	return response.Body.String()
+}
+
+// agentReads are the reads every authenticated caller makes, by what they list: the sessions
+// Dispatch holds a record of among agentPubSession and agentPrivSession, the people, and the
+// subscribers of PUBA's agent work issue and project document.
+func (w *agentWorld) agentReads() map[string][]string {
+	known := "?id=" + agentPubSession + "&id=" + agentPrivSession
+	work, document := w.ids["puba work"], w.ids["puba document"]
+	return map[string][]string{
+		"known":  {"/api/v1/agents/known" + known, "/api/v2/known-sessions" + known},
+		"people": {"/api/v1/users", "/api/v2/users"},
+		"subscribers": {
+			"/api/v1/issues/" + work + "/subscribers", "/api/v2/issues/" + work + "/subscribers",
+			"/api/v1/artifacts/" + document + "/subscribers", "/api/v2/artifacts/" + document + "/subscribers",
+		},
+	}
+}
+
+// target is the world's id named name, or name itself where name is a key or a project key, which
+// holds no space. A name with a space that the world does not hold is a target an earlier row was
+// to make and did not, which fails t.
+func (w *agentWorld) target(t *testing.T, name string) string {
+	t.Helper()
+	if id, named := w.ids[name]; named {
+		return id
+	}
+	if strings.Contains(name, " ") {
+		t.Fatalf("the world holds no %s", name)
+	}
+	return name
+}
+
+// agentWriteRow is one write of the shared token's, made of a PRIV target (hidden), of a target
+// no row holds (missing) and of a PUBA target (visible), each named as agentWorld.target reads it.
+// status is what the visible write answers, and taken, where it is set, reads that answer.
+type agentWriteRow struct {
+	name                     string
+	hidden, missing, visible string
+	status                   int
+	send                     func(t *testing.T, target string) *httptest.ResponseRecorder
+	taken                    func(t *testing.T, response *httptest.ResponseRecorder)
+}
+
+// writeRows are the shared token's writes of TestTheSharedTokenWritesAndReadsNoPRIVTarget, in the
+// order they run: a write that makes the visible target of a later one comes first.
+func (w *agentWorld) writeRows() []agentWriteRow {
+	missingID := uuid.NewString()
+	at := func(method, path string, body func() map[string]any) func(*testing.T, string) *httptest.ResponseRecorder {
+		return func(t *testing.T, target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return w.write(t, method, strings.ReplaceAll(path, "{}", target), body())
+		}
+	}
+	fields := func(pairs ...any) func() map[string]any {
+		return func() map[string]any {
+			body := map[string]any{}
+			for index := 0; index+1 < len(pairs); index += 2 {
+				body[pairs[index].(string)] = pairs[index+1]
+			}
+			return body
+		}
+	}
+	create := func(body func(target string) map[string]any) func(*testing.T, string) *httptest.ResponseRecorder {
+		return func(t *testing.T, target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return w.write(t, http.MethodPost, "/api/v1/issues", body(target))
+		}
+	}
+	rows := []agentWriteRow{
+		{name: "close", hidden: "priv work", missing: agentMissingKey, visible: "puba close", status: http.StatusOK,
+			send: at(http.MethodPost, "/api/v1/issues/{}/status-change", fields("status", "done"))},
+		{name: "status PATCH", hidden: "priv work", missing: agentMissingKey, visible: "puba edit", status: http.StatusOK,
+			send: at(http.MethodPatch, "/api/v1/issues/{}", fields("status", "backlog"))},
+		{name: "claim", hidden: "priv work", missing: agentMissingKey, visible: "puba claim", status: http.StatusOK,
+			send: at(http.MethodPost, "/api/v1/issues/{}/claim", fields())},
+		{name: "create in a project", hidden: "PRIV", missing: "NOPE", visible: "PUBA", status: http.StatusCreated,
+			send: create(func(project string) map[string]any {
+				return map[string]any{"project": project, "title": "An issue the agent files", "force": true}
+			})},
+		{name: "create under a parent", hidden: "PRIV-1", missing: "NOPE-1", visible: "PUBA-1", status: http.StatusCreated,
+			send: create(func(parent string) map[string]any {
+				return map[string]any{"project": "PUBA", "title": "An issue the agent files under a parent", "parent": parent, "force": true}
+			})},
+		{name: "move under a parent", hidden: "PRIV-1", missing: "NOPE-1", visible: "PUBA-1", status: http.StatusOK,
+			send: func(t *testing.T, parent string) *httptest.ResponseRecorder {
+				t.Helper()
+				return w.write(t, http.MethodPatch, "/api/v1/issues/"+w.ids["puba move"], map[string]any{"parent": parent})
+			}},
+		{name: "document rename", hidden: "priv notes", missing: missingID, visible: "puba notes", status: http.StatusOK,
+			send: at(http.MethodPatch, "/api/v1/artifacts/{}", fields("name", "The agent's notes"))},
+		{name: "suggestion accept", hidden: "priv suggestion", missing: missingID, visible: "puba suggestion", status: http.StatusOK,
+			send: at(http.MethodPost, "/api/v1/comments/{}/accept", fields())},
+		{name: "suggestion reject", hidden: "priv floating", missing: missingID, visible: "puba floating", status: http.StatusOK,
+			send: at(http.MethodPost, "/api/v1/comments/{}/reject", fields())},
+		{name: "thread resolve", hidden: "priv thread", missing: missingID, visible: "puba thread", status: http.StatusOK,
+			send: at(http.MethodPost, "/api/v1/comments/{}/resolve", fields())},
+		{name: "thread reopen", hidden: "priv resolved", missing: missingID, visible: "puba resolved", status: http.StatusOK,
+			send: at(http.MethodPost, "/api/v1/comments/{}/reopen", fields())},
+		{name: "Verification document upload", hidden: "priv work", missing: agentMissingKey, visible: "puba work", status: http.StatusCreated,
+			send: at(http.MethodPost, "/api/v1/issues/{}/artifacts", fields("name", "verification.md", "content", "# Verification\n")),
+			taken: func(t *testing.T, response *httptest.ResponseRecorder) {
+				w.ids["puba verification"] = decodeBody[uploadedArtifact](t, response).Artifact.ID
+			}},
+		{name: "file upload", hidden: "priv work", missing: agentMissingKey, visible: "puba work", status: http.StatusCreated, send: w.upload},
+	}
+	for _, document := range []string{"spec", "verification"} {
+		rows = append(rows,
+			agentWriteRow{name: document + " named version", hidden: "priv " + document, missing: missingID, visible: "puba " + document, status: http.StatusCreated,
+				send: at(http.MethodPost, "/api/v1/artifacts/{}/versions", fields("summary", "The agent's checkpoint"))},
+			agentWriteRow{name: document + " edit", hidden: "priv " + document, missing: missingID, visible: "puba " + document, status: http.StatusOK,
+				send: at(http.MethodPost, "/api/v1/artifacts/{}/edits", fields("ops", []map[string]any{{"op": "insert", "after": "end", "markdown": "A passage the agent adds."}}))})
+	}
+	rows = append(rows,
+		agentWriteRow{name: "ask reword", hidden: "priv ask-reword", missing: missingID, visible: "puba ask-reword", status: http.StatusOK,
+			send: at(http.MethodPatch, "/api/v1/asks/{}", fields("question", "Does the agent reword this now?"))},
+		agentWriteRow{name: "ask retract", hidden: "priv ask-retract", missing: missingID, visible: "puba ask-retract", status: http.StatusOK,
+			send: at(http.MethodPost, "/api/v1/asks/{}/resolve", fields("kind", "retracted", "reason", "No longer needed."))},
+		agentWriteRow{name: "ask resolve", hidden: "priv ask-resolve", missing: missingID, visible: "puba ask-resolve", status: http.StatusOK,
+			send: at(http.MethodPost, "/api/v1/asks/{}/resolve", fields("kind", "resolved", "reason", "Settled."))})
+	for _, version := range []string{"v1", "v2"} {
+		for _, owner := range []struct{ route, side, missing string }{{"issues", "work", agentMissingKey}, {"artifacts", "document", missingID}} {
+			rows = append(rows, agentWriteRow{
+				name: version + " subscriber self-removal of " + owner.route, hidden: "priv " + owner.side, missing: owner.missing,
+				visible: "puba " + owner.side, status: http.StatusNoContent,
+				send: func(t *testing.T, target string) *httptest.ResponseRecorder {
+					t.Helper()
+					session := agentSubscriber("priv", owner.side, "")
+					if target == w.target(t, "puba "+owner.side) {
+						session = agentSubscriber("puba", owner.side, version)
+					}
+					return w.write(t, http.MethodDelete, "/api/"+version+"/"+owner.route+"/"+target+"/subscribers/"+session,
+						map[string]any{"actor": map[string]any{"kind": "session", "id": session}})
+				}})
+		}
+	}
+	return rows
+}
+
+// requireWriteAsMissing fails t unless row's write of its PRIV target answers exactly what its
+// write of a target no row holds answers, with the missing target read as the PRIV one, and the
+// two change no row, read on the system store, and ask the listener to unsubscribe nothing; and
+// unless its write of its PUBA target answers row.status.
+func (w *agentWorld) requireWriteAsMissing(t *testing.T, row agentWriteRow) {
+	t.Helper()
+	hidden, visible := w.target(t, row.hidden), w.target(t, row.visible)
+	awaitBackgroundWrites(t, w.served)
+	awaitSettledDocuments(t, w.database)
+	before := agentWrittenRows(t, w.served)
+	removals := len(w.listener.unsubscribeCalls())
+	refused, absent := row.send(t, hidden), row.send(t, row.missing)
+	assertUnchanged(t, row.name+" of "+hidden+" and of "+row.missing, before, agentWrittenRows(t, w.served))
+	if got := len(w.listener.unsubscribeCalls()); got != removals {
+		t.Errorf("%s of %s and of %s asked the listener to unsubscribe %d times, want none", row.name, hidden, row.missing, got-removals)
+	}
+	answeredAsMissing(t, "the shared token's "+row.name, refused, absent, hidden, row.missing)
+	taken := row.send(t, visible)
+	requireTaken(t, "the shared token's "+row.name+" of "+visible, taken, row.status)
+	if row.taken != nil {
+		row.taken(t, taken)
+	}
+}
+
+// agentWrittenRows is every table's rows read on the system store (databaseFingerprint), but the
+// stored listener record (route_roster and route_roster_session_projects): a write refreshes it
+// from the listener before it judges a session's sight, whatever it then writes
+// (refreshBeforeSightInTransaction).
+func agentWrittenRows(t *testing.T, served *server) map[string]string {
+	t.Helper()
+	rows := databaseFingerprint(t, served.deps.System)
+	delete(rows, "route_roster")
+	delete(rows, "route_roster_session_projects")
+	return rows
+}
+
+// agentSubscriberEntry is session's entry in a subscriber list's answer, a /api/v1 array or a
+// /api/v2 page's items, and whether the answer lists it.
+func agentSubscriberEntry(t *testing.T, body, session string) (subscriber, bool) {
+	t.Helper()
+	var listed []subscriber
+	if strings.HasPrefix(strings.TrimSpace(body), "[") {
+		if err := json.Unmarshal([]byte(body), &listed); err != nil {
+			t.Fatalf("decode the subscribers %s: %v", body, err)
+		}
+	} else {
+		var page struct {
+			Items []subscriber `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(body), &page); err != nil {
+			t.Fatalf("decode the subscribers' page %s: %v", body, err)
+		}
+		listed = page.Items
+	}
+	for _, entry := range listed {
+		if entry.SessionID == session {
+			return entry, true
+		}
+	}
+	return subscriber{}, false
+}
+
+// TestTheSharedTokenWritesAndReadsNoPRIVTarget: the shared token naming a session, which writes and
+// reads each route below with no person scope and whose viewer sees PUBA and not PRIV, writes no
+// target of PRIV and reads none, in a deployment where PRIV turned private after the world was
+// filed.
+//
+//   - Each write of writeRows of a PRIV target answers, byte for byte, what the same write of a
+//     target no row holds answers, the missing name read as the PRIV one: a close, a PATCH of the
+//     status, a claim, a create in PRIV, a create and a move under PRIV-1, a rename of a document of
+//     PRIV's, a suggestion's accept and reject and a thread's resolve and reopen, an upload of a
+//     Verification document and of a file to PRIV's issue, a named version and an edit of its spec
+//     and of its Verification document, a block ask's reword, retraction and resolution, and a
+//     session's removal of its own subscription to PRIV's issue and project document on both
+//     versions. Neither changes a row, read on the system store, nor asks the listener to
+//     unsubscribe anything. The same write of a PUBA target is taken.
+//   - The sessions Dispatch holds a record of list agentPubSession and not agentPrivSession, which
+//     wrote only in PRIV, nor its title; alice, who sees PRIV, reads both, and while every project
+//     was public the shared token read what she read.
+//   - The people list is alice's and bob's alike, and was alice's while every project was public.
+//   - PUBA's subscriber lists name agentPrivSession as a session no registry knows: no title, no
+//     state, not live. Alice reads its title, and so did the shared token while every project was
+//     public. PRIV's issue's and project document's subscriber lists answer as missing ones.
+func TestTheSharedTokenWritesAndReadsNoPRIVTarget(t *testing.T) {
+	t.Parallel()
+	w := newAgentWorld(t)
+	for _, row := range w.writeRows() {
+		t.Run(row.name, func(t *testing.T) {
+			w.requireWriteAsMissing(t, row)
+		})
+	}
+	reads := w.agentReads()
+	title := sessionTitle(agentPrivSession)
+	t.Run("known sessions", func(t *testing.T) {
+		for _, target := range reads["known"] {
+			if public, alices := w.public["shared "+target], w.public["alice "+target]; public != alices ||
+				!strings.Contains(public, agentPrivSession) || !strings.Contains(public, title) {
+				t.Errorf("with every project public the shared token's GET %s answered %s and alice's %s, want one answer holding %s and its title",
+					target, public, alices, agentPrivSession)
+			}
+			if shared := w.read(t, "", target); !strings.Contains(shared, agentPubSession) ||
+				strings.Contains(shared, agentPrivSession) || strings.Contains(shared, title) {
+				t.Errorf("the shared token's GET %s answers %s, want %s and neither %s nor its title", target, shared, agentPubSession, agentPrivSession)
+			}
+			if alices := w.read(t, "alice", target); !strings.Contains(alices, agentPrivSession) || !strings.Contains(alices, title) {
+				t.Errorf("alice's GET %s answers %s, want %s and its title", target, alices, agentPrivSession)
+			}
+		}
+	})
+	t.Run("people", func(t *testing.T) {
+		for _, target := range reads["people"] {
+			if public, alices := w.public["shared "+target], w.public["alice "+target]; public != alices {
+				t.Errorf("with every project public the shared token's GET %s answered %s and alice's %s, want one answer", target, public, alices)
+			}
+			shared := w.read(t, "", target)
+			for _, login := range []string{"alice", "bob"} {
+				if theirs := w.read(t, login, target); theirs != shared {
+					t.Errorf("the shared token's GET %s answers %s and %s's %s, want one answer", target, shared, login, theirs)
+				}
+			}
+		}
+	})
+	t.Run("subscriber lists", func(t *testing.T) {
+		for _, target := range reads["subscribers"] {
+			if public, _ := agentSubscriberEntry(t, w.public["shared "+target], agentPrivSession); public.Title != title {
+				t.Errorf("with every project public the shared token's GET %s listed %s as %+v, want its title %q", target, agentPrivSession, public, title)
+			}
+			body := w.read(t, "", target)
+			if hidden, held := agentSubscriberEntry(t, body, agentPrivSession); !held || hidden.Title != "" || hidden.State != "" || hidden.Live || strings.Contains(body, title) {
+				t.Errorf("the shared token's GET %s answers %s, want %s listed as a session no registry knows, with no title, no state and not live",
+					target, body, agentPrivSession)
+			}
+			if seen, _ := agentSubscriberEntry(t, w.read(t, "alice", target), agentPrivSession); seen.Title != title {
+				t.Errorf("alice's GET %s lists %s as %+v, want its title %q", target, agentPrivSession, seen, title)
+			}
+		}
+	})
+	t.Run("subscriber lists of PRIV", func(t *testing.T) {
+		missingID := uuid.NewString()
+		for _, version := range []string{"v1", "v2"} {
+			for _, owner := range []struct{ route, hidden, missing string }{
+				{"issues", w.ids["priv work"], agentMissingKey}, {"artifacts", w.ids["priv document"], missingID},
+			} {
+				path := func(target string) string {
+					return "/api/" + version + "/" + owner.route + "/" + target + "/subscribers"
+				}
+				answeredAsMissing(t, "the shared token's GET "+path(owner.hidden),
+					dispatchRequestBearer(t, w.handler, path(owner.hidden)), dispatchRequestBearer(t, w.handler, path(owner.missing)), owner.hidden, owner.missing)
+			}
+		}
+	})
 }
