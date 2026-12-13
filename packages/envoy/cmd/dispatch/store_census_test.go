@@ -1506,7 +1506,10 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 // for that release. withoutTheAddedFields removes each of the four from this build's answer only
 // where the older build's answer does not hold it, and one it removes that is missing or holds
 // another value than this build's rule gives fails the run; one the older build's answer holds
-// stays, and is compared. Every other difference fails, printing both answers.
+// stays, and is compared. A document's text answers `delete_count`, which a build of the release
+// before the document delete and restore answers without: withoutTheAddedDeleteCount removes it
+// from this build's answer only where the older build's answer holds none, and one it removes that
+// is not 0 fails the run. Every other difference fails, printing both answers.
 //
 // A read counts as compared only where the older build's answer holds something
 // (answerElements): two empty lists agree field for field and prove nothing, so each read that
@@ -1529,11 +1532,13 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 	// own comment read is the one here. lists names the fields of an object answer that hold
 	// what the read lists; a read that names none lists its own items, or is one object.
 	// issueReferences marks the one read whose answer holds graph nodes and closure members, the
-	// answer withoutTheAddedFields reads.
+	// answer withoutTheAddedFields reads; documentText marks the document's text, the answer
+	// withoutTheAddedDeleteCount reads.
 	reads := []struct {
 		path            string
 		lists           []string
 		issueReferences bool
+		documentText    bool
 	}{
 		{path: "/api/v1/issues/" + seeded.issue},
 		{path: "/api/v1/issues/" + seeded.issue + "/comments"},
@@ -1541,7 +1546,7 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 		{path: "/api/v1/issues/" + seeded.issue + "/asks"},
 		{path: "/api/v1/issues?project=" + seeded.project},
 		{path: "/api/v1/artifacts/" + seeded.artifact},
-		{path: "/api/v1/artifacts/" + seeded.artifact + "/text", lists: []string{"markdown"}},
+		{path: "/api/v1/artifacts/" + seeded.artifact + "/text", lists: []string{"markdown"}, documentText: true},
 		{path: "/api/v1/artifacts/" + seeded.artifact + "/blocks"},
 		{path: "/api/v1/artifacts/" + seeded.artifact + "/references", lists: []string{"outgoing", "referenced_by"}},
 		{path: "/api/v1/projects/" + seeded.project + "/artifacts"},
@@ -1562,6 +1567,9 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 		if read.issueReferences {
 			withoutTheAddedFields(t, read.path, was, is)
 		}
+		if read.documentText {
+			withoutTheAddedDeleteCount(t, read.path, was, is)
+		}
 		if !reflect.DeepEqual(was, is) {
 			differing++
 			t.Errorf("GET %s answers differently on the two builds:\nthe older build %s\nthis build     %s",
@@ -1573,6 +1581,30 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 	t.Logf("the old read beside the new: %d of %d read(s) compared an answer that holds something, %d of the %d answering differently",
 		compared, len(reads), differing, len(reads))
 	requireADenominator(t, "the old read beside the new read", compared)
+}
+
+// withoutTheAddedDeleteCount removes from answer, this build's decoded answer to path, a document's
+// text (api's artifactText), the `delete_count` it answers since the document delete and restore,
+// where was, the older build's answer to the same read, holds none. The census deletes no
+// document, so each it removes must be the number 0 (documentDeleteCount); one absent or holding
+// another value fails the run. A `delete_count` the older build answers stays in answer and is
+// compared field for field.
+func withoutTheAddedDeleteCount(t *testing.T, path string, was, answer any) {
+	t.Helper()
+	older, _ := was.(map[string]any)
+	if _, held := older["delete_count"]; held {
+		return
+	}
+	text, isObject := answer.(map[string]any)
+	if !isObject {
+		t.Errorf("GET %s: this build's answer is %s, not an object", path, mustEncode(t, answer))
+		return
+	}
+	if count, found := text["delete_count"]; !found || count != float64(0) {
+		t.Errorf("GET %s: this build's answer holds delete_count %s, want 0 for a document the census never deletes",
+			path, mustEncode(t, count))
+	}
+	delete(text, "delete_count")
 }
 
 // answerElements counts what one read's answer holds: the items of a list answer, and an object
