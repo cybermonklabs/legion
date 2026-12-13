@@ -277,11 +277,13 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	server := cluster.Servers[0]
 	start := time.Now()
 	fake := clocktest.New(start)
+	// A store timer must not stand in for the keeper's next tick while its pass still runs.
+	keeperClock := clocktest.New(start)
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	client, err := bus.ConnectOwningStream([]string{server.URL()},
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReplicas(3),
-		bus.WithKeptBuckets(bus.ListenerBuckets()...), bus.WithKeepClock(fake),
+		bus.WithKeptBuckets(bus.ListenerBuckets()...), bus.WithKeepClock(keeperClock),
 		bus.WithReconnectErrClock(fake.Now), bus.WithLogger(logger.Slog()))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
@@ -291,8 +293,14 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if err != nil {
 		t.Fatalf("read the listener connection's ID: %v", err)
 	}
+	// EndWatch does not wait for the startup sweep's chunk collection to finish its stream read.
+	// Keep that unrelated pass waiting for the session copy until shutdown.
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
-		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake))
+		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake),
+		session.WithKnownSessionTouches(session.KnownSessionTouches{Ready: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}}))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -323,7 +331,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	const stream = "KV_" + bus.KnownSessionBucket
 	missing := &missingBuckets{}
 	copied := listenerCopiedBuckets(false)
-	fake.AwaitArmedAt(t, "keeper's first pass", start.Add(tick))
+	keeperClock.AwaitArmedAt(t, "keeper's first pass", start.Add(tick))
 	fake.AwaitArmedAt(t, "store's first repair", start.Add(backoff))
 	if got := refused(); got != 1 {
 		t.Fatalf("refused reads at startup = %d, want 1", got)
@@ -332,8 +340,9 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		t.Helper()
 		for elapsed := from; elapsed <= through; elapsed += tick {
 			fake.Set(start.Add(elapsed))
+			keeperClock.Set(start.Add(elapsed))
 			checkMonitoredBuckets(t.Context(), logger, client.JS(), copied, known, missing)
-			fake.AwaitArmedAt(t, "keeper's next pass", start.Add(elapsed+tick))
+			keeperClock.AwaitArmedAt(t, "keeper's next pass", start.Add(elapsed+tick))
 			if elapsed%backoff == 0 && elapsed < 3*backoff {
 				fake.AwaitArmedAt(t, "store's next repair", start.Add(elapsed+backoff))
 			}
