@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -126,17 +125,6 @@ func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
 		t.Fatalf("review_round_cap is %d, not its default %d", r.cfg.ReviewRoundCap, config.DefaultReviewRoundCap)
 	}
 	r.serveGitHub(&liveGitHub{sha: stalledHeads[0], also: conflictRulesFor(conflictBase, false), reportEmptyChecks: true})
-	// A rebuilt launch reads the repository's role file at the default branch's commit before it
-	// starts a role, which the pull-request stand-in does not serve: GitRepo answers the ref reads
-	// over a real bare repository, and every other path goes on to the stand-in.
-	owner, name, _ := strings.Cut(liveRepo, "/")
-	refs := githubtest.GitRepository(t, owner, name, conflictBase)
-	pulls := r.github.ServeHTTP
-	r.github.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if !refs.Handler(w, req) {
-			pulls(w, req)
-		}
-	}})
 	r.seedImplementing(stalledHeads[0])
 	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
 		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,

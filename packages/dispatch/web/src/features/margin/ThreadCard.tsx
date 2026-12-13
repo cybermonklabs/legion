@@ -204,6 +204,7 @@ function CollapsedRootPreview({
         source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
         surface="margin-thread-preview"
         tree={comment.body_tree}
+        wholeText
       />
       <EditedMark
         at={comment.edited_at}
@@ -275,6 +276,7 @@ function CommentBody({
           source={source}
           surface="margin-comment-body"
           tree={comment.body_tree}
+          wholeText
         />
       ) : null}
       {suggestion !== null && anchor !== null ? (
@@ -288,6 +290,7 @@ function CommentBody({
                 source={source}
                 surface="margin-comment-body"
                 tree={comment.body_tree}
+                wholeText
               />
             </div>
           )}

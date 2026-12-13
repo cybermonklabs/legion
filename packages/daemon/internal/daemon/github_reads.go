@@ -76,8 +76,8 @@ func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
 // intake.PullRequestMergeability.BaseSHA), the base repository as GitHub names it now
 // (baseRepository), head branch and commit, when it last changed, its
 // nullable, lazily computed `mergeable`, which the list leaves out, and `mergeable_state`,
-// GitHub's own merge state for the head, which the list leaves out too. Merged,
-// MergeCommitSHA and MergedAt name GitHub's merge and when it happened. The authoritative
+// GitHub's own merge state for the head, which the list leaves out too. ClosedAt is the close time;
+// Merged, MergeCommitSHA and MergedAt name GitHub's merge and when it happened. The authoritative
 // readers record it at GitHub's actual head and base, including when a whole GraphQL answer
 // replaces an earlier open REST answer. GitHub answers a merged pull request `closed`, so State
 // alone cannot tell a merge from an unmerged close. The list leaves Merged out, and only the read
@@ -102,6 +102,7 @@ type githubPullRequest struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 	UpdatedAt          time.Time  `json:"updated_at"`
+	ClosedAt           time.Time  `json:"closed_at"`
 	Mergeable          *bool      `json:"mergeable"`
 	MergeableState     string     `json:"mergeable_state"`
 	Merged             bool       `json:"merged"`

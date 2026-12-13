@@ -27,12 +27,15 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 A new script's section, and its item in the index list of [`README.md`](../README.md), go next to the script it is most like, never after the last script or before the first `lib/` section unless that is where it belongs.
 [`bun scripts/semantic-line-breaks.ts scripts/e2e/README.md`](../README.md#the-layout-command) checks the layout, and `--write` fixes it.
 
-Every `docker run` in these scripts sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, or `--rm`):
+Every `docker run` or `docker create` in these scripts or their Go drivers sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, `--rm`, or a surviving reaper):
 the proofs run on a shared devbox, where an unbounded container takes cores and memory from every other run there.
 What an earlier run left stays for [`lib/leftovers.sh`](./lib/leftovers.md#libleftoverssh) to name to the operator.
 Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
 Every scratch Postgres gets `--cpus 2 --memory 2g`.
 NATS gets `--cpus 1` `--memory 512m`, enough for one run's JetStream streams.
+`broker-boot-recovery.sh`'s nginx sidecars get `--cpus 0.2 --memory 256m` on the candidate and `--cpus 0.1 --memory 256m` on the base, with one worker and `worker_processes auto` respectively.
+Each sidecar's network-namespace sampler has its own cgroup, `--cpus 0.1 --memory 64m`, and runs only `sh` and `cat`.
+The proof's Docker owner/reaper serializes creates and starts, and removes objects by recorded ID, or by the exact random name for an unknown create; its EXIT trap removes no Docker objects.
 A kind proof's containers on the kind network get `--cpus 2 --memory 2g`:
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
 The one exception is kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)):

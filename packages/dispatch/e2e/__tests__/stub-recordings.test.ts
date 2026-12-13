@@ -419,8 +419,10 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  One field is read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists. */
+ *  Two fields are read as words and not a text: an issue claim event's `reason`, while it holds
+ *  one of the words `claimReasons` lists, and an attribution move's `reason`, a fixed description
+ *  of the deciding input that the server answers no tree for and the event's line draws as
+ *  characters (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
@@ -543,6 +545,9 @@ function checkTrees(file: string): number {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
         if (isClaimReason(event, at)) continue;
+        if (at === "payload.reason" && event.type === "issue.pull_request_attribution_changed") {
+          continue;
+        }
         expect(
           holdsContent(event.trees?.[at]),
           `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +

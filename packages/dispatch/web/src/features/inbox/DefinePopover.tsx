@@ -243,7 +243,6 @@ export function DefinePopover({
   words: string;
 }): ReactNode {
   const panelRef = useRef<HTMLDivElement>(null);
-  const agentText = useAgentText();
   const client = useQueryClient();
   const latest = useRef({ place, words });
   latest.current = { place, words };
@@ -286,6 +285,7 @@ export function DefinePopover({
   const definition = later.data !== undefined && later.data.id === first?.id ? later.data : first;
   const meaning = definition?.definitions?.[0];
   const agent = definition?.agent;
+  const agentText = useAgentText(agent?.session);
   const agentShown =
     agent?.session !== undefined &&
     (agent.state === "answered" || agentAnswerDue(definition, pressedAt));

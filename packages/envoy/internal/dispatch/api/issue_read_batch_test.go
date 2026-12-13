@@ -160,7 +160,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, who model.Actor, key string) [
 	if err := pool.QueryRow(ctx, issueBlocksStatement, issue.Key).Scan(&blocks); err != nil {
 		t.Fatalf("read the issues it blocks: %v", err)
 	}
-	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key)
+	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key, false)
 	if err != nil {
 		t.Fatalf("load the artifacts: %v", err)
 	}

@@ -35,10 +35,6 @@ const (
 	// sessions connect through the auth service (dispatch://INFRA-840; bus.DispatchTopicPrefix).
 	dispatchTopicPrefix = bus.DispatchTopicPrefix
 	documentTopicPrefix = dispatchTopicPrefix + "document."
-	// maxCommentThreadDepth bounds the reply_to walks in loadRootCommentAuthors and
-	// loadCommentRecipients so a malformed cycle (comments.reply_to has no acyclicity constraint)
-	// cannot spin the recursive query and stall the outbox scan.
-	maxCommentThreadDepth = 32
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention whose send is still undecided - a session route's own copy
 	// (destinations.leftToMention), or a role route's copy, which waits on every mention of the
@@ -1456,19 +1452,25 @@ func payloadPreviousClaimSession(payload any) string {
 // (model.AskEditEventPayload.Quiet: a version move of an approval request that an earlier version
 // already moved since it was opened or last handed back, or a settlement's move that keeps the
 // request waiting on the human because the new version, which a settlement wrote, holds byte for
-// byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower. The event's
-// own actor is skipped, and a follower whose own mention of a new comment delivers it is left to
-// that mention (destinations.addSession, the mention rule); a follower whose mention failed gets
-// this copy instead. Only the reply's creation is left to the mention; its edit, delete,
-// resolution and reopening reach every follower. A topic the route already reaches is not added twice.
+// byte the text of the version it names, docs.MoveApprovalAsk) reaches no follower, and neither
+// does a quiet ask.resolved (model.AskEventPayload.Quiet: on a closed issue, a document's delete or
+// restore rewriting the resolution of an ask the close left closed, which was closed before the
+// event and stays closed after it). While a release rolls, a process of the build before this one
+// does not know that mark: when it publishes such an ask.resolved from the outbox, it marks the
+// envelope `quiet: false` (envelope) and sends the event to the ask's followers, and the stored
+// `notify` false still wakes no route, claimant or author. The event's own actor is skipped, and a
+// follower whose own mention of a new comment delivers it is left to that mention
+// (destinations.addSession, the mention rule); a follower whose mention failed gets this copy
+// instead. Only the reply's creation is left to the mention; its edit, delete, resolution and
+// reopening reach every follower. A topic the route already reaches is not added twice.
 func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	var askID string
 	switch event.Type {
-	case "ask.edited":
+	case "ask.edited", "ask.resolved":
 		if !payloadBool(event.Payload, "quiet") {
 			askID = payloadString(event.Payload, "id")
 		}
-	case "ask.answered", "ask.handed_back", "ask.resolved":
+	case "ask.answered", "ask.handed_back":
 		askID = payloadString(event.Payload, "id")
 	case "comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted":
 		askID = payloadString(event.Payload, "ask_id")

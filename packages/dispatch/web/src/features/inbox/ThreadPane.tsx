@@ -47,6 +47,7 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
         source={threadSubjectSource(thread)}
         surface="my-reply-subject"
         tree={thread.subject_tree}
+        wholeText
       />
       <EditedMark at={thread.edited_at} className="shrink-0" deleted={deleted} />
     </h2>

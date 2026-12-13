@@ -1,5 +1,6 @@
 import {
   type Artifact,
+  type Comment,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type MessageDelivery,
@@ -49,6 +50,7 @@ import {
   withWriteRecipients,
   writeResultDetails,
 } from "./results";
+import { orDash } from "./steps";
 
 /**
  * The comment a `comment` argument names: its full id, and the project document it is on where
@@ -157,27 +159,107 @@ function messageIssueKey(message: { readonly issue_key: string | null }): string
   return message.issue_key;
 }
 
-/** `dispatch resolve-comment`: close a comment thread on an issue or a document. */
-export async function resolveCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input } = context;
+/**
+ * The write `write` makes of the comment the call's `comment` argument names, resolved as every
+ * comment argument is (`resolveCommentArgument`), with the label and the details of the comment's
+ * owner. A Dispatch `404 NOT_FOUND` of the write names the comment (`refuseMissingPost`).
+ */
+async function writeOnComment<T extends Pick<Comment, "id" | "issue_key" | "artifact_id">>(
+  context: CommandContext,
+  write: (id: string) => Promise<T>
+): Promise<{
+  readonly comment: T;
+  readonly label: string;
+  readonly details: Record<string, unknown>;
+}> {
+  const { args, client, input } = context;
   const reference = stringArg(args, "comment");
   const { id, document } = await resolveCommentArgument(input.tool, reference, client);
-  const comment = await client.resolveComment(id, actor).catch((error: unknown) => {
+  const comment = await write(id).catch((error: unknown) => {
     throw refuseMissingPost(error, { kind: "comment", id });
   });
-  const { label, details } = await commentOwnerResult(client, comment, document);
+  return { comment, ...(await commentOwnerResult(client, comment, document)) };
+}
+
+/** `dispatch resolve-comment`: close a comment thread on an issue or a document. */
+export async function resolveCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.resolveComment(id, actor)
+  );
   return withWriteRecipients(
     { text: `Resolved comment ${comment.id} on ${label}.`, details },
     comment
   );
 }
 
+/** `dispatch reopen-comment`: open a resolved comment thread again. */
+export async function reopenCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.reopenComment(id, actor)
+  );
+  return withWriteRecipients(
+    { text: `Reopened comment ${comment.id} on ${label}.`, details },
+    comment
+  );
+}
+
+/** What an accept says of the live document after its answer's `lost`: nothing where the live
+ *  document holds the accepted text, or where an answer names no `lost`; otherwise that the
+ *  caller should read the document again. `null` is a check that reached no verdict, as an
+ *  edit's `lost_ops` reads it (`docEditCommand`). */
+function acceptedTextLine(lost: boolean | null | undefined): string {
+  if (lost === true) {
+    return " A change made at the same time has already taken the accepted text out of the live document: read it again.";
+  }
+  if (lost === null) {
+    return " Dispatch could not confirm that the live document still holds the accepted text, because the document is being reloaded or holds a tree too deep to read: read it again.";
+  }
+  return "";
+}
+
+/** `dispatch accept-suggestion`: write a suggestion's replacement into its document. */
+export async function acceptSuggestionCommand(
+  context: CommandContext
+): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.acceptSuggestion(id, actor)
+  );
+  return withWriteRecipients(
+    {
+      text: `Accepted suggestion ${comment.id} on ${label}: its replacement is in the document, as a new version, and its thread is resolved.${acceptedTextLine(comment.lost)}`,
+      details,
+    },
+    comment
+  );
+}
+
+/** `dispatch reject-suggestion`: take a suggestion out of its document. */
+export async function rejectSuggestionCommand(
+  context: CommandContext
+): Promise<DispatchToolResult> {
+  const { client, actor } = context;
+  const { comment, label, details } = await writeOnComment(context, (id) =>
+    client.rejectSuggestion(id, actor)
+  );
+  return withWriteRecipients(
+    {
+      text: `Rejected suggestion ${comment.id} on ${label}: it is out of the document, and its thread is resolved.`,
+      details,
+    },
+    comment
+  );
+}
+
 /**
- * The full id of the comment `reference` names for a follow or a leave of its thread. A reference
- * resolves as every comment argument does (`resolveCommentArgument`); a bare whole uuid is that
- * comment; a bare 8+ hex prefix is read from Dispatch, whose prefix layer resolves it as the
- * follower routes do, so the write names the comment's full id and the result can print it.
- * `argumentProblems` refused a value that is none of these.
+ * The full id of the comment `reference` names for a follow or a leave of its thread, or for the
+ * read of the thread's followers (`followersCommand`). A reference resolves as every comment
+ * argument does (`resolveCommentArgument`); a bare whole uuid is that comment; a bare 8+ hex
+ * prefix is read from Dispatch, whose prefix layer resolves it as the follower routes do, so the
+ * request names the comment's full id and the result can print it. `argumentProblems` refused a
+ * value that is none of these.
  */
 async function threadCommentId(
   tool: string,
@@ -244,6 +326,48 @@ export function followCommand(context: CommandContext): Promise<DispatchToolResu
 /** `dispatch unfollow`: unfollow an ask or leave a comment thread (`setFollow`). */
 export function unfollowCommand(context: CommandContext): Promise<DispatchToolResult> {
   return setFollow(context, false);
+}
+
+/**
+ * `dispatch followers`: with `comment`, the sessions Dispatch lists as reached by a person's later
+ * reply in the thread that comment is in, each with how (explicit, writer, document or spec); with
+ * `issue`, the sessions whose Envoy subscriptions deliver the issue's events, each with the state
+ * the listener holds for it. Each prints a summary line, then one line per session, the title last
+ * since it can hold spaces and a field with no value as `-`. Any comment of the thread names it,
+ * resolved to its whole id first (`threadCommentId`), so the line names the id the read used. The
+ * read's refusal of a comment it does not hold, `404 COMMENT_NOT_FOUND`, names that id itself, so
+ * it passes as it came. The contract refused a call that names both or neither,
+ * `resolveOwnerArguments` left a call by comment without an issue, and `argumentProblems` refused
+ * a comment value that is no comment id or comment reference.
+ */
+export async function followersCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, client, input, issue } = context;
+  const reference = optionalString(args, "comment");
+  if (reference === undefined) {
+    const key = await client.resolveIssue(issue());
+    const subscribers = await client.listIssueSubscribers(key);
+    return {
+      text: [
+        `${key}: ${subscribers.length} subscribers`,
+        ...subscribers.map(
+          (subscriber) =>
+            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}`
+        ),
+      ].join("\n"),
+      details: { issue: key, subscribers },
+    };
+  }
+  const id = await threadCommentId(input.tool, reference, client);
+  const { followers } = await client.listCommentThreadFollowers(id);
+  return {
+    text: [
+      `Thread of comment ${id}: ${followers.length} followers`,
+      ...followers.map(
+        (follower) => `${follower.session_id} ${follower.how} ${orDash(follower.title)}`
+      ),
+    ].join("\n"),
+    details: { comment: id, followers },
+  };
 }
 
 /** `dispatch edit-comment`: the author replaces the body of their own comment. */

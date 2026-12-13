@@ -368,8 +368,8 @@ func (s *server) readMyAgentRows(
 			return nil, 0, fmt.Errorf("decode my agent reply author: %w", err)
 		}
 		row.Ref = "/agents/" + session + "/live"
-		row.Subject = refs.FirstLine(subject, s.deps.Origins)
-		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
+		row.Subject, row.SubjectPiece = refs.FirstLine(subject, s.deps.Origins)
+		row.Reply.FirstLine, _ = refs.FirstLine(body, s.deps.Origins)
 		// An Agent row's root and its replies are direct messages, on no issue (myAgentRootFilter),
 		// and a message on no issue resolves against no document for any reader (refs.ScopeOf).
 		row.NamedDocument = model.NamedDocumentOf(model.TextScope{Named: true})

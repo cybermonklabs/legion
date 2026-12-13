@@ -149,7 +149,7 @@ func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) 
 	}
 }
 
-// Merging runs no plan step, so entering it takes entryClaim's unplanned branch (stepOf finds no
+// Merging runs no plan step, so entering it takes entryClaim's unplanned branch (Walk.stepAt finds no
 // step): the entry names the merger's row the role's own and clears a claim an earlier version left
 // on it, so no read of the merger's worker reaches that stale claim (record.WorkerClaim). The
 // control, the `if w.Stored` clearing removed, keeps the stale claim on the row.
