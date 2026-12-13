@@ -83,6 +83,7 @@ Every input is answered by that revision, not by a replacement expectation.
 | Broker extract inputs | set `inventories` | `fixtures/spec-extract.jsonl` and `required-inputs.ts`; every text also goes through the broker callers |
 | Typed-block cut controls | set `inventories` | `fixtures/block-cuts.jsonl` |
 | U+FEFF before an underscore run, with a control | set `inventories` | `required-inputs.ts` |
+| Check blocks with quoted or bare empty `program`, with and without `subject`, and absent/nonempty controls | set `inventories` | `required-inputs.ts` |
 | Browser-writer → Go-reader refusals | set `inventories` | `fixtures/projection-read-errors.jsonl` |
 | Document-edit operations | set `operations`; `run.sh` | `OPERATIONS` in `collect-inputs.ts`; `run.sh` also applies `fixtures/html-replacement.jsonl` for the `<br>` class |
 

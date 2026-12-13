@@ -26,9 +26,7 @@ const (
 )
 
 // checksDocument is a document of two check blocks, as a Verification document holds them: c-first
-// opening with the attributes first and holding words, and c-second opening with second. Each
-// opening line writes its attributes in the order the block schema declares them, as pmdoc.Render
-// writes them, so a stored version of it reads back byte for byte.
+// opening with the attributes first and holding words, and c-second opening with second.
 func checksDocument(first, words, second string) string {
 	return "Checks\n\n" +
 		":::check{#c-first " + first + "}\n" + words + "\n:::\n\n" +
@@ -61,9 +59,10 @@ func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service
 // each check gains only marks it lacked and keeps each mark it held, with nothing else changed, and
 // the carried review records version 1, the one she approved (carries_version). It does not carry
 // where a mark she approved changes or goes, where the check's words or another attribute change
-// beside the marks, or where another block's words change. Each version is held to the row's text
-// byte for byte, so each row decides on the edit it names. A mark is held where the block holds
-// the attribute, an empty program included, as the daemon reads it.
+// beside the marks, or where another block's words change. Each stored version is held to the row's
+// parsed tree and explicit check attributes, so each row decides on the edit it names regardless of
+// empty-attribute Markdown spelling. A mark is held where the block holds the attribute, an empty
+// program included, as the daemon reads it.
 func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 	t.Parallel()
 	const reworded = "The first check passes twice."
@@ -79,6 +78,8 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 		{"a check approved with neither mark gains program alone", approved, checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), true},
 		{"a check approved with neither mark gains subject production and an empty program", approved, checksDocument(firstCheck+` subject="production" program=""`, firstWords, secondCheck), true},
 		{"a check approved with neither mark gains an empty program alone", approved, checksDocument(firstCheck+` program=""`, firstWords, secondCheck), true},
+		{"a check approved with an empty program loses it", checksDocument(firstCheck+` program=""`, firstWords, secondCheck), approved, false},
+		{"a check approved with an empty program changes it", checksDocument(firstCheck+` program=""`, firstWords, secondCheck), checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), false},
 		{"a check approved with subject alone gains program", checksDocument(firstCheck+` subject="production"`, firstWords, secondCheck), checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), true},
 		{"a check approved with program alone gains subject", checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), true},
 		{"a check approved with subject alone loses it and gains program", checksDocument(firstCheck+` subject="production"`, firstWords, secondCheck), checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), false},
@@ -91,9 +92,7 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database, service, artifactID := seededChecksDocument(t, row.approved)
-			if stored := storedVersionMarkdown(t, database, artifactID, 1); stored != row.approved {
-				t.Fatalf("version 1 = %q, want the approved text %q byte for byte", stored, row.approved)
-			}
+			requireStoredChecksTree(t, database, artifactID, 1, row.approved)
 			approveStoredVersion(t, database, artifactID, 1, "alice")
 
 			edited, err := pmdoc.Parse(row.version)
@@ -104,9 +103,7 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 			if named := namedVersionByTheAgent(t, service, artifactID, "Named by the agent"); named != 2 {
 				t.Fatalf("the latest version is %d after the named version, want 2", named)
 			}
-			if stored := storedVersionMarkdown(t, database, artifactID, 2); stored != row.version {
-				t.Fatalf("version 2 = %q, want the row's text %q byte for byte", stored, row.version)
-			}
+			requireStoredChecksTree(t, database, artifactID, 2, row.version)
 
 			reviews, approvals := carriedReviews(t, database, artifactID)
 			if !row.carries {
@@ -120,6 +117,39 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 			}
 			requireCarriesVersion(t, database, artifactID, 2, 1)
 		})
+	}
+}
+
+// requireStoredChecksTree fails unless version number of artifactID parses to the same tree as
+// wantMarkdown, keeping every check block's explicit mark presence (an empty program held distinct
+// from absent).
+func requireStoredChecksTree(t *testing.T, database *store.Store, artifactID string, number int, wantMarkdown string) {
+	t.Helper()
+	stored := storedVersionMarkdown(t, database, artifactID, number)
+	got, err := pmdoc.Parse(stored)
+	if err != nil {
+		t.Fatalf("parse stored version %d (%q): %v", number, stored, err)
+	}
+	want, err := pmdoc.Parse(wantMarkdown)
+	if err != nil {
+		t.Fatalf("parse expected version %d (%q): %v", number, wantMarkdown, err)
+	}
+	if !got.Equal(want) {
+		t.Fatalf("version %d = %q, whose tree differs from expected %q", number, stored, wantMarkdown)
+	}
+	for _, id := range []string{"c-first", "c-second"} {
+		gotBlock, wantBlock := blockByID(got, id), blockByID(want, id)
+		if gotBlock == nil || wantBlock == nil || gotBlock.Type != "check" || wantBlock.Type != "check" {
+			t.Fatalf("version %d check %q: got %v, want %v", number, id, gotBlock, wantBlock)
+		}
+		gotProgram, gotProgramHeld := pmdoc.CheckOf(gotBlock).Program()
+		wantProgram, wantProgramHeld := pmdoc.CheckOf(wantBlock).Program()
+		gotSubject, gotSubjectHeld := pmdoc.CheckOf(gotBlock).Subject()
+		wantSubject, wantSubjectHeld := pmdoc.CheckOf(wantBlock).Subject()
+		if gotProgram != wantProgram || gotProgramHeld != wantProgramHeld || gotSubject != wantSubject || gotSubjectHeld != wantSubjectHeld {
+			t.Fatalf("version %d check %q marks = program:(%q,%t) subject:(%q,%t), want program:(%q,%t) subject:(%q,%t) in %q",
+				number, id, gotProgram, gotProgramHeld, gotSubject, gotSubjectHeld, wantProgram, wantProgramHeld, wantSubject, wantSubjectHeld, stored)
+		}
 	}
 }
 
@@ -203,9 +233,7 @@ func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 			if second := namedVersionByTheAgent(t, service, artifactID, "The second mark"); second != 3 {
 				t.Fatalf("the latest version is %d after the second named version, want 3", second)
 			}
-			if markdown := storedVersionMarkdown(t, database, artifactID, 3); !strings.Contains(markdown, ":::check{#c-first "+firstCheck+gainedMarks+"}\n") {
-				t.Fatalf("version 3 = %q, want the check holding both marks", markdown)
-			}
+			requireStoredChecksTree(t, database, artifactID, 3, checksDocument(firstCheck+gainedMarks, firstWords, secondCheck))
 			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 3 || approvals != 2 {
 				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version 2 and then to version 3", reviews, approvals)
 			}
@@ -272,9 +300,22 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 				t.Fatalf("the latest version is %d after the second named version, want %d", second, approved+2)
 			}
 			markdown := storedVersionMarkdown(t, database, artifactID, approved+2)
-			if !strings.Contains(markdown, ":::check{#c-first "+firstCheck+gainedMarks+"}\n") ||
-				!strings.Contains(askOpeningLine(markdown, "region"), ` state="answered" answered_by="alice" answered_at="`) {
-				t.Fatalf("version %d = %q, want the check holding both marks and the ask block holding alice's answer's kept state", approved+2, markdown)
+			tree, err := pmdoc.Parse(markdown)
+			if err != nil {
+				t.Fatalf("parse version %d (%q): %v", approved+2, markdown, err)
+			}
+			check, ask := blockByID(tree, "c-first"), blockByID(tree, "region")
+			if check == nil || check.Type != "check" || ask == nil || ask.Type != "ask" {
+				t.Fatalf("version %d = %q, want check c-first and ask region", approved+2, markdown)
+			}
+			subject, subjectHeld := pmdoc.CheckOf(check).Subject()
+			program, programHeld := pmdoc.CheckOf(check).Program()
+			state, stateHeld := pmdoc.AskOf(ask).State()
+			answeredBy, answeredByHeld := pmdoc.AskOf(ask).AnsweredBy()
+			answeredAt, answeredAtHeld := pmdoc.AskOf(ask).AnsweredAt()
+			if !subjectHeld || subject != "production" || !programHeld || program != "dispatch" ||
+				!stateHeld || state != pmdoc.AskStateAnswered || !answeredByHeld || answeredBy != "alice" || !answeredAtHeld || answeredAt == "" {
+				t.Fatalf("version %d = %q, want check c-first holding both marks and ask region holding alice's answered state", approved+2, markdown)
 			}
 			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 3 || approvals != 2 {
 				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version %d and then to version %d", reviews, approvals, approved+1, approved+2)
