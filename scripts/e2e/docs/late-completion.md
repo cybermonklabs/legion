@@ -177,6 +177,7 @@ Neither a synthetic contract nor a synthetic exemption is used.
 
 With `--plugins-ref OLD`, OLD supplies the first daemon, plugins and helpers.
 The proof runs twice, each run on a store, issue and evidence directory of its own, and swaps OLD for the selected server, H by default, in each.
+The runs share the proof's one broker, which the second run empties before it creates its stream.
 OLD holds one claim's phase task while another claim of the issue is in a turn in the working copy they share, so the early retro and the merger are never mid-turn together.
 In `old-early-retro`, the implementer's early retro is held across the swap, and OLD's own log shows the merger's merging task held behind that turn.
 The retained OLD retro reports under the server's mid-turn exemption; the server relaunches the idle OLD merger, and the relaunched merger takes its merging task on the current plugin.
@@ -187,7 +188,7 @@ Matching contracts require the observed no-relaunch path; mismatching contracts 
 ## Receipts
 
 An explicit-tree run appends one receipt to `LATE_COMPLETION_RECEIPTS`, or to `receipts.jsonl` in the evidence directory, only after its behavior assertions pass.
-An OLD row's receipt is written once both of its runs have passed, and holds both.
+An OLD row's receipt is written once both of its runs have passed, and holds both; a row in which a run skipped writes none.
 Its row is `server-ref:<ref>:omp|claude` or `plugins-ref:<ref>:omp|claude`; the rollback driver writes `rollback:<ref>:omp|claude`.
 The receipt holds the row's server, client and next-client builds, independent `expectedBuilds`, each run's daemon log and installed package records under `runs`, and `observations` with schema version `1`, where each event of an OLD row names its run in `subcase`.
 The observations contain actual executable identities, daemon health contracts, exact registration/stale-lifecycle/completion log fields, claim snapshots, session/PID/helper/package observations and the checked real `read_build` result.

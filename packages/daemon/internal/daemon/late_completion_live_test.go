@@ -96,6 +96,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -211,8 +212,9 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
 		r.recordTwoTreePairing()
 		return
 	}
+	subcases := []oldSubcase{oldEarlyRetro, oldHeldMerger}
 	var runs []twoTreeRun
-	for _, subcase := range []oldSubcase{oldEarlyRetro, oldHeldMerger} {
+	for i, subcase := range subcases {
 		t.Run(string(subcase), func(t *testing.T) {
 			if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 				evidence := filepath.Join(filepath.Dir(daemonLog), string(subcase))
@@ -221,11 +223,19 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend) {
 				}
 				t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 			}
+			// The runs share the proof's one broker, and each creates its stream empty.
+			if i > 0 {
+				testnats.Empty(t, os.Getenv(liveNATSURLEnv))
+			}
 			fmt.Printf("== subcase %s\n", subcase)
 			r := newLateCompletionLive(t, backend, inputs, subcase)
 			r.proveLateCompletions()
 			runs = append(runs, r.twoTreeRun())
 		})
+	}
+	// A skipped run neither fails the row nor observes it.
+	if len(runs) != len(subcases) {
+		t.Skipf("%d of the %d OLD runs ran, so the row writes no receipt", len(runs), len(subcases))
 	}
 	writeTwoTreePairing(t, inputs, runs...)
 }

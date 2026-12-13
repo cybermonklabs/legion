@@ -645,6 +645,24 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 	return conn
 }
 
+// Empty empties the server at url as URL empties a pool server before each test (empty): every
+// stream's consumers, then its messages, then the stream. It is for a broker a live proof starts
+// for itself, which no pool hands out, when the proof runs several cases on it: each case after
+// the first calls it once the case before has stopped every client of its own.
+func Empty(t testing.TB, url string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), readinessTimeout)
+	defer cancel()
+	conn, js, err := dialReady(ctx, url, t.Name())
+	if err != nil {
+		t.Fatalf("connect to the NATS server at %s to empty it: %v", url, err)
+	}
+	defer conn.Close()
+	if err := empty(ctx, js); err != nil {
+		t.Fatalf("%v", err)
+	}
+}
+
 // CreateStream creates the stream config describes on js, a client of the server URL has emptied
 // for t, and returns it. It makes one create, and any error that create answers fails the test at
 // once: the fixture tries no create again, whatever the error, so a test that fails reports the
