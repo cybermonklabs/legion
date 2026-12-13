@@ -187,8 +187,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-worker-image.test.sh .github/scripts/dispatch-worker-image.test.sh
       - name: Test the worker image tag read (a stand-in docker)
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-keep-tag.test.sh .github/scripts/worker-image-keep-tag.test.sh
-      - name: Test the build-tag test lister
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-tagged-tests.test.sh .github/scripts/go-tagged-tests.test.sh
+      - name: Test the build tag sets and the Darwin vet command
+        run: .github/scripts/harness-pool.sh start .github/scripts/go-build-tags.test.sh .github/scripts/go-build-tags.test.sh
       - name: Test stable proof declarations, native reports and provenance
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-unit-results.test.sh .github/scripts/ci-unit-results.test.sh
       - name: Test ci-ok's verdict
@@ -278,6 +278,11 @@ jobs:
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
       - name: Test the shared workflow expression and matrix reader
         run: .github/scripts/harness-pool.sh start .github/scripts/workflow-expressions.test.sh bash .github/scripts/workflow-expressions.test.sh
+      - name: Test the memory-guard stable proof declaration
+        run: ./harness-pool.sh start .github/scripts/memory_guard_proof_test.py python3 -m unittest -v memory_guard_proof_test
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        working-directory: .github/scripts
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         run: .github/scripts/check-go-work-sum.sh
 
