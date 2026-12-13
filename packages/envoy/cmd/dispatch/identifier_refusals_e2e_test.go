@@ -1394,12 +1394,18 @@ func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
 			return call.Method == http.MethodGet && call.Path == "/app/installations" && call.Status == http.StatusNotFound
 		})
 		if listed && strings.Contains(s.Process.Output.String(), `"msg":"github_rate_reading"`) {
-			var holds int
-			if err := s.Pool.QueryRow(context.Background(), `SELECT count(*) FROM github_rate_limits WHERE scope = 'app' AND until > now()`).Scan(&holds); err != nil {
-				t.Fatalf("%s read App hold after start reading: %v", s.Role, err)
+			var hasRateLimits bool
+			if err := s.Pool.QueryRow(context.Background(), `SELECT to_regclass('public.github_rate_limits') IS NOT NULL`).Scan(&hasRateLimits); err != nil {
+				t.Fatalf("%s check github_rate_limits table: %v", s.Role, err)
 			}
-			if holds != 0 {
-				t.Fatalf("%s start rate reading left %d live App holds", s.Role, holds)
+			if hasRateLimits {
+				var holds int
+				if err := s.Pool.QueryRow(context.Background(), `SELECT count(*) FROM github_rate_limits WHERE scope = 'app' AND until > now()`).Scan(&holds); err != nil {
+					t.Fatalf("%s read App hold after start reading: %v", s.Role, err)
+				}
+				if holds != 0 {
+					t.Fatalf("%s start rate reading left %d live App holds", s.Role, holds)
+				}
 			}
 			t.Logf("role %s App group start reading finished: GET /app/installations status=404 live_app_holds=0 next_reading=10m", s.Role)
 			return
@@ -1725,9 +1731,17 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'comment_fallback_copies')`).Scan(&hasFallbackCopies)
 	_ = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'duty_holds')`).Scan(&hasDutyHolds)
 
-	var hasSettlements bool
+	var hasEvents, hasSettlements, hasArtifactDeletions bool
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.events') IS NOT NULL`).Scan(&hasEvents); err != nil {
+		t.Fatalf("%s quiesce (%s) check events table: %v", s.Role, label, err)
+	}
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.doc_settlements_pending') IS NOT NULL`).Scan(&hasSettlements); err != nil {
 		t.Fatalf("%s quiesce (%s) check settlement table: %v", s.Role, label, err)
+	}
+	if hasSettlements {
+		if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.artifact_deletions') IS NOT NULL`).Scan(&hasArtifactDeletions); err != nil {
+			t.Fatalf("%s quiesce (%s) check artifact_deletions table: %v", s.Role, label, err)
+		}
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	var busy []string
@@ -1736,20 +1750,25 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 		if hasSettlements {
 			// A mark arms settlement after DefaultSettle (2s); the row remains visible
 			// until clearSettlementPending commits. Deleted documents retain their debt
-			// and resumeOwedSettlements deliberately leaves them alone.
+			// and resumeOwedSettlements deliberately leaves them alone. W predates
+			// artifact_deletions, so fall back to the full pending count there.
 			var pending int
 			var oldest *time.Time
-			if err := s.Pool.QueryRow(ctx, `
+			settlementQuery := `SELECT count(*), min(marked_at) FROM doc_settlements_pending`
+			if hasArtifactDeletions {
+				settlementQuery = `
 				SELECT count(*), min(p.marked_at) FROM doc_settlements_pending p
 				WHERE NOT EXISTS (SELECT FROM artifact_deletions d
-					WHERE d.artifact_id = p.artifact_id AND d.deleted_at IS NOT NULL)`).Scan(&pending, &oldest); err != nil {
+					WHERE d.artifact_id = p.artifact_id AND d.deleted_at IS NOT NULL)`
+			}
+			if err := s.Pool.QueryRow(ctx, settlementQuery).Scan(&pending, &oldest); err != nil {
 				t.Fatalf("%s quiesce (%s) check settlements: %v", s.Role, label, err)
 			}
 			if pending != 0 {
 				busy = append(busy, fmt.Sprintf("doc_settlements_pending(live documents: %d oldest_marked_at=%v settle_delay=2s)", pending, oldest))
 			}
 		}
-		if !s.natsDisabled {
+		if !s.natsDisabled && hasEvents {
 			// The outbox (internal/dispatch/outbox/batch_read.go readBatchSQL) publishes every
 			// non-pending event that is fresh or due again, whatever its notify column. An event
 			// backing off until a later next_attempt_at is not in flight, and a case that makes
@@ -2101,14 +2120,25 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 		return h.Upgraded
 	}
 	owner := h.ownerT(t)
-	if !t.Run("warning-seed", func(t *testing.T) {
-		w := h.startGitHubEntryStack(t, "legacy-warning-seed", h.Inputs.Warning, false)
-		h.UpgradedDB = w.DatabaseURL
+	// Run W seeding inline rather than inside a subtest so focused -run selectors
+	// that omit a synthetic subtest name still seed before migrating to H-upgraded.
+	func() {
+		db := storetest.Empty(owner)
+		started := time.Now()
+		w := startIdentifierRoleStackWith(owner, h.Inputs.Warning.Role, h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db, GitHub: true})
+		w.githubWindowStart = started
+		defer func() {
+			elapsed := time.Since(started)
+			w.stop(t)
+			t.Logf("App entry group legacy-warning-seed role=%s elapsed=%s window=10m", w.Role, elapsed.Round(time.Millisecond))
+			if elapsed >= 10*time.Minute {
+				t.Errorf("App entry group legacy-warning-seed role=%s outlasted its rate-reading window: %s", w.Role, elapsed)
+			}
+		}()
+		h.UpgradedDB = db
 		h.seedWarningOnce(t, w)
 		w.quiesce(t, "legacy W seeds")
-	}) {
-		t.Fatal("legacy W seeding failed before migration")
-	}
+	}()
 	h.Upgraded = startIdentifierRoleStack(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, h.UpgradedDB)
 	return h.Upgraded
 }
@@ -2955,4 +2985,105 @@ func inventoryFieldWord(field string) string {
 	w = strings.TrimPrefix(w, "path:")
 	w = strings.TrimSuffix(w, "[]")
 	return w
+}
+
+func captureR4TableRows(t *testing.T, pool *pgxpool.Pool, table string, pkColumns, columns []string, whereSQL string, args ...any) []r4TableRow {
+	t.Helper()
+	if !isSafeSQLIdent(table) {
+		t.Fatalf("captureR4TableRows: invalid table %q", table)
+	}
+	if len(pkColumns) == 0 || len(columns) == 0 {
+		t.Fatalf("captureR4TableRows(%s): pkColumns and columns must be non-empty", table)
+	}
+	selectSet := map[string]bool{}
+	var selectCols []string
+	for _, c := range append(slices.Clone(pkColumns), columns...) {
+		if !isSafeSQLIdent(c) {
+			t.Fatalf("captureR4TableRows(%s): invalid column %q", table, c)
+		}
+		if !selectSet[c] {
+			selectSet[c] = true
+			selectCols = append(selectCols, `"`+c+`"`)
+		}
+	}
+	orderCols := make([]string, len(pkColumns))
+	for i, c := range pkColumns {
+		orderCols[i] = `"` + c + `"`
+	}
+	query := fmt.Sprintf(`SELECT row_to_json(r)::text FROM (SELECT %s FROM "%s"`, strings.Join(selectCols, ", "), table)
+	if strings.TrimSpace(whereSQL) != "" {
+		query += " WHERE " + whereSQL
+	}
+	query += " ORDER BY " + strings.Join(orderCols, ", ") + ") r"
+
+	rows, err := pool.Query(context.Background(), query, args...)
+	if err != nil {
+		t.Fatalf("captureR4TableRows(%s): %v", table, err)
+	}
+	defer rows.Close()
+
+	var out []r4TableRow
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("captureR4TableRows(%s) scan: %v", table, err)
+		}
+		decoded, err := decodeStrictJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("captureR4TableRows(%s) decode: %v", table, err)
+		}
+		obj, ok := decoded.(map[string]any)
+		if !ok {
+			t.Fatalf("captureR4TableRows(%s): row_to_json returned %T", table, decoded)
+		}
+		pkParts := make([]string, len(pkColumns))
+		for i, c := range pkColumns {
+			pkParts[i] = fmt.Sprintf("%s=%v", c, obj[c])
+		}
+		cols := make(map[string]any, len(columns))
+		for _, c := range columns {
+			cols[c] = obj[c]
+		}
+		out = append(out, r4TableRow{Key: strings.Join(pkParts, ","), Columns: cols})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("captureR4TableRows(%s) rows: %v", table, err)
+	}
+	return out
+}
+
+func captureR4Probes(t *testing.T, probes *identifierExternalProbes) map[string]int64 {
+	t.Helper()
+	out := map[string]int64{}
+	if probes == nil {
+		return out
+	}
+	if probes.ListenerProxy != nil {
+		out["listener_requests"] = probes.ListenerProxy.totalRequests.Load()
+		out["listener_sends"] = probes.ListenerProxy.sendRequests.Load()
+	}
+	if probes.BrokerFront != nil {
+		out["broker_relays"] = probes.BrokerFront.RelayCount()
+	}
+	if probes.GitHubRequests != nil {
+		out["github_requests"] = probes.GitHubRequests.Load()
+	}
+	if probes.AgentStreamStops != nil {
+		out["agent_stream_stops"] = probes.AgentStreamStops.Load()
+	}
+	if probes.BlobStore != nil {
+		out["blob_writes"] = int64(len(probes.BlobStore.Requests()))
+	}
+	if probes.NATSJetStream != nil {
+		out["nats_stream_head"] = int64(streamHead(t, probes.NATSJetStream))
+	}
+	return out
+}
+
+func r4ProbeDelta(before, after map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(after))
+	for k, av := range after {
+		out[k] = av - before[k]
+	}
+	return out
 }

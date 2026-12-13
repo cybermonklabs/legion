@@ -435,10 +435,37 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 	if !slices.Equal(left.TransferEncoding, right.TransferEncoding) {
 		res.Differences = append(res.Differences, fmt.Sprintf("Transfer-Encoding mismatch: left=%v right=%v", left.TransferEncoding, right.TransferEncoding))
 	}
+	r4Headers := map[string]identifierR4Permission{}
+	for _, perm := range cfg.R4Permissions {
+		if strings.HasPrefix(perm.Path, "header:") {
+			r4Headers[perm.Path] = perm
+		}
+	}
 	for _, key := range keys {
 		lVals, lPresent := headerValuesCanonical(left.Header, key)
 		rVals, rPresent := headerValuesCanonical(right.Header, key)
 		path := "header:" + key
+		if perm, ok := r4Headers[path]; ok {
+			if lPresent && len(lVals) != 1 || rPresent && len(rVals) != 1 {
+				res.Differences = append(res.Differences, fmt.Sprintf("%s R4 rule %s requires single header value: left=%d right=%d", path, perm.RuleID, len(lVals), len(rVals)))
+				continue
+			}
+			var lv, rv any
+			if lPresent {
+				lv = lVals[0]
+			}
+			if rPresent {
+				rv = rVals[0]
+			}
+			if err := perm.Check(lv, rv); err != nil {
+				res.Differences = append(res.Differences, fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err))
+			} else {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{
+					Path: path, Kind: "r4-permission", Source: perm.RuleID,
+				})
+			}
+			continue
+		}
 
 		switch key {
 		case "Date":
@@ -2510,4 +2537,1173 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			t.Fatalf("leak summary must never print side tokens: %s", summary)
 		}
 	})
+
+	t.Run("r4-complete-comparison-correct-transformations-pass", func(t *testing.T) {
+		tok := "R4IDLEFT\rR4IDRIGHT"
+		pathTok := "/api/v1/issues/ACME-1/followers/R4PLEFT\rR4PRIGHT"
+		titleTok := "Agent\rTitle"
+		question := "Approve spec\r.md (version 1)?"
+		bLink := "</api/v2/issues/ACME-1/followers/R4PLEFT%0DR4PRIGHT>; rel=\"successor-version\""
+		hLink := "</api/v2/issues/{key}/followers/{session_id}>; rel=\"successor-version\""
+		bReconcileErr := "GET https://api.github.com/repos/acme/widgets/actions/workflows/dep%0Dloy.yml/runs: 404 Not Found: raw body"
+		hReconcileErr := "GET " + r4LoneCRPathWords + ": status 404"
+
+		mustJSON := func(v any) string {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(raw) + "\n"
+		}
+		bRefusalBody := mustJSON(map[string]any{
+			"code":       "NOT_REMOVABLE",
+			"error":      fmt.Sprintf("topic %q cannot be removed", tok),
+			"id":         "id-b-1",
+			"created_at": leftTime.Format(time.RFC3339Nano),
+		})
+		hRefusalBody := mustJSON(map[string]any{
+			"code":       "NOT_REMOVABLE",
+			"error":      fmt.Sprintf("topic %q cannot be removed", r4LoneCRWords),
+			"id":         "id-h-1",
+			"created_at": rightTime.Format(time.RFC3339Nano),
+		})
+
+		bAskBody := mustJSON(map[string]any{
+			"code":  "APPROVAL_WAITS_ON_HUMAN",
+			"error": fmt.Sprintf("the approval request already waits on the human, asking %q, resolve it first", question),
+		})
+		hAskBody := mustJSON(map[string]any{
+			"code":  "APPROVAL_WAITS_ON_HUMAN",
+			"error": fmt.Sprintf("the approval request already waits on the human, asking %q, resolve it first", r4QuotedQuestionWords),
+		})
+
+		makeAns := func(status int, body string, ts time.Time, extra map[string]string) identifierObservedAnswer {
+			h := http.Header{
+				"Content-Type":   {"application/json"},
+				"Content-Length": {strconv.Itoa(len(body))},
+				"Date":           {ts.UTC().Format(http.TimeFormat)},
+			}
+			for k, v := range extra {
+				h.Set(k, v)
+			}
+			return identifierObservedAnswer{
+				Method:     http.MethodDelete,
+				Status:     status,
+				Header:     h,
+				Body:       []byte(body),
+				Window:     window,
+				ServerTime: ts,
+			}
+		}
+
+		bObs := r4Observation{
+			Role: "B",
+			Answers: map[string]identifierObservedAnswer{
+				"refusal":  makeAns(http.StatusConflict, bRefusalBody, leftTime, map[string]string{"Link": bLink}),
+				"approval": makeAns(http.StatusConflict, bAskBody, leftTime, nil),
+			},
+			Tables: map[string][]r4TableRow{
+				"events": {
+					{
+						Key: "id=101",
+						Columns: map[string]any{
+							"id":            json.Number("101"),
+							"created_at":    leftTime.Format(time.RFC3339Nano),
+							"publish_error": "role holder " + tok + " unavailable",
+							"payload": map[string]any{
+								"title": titleTok,
+								"state": "failed",
+							},
+						},
+					},
+				},
+				"delivery_settings": {
+					{
+						Key: "singleton=1",
+						Columns: map[string]any{
+							"last_error": "workflow " + pathTok + ": " + bReconcileErr,
+							"repo":       "acme/widgets",
+						},
+					},
+				},
+			},
+			Logs: map[string][]r4LogEntry{
+				"access": parseR4LogEntries([]string{
+					fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=DELETE route="/api/v1/issues/{key}/followers/{session_id}" path=%q status=409`, leftTime.Format(time.RFC3339Nano), pathTok),
+				}, window),
+				"outbox": parseR4LogEntries([]string{
+					fmt.Sprintf(`time=%s level=WARN msg="fallback refused" destination=%q reason="invalid"`, leftTime.Format(time.RFC3339Nano), tok),
+				}, window),
+			},
+			Probes: map[string]int64{"listener_sends": 2, "github_requests": 1},
+			Window: window,
+		}
+
+		hObs := r4Observation{
+			Role: "H",
+			Answers: map[string]identifierObservedAnswer{
+				"refusal":  makeAns(http.StatusConflict, hRefusalBody, rightTime, map[string]string{"Link": hLink}),
+				"approval": makeAns(http.StatusConflict, hAskBody, rightTime, nil),
+			},
+			Tables: map[string][]r4TableRow{
+				"events": {
+					{
+						Key: "id=205",
+						Columns: map[string]any{
+							"id":            json.Number("205"),
+							"created_at":    rightTime.Format(time.RFC3339Nano),
+							"publish_error": "role holder " + r4LoneCRWords + " unavailable",
+							"payload": map[string]any{
+								"title": "Agent\nTitle",
+								"state": "failed",
+							},
+						},
+					},
+				},
+				"delivery_settings": {
+					{
+						Key: "singleton=1",
+						Columns: map[string]any{
+							"last_error": "workflow " + pathTok + ": " + hReconcileErr,
+							"repo":       "acme/widgets",
+						},
+					},
+				},
+			},
+			Logs: map[string][]r4LogEntry{
+				"access": parseR4LogEntries([]string{
+					fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=DELETE route="/api/v1/issues/{key}/followers/{session_id}" path="/api/v1/issues/{key}/followers/{session_id}" status=409`, rightTime.Format(time.RFC3339Nano)),
+				}, window),
+				"outbox": parseR4LogEntries([]string{
+					fmt.Sprintf(`time=%s level=WARN msg="fallback refused" destination=%q reason="invalid"`, rightTime.Format(time.RFC3339Nano), r4LoneCRWords),
+				}, window),
+			},
+			Probes: map[string]int64{"listener_sends": 2, "github_requests": 1},
+			Window: window,
+		}
+
+		bObs.Logs["reconcile"] = parseR4LogEntries([]string{
+			fmt.Sprintf(`time=%s level=WARN msg="reconcile failed" scope=%q`, leftTime.Format(time.RFC3339Nano), "workflow "+pathTok),
+		}, window)
+		hObs.Logs["reconcile"] = parseR4LogEntries([]string{
+			fmt.Sprintf(`time=%s level=WARN msg="reconcile failed" scope=%q`, rightTime.Format(time.RFC3339Nano), "workflow "+r4LoneCRPathWords),
+		}, window)
+
+		binder := newIdentifierIDBinder()
+		if err := binder.BindPair("101", "205", "events.id"); err != nil {
+			t.Fatal(err)
+		}
+		if err := binder.BindPair("id-b-1", "id-h-1", "refusal.id"); err != nil {
+			t.Fatal(err)
+		}
+		cfg := r4ComparisonConfig{
+			Mode:     compareBToH,
+			IDBinder: binder,
+			AnswerConfigs: map[string]identifierComparisonConfig{
+				"refusal": {
+					IDPaths: map[string]string{"$.id": "refusal.id"},
+					TimestampPaths: map[string]identifierTimestampBinding{
+						"$.created_at": {SourceColumn: "refusal.created_at", LeftExpected: leftTime, RightExpected: rightTime},
+					},
+				},
+			},
+			TableIDPaths: map[string]string{"events.id": "events.id"},
+			TableTimestamps: map[string]identifierTimestampBinding{
+				"events.created_at": {SourceColumn: "events.created_at", LeftExpected: leftTime, RightExpected: rightTime},
+			},
+			LogTimestampAttrs: map[string]identifierTimestampBinding{
+				"access.time":    {SourceColumn: "slog.time"},
+				"outbox.time":    {SourceColumn: "slog.time"},
+				"reconcile.time": {SourceColumn: "slog.time"},
+			},
+			Permitted: []r4PermittedTransform{
+				{RuleID: "D26/topic", Location: r4JSONLocation("refusal", "$.error"), Kind: r4TransformWholeIdentifier, Slot: tok, Quoted: true},
+				{RuleID: "D08/link", Location: r4HeaderLocation("refusal", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: hLink},
+				{RuleID: "T35/question", Location: r4JSONLocation("approval", "$.error"), Kind: r4TransformQuotedQuestionWords, Slot: question},
+				{RuleID: "D32/publish-error", Location: r4TableLocation("events", "id=101", "publish_error"), Kind: r4TransformWholeIdentifier, Slot: tok},
+				{RuleID: "D28/title", Location: r4TableLocation("events", "id=101", "payload.title"), Kind: r4TransformLoneCRToLF},
+				{RuleID: "D14/bounded-view", Location: r4TableLocation("delivery_settings", "singleton=1", "last_error"), Kind: r4TransformBoundedReconcileView, Slot: bReconcileErr, Expected: hReconcileErr},
+				{RuleID: "D13/access-path", Location: r4LogLocation("access", 0, "path"), Kind: r4TransformAccessLogPath, Expected: "/api/v1/issues/{key}/followers/{session_id}"},
+				{RuleID: "D30/fallback-dest", Location: r4LogLocation("outbox", 0, "destination"), Kind: r4TransformWholeIdentifier},
+				{RuleID: "D14/workflow-scope", Location: r4LogLocation("reconcile", 0, "scope"), Kind: r4TransformRequestPath, Slot: pathTok},
+			},
+		}
+
+		res := compareR4BToH(bObs, hObs, cfg)
+		if !res.Equal {
+			t.Fatalf("valid R4 complete comparison must pass, got differences:\n  %s", strings.Join(res.Differences, "\n  "))
+		}
+		for _, rule := range []string{"D26/topic", "D08/link", "T35/question", "D32/publish-error", "D28/title", "D14/bounded-view", "D13/access-path", "D30/fallback-dest", "D14/workflow-scope"} {
+			if !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Source == rule }) {
+				t.Fatalf("missing audit binding for permitted R4 rule %s", rule)
+			}
+		}
+
+		wAns := makeAns(http.StatusOK, `{"ok":true}`+"\n", leftTime, nil)
+		bAnsWithRecip := makeAns(http.StatusOK, `{"ok":true,"write_recipients":{"known":true,"items":[],"event_ids":[]}}`+"\n", rightTime, nil)
+		wObs := r4Observation{Role: "W", Answers: map[string]identifierObservedAnswer{"write": wAns}, Probes: map[string]int64{"listener_sends": 1}, Window: window}
+		bRecipObs := r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"write": bAnsWithRecip}, Probes: map[string]int64{"listener_sends": 1}, Window: window}
+		wbRes := compareR4WToB(wObs, bRecipObs, r4ComparisonConfig{
+			CompatRules: []identifierCompatibilityRule{{
+				ID:                    "WB-1",
+				Version:               wToBCompatibilityListV1Version,
+				ExpectWriteRecipients: &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}},
+			}},
+		})
+		if !wbRes.Equal || wbRes.CompatList != wToBCompatibilityListV1Version {
+			t.Fatalf("W-to-B with WB-1 must pass and record compat list v1: equal=%v list=%q diffs=%v", wbRes.Equal, wbRes.CompatList, wbRes.Differences)
+		}
+		if badWB := compareR4WToB(wObs, bRecipObs, r4ComparisonConfig{}); badWB.Equal {
+			t.Fatal("W-to-B without compatibility list v1 rule must fail on write_recipients difference")
+		}
+		if badWB := compareR4WToB(bObs, hObs, r4ComparisonConfig{Permitted: cfg.Permitted[:1]}); badWB.Equal {
+			t.Fatal("W-to-B must reject R4 permitted transforms")
+		}
+		badBH := cfg
+		badBH.CompatRules = []identifierCompatibilityRule{{ID: "WB-1", Version: wToBCompatibilityListV1Version}}
+		if res := compareR4BToH(bObs, hObs, badBH); res.Equal {
+			t.Fatal("B-to-H must reject W-to-B compatibility rules")
+		}
+	})
+
+	t.Run("r4-complete-comparison-rejects-h-equal-to-b-at-permitted-location", func(t *testing.T) {
+		tok := "R4EQLEFT\rR4EQRIGHT"
+		rawJSONBytes, err := json.Marshal(map[string]any{"code": "NOT_REMOVABLE", "error": fmt.Sprintf("topic %q cannot be removed", tok)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawBody := string(rawJSONBytes) + "\n"
+		ans := func(ts time.Time, link string) identifierObservedAnswer {
+			return identifierObservedAnswer{
+				Method: http.MethodDelete,
+				Status: http.StatusConflict,
+				Header: http.Header{
+					"Content-Type":   {"application/json"},
+					"Content-Length": {strconv.Itoa(len(rawBody))},
+					"Date":           {ts.UTC().Format(http.TimeFormat)},
+					"Link":           {link},
+				},
+				Body:       []byte(rawBody),
+				Window:     window,
+				ServerTime: ts,
+			}
+		}
+		bLink := "</api/v2/issues/ACME-1/followers/R4EQLEFT%0DR4EQRIGHT>; rel=\"successor-version\""
+		hLink := "</api/v2/issues/{key}/followers/{session_id}>; rel=\"successor-version\""
+		makeObsPair := func() (r4Observation, r4Observation) {
+			b := r4Observation{
+				Role:    "B",
+				Answers: map[string]identifierObservedAnswer{"refusal": ans(leftTime, bLink)},
+				Tables:  map[string][]r4TableRow{"events": {{Key: "id=1", Columns: map[string]any{"publish_error": "holder " + tok}}}},
+				Logs:    map[string][]r4LogEntry{"outbox": {{Attrs: map[string]any{"destination": tok}, Window: window}}},
+				Window:  window,
+			}
+			h := r4Observation{
+				Role:    "H",
+				Answers: map[string]identifierObservedAnswer{"refusal": ans(rightTime, bLink)},
+				Tables:  map[string][]r4TableRow{"events": {{Key: "id=1", Columns: map[string]any{"publish_error": "holder " + tok}}}},
+				Logs:    map[string][]r4LogEntry{"outbox": {{Attrs: map[string]any{"destination": tok}, Window: window}}},
+				Window:  window,
+			}
+			return b, h
+		}
+
+		for _, tc := range []struct {
+			name string
+			perm r4PermittedTransform
+		}{
+			{"json-path", r4PermittedTransform{RuleID: "R-json", Location: r4JSONLocation("refusal", "$.error"), Kind: r4TransformWholeIdentifier, Slot: tok, Quoted: true}},
+			{"header", r4PermittedTransform{RuleID: "R-hdr", Location: r4HeaderLocation("refusal", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: hLink}},
+			{"table-column", r4PermittedTransform{RuleID: "R-tbl", Location: r4TableLocation("events", "id=1", "publish_error"), Kind: r4TransformWholeIdentifier, Slot: tok}},
+			{"log-attribute", r4PermittedTransform{RuleID: "R-log", Location: r4LogLocation("outbox", 0, "destination"), Kind: r4TransformWholeIdentifier}},
+		} {
+			b, h := makeObsPair()
+			res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{tc.perm}})
+			if res.Equal {
+				t.Fatalf("%s: H equal to B at permitted location must fail", tc.name)
+			}
+		}
+	})
+
+	t.Run("r4-complete-comparison-rejects-undeclared-transformation", func(t *testing.T) {
+		tok := "R4UNDLEFT\rR4UNDRIGHT"
+		makeSimpleAns := func(ts time.Time, errText, link string) identifierObservedAnswer {
+			body := fmt.Sprintf(`{"code":"NOT_REMOVABLE","error":%q}`+"\n", errText)
+			return identifierObservedAnswer{
+				Method: http.MethodDelete,
+				Status: http.StatusConflict,
+				Header: http.Header{
+					"Content-Type":   {"application/json"},
+					"Content-Length": {strconv.Itoa(len(body))},
+					"Date":           {ts.UTC().Format(http.TimeFormat)},
+					"Link":           {link},
+				},
+				Body:       []byte(body),
+				Window:     window,
+				ServerTime: ts,
+			}
+		}
+		bLink := "</api/v2/issues/ACME-1/followers/R4UNDLEFT%0DR4UNDRIGHT>; rel=\"successor-version\""
+		hLink := "</api/v2/issues/{key}/followers/{session_id}>; rel=\"successor-version\""
+		baseB := r4Observation{
+			Role:    "B",
+			Answers: map[string]identifierObservedAnswer{"refusal": makeSimpleAns(leftTime, "holder "+tok, bLink)},
+			Tables:  map[string][]r4TableRow{"events": {{Key: "id=1", Columns: map[string]any{"publish_error": "holder " + tok}}}},
+			Logs:    map[string][]r4LogEntry{"outbox": {{Attrs: map[string]any{"destination": tok}, Window: window}}},
+			Window:  window,
+		}
+
+		hJSON := baseB
+		hJSON.Role = "H"
+		hJSON.Answers = map[string]identifierObservedAnswer{"refusal": makeSimpleAns(rightTime, "holder "+r4LoneCRWords, bLink)}
+		if res := compareR4BToH(baseB, hJSON, r4ComparisonConfig{}); res.Equal {
+			t.Fatal("undeclared JSON transformation must fail")
+		}
+
+		hHdr := baseB
+		hHdr.Role = "H"
+		hHdr.Answers = map[string]identifierObservedAnswer{"refusal": makeSimpleAns(rightTime, "holder "+tok, hLink)}
+		if res := compareR4BToH(baseB, hHdr, r4ComparisonConfig{}); res.Equal {
+			t.Fatal("undeclared header transformation must fail")
+		}
+
+		hTbl := baseB
+		hTbl.Role = "H"
+		hTbl.Tables = map[string][]r4TableRow{"events": {{Key: "id=1", Columns: map[string]any{"publish_error": "holder " + r4LoneCRWords}}}}
+		if res := compareR4BToH(baseB, hTbl, r4ComparisonConfig{}); res.Equal {
+			t.Fatal("undeclared table-column transformation must fail")
+		}
+
+		hLog := baseB
+		hLog.Role = "H"
+		hLog.Logs = map[string][]r4LogEntry{"outbox": {{Attrs: map[string]any{"destination": r4LoneCRWords}, Window: window}}}
+		if res := compareR4BToH(baseB, hLog, r4ComparisonConfig{}); res.Equal {
+			t.Fatal("undeclared log-attribute transformation must fail")
+		}
+	})
+
+	t.Run("r4-complete-comparison-rejects-corrupted-unrelated-member-and-absent-permitted", func(t *testing.T) {
+		tok := "R4CORLEFT\rR4CORRIGHT"
+		makeAns := func(ts time.Time, body string) identifierObservedAnswer {
+			return identifierObservedAnswer{
+				Method: http.MethodPost,
+				Status: http.StatusConflict,
+				Header: http.Header{
+					"Content-Type":   {"application/json"},
+					"Content-Length": {strconv.Itoa(len(body))},
+					"Date":           {ts.UTC().Format(http.TimeFormat)},
+				},
+				Body:       []byte(body),
+				Window:     window,
+				ServerTime: ts,
+			}
+		}
+		mustJSON := func(v any) string {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(raw) + "\n"
+		}
+		bBody := mustJSON(map[string]any{"code": "ISSUE_CLAIMED", "error": "held by " + tok, "keep": "exact"})
+		hBody := mustJSON(map[string]any{"code": "ISSUE_CLAIMED", "error": "held by " + r4LoneCRWords, "keep": "exact"})
+		perm := r4PermittedTransform{RuleID: "P16/holder", Location: r4JSONLocation("claim", "$.error"), Kind: r4TransformWholeIdentifier, Slot: tok}
+		mkBase := func() (r4Observation, r4Observation) {
+			b := r4Observation{
+				Role:    "B",
+				Answers: map[string]identifierObservedAnswer{"claim": makeAns(leftTime, bBody)},
+				Tables:  map[string][]r4TableRow{"events": {{Key: "id=1", Columns: map[string]any{"state": "sent"}}}},
+				Logs:    map[string][]r4LogEntry{"dispatch": {{Attrs: map[string]any{"level": "WARN", "route": "/claim"}, Window: window}}},
+				Probes:  map[string]int64{"listener_sends": 1},
+				Window:  window,
+			}
+			h := r4Observation{
+				Role:    "H",
+				Answers: map[string]identifierObservedAnswer{"claim": makeAns(rightTime, hBody)},
+				Tables:  map[string][]r4TableRow{"events": {{Key: "id=1", Columns: map[string]any{"state": "sent"}}}},
+				Logs:    map[string][]r4LogEntry{"dispatch": {{Attrs: map[string]any{"level": "WARN", "route": "/claim"}, Window: window}}},
+				Probes:  map[string]int64{"listener_sends": 1},
+				Window:  window,
+			}
+			return b, h
+		}
+
+		b, h := mkBase()
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}}); !res.Equal {
+			t.Fatalf("clean baseline must pass: %v", res.Differences)
+		}
+
+		b, h = mkBase()
+		h.Answers["claim"] = makeAns(rightTime, `{"code":"ISSUE_CLAIMED","error":"held by `+r4LoneCRWords+`","keep":"corrupted"}`+"\n")
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}}); res.Equal {
+			t.Fatal("corrupted unrelated JSON member must fail")
+		}
+
+		b, h = mkBase()
+		h.Answers["claim"] = makeAns(rightTime, `{"code":"ISSUE_CLAIMED","error":"held by `+r4LoneCRWords+`","keep":"exact","extra":true}`+"\n")
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}}); res.Equal {
+			t.Fatal("unknown JSON member must fail")
+		}
+
+		b, h = mkBase()
+		h.Tables["events"] = []r4TableRow{{Key: "id=1", Columns: map[string]any{"state": "failed"}}}
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}}); res.Equal {
+			t.Fatal("corrupted unrelated table column must fail")
+		}
+
+		b, h = mkBase()
+		h.Logs["dispatch"] = []r4LogEntry{{Attrs: map[string]any{"level": "WARN", "route": "/claim", "extra": "1"}, Window: window}}
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}}); res.Equal {
+			t.Fatal("extra log attribute must fail")
+		}
+
+		b, h = mkBase()
+		h.Probes["listener_sends"] = 2
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}}); res.Equal {
+			t.Fatal("changed probe count must fail")
+		}
+
+		b, h = mkBase()
+		b.Tables["events"][0].Columns["publish_error"] = nil
+		h.Tables["events"][0].Columns["publish_error"] = nil
+		absentNullPerm := r4PermittedTransform{RuleID: "D32/null", Location: r4TableLocation("events", "id=1", "publish_error"), Kind: r4TransformWholeIdentifier}
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm, absentNullPerm}}); res.Equal {
+			t.Fatal("null -> null at permitted location without AllowAbsent must fail")
+		}
+		absentNullPerm.AllowAbsent = true
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm, absentNullPerm}}); !res.Equal {
+			t.Fatalf("null -> null with AllowAbsent=true must pass: %v", res.Differences)
+		}
+
+		b, h = mkBase()
+		missingPerm := r4PermittedTransform{RuleID: "D32/missing", Location: r4TableLocation("events", "id=1", "missing_col"), Kind: r4TransformWholeIdentifier}
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm, missingPerm}}); res.Equal {
+			t.Fatal("missing -> missing at permitted location without AllowAbsent must fail")
+		}
+		missingPerm.AllowAbsent = true
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm, missingPerm}}); !res.Equal {
+			t.Fatalf("missing -> missing with AllowAbsent=true must pass: %v", res.Differences)
+		}
+	})
+}
+
+type r4TransformKind string
+
+const (
+	r4TransformWholeIdentifier       r4TransformKind = "whole-identifier-words"
+	r4TransformRequestPath           r4TransformKind = "request-path-words"
+	r4TransformLoneCRToLF            r4TransformKind = "lone-cr-to-lf"
+	r4TransformBoundedReconcileView  r4TransformKind = "bounded-reconcile-view"
+	r4TransformUnfilledSuccessorLink r4TransformKind = "unfilled-successor-link"
+	r4TransformAccessLogPath         r4TransformKind = "access-log-path"
+	r4TransformQuotedQuestionWords   r4TransformKind = "quoted-question-words"
+)
+
+const (
+	r4LoneCRWords         = "a value that holds a lone carriage return"
+	r4LoneCRPathWords     = "a path that holds a lone carriage return"
+	r4QuotedQuestionWords = "a question that holds a lone carriage return"
+)
+
+type r4LocationKind string
+
+const (
+	r4LocJSONPath     r4LocationKind = "json-path"
+	r4LocHeader       r4LocationKind = "header"
+	r4LocTableColumn  r4LocationKind = "table-column"
+	r4LocLogAttribute r4LocationKind = "log-attribute"
+)
+
+type r4Location struct {
+	Kind       r4LocationKind
+	Answer     string
+	Path       string
+	Header     string
+	Table      string
+	PrimaryKey string
+	Column     string
+	LogStream  string
+	LogIndex   int
+	Attribute  string
+}
+
+func r4JSONLocation(answer, path string) r4Location {
+	return r4Location{Kind: r4LocJSONPath, Answer: answer, Path: path}
+}
+
+func r4HeaderLocation(answer, header string) r4Location {
+	return r4Location{Kind: r4LocHeader, Answer: answer, Header: http.CanonicalHeaderKey(header)}
+}
+
+func r4TableLocation(table, primaryKey, column string) r4Location {
+	return r4Location{Kind: r4LocTableColumn, Table: table, PrimaryKey: primaryKey, Column: column}
+}
+
+func r4LogLocation(stream string, index int, attribute string) r4Location {
+	return r4Location{Kind: r4LocLogAttribute, LogStream: stream, LogIndex: index, Attribute: attribute}
+}
+
+func (l r4Location) canonicalPath() string {
+	switch l.Kind {
+	case r4LocJSONPath:
+		return fmt.Sprintf("answer:%s:%s", l.Answer, l.Path)
+	case r4LocHeader:
+		return fmt.Sprintf("answer:%s:header:%s", l.Answer, http.CanonicalHeaderKey(l.Header))
+	case r4LocTableColumn:
+		return fmt.Sprintf("table:%s[%s].%s", l.Table, l.PrimaryKey, l.Column)
+	case r4LocLogAttribute:
+		return fmt.Sprintf("log:%s[%d].%s", l.LogStream, l.LogIndex, l.Attribute)
+	default:
+		return fmt.Sprintf("unknown-location:%s", l.Kind)
+	}
+}
+
+type r4PermittedTransform struct {
+	RuleID      string
+	Location    r4Location
+	Kind        r4TransformKind
+	Slot        string
+	Quoted      bool
+	Expected    string
+	AllowAbsent bool
+}
+
+type r4TableRow struct {
+	Key     string
+	Columns map[string]any
+}
+
+type r4LogEntry struct {
+	Attrs  map[string]any
+	Window identifierTimeWindow
+}
+
+type r4Observation struct {
+	Role    string
+	Answers map[string]identifierObservedAnswer
+	Tables  map[string][]r4TableRow
+	Logs    map[string][]r4LogEntry
+	Probes  map[string]int64
+	Window  identifierTimeWindow
+}
+
+type r4ComparisonConfig struct {
+	Mode              identifierComparisonMode
+	IDBinder          *identifierIDBinder
+	AnswerConfigs     map[string]identifierComparisonConfig
+	TableIDPaths      map[string]string
+	TableTimestamps   map[string]identifierTimestampBinding
+	LogIDAttrs        map[string]string
+	LogTimestampAttrs map[string]identifierTimestampBinding
+	LogRunScopedAttrs map[string]func(left, right string) error
+	CompatRules       []identifierCompatibilityRule
+	Permitted         []r4PermittedTransform
+}
+
+type r4TripleComparisonResult struct {
+	BToH       identifierComparisonResult
+	WToB       *identifierComparisonResult
+	WObserved  bool
+	CompatList string
+}
+
+func parseR4LogEntries(lines []string, window identifierTimeWindow) []r4LogEntry {
+	out := make([]r4LogEntry, 0, len(lines))
+	for _, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		attrs := map[string]any{}
+		if strings.HasPrefix(trimmed, "{") {
+			if decoded, err := decodeStrictJSON([]byte(trimmed)); err == nil {
+				if obj, ok := decoded.(map[string]any); ok {
+					attrs = obj
+				}
+			}
+		}
+		if len(attrs) == 0 {
+			for k, v := range parseSlogTextLine(trimmed) {
+				attrs[k] = v
+			}
+		}
+		out = append(out, r4LogEntry{Attrs: attrs, Window: window})
+	}
+	return out
+}
+
+func compareR4BToH(b, h r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
+	cfg.Mode = compareBToH
+	return compareR4Observations(b, h, cfg)
+}
+
+func compareR4WToB(w, b r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
+	cfg.Mode = compareWToB
+	return compareR4Observations(w, b, cfg)
+}
+
+func compareR4Triple(w *r4Observation, b, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) r4TripleComparisonResult {
+	out := r4TripleComparisonResult{
+		BToH: compareR4BToH(b, h, bToHCfg),
+	}
+	if w != nil {
+		wb := compareR4WToB(*w, b, wToBCfg)
+		out.WToB = &wb
+		out.WObserved = true
+		out.CompatList = wb.CompatList
+	}
+	return out
+}
+
+func logR4ComparisonSummary(t *testing.T, caseID string, result r4TripleComparisonResult) {
+	t.Helper()
+	wStatus := "unobserved"
+	if result.WObserved && result.WToB != nil {
+		wStatus = fmt.Sprintf("equal=%t bindings=%d diffs=%d compat=%s",
+			result.WToB.Equal, len(result.WToB.Bindings), len(result.WToB.Differences), result.CompatList)
+	}
+	t.Logf("r4-compare case=%s b_to_h(equal=%t bindings=%d diffs=%d) w_to_b(%s)",
+		caseID, result.BToH.Equal, len(result.BToH.Bindings), len(result.BToH.Differences), wStatus)
+}
+
+func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
+	res := identifierComparisonResult{Mode: cfg.Mode}
+	if cfg.Mode == compareWToB || cfg.Mode == compareWToH {
+		res.CompatList = wToBCompatibilityListV1Version
+	}
+	if cfg.Mode == compareBToH && len(cfg.CompatRules) > 0 {
+		res.Differences = append(res.Differences, "b-to-h R4 comparison forbids w-to-b compatibility rules")
+		return res
+	}
+	if cfg.Mode == compareWToB && len(cfg.Permitted) > 0 {
+		res.Differences = append(res.Differences, "w-to-b R4 comparison forbids R4 permitted transformations")
+		return res
+	}
+	for _, rule := range cfg.CompatRules {
+		if rule.Version != wToBCompatibilityListV1Version {
+			res.Differences = append(res.Differences, fmt.Sprintf("compat rule %s has unapproved version %q, want %q", rule.ID, rule.Version, wToBCompatibilityListV1Version))
+		}
+	}
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+
+	used := make([]bool, len(cfg.Permitted))
+	answerPerms := map[string][]identifierR4Permission{}
+	tablePerms := map[string]map[string]identifierR4Permission{}
+	logPerms := map[string]map[int]map[string]int{}
+	seenLoc := map[string]bool{}
+
+	for idx, perm := range cfg.Permitted {
+		canon := perm.Location.canonicalPath()
+		if seenLoc[canon] {
+			res.Differences = append(res.Differences, fmt.Sprintf("duplicate permitted R4 location %s", canon))
+			continue
+		}
+		seenLoc[canon] = true
+		i, p := idx, perm
+		makeCheck := func(lv, rv any) error {
+			used[i] = true
+			return verifyR4Transform(p, lv, rv)
+		}
+		switch perm.Location.Kind {
+		case r4LocJSONPath:
+			answerPerms[perm.Location.Answer] = append(answerPerms[perm.Location.Answer], identifierR4Permission{
+				RuleID: perm.RuleID, Path: perm.Location.Path, Check: makeCheck,
+			})
+		case r4LocHeader:
+			answerPerms[perm.Location.Answer] = append(answerPerms[perm.Location.Answer], identifierR4Permission{
+				RuleID: perm.RuleID, Path: "header:" + http.CanonicalHeaderKey(perm.Location.Header), Check: makeCheck,
+			})
+		case r4LocTableColumn:
+			if tablePerms[perm.Location.Table] == nil {
+				tablePerms[perm.Location.Table] = map[string]identifierR4Permission{}
+			}
+			tablePerms[perm.Location.Table][canon] = identifierR4Permission{
+				RuleID: perm.RuleID, Path: canon, Check: makeCheck,
+			}
+		case r4LocLogAttribute:
+			if logPerms[perm.Location.LogStream] == nil {
+				logPerms[perm.Location.LogStream] = map[int]map[string]int{}
+			}
+			if logPerms[perm.Location.LogStream][perm.Location.LogIndex] == nil {
+				logPerms[perm.Location.LogStream][perm.Location.LogIndex] = map[string]int{}
+			}
+			logPerms[perm.Location.LogStream][perm.Location.LogIndex][perm.Location.Attribute] = i
+		default:
+			res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 rule %s has unsupported location kind %q", perm.RuleID, perm.Location.Kind))
+		}
+	}
+
+	compareR4Answers(left, right, cfg, answerPerms, &res)
+	compareR4Tables(left, right, cfg, tablePerms, &res)
+	compareR4Logs(left, right, cfg, logPerms, used, &res)
+	compareEffectCounters(left.Probes, right.Probes, &res)
+
+	for i, perm := range cfg.Permitted {
+		if used[i] {
+			continue
+		}
+		if perm.AllowAbsent {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{
+				Path: perm.Location.canonicalPath(), Kind: "r4-transform-absent", Source: perm.RuleID,
+			})
+			continue
+		}
+		res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 location %s (%s) was absent on both %s and %s",
+			perm.Location.canonicalPath(), perm.RuleID, left.Role, right.Role))
+	}
+
+	res.Equal = len(res.Differences) == 0
+	return res
+}
+
+func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerPerms map[string][]identifierR4Permission, res *identifierComparisonResult) {
+	names := sortedMapKeys(left.Answers, right.Answers)
+	for _, name := range names {
+		lAns, lOK := left.Answers[name]
+		rAns, rOK := right.Answers[name]
+		if !lOK || !rOK {
+			res.Differences = append(res.Differences, fmt.Sprintf("answer:%s presence mismatch: left=%t right=%t", name, lOK, rOK))
+			continue
+		}
+		ansCfg := cfg.AnswerConfigs[name]
+		ansCfg.Mode = cfg.Mode
+		if ansCfg.IDBinder == nil {
+			ansCfg.IDBinder = cfg.IDBinder
+		}
+		if len(cfg.CompatRules) > 0 {
+			ansCfg.CompatRules = append(slices.Clone(cfg.CompatRules), ansCfg.CompatRules...)
+		}
+		if perms := answerPerms[name]; len(perms) > 0 {
+			ansCfg.R4Permissions = append(slices.Clone(ansCfg.R4Permissions), perms...)
+		}
+		ansRes := compareIdentifierAnswers(lAns, rAns, ansCfg)
+		for _, b := range ansRes.Bindings {
+			b.Path = "answer:" + name + ":" + b.Path
+			res.Bindings = append(res.Bindings, b)
+		}
+		for _, d := range ansRes.Differences {
+			res.Differences = append(res.Differences, fmt.Sprintf("answer:%s: %s", name, d))
+		}
+	}
+}
+
+func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePerms map[string]map[string]identifierR4Permission, res *identifierComparisonResult) {
+	tables := sortedMapKeys(left.Tables, right.Tables)
+	for _, table := range tables {
+		lRows, lOK := left.Tables[table]
+		rRows, rOK := right.Tables[table]
+		if !lOK || !rOK {
+			res.Differences = append(res.Differences, fmt.Sprintf("table:%s presence mismatch: left=%t right=%t", table, lOK, rOK))
+			continue
+		}
+		lByKey, lDup := indexR4TableRows(lRows)
+		rByKey, rDup := indexR4TableRows(rRows)
+		if lDup != "" {
+			res.Differences = append(res.Differences, fmt.Sprintf("table:%s duplicate left primary key %q", table, lDup))
+			continue
+		}
+		if rDup != "" {
+			res.Differences = append(res.Differences, fmt.Sprintf("table:%s duplicate right primary key %q", table, rDup))
+			continue
+		}
+
+		lKeys := make([]string, 0, len(lByKey))
+		for k := range lByKey {
+			lKeys = append(lKeys, k)
+		}
+		slices.Sort(lKeys)
+		matchedRight := map[string]bool{}
+
+		for _, lKey := range lKeys {
+			lRow := lByKey[lKey]
+			rKey, ok := resolveR4RightRowKey(lKey, rByKey, cfg.IDBinder)
+			if !ok {
+				res.Differences = append(res.Differences, fmt.Sprintf("table:%s[%s] missing on right", table, lKey))
+				continue
+			}
+			if matchedRight[rKey] {
+				res.Differences = append(res.Differences, fmt.Sprintf("table:%s[%s] non-bijective row key match to %s", table, lKey, rKey))
+				continue
+			}
+			matchedRight[rKey] = true
+			if rKey != lKey {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{
+					Path: fmt.Sprintf("table:%s[%s]", table, lKey), Kind: "bound-row-key", Source: lKey + "->" + rKey,
+				})
+			}
+			rRow := rByKey[rKey]
+			rowRoot := fmt.Sprintf("table:%s[%s]", table, lKey)
+			rowCfg := identifierComparisonConfig{
+				Mode:           cfg.Mode,
+				IDBinder:       cfg.IDBinder,
+				IDPaths:        expandR4TablePaths(table, rowRoot, cfg.TableIDPaths),
+				TimestampPaths: expandR4TablePaths(table, rowRoot, cfg.TableTimestamps),
+			}
+			lObs := identifierObservedAnswer{Window: left.Window}
+			rObs := identifierObservedAnswer{Window: right.Window}
+			compareJSONValues(rowRoot, lRow.Columns, rRow.Columns, lObs, rObs, rowCfg, tablePerms[table], res)
+		}
+
+		rKeys := make([]string, 0, len(rByKey))
+		for k := range rByKey {
+			if !matchedRight[k] {
+				rKeys = append(rKeys, k)
+			}
+		}
+		slices.Sort(rKeys)
+		for _, extra := range rKeys {
+			res.Differences = append(res.Differences, fmt.Sprintf("table:%s[%s] unexpected extra row on right", table, extra))
+		}
+	}
+}
+
+func indexR4TableRows(rows []r4TableRow) (map[string]r4TableRow, string) {
+	byKey := make(map[string]r4TableRow, len(rows))
+	for _, row := range rows {
+		if _, exists := byKey[row.Key]; exists {
+			return nil, row.Key
+		}
+		byKey[row.Key] = row
+	}
+	return byKey, ""
+}
+
+func resolveR4RightRowKey(leftKey string, rightByKey map[string]r4TableRow, binder *identifierIDBinder) (string, bool) {
+	if _, ok := rightByKey[leftKey]; ok {
+		return leftKey, true
+	}
+	if binder == nil {
+		return "", false
+	}
+	if mapped, ok := binder.leftToRight[leftKey]; ok {
+		if _, exists := rightByKey[mapped]; exists {
+			return mapped, true
+		}
+	}
+	parts := strings.Split(leftKey, ",")
+	changed := false
+	for i, part := range parts {
+		k, v, hasEq := strings.Cut(part, "=")
+		if !hasEq {
+			continue
+		}
+		if mapped, ok := binder.leftToRight[v]; ok {
+			parts[i] = k + "=" + mapped
+			changed = true
+		}
+	}
+	if changed {
+		candidate := strings.Join(parts, ",")
+		if _, exists := rightByKey[candidate]; exists {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func expandR4TablePaths[T any](table, rowRoot string, src map[string]T) map[string]T {
+	if len(src) == 0 {
+		return nil
+	}
+	out := map[string]T{}
+	prefix := table + "."
+	for k, v := range src {
+		if strings.HasPrefix(k, rowRoot+".") {
+			out[k] = v
+		} else if suffix, ok := strings.CutPrefix(k, prefix); ok {
+			out[rowRoot+"."+suffix] = v
+		}
+	}
+	return out
+}
+
+func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms map[string]map[int]map[string]int, used []bool, res *identifierComparisonResult) {
+	streams := sortedMapKeys(left.Logs, right.Logs)
+	for _, stream := range streams {
+		lEntries, lOK := left.Logs[stream]
+		rEntries, rOK := right.Logs[stream]
+		if !lOK || !rOK {
+			res.Differences = append(res.Differences, fmt.Sprintf("log:%s presence mismatch: left=%t right=%t", stream, lOK, rOK))
+			continue
+		}
+		if len(lEntries) != len(rEntries) {
+			res.Differences = append(res.Differences, fmt.Sprintf("log:%s line count mismatch: left=%d right=%d", stream, len(lEntries), len(rEntries)))
+			continue
+		}
+		for idx := range lEntries {
+			lEntry := lEntries[idx]
+			rEntry := rEntries[idx]
+			lWin := lEntry.Window
+			if lWin.Start.IsZero() && lWin.End.IsZero() {
+				lWin = left.Window
+			}
+			rWin := rEntry.Window
+			if rWin.Start.IsZero() && rWin.End.IsZero() {
+				rWin = right.Window
+			}
+			attrs := sortedMapKeys(lEntry.Attrs, rEntry.Attrs)
+			for _, attr := range attrs {
+				path := fmt.Sprintf("log:%s[%d].%s", stream, idx, attr)
+				lVal, lHas := lEntry.Attrs[attr]
+				rVal, rHas := rEntry.Attrs[attr]
+
+				if permIdx, hasPerm := logPerms[stream][idx][attr]; hasPerm {
+					used[permIdx] = true
+					perm := cfg.Permitted[permIdx]
+					var lv, rv any
+					if lHas {
+						lv = lVal
+					}
+					if rHas {
+						rv = rVal
+					}
+					if err := verifyR4Transform(perm, lv, rv); err != nil {
+						res.Differences = append(res.Differences, fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err))
+					} else {
+						res.Bindings = append(res.Bindings, identifierBindingRecord{
+							Path: path, Kind: "r4-transform:" + string(perm.Kind), Source: perm.RuleID,
+						})
+					}
+					continue
+				}
+				if !lHas || !rHas {
+					res.Differences = append(res.Differences, fmt.Sprintf("%s presence mismatch: left=%t right=%t", path, lHas, rHas))
+					continue
+				}
+				attrKey := stream + "." + attr
+				if tsBind, ok := cfg.LogTimestampAttrs[attrKey]; ok {
+					compareTimestampValue(path, lVal, rVal, lWin, rWin, tsBind, res)
+					continue
+				}
+				if idSrc, ok := cfg.LogIDAttrs[attrKey]; ok {
+					compareBoundIDValue(path, lVal, rVal, idSrc, cfg.IDBinder, res)
+					continue
+				}
+				if checkFn, ok := cfg.LogRunScopedAttrs[attrKey]; ok {
+					ls, lStr := lVal.(string)
+					rs, rStr := rVal.(string)
+					if !lStr || !rStr {
+						res.Differences = append(res.Differences, fmt.Sprintf("%s run-scoped attr expects strings: left=%T right=%T", path, lVal, rVal))
+						continue
+					}
+					if err := checkFn(ls, rs); err != nil {
+						res.Differences = append(res.Differences, fmt.Sprintf("%s run-scoped binding failed: %v", path, err))
+					} else {
+						res.Bindings = append(res.Bindings, identifierBindingRecord{
+							Path: path, Kind: "log-run-scoped", Source: attrKey,
+						})
+					}
+					continue
+				}
+				compareJSONValues(path, lVal, rVal, identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin},
+					identifierComparisonConfig{Mode: cfg.Mode, IDBinder: cfg.IDBinder}, nil, res)
+			}
+		}
+	}
+}
+
+func verifyR4Transform(perm r4PermittedTransform, left, right any) error {
+	if left == nil && right == nil {
+		if perm.AllowAbsent {
+			return nil
+		}
+		return fmt.Errorf("absent/null on both B and H without AllowAbsent")
+	}
+	if left == nil || right == nil {
+		return fmt.Errorf("presence mismatch: left_nil=%t right_nil=%t", left == nil, right == nil)
+	}
+	bVal, bOK := left.(string)
+	hVal, hOK := right.(string)
+	if !bOK || !hOK {
+		return fmt.Errorf("expected string values, got left=%T right=%T", left, right)
+	}
+	wantH, err := computeR4Expected(perm, bVal)
+	if err != nil {
+		return err
+	}
+	if hVal == bVal {
+		return fmt.Errorf("H equals B at permitted location (missing R4 %s protection; sha256=%s len=%d)",
+			perm.Kind, sha256HexString(hVal)[:16], len(hVal))
+	}
+	if hVal != wantH {
+		return fmt.Errorf("H does not equal %s(B) (b_sha=%s b_len=%d h_sha=%s h_len=%d want_sha=%s want_len=%d)",
+			perm.Kind, sha256HexString(bVal)[:16], len(bVal), sha256HexString(hVal)[:16], len(hVal), sha256HexString(wantH)[:16], len(wantH))
+	}
+	return nil
+}
+
+func computeR4Expected(perm r4PermittedTransform, bVal string) (string, error) {
+	switch perm.Kind {
+	case r4TransformWholeIdentifier:
+		return computeR4PlaceholderExpected(bVal, perm.Slot, perm.Quoted, r4LoneCRWords)
+	case r4TransformRequestPath:
+		return computeR4PlaceholderExpected(bVal, perm.Slot, perm.Quoted, r4LoneCRPathWords)
+	case r4TransformLoneCRToLF:
+		if perm.Slot == "" {
+			if !r4StringHoldsLoneCR(bVal) {
+				return "", fmt.Errorf("B value holds no lone CR (sha256=%s len=%d)", sha256HexString(bVal)[:16], len(bVal))
+			}
+			return r4StringLoneCRToLF(bVal), nil
+		}
+		if !r4StringHoldsLoneCR(perm.Slot) {
+			return "", fmt.Errorf("declared lone-cr-to-lf slot holds no lone CR")
+		}
+		needle, repl := perm.Slot, r4StringLoneCRToLF(perm.Slot)
+		if perm.Quoted {
+			needle = strconv.Quote(needle)
+			repl = strconv.Quote(repl)
+		}
+		if !strings.Contains(bVal, needle) {
+			return "", fmt.Errorf("B value does not contain declared lone-cr-to-lf slot (b_sha=%s)", sha256HexString(bVal)[:16])
+		}
+		return strings.ReplaceAll(bVal, needle, repl), nil
+	case r4TransformBoundedReconcileView:
+		if perm.Expected == "" {
+			return "", fmt.Errorf("bounded-reconcile-view requires non-empty Expected")
+		}
+		if r4StringHoldsLoneCR(perm.Expected) || !strings.Contains(perm.Expected, r4LoneCRPathWords) {
+			return "", fmt.Errorf("bounded-reconcile-view Expected must contain LoneCRPathWords and no lone CR")
+		}
+		if perm.Slot != "" {
+			if !strings.Contains(bVal, perm.Slot) {
+				return "", fmt.Errorf("B value does not contain declared bounded-reconcile-view slot (b_sha=%s)", sha256HexString(bVal)[:16])
+			}
+			return strings.ReplaceAll(bVal, perm.Slot, perm.Expected), nil
+		}
+		return perm.Expected, nil
+	case r4TransformUnfilledSuccessorLink:
+		if perm.Expected == "" || !strings.HasPrefix(perm.Expected, "</") ||
+			!strings.Contains(perm.Expected, `>; rel="successor-version"`) ||
+			!strings.Contains(perm.Expected, "{") || !strings.Contains(perm.Expected, "}") ||
+			r4StringHoldsLoneCR(perm.Expected) || strings.Contains(strings.ToLower(perm.Expected), "%0d") {
+			return "", fmt.Errorf("unfilled-successor-link Expected is not a clean template successor Link")
+		}
+		if !strings.HasPrefix(bVal, "</") || !strings.Contains(bVal, `>; rel="successor-version"`) {
+			return "", fmt.Errorf("B value is not a successor-version Link header")
+		}
+		return perm.Expected, nil
+	case r4TransformAccessLogPath:
+		if perm.Expected == "" || r4StringHoldsLoneCR(perm.Expected) ||
+			(perm.Expected != "-" && !strings.HasPrefix(perm.Expected, "/")) {
+			return "", fmt.Errorf("access-log-path Expected must be '-' or a route pattern starting with '/'")
+		}
+		return perm.Expected, nil
+	case r4TransformQuotedQuestionWords:
+		return computeR4QuotedQuestionExpected(bVal, perm.Slot)
+	default:
+		return "", fmt.Errorf("unknown R4 transform kind %q", perm.Kind)
+	}
+}
+
+func computeR4PlaceholderExpected(bVal, slot string, quoted bool, words string) (string, error) {
+	if slot == "" {
+		if !r4StringHoldsLoneCR(bVal) {
+			return "", fmt.Errorf("B value holds no lone CR (sha256=%s len=%d)", sha256HexString(bVal)[:16], len(bVal))
+		}
+		return words, nil
+	}
+	if !r4StringHoldsLoneCR(slot) {
+		return "", fmt.Errorf("declared slot holds no lone CR")
+	}
+	needle, repl := slot, words
+	if quoted {
+		needle = strconv.Quote(needle)
+		repl = strconv.Quote(repl)
+	}
+	if !strings.Contains(bVal, needle) {
+		return "", fmt.Errorf("B value does not contain declared lone-CR slot (b_sha=%s)", sha256HexString(bVal)[:16])
+	}
+	return strings.ReplaceAll(bVal, needle, repl), nil
+}
+
+func computeR4QuotedQuestionExpected(bVal, slot string) (string, error) {
+	quotedPlaceholder := strconv.Quote(r4QuotedQuestionWords)
+	if slot != "" {
+		if r4StringHoldsLoneCR(slot) {
+			quotedSlot := strconv.Quote(slot)
+			if strings.Contains(bVal, quotedSlot) {
+				return strings.ReplaceAll(bVal, quotedSlot, quotedPlaceholder), nil
+			}
+		}
+		if r4RawQuotedHasLoneCR(slot) && strings.Contains(bVal, slot) {
+			return strings.ReplaceAll(bVal, slot, quotedPlaceholder), nil
+		}
+		return "", fmt.Errorf("B value does not contain declared lone-CR quoted question slot (b_sha=%s)", sha256HexString(bVal)[:16])
+	}
+	start := 0
+	if idx := strings.Index(bVal, `asking "`); idx >= 0 {
+		start = idx + len("asking ")
+	} else if !strings.HasPrefix(bVal, `"`) {
+		return "", fmt.Errorf("B value does not contain a quoted approval question (b_sha=%s)", sha256HexString(bVal)[:16])
+	}
+	rest := bVal[start:]
+	if quoted, err := strconv.QuotedPrefix(rest); err == nil {
+		unq, err := strconv.Unquote(quoted)
+		if err != nil || !r4StringHoldsLoneCR(unq) {
+			return "", fmt.Errorf("quoted approval question on B holds no lone CR (b_sha=%s)", sha256HexString(bVal)[:16])
+		}
+		return bVal[:start] + quotedPlaceholder + rest[len(quoted):], nil
+	}
+	end := strings.Index(rest[1:], `"`)
+	if end < 0 {
+		return "", fmt.Errorf("unterminated quoted approval question on B (b_sha=%s)", sha256HexString(bVal)[:16])
+	}
+	seg := rest[:end+2]
+	if !r4RawQuotedHasLoneCR(seg) {
+		return "", fmt.Errorf("undecodable quoted segment on B holds no lone \\r escape (b_sha=%s)", sha256HexString(bVal)[:16])
+	}
+	return bVal[:start] + quotedPlaceholder + rest[len(seg):], nil
+}
+
+func r4StringHoldsLoneCR(s string) bool {
+	for i := range len(s) {
+		if s[i] == '\r' && (i+1 == len(s) || s[i+1] != '\n') {
+			return true
+		}
+	}
+	return false
+}
+
+func r4StringLoneCRToLF(s string) string {
+	if !r4StringHoldsLoneCR(s) {
+		return s
+	}
+	out := []byte(s)
+	for i := range len(out) {
+		if s[i] == '\r' && (i+1 == len(s) || s[i+1] != '\n') {
+			out[i] = '\n'
+		}
+	}
+	return string(out)
+}
+
+func r4RawQuotedHasLoneCR(seg string) bool {
+	for i := 0; i+1 < len(seg); i++ {
+		if seg[i] != '\\' {
+			continue
+		}
+		if seg[i+1] == 'r' && !strings.HasPrefix(seg[i+2:], `\n`) {
+			return true
+		}
+		i++
+	}
+	return false
+}
+
+func sortedMapKeys[V any](a, b map[string]V) []string {
+	seen := make(map[string]struct{}, len(a)+len(b))
+	for k := range a {
+		seen[k] = struct{}{}
+	}
+	for k := range b {
+		seen[k] = struct{}{}
+	}
+	keys := make([]string, 0, len(seen))
+	for k := range seen {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }
