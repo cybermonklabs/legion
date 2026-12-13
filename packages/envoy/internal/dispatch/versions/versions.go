@@ -29,10 +29,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // Querier is the minimal pgx query interface that *store.Pool and pgx.Tx both implement.
@@ -473,8 +475,7 @@ func wrapReadError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "XX001" {
+	if sqlstate.ReadSQLState(err).Is(pgerrcode.DataCorrupted) {
 		return fmt.Errorf("%w: %w", ErrCorruptVersion, err)
 	}
 	return err

@@ -8,9 +8,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // faultSentinels name common server faults by fixed messages, most particular first.
@@ -58,7 +57,7 @@ func LoggedFault(err error) slog.Value {
 	if sentinels.Len() > 0 {
 		attrs = append(attrs, slog.String("sentinel", sentinels.String()))
 	}
-	if database := store.ReadSQLState(err).PgError(); database != nil {
+	if database := sqlstate.ReadSQLState(err).PgError(); database != nil {
 		attrs = append(attrs, slog.String("sqlstate", database.Code))
 		if database.ConstraintName != "" {
 			attrs = append(attrs, slog.String("constraint", database.ConstraintName))

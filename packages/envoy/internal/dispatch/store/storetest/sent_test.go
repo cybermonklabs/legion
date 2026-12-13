@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -117,7 +117,7 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 			&pgproto3.ParseComplete{}, &pgproto3.BindComplete{},
 			&pgproto3.ErrorResponse{Severity: "ERROR", Code: pgerrcode.InFailedSQLTransaction, Message: "current transaction is aborted"},
 			&pgproto3.ReadyForQuery{TxStatus: 'E'})...), 1)
-	if got := sent.Statements(); len(got) != 1 || !got[0].Failed || !store.SQLStateOf(got[0].Code).Is(pgerrcode.InFailedSQLTransaction) || got[0].SQL != query || len(sent.Blind()) != 0 {
+	if got := sent.Statements(); len(got) != 1 || !got[0].Failed || !sqlstate.SQLStateOf(got[0].Code).Is(pgerrcode.InFailedSQLTransaction) || got[0].SQL != query || len(sent.Blind()) != 0 {
 		t.Fatalf("an Execute the server refused: recorded %+v, blind %v; want it recorded as failed, with its code", got, sent.Blind())
 	}
 }
@@ -474,7 +474,7 @@ func TestSentStatementsKeepThePortalARefusedBindNames(t *testing.T) {
 					case *pgproto3.ReadyForQuery:
 						matches := code == ""
 						if refusal != "" {
-							matches = store.SQLStateOf(code).Is(refusal)
+							matches = sqlstate.SQLStateOf(code).Is(refusal)
 						}
 						if !matches {
 							t.Fatalf("control: the server refused with the code %q, want %q", code, refusal)
@@ -893,7 +893,7 @@ func TestSentStatementsCountOnceACopyAnotherMessageEnds(t *testing.T) {
 				}
 				if refusal, refused := message.(*pgproto3.ErrorResponse); refused {
 					index := len(answers)
-					if index < len(wantSeverities) && refusal.Severity == wantSeverities[index] && store.SQLStateOf(refusal.Code).Is(pgerrcode.ProtocolViolation) {
+					if index < len(wantSeverities) && refusal.Severity == wantSeverities[index] && sqlstate.SQLStateOf(refusal.Code).Is(pgerrcode.ProtocolViolation) {
 						matched++
 					}
 					answers = append(answers, refusal.Severity+" "+refusal.Code)
@@ -966,7 +966,7 @@ func TestSentStatementsCountAStatementAFatalErrorEnds(t *testing.T) {
 				t.Fatalf("terminate the query's backend: %v, terminated %v", err, terminated)
 			}
 			err = testwait.Receive(t, "the query's end once its backend was terminated", ended)
-			state := store.ReadSQLState(err)
+			state := sqlstate.ReadSQLState(err)
 			if !state.Is(pgerrcode.AdminShutdown) || state.PgError().Severity != "FATAL" {
 				t.Fatalf("control: the query ended with %v, want the server's FATAL %s", err, pgerrcode.AdminShutdown)
 			}
@@ -975,7 +975,7 @@ func TestSentStatementsCountAStatementAFatalErrorEnds(t *testing.T) {
 				t.Fatalf("recorded the query %d run and %d statements refused, blind %v; want 0, 1 and nothing it could not read", ran, refused, sent.Blind())
 			}
 			for _, statement := range sent.Statements()[before:] {
-				if statement.Failed && (statement.SQL != scenario.query || !store.SQLStateOf(statement.Code).Is(pgerrcode.AdminShutdown)) {
+				if statement.Failed && (statement.SQL != scenario.query || !sqlstate.SQLStateOf(statement.Code).Is(pgerrcode.AdminShutdown)) {
 					t.Errorf("recorded the refusal of %q with the code %s, want the query's, with %s", statement.SQL, statement.Code, pgerrcode.AdminShutdown)
 				}
 			}

@@ -14,13 +14,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -1266,7 +1267,7 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		if sqlstate.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
 			t.Fatalf("deadlock (%s): %v", pgerrcode.DeadlockDetected, err)
 		}
 		t.Fatalf("opposite-order bump failed: %v", err)

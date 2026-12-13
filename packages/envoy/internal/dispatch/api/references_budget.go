@@ -8,12 +8,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // referencesClosureBound is the budget every statement of one GET of an issue's references shares
@@ -167,5 +167,5 @@ func setStatementBudget(ctx context.Context, tx pgx.Tx, left time.Duration) erro
 // millisecond left for the next statement (errClosureBudgetSpent), or the context expired first.
 func closureBoundHit(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errClosureBudgetSpent) ||
-		store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+		sqlstate.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }

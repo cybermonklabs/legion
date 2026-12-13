@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1120,7 +1121,7 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 			t.Fatalf("begin probe: %v", err)
 		}
 		defer probe.Rollback(context.Background())
-		if _, err := probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		if _, err := probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`); !sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			t.Fatalf("second batch nowait while writer waits = %v, want SQLSTATE %s", err, pgerrcode.LockNotAvailable)
 		}
 		_ = probe.Rollback(ctx)
@@ -1617,7 +1618,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		truncErr := testwait.Receive(t, "control truncate result", truncDone)
 		_ = truncTx.Rollback(context.Background())
 
-		if !store.ReadSQLState(batchErr).Is(pgerrcode.DeadlockDetected) && !store.ReadSQLState(truncErr).Is(pgerrcode.DeadlockDetected) {
+		if !sqlstate.ReadSQLState(batchErr).Is(pgerrcode.DeadlockDetected) && !sqlstate.ReadSQLState(truncErr).Is(pgerrcode.DeadlockDetected) {
 			t.Fatalf("control reverse-order lock beside truncate: batchErr=%v, truncErr=%v; want SQLSTATE %s (deadlock detected)", batchErr, truncErr, pgerrcode.DeadlockDetected)
 		}
 		t.Logf("negative control failed as required (deadlock detected, SQLSTATE %s): batchErr=%v, truncErr=%v", pgerrcode.DeadlockDetected, batchErr, truncErr)

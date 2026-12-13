@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -1633,7 +1634,7 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 				return true
 			}
 			err, _ := attr.Value.Any().(error)
-			if failure := store.ReadSQLState(err).PgError(); failure != nil {
+			if failure := sqlstate.ReadSQLState(err).PgError(); failure != nil {
 				ended = append(ended, failure.Code)
 			} else {
 				ended = append(ended, attr.Value.String())
@@ -1641,7 +1642,7 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 			return true
 		})
 	}
-	if len(ended) == 0 || slices.ContainsFunc(ended, func(code string) bool { return !store.SQLStateOf(code).Is(pgerrcode.LockNotAvailable) }) {
+	if len(ended) == 0 || slices.ContainsFunc(ended, func(code string) bool { return !sqlstate.SQLStateOf(code).Is(pgerrcode.LockNotAvailable) }) {
 		t.Errorf("the scoped search's reads of the fill's progress row behind an ACCESS EXCLUSIVE lock ended with %q, want each to end at its own lock bound (embeddingProjectKeysFilledLockWait), lock_not_available (%s): a read the statement bound ends (%s) waited out the 15 s the server allows a meaning statement",
 			ended, pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled)
 	}

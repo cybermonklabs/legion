@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -960,7 +961,7 @@ const failingProofStoreMessage = "terminating connection due to administrator co
 type failingProofStore struct{}
 
 func (failingProofStore) CheckAndSetDPoPProofUsed(context.Context, string, string, string, string, string, time.Time) (bool, error) {
-	return false, fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Severity: "FATAL", Code: "57P01", Message: failingProofStoreMessage})
+	return false, fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Severity: "FATAL", Code: pgerrcode.AdminShutdown, Message: failingProofStoreMessage})
 }
 
 // blockingProofStore is a DPoP replay store that never answers: each spend says it arrived on
@@ -1020,7 +1021,7 @@ func TestAProofStoreThatFailsGets503ProofStoreUnavailable(t *testing.T) {
 		t.Fatalf("the broker was asked %d times, want once: its answer came before the spend", rig.broker.Count())
 	}
 	lines := logged.String()
-	if !strings.Contains(lines, proofStoreLine) || !strings.Contains(lines, `reason="sqlstate 57P01"`) {
+	if !strings.Contains(lines, proofStoreLine) || !strings.Contains(lines, "reason=\"sqlstate "+pgerrcode.AdminShutdown+"\"") {
 		t.Fatalf("the log holds no line naming the proof store with the failure's class:\n%s", lines)
 	}
 	for _, unwanted := range []string{brokerUnreachableLine, "secrets broker", failingProofStoreMessage, access} {
@@ -1051,7 +1052,7 @@ func TestProofStoreFaultClassifiesCanceledBeforeTimeout(t *testing.T) {
 		{"a canceled context pgconn reports as a timeout", fmt.Errorf("record DPoP proof: %w", canceledTimeoutError{}), "canceled"},
 		{"a deadline exceeded", fmt.Errorf("record DPoP proof: %w", context.DeadlineExceeded), "timeout"},
 		{"a connect error", fmt.Errorf("record DPoP proof: %w", &pgconn.ConnectError{}), "unreachable"},
-		{"a Postgres refusal", fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Code: "57P01"}), "sqlstate 57P01"},
+		{"a Postgres refusal", fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Code: pgerrcode.AdminShutdown}), "sqlstate " + pgerrcode.AdminShutdown},
 		{"any other error", errors.New("something else"), "failed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

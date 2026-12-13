@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // The two migrations of a project's delivery-rank setting: the table project_rank_orders
@@ -207,7 +208,7 @@ func requireRankOrderTableShape(t *testing.T, database *Store) {
 		}
 	}
 	for _, value := range []string{"", "PRIORITY_FIRST", "board_rank", "priority_first "} {
-		if err := insert(value); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		if err := insert(value); !sqlstate.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 			t.Errorf("project_rank_orders answered rank_order %q with %v, want its check to refuse it (SQLSTATE %s)", value, err, pgerrcode.CheckViolation)
 		}
 	}

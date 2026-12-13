@@ -1,4 +1,5 @@
-package store
+// Package sqlstate classifies PostgreSQL errors without depending on the store or its callers.
+package sqlstate
 
 import (
 	"context"
@@ -9,6 +10,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// TransactionTimeout is transaction_timeout, which the pinned pgerrcode release does not name.
+const TransactionTimeout = "25P04"
 
 // SQLState holds the code of a Postgres error or a code recorded as text.
 // Its zero value has no code or error.

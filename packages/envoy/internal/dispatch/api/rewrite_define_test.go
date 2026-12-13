@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -1707,7 +1709,7 @@ func TestAKeyedDefineWhoseInsertConflictsKeepsItsFailureWithoutAnotherModelCall(
 			t.Parallel()
 			rig := newRewriteRigWith(t, nil, rewriteRigOptions{testHooks: true})
 			askID := rig.ask(rewriteQuestion + " The store holds it.")
-			fault := armTestConflict(t, rig.handler, http.MethodPost, path, "40001", 1,
+			fault := armTestConflict(t, rig.handler, http.MethodPost, path, pgerrcode.SerializationFailure, 1,
 				store.BeforeStatement, 1, "insert into definitions")
 			send := func() *httptest.ResponseRecorder {
 				t.Helper()
@@ -1723,7 +1725,7 @@ func TestAKeyedDefineWhoseInsertConflictsKeepsItsFailureWithoutAnotherModelCall(
 					first.Code, first.Body.String(), replayed(first))
 			}
 			trace := readTestAttempts(t, rig.handler, http.MethodPost, path)
-			if len(trace) != 1 || trace[0].CaseID != fault || trace[0].SQLState != "40001" ||
+			if len(trace) != 1 || trace[0].CaseID != fault || !sqlstate.SQLStateOf(trace[0].SQLState).Is(pgerrcode.SerializationFailure) ||
 				len(trace[0].DurableReasons) == 0 || len(trace[0].Launches) != 0 {
 				t.Fatalf("Define's attempts = %+v, want one conflict after durable work, without a detached launch", trace)
 			}

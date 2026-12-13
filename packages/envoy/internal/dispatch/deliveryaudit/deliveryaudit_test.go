@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -952,7 +953,7 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	var out bytes.Buffer
 	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
 		"select 'kept' as earlier;\ncreate table delivery_audit_wrote (id int);\n", nil, &out)
-	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
 		t.Fatalf("a script that writes: err = %v, want a refusal with SQLSTATE %s (read_only_sql_transaction)", err, pgerrcode.ReadOnlySQLTransaction)
 	}
 	if out.String() != "earlier\nkept\n" {
@@ -974,7 +975,7 @@ func TestAStatementThatFailsWritesNothingOfItsResult(t *testing.T) {
 	var out bytes.Buffer
 	err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
 		"select 1 as a;\nselect 1/(x-2) as b from generate_series(1,3) as g(x);\n", nil, &out)
-	if !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 		t.Fatalf("a statement that divides by zero: err = %v, want a *pgconn.PgError with SQLSTATE %s", err, pgerrcode.DivisionByZero)
 	}
 	if out.String() != "a\n1\n" {

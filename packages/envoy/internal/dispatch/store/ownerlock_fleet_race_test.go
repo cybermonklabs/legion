@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,7 +50,7 @@ func raceShapes(t *testing.T, s *Store, owners fleetOwners, a, b writerShape, ro
 					for _, owner := range touch {
 						committed[owner]++
 					}
-				case ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
+				case sqlstate.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
 					tally.deadlocks++
 				default:
 					tally.otherFailures++

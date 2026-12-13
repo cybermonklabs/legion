@@ -11,8 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -124,7 +125,7 @@ func TestADaemonStatusPatchThatPostgresStopsForADeadlockRunsAgain(t *testing.T) 
 
 	attempts := readBinaryWriteAttempts(t, process, http.MethodPatch, path)
 	requireBinaryAttemptRequest(t, attempts, "", 2)
-	attempts[0].requireConflict(t, "40P01", "statement", "")
+	attempts[0].requireConflict(t, pgerrcode.DeadlockDetected, "statement", "")
 	attempts[1].requireSuccess(t, http.StatusOK)
 	afterMetrics := process.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
 	requireWriteCounterDeltas(t, beforeMetrics, afterMetrics, daemonStatusRoute, 1, 0)
@@ -221,7 +222,7 @@ func requireBinaryAttemptRequest(t *testing.T, attempts []binaryWriteAttempt, pr
 
 func (a binaryWriteAttempt) requireConflict(t *testing.T, state, place, caseID string) {
 	t.Helper()
-	if a.Status != http.StatusInternalServerError || a.SQLState != state || a.CaseID != caseID || a.Place == "" || (place != "" && a.Place != place) {
+	if a.Status != http.StatusInternalServerError || !sqlstate.SQLStateOf(a.SQLState).Is(state) || a.CaseID != caseID || a.Place == "" || (place != "" && a.Place != place) {
 		t.Fatalf("failed attempt %+v, want 500 with SQLSTATE %s at %q, case %q", a, state, place, caseID)
 	}
 }

@@ -8,19 +8,21 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/rand/v2"
 	"os"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"math/rand/v2"
 )
 
 // Compile-time assertions that both *store.Pool and pgx.Tx satisfy versions.Querier.
@@ -688,9 +690,8 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			t.Errorf("%s: versions.Text = (%+v, %v), want ErrCorruptVersion", corrupt.name, stored, err)
 			continue
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "XX001" {
-			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE XX001", corrupt.name, pgErr)
+		if state := sqlstate.ReadSQLState(err); !state.Is(pgerrcode.DataCorrupted) {
+			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE "+pgerrcode.DataCorrupted, corrupt.name, state.PgError())
 		}
 	}
 }

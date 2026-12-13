@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -10,12 +9,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -220,8 +219,8 @@ func failedByProbe(t *testing.T, database *store.Store, table, moment string, wr
 	planInteractionWrite(t, database, table, moment, "fail")
 	err := write()
 	planInteractionWrite(t, database, table, moment, "")
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
+	pgErr := sqlstate.ReadSQLState(err).PgError()
+	if pgErr == nil {
 		t.Fatalf("the write failed %s its %s row answers %v, want the probe's error", moment, table, err)
 	}
 	match := probeFailure.FindStringSubmatch(pgErr.Message)

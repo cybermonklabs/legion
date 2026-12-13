@@ -2,13 +2,12 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/url"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // conversationSession is the Envoy session the conversation-owned artifact belongs to.
@@ -47,9 +46,9 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 		t.Fatalf("quiesce documents: %v", err)
 	}
 	// An issue's document keeps its project: the one-owner check refuses the row with none.
-	var pgErr *pgconn.PgError
-	if _, err := database.Pool.Exec(ctx, `update artifacts set project_key = null where id = $1`, notes.ID); !errors.As(err, &pgErr) || pgErr.ConstraintName != "artifacts_one_owner" {
-		t.Fatalf("nulling an issue document's project = %v, want artifacts_one_owner to refuse it", err)
+	_, ownerErr := database.Pool.Exec(ctx, `update artifacts set project_key = null where id = $1`, notes.ID)
+	if pgErr := sqlstate.ReadSQLState(ownerErr).PgError(); pgErr == nil || pgErr.ConstraintName != "artifacts_one_owner" {
+		t.Fatalf("nulling an issue document's project = %v, want artifacts_one_owner to refuse it", ownerErr)
 	}
 
 	var photoID, photoRefKey string

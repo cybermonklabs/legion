@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -861,7 +862,7 @@ func tablesLocked(t *testing.T, ctx context.Context, database *store.Store, pid 
 // about and its SQLSTATE says nothing to a reader on its own.
 // Nothing this store does may produce a deadlock.
 func deadlockNote(err error) string {
-	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+	if sqlstate.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
 		return " (SQLSTATE " + pgerrcode.DeadlockDetected + ": Postgres broke a lock cycle, which is the lock order being wrong)"
 	}
 	return ""

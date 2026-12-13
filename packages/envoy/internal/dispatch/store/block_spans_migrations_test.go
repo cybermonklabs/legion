@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,9 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/pgclienttest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -142,8 +141,8 @@ func requireConstraintError(t *testing.T, err error, wantConstraint string) {
 	if err == nil {
 		t.Fatalf("expected constraint error %q, got nil", wantConstraint)
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.ConstraintName != wantConstraint {
+	pgErr := sqlstate.ReadSQLState(err).PgError()
+	if pgErr == nil || pgErr.ConstraintName != wantConstraint {
 		t.Fatalf("error = %v (constraint=%q), want constraint %q", err, func() string {
 			if pgErr != nil {
 				return pgErr.ConstraintName
@@ -406,7 +405,7 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 		rows := readRegistryRows(t, s)
 		failed := migration
 		failed.SQL += "\nselect 1 / 0;"
-		if err := apply(failed); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		if err := apply(failed); !sqlstate.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 			t.Fatalf("%s's final-statement control = %v, want division by zero after its SQL", name, err)
 		}
 		if got := readText(t, s, contractShape); got != shape {
@@ -1018,13 +1017,13 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		t.Log("after C2: an earlier build's registration succeeds")
 		var text string
 		err := sProc.Pool.QueryRow(ctx, mainBlockTextRead, docProc, "b1", 1).Scan(&text)
-		if !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
-			t.Fatalf("after C2 the earlier build's read of b1 answers %q (%v), want undefined_table (SQLSTATE 42P01)", text, err)
+		if !sqlstate.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+			t.Fatalf("after C2 the earlier build's read of b1 answers %q (%v), want undefined_table (SQLSTATE "+pgerrcode.UndefinedTable+")", text, err)
 		}
 		t.Logf("after C2: the earlier build's read of a block text fails: %v", err)
 		_, err = sProc.Pool.Exec(ctx, mainBlockTextsUpsert, docProc, 2, []string{"b-legacy"}, []string{"gone"})
-		if !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
-			t.Fatalf("after C2 the earlier build's write of a block text answers %v, want undefined_table (SQLSTATE 42P01)", err)
+		if !sqlstate.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+			t.Fatalf("after C2 the earlier build's write of a block text answers %v, want undefined_table (SQLSTATE "+pgerrcode.UndefinedTable+")", err)
 		}
 		t.Logf("after C2: the earlier build's write of a block text fails: %v", err)
 	})

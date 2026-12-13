@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -785,7 +787,7 @@ func TestARetriedWriteNamesTheRecipientsOfTheAttemptThatCommitted(t *testing.T) 
 	f := newRecipientFixtureWith(t, true)
 	path := "/api/v1/issues/" + f.issue + "/comments"
 	arm := f.request(t, http.MethodPost, "/api/v1/writes/_test/conflicts", map[string]any{
-		"method": http.MethodPost, "path": path, "sqlstate": "40001", "attempts": 1,
+		"method": http.MethodPost, "path": path, "sqlstate": pgerrcode.SerializationFailure, "attempts": 1,
 		"place": store.CommitConflict, "transaction": 1, "statement": "",
 	}, false, "", false)
 	if arm.Code != http.StatusCreated {
@@ -831,13 +833,13 @@ func TestARetriedWriteNamesTheRecipientsOfTheAttemptThatCommitted(t *testing.T) 
 		attempts = append(attempts, attempt.Attempt)
 		switch attempt.Attempt {
 		case 1:
-			refused = attempt.SQLState == "40001" && attempt.Place == store.AtCommit
+			refused = sqlstate.SQLStateOf(attempt.SQLState).Is(pgerrcode.SerializationFailure) && attempt.Place == store.AtCommit
 		case 2:
 			answered = attempt.Status == http.StatusCreated
 		}
 	}
 	if !slices.Equal(attempts, []int{1, 2}) || !refused || !answered {
-		t.Fatalf("the write's attempts %v (refused at commit %t, second answered 201 %t), want attempt 1 refused 40001 at its commit and attempt 2 answered 201: %s",
+		t.Fatalf("the write's attempts %v (refused at commit %t, second answered 201 %t), want attempt 1 refused "+pgerrcode.SerializationFailure+" at its commit and attempt 2 answered 201: %s",
 			attempts, refused, answered, traced.Body.String())
 	}
 

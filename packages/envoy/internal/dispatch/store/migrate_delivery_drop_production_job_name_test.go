@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // deliveryDropProductionJobNameVersion is the migration that drops delivery_settings'
@@ -75,7 +76,7 @@ func TestMigrationDropsTheProductionJobName(t *testing.T) {
 		t.Fatal("an empty production_job_names was stored, want the check to refuse it")
 	}
 	_, err := store.Pool.Exec(ctx, `update delivery_settings set production_job_name = 'release / release' where singleton`)
-	if !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
 		t.Fatalf("a write naming production_job_name = %v, want undefined_column (%s)", err, pgerrcode.UndefinedColumn)
 	}
 }

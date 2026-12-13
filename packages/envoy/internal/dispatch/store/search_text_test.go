@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // seedSearchDocument makes a project, an issue and a document artifact to hang versions on, and
@@ -56,7 +57,7 @@ func TestSearchIndexesAPathologicalBodyInBoundedTime(t *testing.T) {
 			}
 			return tx.Commit(ctx)
 		}()
-		if ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		if sqlstate.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 			t.Fatalf("indexing 1 MiB of %q ran past 20 s: search indexing is not linear in the text", shape)
 		}
 		if err != nil {

@@ -18,9 +18,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,7 +44,7 @@ func (tx refusingAttemptTx) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, err
 }
 
 func (refusingAttemptTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
-	return pgconn.CommandTag{}, &pgconn.PgError{Code: "40001", Message: "serialization failure"}
+	return pgconn.CommandTag{}, &pgconn.PgError{Code: pgerrcode.SerializationFailure, Message: "serialization failure"}
 }
 
 func (refusingAttemptTx) Rollback(context.Context) error { return nil }

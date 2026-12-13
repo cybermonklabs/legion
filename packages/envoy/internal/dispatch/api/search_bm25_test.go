@@ -14,12 +14,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -310,7 +311,7 @@ func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) 
 				rows.Close()
 				return rows.Err()
 			})
-			if s := store.ReadSQLState(err); !s.Is(pgerrcode.InternalError) || !strings.Contains(s.PgError().Message, "Invalid logical page") {
+			if s := sqlstate.ReadSQLState(err); !s.Is(pgerrcode.InternalError) || !strings.Contains(s.PgError().Message, "Invalid logical page") {
 				t.Fatalf("the bm25 read after a compressed spill failed with %v; want %s Invalid logical page", err, pgerrcode.InternalError)
 			}
 		})

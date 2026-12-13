@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -135,7 +136,7 @@ func singleConnectionBackend(t *testing.T, ctx context.Context, single *store.St
 // orderDeadlockNote names a 40P01 in a failure, the answer this test exists to keep out of the
 // comment path.
 func orderDeadlockNote(err error) string {
-	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+	if sqlstate.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
 		return " (" + pgerrcode.DeadlockDetected + ": the two writes took the author's two nodes in opposite orders)"
 	}
 	return ""

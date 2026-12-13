@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -51,7 +52,7 @@ func TestTheSlackChannelsColumnRefusesABadList(t *testing.T) {
 }
 
 func isCheckViolation(err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.CheckViolation)
+	return sqlstate.ReadSQLState(err).Is(pgerrcode.CheckViolation)
 }
 
 func slackChannelsOf(t *testing.T, q store.Queryer, key string) []string {

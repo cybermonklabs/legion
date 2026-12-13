@@ -14,10 +14,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -505,7 +506,7 @@ func (c controlFill) batch(ctx context.Context, pool *store.Pool) (bool, error) 
 	defer tx.Rollback(ctx)
 	for _, lock := range []string{`lock table events in access share mode nowait`, lockTableAttempt} {
 		if _, err := tx.Exec(ctx, lock); err != nil {
-			if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			if sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				return false, errTableLocked
 			}
 			return false, err
@@ -1069,7 +1070,7 @@ func TestAnUpdateOfAnEventRecomputesOnlyThePairsItNames(t *testing.T) {
 	}
 	found := recomputeCases(t, ctx, db)
 	requireControlFails(t, "an update function that recomputes both sides whatever each names", found, "case (i)")
-	if !store.TextNamesSQLState(found.String(), pgerrcode.NotNullViolation) {
+	if !sqlstate.TextNamesSQLState(found.String(), pgerrcode.NotNullViolation) {
 		t.Errorf("the control fails case (i) with %q, want a not null violation (SQLSTATE %s)", found, pgerrcode.NotNullViolation)
 	}
 }

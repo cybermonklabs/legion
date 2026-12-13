@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -415,8 +415,8 @@ func (s *roomSyncSender) send(ctx context.Context, channel, payload string) erro
 // an ERROR the server sent, on a connection still open. A FATAL or PANIC is the server ending the
 // session (an administrator's pg_terminate_backend, a restart), and anything else is the socket.
 func statementRefused(conn *pgx.Conn, err error) bool {
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) && refused.Severity == "ERROR" && !conn.IsClosed()
+	refused := sqlstate.ReadSQLState(err).PgError()
+	return refused != nil && refused.Severity == "ERROR" && !conn.IsClosed()
 }
 
 // drop closes the connection within pglisten's ping timeout, so a half-open socket's Terminate

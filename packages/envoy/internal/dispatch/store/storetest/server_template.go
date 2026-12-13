@@ -15,8 +15,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -531,7 +532,7 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 		_, dropErr := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
 		_, unlockErr := c.conn.Exec(ctx, "select pg_advisory_unlock(hashtext($1), hashtext($2))", s.holdClass, other)
 		switch {
-		case store.ReadSQLState(dropErr).Is(pgerrcode.InvalidCatalogName):
+		case sqlstate.ReadSQLState(dropErr).Is(pgerrcode.InvalidCatalogName):
 			// Another maker's sweep dropped it after this one listed it: nothing was swept here.
 		case dropErr != nil:
 			fmt.Fprintf(os.Stderr, "storetest: could not sweep %s: %v\n", other, dropErr)

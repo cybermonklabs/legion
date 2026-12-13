@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
@@ -21,7 +22,7 @@ func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testin
 	seedSearchDocument(t, ctx, store)
 	text := searchtest.DistinctWords(100_000, "\n")
 
-	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, text); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, text); !sqlstate.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
 		t.Fatalf("to_tsvector of the text = %v, want %s string is too long for tsvector: the text must pass the limit", err, pgerrcode.ProgramLimitExceeded)
 	}
 

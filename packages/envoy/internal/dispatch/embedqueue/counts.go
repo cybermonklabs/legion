@@ -6,17 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"math/rand/v2"
 )
 
 // The coverage counts are kept by triggers as delta rows (migration
@@ -430,7 +430,7 @@ func (d CountsDeps) fill(ctx context.Context) error {
 
 // fillFailed marks a fill timeout only while the counts loop is still running.
 func fillFailed(ctx, fillCtx context.Context, bound time.Duration, err error) error {
-	if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || store.ReadCancellation(ctx, err) == store.TimedOut) {
+	if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || sqlstate.ReadCancellation(ctx, err) == sqlstate.TimedOut) {
 		return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
 	}
 	return err

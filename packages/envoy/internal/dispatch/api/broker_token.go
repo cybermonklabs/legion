@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -539,7 +540,6 @@ const brokerResultsWriterPrefix = "ci-results:"
 // itself is left out, since a store's error may quote what its statement was given, the proof's
 // jti and htu, which the caller chose.
 func proofStoreFault(err error) string {
-	var refused *pgconn.PgError
 	var unconnected *pgconn.ConnectError
 	switch {
 	case errors.Is(err, context.Canceled):
@@ -548,7 +548,8 @@ func proofStoreFault(err error) string {
 		return "timeout"
 	case errors.As(err, &unconnected):
 		return "unreachable"
-	case errors.As(err, &refused):
+	}
+	if refused := sqlstate.ReadSQLState(err).PgError(); refused != nil {
 		return "sqlstate " + refused.Code
 	}
 	return "failed"

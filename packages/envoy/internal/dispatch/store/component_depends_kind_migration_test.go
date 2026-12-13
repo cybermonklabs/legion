@@ -2,11 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // componentDependsKindVersion is the migration that gives each component_depends edge its kind,
@@ -132,11 +132,11 @@ func TestTheComponentDependsKindMigrationKeepsEveryEdge(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("insert an edge of each kind: %v", err)
 	}
-	var refusal *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `
+	_, kindErr := store.Pool.Exec(ctx, `
 		insert into component_depends (project_key, from_id, to_id, kind) values ('CORE', 'store', 'web', 'other')
-	`); !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "component_depends_kind_check" {
-		t.Fatalf("an edge of kind other: %v, want SQLSTATE 23514 from component_depends_kind_check", err)
+	`)
+	if refusal := sqlstate.ReadSQLState(kindErr); !refusal.Is(pgerrcode.CheckViolation) || refusal.PgError().ConstraintName != "component_depends_kind_check" {
+		t.Fatalf("an edge of kind other: %v, want SQLSTATE "+pgerrcode.CheckViolation+" from component_depends_kind_check", kindErr)
 	}
 
 	if columns := relationColumnNames(t, store, "graph_edges"); !slices.Equal(columns, append(slices.Clone(graphEdgesColumnsBefore), "dependency_kind")) {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // beforeBlockIDKey is the last migration before 0127_asks_block_id_key and
@@ -83,11 +84,11 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 			}
 		}
 	}
-	if err := writeAskBlock(store, document, incompressible); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+	if err := writeAskBlock(store, document, incompressible); !sqlstate.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
 		t.Fatalf("before 0127 an ask block of 3200 random hex characters answers %v, want SQLSTATE %s", err, pgerrcode.ProgramLimitExceeded)
 	}
 	for _, table := range []string{"comments", "asks"} {
-		if err := writeAnchored(store, table, document, incompressible); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		if err := writeAnchored(store, table, document, incompressible); !sqlstate.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
 			t.Fatalf("before 0127 a %s anchor in a block of 3200 random hex characters answers %v, want SQLSTATE %s", table, err, pgerrcode.ProgramLimitExceeded)
 		}
 	}
@@ -122,7 +123,7 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 			}
 		}
 		err := writeAskBlock(store, document, id)
-		state := ReadSQLState(err)
+		state := sqlstate.ReadSQLState(err)
 		if !state.Is(pgerrcode.UniqueViolation) || state.PgError().ConstraintName != "asks_block_id_unique" {
 			t.Fatalf("a second ask block %.20q… (%d bytes) on the document answers %v, want %s on asks_block_id_unique", id, len(id), err, pgerrcode.UniqueViolation)
 		}

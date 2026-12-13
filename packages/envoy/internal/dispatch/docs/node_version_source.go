@@ -8,12 +8,13 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -216,7 +217,7 @@ func ReadLegacySourceView(ctx context.Context, q store.Queryer, artifactID strin
 		if errors.Is(err, pgx.ErrNoRows) {
 			return LegacySourceView{}, fmt.Errorf("document %s has no version %d: %w", artifact, number, err)
 		}
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "XX001" {
+		if sqlstate.ReadSQLState(err).Is(pgerrcode.DataCorrupted) {
 			return LegacySourceView{}, fmt.Errorf("read version %d of document %s: %w: %w", number, artifact, versions.ErrCorruptVersion, err)
 		}
 		return LegacySourceView{}, fmt.Errorf("read version %d of document %s: %w", number, artifact, err)

@@ -3,16 +3,15 @@ package graphcensus
 import (
 	"bytes"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -59,8 +58,7 @@ func dropWaits(ctx context.Context, database *store.Store, table string) (bool, 
 		return false, err
 	}
 	_, err = tx.Exec(ctx, `lock table `+table+` in access exclusive mode`)
-	var refused *pgconn.PgError
-	if errors.As(err, &refused) && refused.Code == "55P03" {
+	if sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return true, nil
 	}
 	return false, err
@@ -206,8 +204,7 @@ func TestACensusThatFindsNoBlockHistoryTwiceEndsWithTheLocksError(t *testing.T) 
 			return err
 		},
 	})
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != "42P01" {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		t.Fatalf("the census ended with %v, want the undefined_table of its second lock", err)
 	}
 	if lookups != 2 {

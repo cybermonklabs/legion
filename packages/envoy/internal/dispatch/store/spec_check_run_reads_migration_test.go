@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // specCheckRunReadsVersion is the migration that records each attempt of a CI-results run
@@ -78,7 +79,7 @@ func TestTheSpecCheckRunReadsMigrationCreatesItsTable(t *testing.T) {
 	if err := insertRunRead(ctx, store, "example-org/example-repo", 2, "refused", &code, &words, 0); err != nil {
 		t.Fatalf("a refused read: %v", err)
 	}
-	if err := insertRunRead(ctx, store, "example-org/example-repo", 1, "refused", &code, &words, 0); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+	if err := insertRunRead(ctx, store, "example-org/example-repo", 1, "refused", &code, &words, 0); !sqlstate.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("a second read of run 41 attempt 1: %v, want SQLSTATE %s from the key", err, pgerrcode.UniqueViolation)
 	}
 	empty, lower := "", "caller_not_the_shape"
@@ -99,7 +100,7 @@ func TestTheSpecCheckRunReadsMigrationCreatesItsTable(t *testing.T) {
 		{"another outcome", "example-org/example-repo", "skipped", nil, nil, 0, "spec_check_run_reads_outcome_check"},
 	} {
 		err := insertRunRead(ctx, store, refused.repository, 9, refused.outcome, refused.code, refused.words, refused.results)
-		if state := ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != refused.constraint {
+		if state := sqlstate.ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != refused.constraint {
 			t.Errorf("%s: %v, want SQLSTATE %s from %s", refused.name, err, pgerrcode.CheckViolation, refused.constraint)
 		}
 	}
@@ -126,7 +127,7 @@ func TestTheSpecCheckRunReadsDownMigrationRefusesATableThatHoldsARead(t *testing
 	}
 
 	err := runRunReadsDown(t, store)
-	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "spec_check_results") || !strings.Contains(err.Error(), "a second time") {
+	if !sqlstate.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "spec_check_results") || !strings.Contains(err.Error(), "a second time") {
 		t.Fatalf("the down migration over one read: %v, want SQLSTATE %s saying its results stay in spec_check_results and would be written a second time", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	var kept string

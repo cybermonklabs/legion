@@ -8,9 +8,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -624,7 +625,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 
 	close(attempted)
 	for a := range attempted {
-		switch state := ReadSQLState(a.err); {
+		switch state := sqlstate.ReadSQLState(a.err); {
 		case a.err == nil:
 			t.Logf("%s applied on attempt %d beside both writes", a.name, a.number)
 		case state.Is(pgerrcode.DeadlockDetected):
@@ -654,7 +655,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		{otherStep, otherErr},
 	} {
 		switch {
-		case ReadSQLState(w.err).Is(pgerrcode.DeadlockDetected):
+		case sqlstate.ReadSQLState(w.err).Is(pgerrcode.DeadlockDetected):
 			t.Errorf("%s deadlocked (%s) with the migrations: %v", w.name, pgerrcode.DeadlockDetected, w.err)
 		case w.err != nil:
 			t.Errorf("%s: %v", w.name, w.err)
@@ -733,7 +734,7 @@ func requireMigrationsApplied(t *testing.T, attempts []migrationAttempt, want in
 	t.Helper()
 	applied := 0
 	for _, a := range attempts {
-		switch state := ReadSQLState(a.err); {
+		switch state := sqlstate.ReadSQLState(a.err); {
 		case a.err == nil:
 			applied++
 			t.Logf("%s applied beside both writes", a.name)

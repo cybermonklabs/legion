@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // anyRoleHoldersVersion is the migration that widens issue_role_holders.role from the six Legion
@@ -35,7 +36,7 @@ func TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar(t *testi
 		return err
 	}
 	// The control: before the migration the table refuses a role the deployment defines.
-	if err := insert("checker", "ses-c"); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+	if err := insert("checker", "ses-c"); !sqlstate.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 		t.Fatalf("before the migration the table answered the role checker with %v, want its check refusing it (%s)", err, pgerrcode.CheckViolation)
 	}
 
@@ -54,7 +55,7 @@ func TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar(t *testi
 		}
 	}
 	for _, role := range []string{"controller", "Checker", "c" + strings.Repeat("h", 32)} {
-		if err := insert(role, "ses-x"); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		if err := insert(role, "ses-x"); !sqlstate.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 			t.Errorf("after the migration the table answered the role %q with %v, want its check refusing it (%s)", role, err, pgerrcode.CheckViolation)
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // Attempt records effects and database refusals of one run of a write handler.
@@ -232,15 +233,11 @@ func (a *Attempt) RefusedWith(err error) bool {
 }
 
 func retryableConflict(err error) *pgconn.PgError {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && retryableSQLState(pg.Code) {
-		return pg
+	state := sqlstate.ReadSQLState(err)
+	if state.Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected) {
+		return state.PgError()
 	}
 	return nil
-}
-
-func retryableSQLState(code string) bool {
-	return code == pgerrcode.SerializationFailure || code == pgerrcode.DeadlockDetected
 }
 
 func (a *Attempt) hasRefusalLocked(pg *pgconn.PgError) bool {
@@ -284,8 +281,8 @@ type ConflictFault struct {
 
 // Validate checks that the fault can be armed by the private conflict hook.
 func (f ConflictFault) Validate() error {
-	if !retryableSQLState(f.SQLState) {
-		return errors.New("store: conflict fault needs SQLSTATE 40001 or 40P01")
+	if !sqlstate.SQLStateOf(f.SQLState).Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected) {
+		return errors.New("store: conflict fault needs SQLSTATE " + pgerrcode.SerializationFailure + " or " + pgerrcode.DeadlockDetected)
 	}
 	if f.Transaction < 0 || (f.Place == BeforeStatement && f.Statement == "") {
 		return errors.New("store: conflict fault needs a positive transaction ordinal or a statement fragment")

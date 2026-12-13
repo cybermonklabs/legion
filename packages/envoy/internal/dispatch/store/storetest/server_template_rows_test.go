@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -531,7 +531,7 @@ func TestASecondLoginMakesAndCopiesItsOwnTemplate(t *testing.T) {
 	role := "storetest_row_" + randomHex(t, 4)
 	password := randomHex(t, 16)
 	if _, err := admin.Exec(ctx, "create role "+role+" login createdb password '"+password+"'"); err != nil {
-		if state := store.ReadSQLState(err); state.Is(pgerrcode.InsufficientPrivilege) {
+		if state := sqlstate.ReadSQLState(err); state.Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the server refuses the login %s a role of the row's own (%s), so the row has no second login", first, state.PgError().Message)
 		}
 		t.Fatalf("make the login %s: %v", role, err)
@@ -594,7 +594,7 @@ func TestAWaitForTheTemplateLockEndsByItsEnd(t *testing.T) {
 	testwait.Returns(t, "a make whose end is 300 ms ahead to return while another connection holds the build lock "+buildLock(s), func() {
 		_, _, _, err = serverTemplate(c, s, digest, rowMigrate, time.Now().Add(300*time.Millisecond), true)
 	})
-	if err == nil || !strings.Contains(err.Error(), "wait for the template build lock "+buildLock(s)) || !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+	if err == nil || !strings.Contains(err.Error(), "wait for the template build lock "+buildLock(s)) || !sqlstate.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Fatalf("the make answered %v; want the wait for the template build lock %s ended by its lock_timeout (SQLSTATE %s)", err, buildLock(s), pgerrcode.LockNotAvailable)
 	}
 	if made := rowDatabases(t, admin, s.prefix); len(made) != 0 {

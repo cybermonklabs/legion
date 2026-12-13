@@ -2,7 +2,6 @@ package prclose
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,13 +12,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -634,8 +632,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		closed := r.seedClose(3, "done", r.now.Add(-2*time.Minute))
 		r.exec(`alter table pull_request_closes add constraint refuse_close_record check (closed_at is null)`)
 		err := r.closePass()
-		var rejected *pgconn.PgError
-		if !errors.As(err, &rejected) || rejected.ConstraintName != "refuse_close_record" {
+		if rejected := sqlstate.ReadSQLState(err).PgError(); rejected == nil || rejected.ConstraintName != "refuse_close_record" {
 			t.Fatalf("pass error = %v, want the close record refused", err)
 		}
 		r.exec(`alter table pull_request_closes drop constraint refuse_close_record`)
@@ -912,7 +909,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			// constraint rejects the write. The next pass sees the same store and GitHub.
 			r.exec(`alter table pull_request_closes add constraint refuse_close_record check (closed_at is null)`)
 			err := r.closePass()
-			state := store.ReadSQLState(err)
+			state := sqlstate.ReadSQLState(err)
 			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "refuse_close_record" {
 				t.Fatalf("pass error = %v, want the close record refused (%s)", err, pgerrcode.CheckViolation)
 			}

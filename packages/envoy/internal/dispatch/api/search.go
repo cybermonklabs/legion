@@ -22,8 +22,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -1185,7 +1186,7 @@ var searchClientConnectionCheck = `set local client_connection_check_interval = 
 // error - pgx answers that with the context's error - so a caller that tells a timeout from a
 // failure has to read the error as well as its context (relatedMeaningStage, searchFailed).
 func searchStatementEnded(err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+	return sqlstate.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
 // errSearchTimedOut is what runSearch answers, wrapped around Postgres's own error, when Postgres
@@ -1234,10 +1235,10 @@ func searchEndedAt(err error, bound time.Duration) error {
 // handler answers it as it answers every request whose client closed it. Any other error is
 // answered as it came.
 func searchFailed(ctx context.Context, err error) error {
-	switch store.ReadCancellation(ctx, err) {
-	case store.TimedOut:
+	switch sqlstate.ReadCancellation(ctx, err) {
+	case sqlstate.TimedOut:
 		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
-	case store.CallerLeft:
+	case sqlstate.CallerLeft:
 		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
 	default:
 		return err
@@ -2458,7 +2459,7 @@ func searchTextProblem(searchText string) *apiError {
 // is too complex" by the release that renamed it. The query is the person's to shorten, so search
 // answers 400 rather than a failure of its own (searchAnswer).
 func searchQueryTooComplex(err error) bool {
-	s := store.ReadSQLState(err)
+	s := sqlstate.ReadSQLState(err)
 	return s.Is(pgerrcode.InternalError) && s.PgError().Message == "tsquery stack too small" ||
 		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -164,7 +164,7 @@ func TestARefusedConnectionOrAFailingServerIsNoRefusedStatement(t *testing.T) {
 	}
 	_, refusedConnection := pgconn.Connect(testwait.Context(t), fmt.Sprintf("host=%s port=%s user=outbox database=dispatch sslmode=disable", host, port))
 	var connect *pgconn.ConnectError
-	if !errors.As(refusedConnection, &connect) || !store.ReadSQLState(refusedConnection).Is(pgerrcode.TooManyConnections) {
+	if !errors.As(refusedConnection, &connect) || !sqlstate.ReadSQLState(refusedConnection).Is(pgerrcode.TooManyConnections) {
 		t.Fatalf("connecting to the refusing server answered %v, want a *pgconn.ConnectError carrying a *pgconn.PgError of code %s", refusedConnection, pgerrcode.TooManyConnections)
 	}
 	ended, end := context.WithCancel(ctx)

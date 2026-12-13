@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -109,7 +110,7 @@ func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := database.Pool.Exec(ctx, `insert into github_read_attempts (read, at, succeeded, cause) values ($1, now(), $2, $3)`,
 				tc.read, tc.succeeded, tc.cause)
-			state := ReadSQLState(err)
+			state := sqlstate.ReadSQLState(err)
 			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != tc.constraint {
 				t.Fatalf("insert error = %v, want SQLSTATE %s naming %s", err, pgerrcode.CheckViolation, tc.constraint)
 			}

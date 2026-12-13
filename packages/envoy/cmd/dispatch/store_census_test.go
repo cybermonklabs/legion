@@ -54,13 +54,13 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1474,7 +1474,7 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 		t.Fatalf("a session opened with the census's URL reads default_transaction_read_only %q (%v), want on", setting, err)
 	}
 	_, err = conn.Exec(ctx, `update graph_nodes set state = state`)
-	state := store.ReadSQLState(err)
+	state := sqlstate.ReadSQLState(err)
 	if !state.Is(pgerrcode.ReadOnlySQLTransaction) {
 		t.Fatalf("a session opened with the census's URL took an update (%v), want it refused as read_only_sql_transaction (%s)", err, pgerrcode.ReadOnlySQLTransaction)
 	}

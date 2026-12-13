@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -21,10 +20,10 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -441,8 +440,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		boundByRoute := map[string]int{}
 		recorded += len(statements)
 		for _, statement := range statements {
-			var postgres *pgconn.PgError
-			if errors.As(statement.err, &postgres) && strings.HasPrefix(postgres.Message, asOfProbeRaise) {
+			if postgres := sqlstate.ReadSQLState(statement.err).PgError(); postgres != nil && strings.HasPrefix(postgres.Message, asOfProbeRaise) {
 				fail(postgres.Message+": "+describe(statement.sql), statement.read)
 				continue
 			}

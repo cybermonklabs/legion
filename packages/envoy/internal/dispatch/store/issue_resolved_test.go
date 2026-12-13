@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/sqlstate"
 )
 
 // The first and the last of issue_resolved's migrations: the table with its triggers on issues,
@@ -109,7 +110,7 @@ func TestIssueResolvedRecomputeRefusesAFixedSnapshot(t *testing.T) {
 		}
 		_, err = tx.Exec(ctx, `select public.issue_resolved_recompute(array['NONE-1'], true)`)
 		_ = tx.Rollback(ctx)
-		refused := ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState)
+		refused := sqlstate.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState)
 		if want := isolation != pgx.ReadCommitted; refused != want {
 			t.Errorf("issue_resolved_recompute under %s: refused %t (%v), want refused %t", isolation, refused, err, want)
 		}
