@@ -110,14 +110,13 @@ func startBuildThrough(t *testing.T, builds *twoBuilds, previous bool, proxy *te
 	options := builds.options(nil)
 	options.NATSURL = proxy.URL()
 	if previous {
-		options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), builds.build.path("web")
-		builds.a = startDispatchProcessWith(t, builds.databaseURL(t), options)
-		builds.a.waitHealthy(t)
+		options.WebDist = builds.build.path("web")
+		builds.a = builds.build.executable().start(t, builds.databaseURL(t), options)
+		waitTwoBuildHealthy(t, builds.a)
 		return builds.a
 	}
-	options.Binary = builds.binary
-	builds.b = startDispatchProcessWith(t, builds.databaseURL(t), options)
-	builds.b.waitHealthy(t)
+	builds.b = builds.executable.start(t, builds.databaseURL(t), options)
+	waitTwoBuildHealthy(t, builds.b)
 	return builds.b
 }
 

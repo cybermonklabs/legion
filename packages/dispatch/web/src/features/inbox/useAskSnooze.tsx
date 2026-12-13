@@ -7,6 +7,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
+import { myAsksKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -232,6 +233,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
  * (`one-read-cache.ts`) - the ask's own moment is put back if the server refuses, and the list
  * refetches once the save settles - the same shape as the issue field writes, without their
  * cross-surface caches: a snooze is on the ask and shows nowhere else.
+ * The reader's ask counts also refetch, since a snoozed ask no longer counts.
  *
  * The Inbox holds these writes by ask (`useAskWrites`), and the control that pressed holds none
  * of them. A control can go while its write is out: the reading column's head goes when the
@@ -279,6 +281,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
     onSettled: () => {
       void invalidateOpenAsks(queryClient);
       void invalidateMeInbox(queryClient);
+      void queryClient.invalidateQueries({ queryKey: myAsksKey });
     },
     // A snooze is a `PUT`, and bringing the row back a `DELETE` (`snoozeMethod`).
     request: (press): WriteRequest =>
@@ -342,10 +345,11 @@ export interface AskSnoozeManyWrite {
 /**
  * The bulk form of a row's snooze (`useAskSnoozeWrites`), over the same route once per ask: the
  * marked rows take the moment on the pick through the same optimistic write on every inbox
- * cache, and the list refetches once the whole set has settled. Outside the Blocked on you
- * narrowing, which lists no snoozed ask and keeps a row only while the reader's hand is on it,
- * the Inbox keeps the rows where the reader saw them until `submit`'s promise settles
- * (`useInboxSelection`'s `snoozing`), so they move into `Later` once the whole set has landed.
+ * cache, and the list and the reader's ask counts refetch once the whole set has settled.
+ * Outside the Blocked on you narrowing, which lists no snoozed ask and keeps a row only while the
+ * reader's hand is on it, the Inbox keeps the rows where the reader saw them until `submit`'s
+ * promise settles (`useInboxSelection`'s `snoozing`), so they move into `Later` once the whole
+ * set has landed.
  * Each ask is a write of its own, under a key of its own and tried until Dispatch decides it, so
  * a transport failure is tried again rather than counted a refusal, and each settles on its own:
  * a refusal rolls back that row alone - to the moment it had before, not to null, which would
@@ -420,6 +424,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       }
       void invalidateOpenAsks(queryClient);
       void invalidateMeInbox(queryClient);
+      void queryClient.invalidateQueries({ queryKey: myAsksKey });
       setPending((count) => count - 1);
       return { failed };
     },
