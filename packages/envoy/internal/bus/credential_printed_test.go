@@ -293,8 +293,8 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 				env: remote, names: []string{"NATS server URL 1 of 1 cannot be read", `an "@" stands after its host`}},
 			{name: "a server URL that does not parse with the token in its query", urls: []string{"nats://127.0.0.1:1/%zz?token=" + token},
 				names: unparsed},
-			// A listener that takes the connection, so nats.go reaches its websocket handshake, as it
-			// does against a server, where the handshake's parse error quotes the URL it rebuilt.
+			// URL-list validation rejects these paths once decoded, before dialing any server.
+			// The later scheme-less URL inherits ws; neither row reaches nats.go's websocket handshake.
 			{name: "a websocket URL with the token in its query whose path stops parsing once decoded", urls: []string{"ws://" + takingListener(t) + "/%25zz?token=" + token},
 				names: []string{"NATS server URL 1 of 1 cannot be read", "does not parse once decoded", "%2525"}},
 			{name: "a ws list's later URL with no scheme, the token in its query, whose path stops parsing once decoded",
