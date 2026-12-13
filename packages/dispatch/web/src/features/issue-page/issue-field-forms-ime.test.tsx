@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
-import { useDialog } from "@legion/design/shell/useDialog";
-import { KEY_CODE_229, pressInputMethodKey } from "@legion/design/testing/input-method-keys";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "@legion/design/testing/input-method-keys";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -168,24 +168,21 @@ test("the Escape that ends an input method's composition closes neither form", a
   }
 });
 
-/** Details as a phone draws it: a sheet of the key registry's (`useDialog`), which Escape closes
- *  through its `dialog.close` binding wherever the focus is in it, a field included. */
+/** Details' modal sheet leaves an editor's handled Escape to that editor. */
 function Sheet({ children }: { children: ReactNode }): ReactNode {
   const [open, setOpen] = useState(true);
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
-  return open ? (
-    <div aria-label={SHEET} ref={dialog.containerRef} role="dialog">
-      {children}
-    </div>
-  ) : null;
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogPopup aria-label={SHEET}>{children}</DialogPopup>
+    </Dialog>
+  );
 }
 
 /** The sheet's name. */
 const SHEET = "Details";
 
-// On a phone each form stands in Details' sheet, which the key registry closes on Escape, after the
-// form has heard the press. Safari's Escape that ends a composition closes neither the form nor
-// the sheet around it; a plain Escape closes the form and leaves the sheet open.
+// Both composition markings belong to the input method. A later plain Escape closes the form,
+// not its enclosing sheet.
 test("the Escape that ends an input method's composition in a dialog closes neither the form nor the dialog", async () => {
   const user = userEvent.setup();
   for (const form of TYPED_FORMS) {
@@ -196,23 +193,27 @@ test("the Escape that ends an input method's composition in a dialog closes neit
       "inside"
     );
     try {
-      const scope = within(view.container);
-      await form.open(view, user);
+      const sheet = view.getByRole("dialog", { name: SHEET });
+      const scope = within(sheet);
+      await form.open({ ...view, container: sheet }, user);
       const box = scope.getByRole<HTMLInputElement>("textbox", { name: form.box });
       await waitFor(() => expect(document.activeElement).toBe(box));
       await user.clear(box);
       await user.keyboard(form.draft);
 
-      pressInputMethodKey(box, "Escape", KEY_CODE_229);
-      expect(
-        scope.queryByRole("dialog", { name: SHEET }),
-        `the Escape that ended a composition in ${form.name} closed the sheet`
-      ).not.toBeNull();
-      expect(
-        scope.queryByRole("textbox", { name: form.box }),
-        `the Escape that ended a composition closed ${form.name}`
-      ).toBe(box);
-      expect(box.value).toBe(form.draft);
+      for (const marking of [COMPOSING, KEY_CODE_229]) {
+        pressInputMethodKey(box, "Escape", marking);
+        expect(
+          view.queryByRole("dialog", { name: SHEET }),
+          `the Escape that ended a composition in ${form.name} closed the sheet`
+        ).toBe(sheet);
+        expect(
+          scope.queryByRole("textbox", { name: form.box }),
+          `the Escape that ended a composition closed ${form.name}`
+        ).toBe(box);
+        expect(box.value).toBe(form.draft);
+        expect(box).toHaveFocus();
+      }
 
       await user.keyboard("{Escape}");
       expect(
@@ -220,7 +221,7 @@ test("the Escape that ends an input method's composition in a dialog closes neit
         `a plain Escape left ${form.name} open`
       ).toBeNull();
       expect(
-        scope.queryByRole("dialog", { name: SHEET }),
+        view.queryByRole("dialog", { name: SHEET }),
         `a plain Escape in ${form.name} closed the sheet with it`
       ).not.toBeNull();
     } finally {

@@ -1393,11 +1393,6 @@ describe("control marks moved from one-definition", () => {
     ["data-control attribute", '<div data-control="chip" />'],
     ["dataset property", "const control = element.dataset.control;"],
     ["dataset bracket", 'const control = element.dataset["control"];'],
-    ["AnchoredPanel import", 'import { AnchoredPanel } from "../../components/AnchoredPanel.js";'],
-    [
-      "aliased AnchoredPanel import",
-      'import { AnchoredPanel as Panel } from "@legion/design/components/AnchoredPanel";',
-    ],
   ])("%s is counted", (_name, source) => {
     const result = census({ "probe.tsx": source });
     expect(result.counts.control).toBeGreaterThan(0);

@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { designConfig } from "../config";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
@@ -17,9 +18,12 @@ import {
   useKeymapScope,
 } from "../shell/keymap";
 import { isInnermostDialog, registerOpenDialog } from "./dialog-stack";
+import { EnclosingPanel } from "./panel-nesting";
 import {
   type OverlayFinalFocus,
   OverlayModalProvider,
+  registerOverlayReturn,
+  setOverlayReturnTarget,
   useOverlayFinalFocus,
 } from "./overlay-layer";
 import { buttonClassName, DIALOG_BACKDROP_CLASS, DIALOG_FRAME_CLASS } from "./recipes";
@@ -29,7 +33,9 @@ const DialogContext = createContext<{
   open: boolean;
   maskPageKeys: boolean;
   finalFocus: OverlayFinalFocus;
-}>({ modal: true, open: false, maskPageKeys: true, finalFocus: () => true });
+  popup: RefObject<HTMLDivElement | null>;
+  parent: RefObject<HTMLDivElement | null> | null;
+}>({ modal: true, open: false, maskPageKeys: true, finalFocus: () => true, popup: { current: null }, parent: null });
 
 export type DialogProps<Payload = unknown> = Omit<BaseDialog.Root.Props<Payload>, "modal"> & {
   modal?: boolean;
@@ -50,15 +56,22 @@ export function Dialog<Payload = unknown>({
 }: DialogProps<Payload>) {
   const [uncontrolledOpen, setOpen] = useState(defaultOpen);
   const open = controlledOpen ?? uncontrolledOpen;
-  const finalFocus = useOverlayFinalFocus(open, restoreFocusTo);
+  const popup = useRef<HTMLDivElement | null>(null);
+  const parent = useContext(DialogContext).popup;
+  const finalFocus = useOverlayFinalFocus(open, restoreFocusTo, parent);
   useKeymapScope(open && maskPageKeys ? DIALOG_SCOPE : null);
   return (
-    <DialogContext.Provider value={{ modal, open, maskPageKeys, finalFocus }}>
+    <DialogContext.Provider value={{ modal, open, maskPageKeys, finalFocus, popup, parent }}>
       <BaseDialog.Root
         {...props}
         open={open}
         modal={modal}
         onOpenChange={(next, details) => {
+          if (details.event instanceof KeyboardEvent && inputMethodKey(details.event)) {
+            details.cancel();
+            details.allowPropagation();
+            return;
+          }
           if (!next && details.reason === "escape-key" && details.event?.defaultPrevented) {
             details.cancel();
             return;
@@ -129,8 +142,8 @@ export function DialogPopup({
   ref: forwardedRef,
   ...props
 }: DialogPopupProps) {
-  const { modal, open, maskPageKeys, finalFocus } = useContext(DialogContext);
-  const popup = useRef<HTMLDivElement | null>(null);
+  const { modal, open, maskPageKeys, finalFocus, popup, parent } = useContext(DialogContext);
+  const enclosingPanel = useContext(EnclosingPanel);
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const attach = useCallback(
     (node: HTMLDivElement | null) => {
@@ -149,14 +162,23 @@ export function DialogPopup({
         forwardedRef.current = node;
       }
     },
-    [forwardedRef]
+    [forwardedRef, popup]
   );
   // Base UI alone places the initial focus (`initialFocus`); the shell only records the open
   // dialog, so `dialogOpen()` and a panel's Escape see it as they see every other dialog.
   useLayoutEffect(() => {
     if (!open || element === null) return;
-    return registerOpenDialog(element);
-  }, [element, open]);
+    const stopReturning = registerOverlayReturn(element, finalFocus);
+    const stopCounting = registerOpenDialog(element, {
+      parent: () => parent?.current ?? null,
+      panel: () => enclosingPanel?.element?.() ?? null,
+      returnTo: (target) => setOverlayReturnTarget(finalFocus, target),
+    });
+    return () => {
+      stopCounting();
+      stopReturning();
+    };
+  }, [element, enclosingPanel, finalFocus, open, parent]);
   useKeymap(
     DIALOG_SCOPE,
     open && maskPageKeys

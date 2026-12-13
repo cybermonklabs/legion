@@ -12,7 +12,7 @@ export interface DesignConfig {
   };
   /** The keys an app's selected words' bar binds on its page (Dispatch's Quote reply `q` and
    *  Define `d`), which the innermost open dialog registers in its own scope for the words
-   *  selected inside it (`shell/useDialog.ts`). Without it, a dialog registers none. */
+   *  selected inside it (`components/Dialog.tsx`). Without it, a dialog registers none. */
   readonly selectionKeys?: () => readonly KeyBinding[];
   /** The app's folds of a document's blocks: the element whose box stands for an element they
    *  hide (`anchor`), and the attribute they put on each block they hide. The reader's place is

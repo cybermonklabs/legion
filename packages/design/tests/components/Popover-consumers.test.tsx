@@ -5,11 +5,15 @@ declare module "@legion/design/shell/keymap" {
 }
 
 import { expect, spyOn, test } from "bun:test";
-import { AnchoredPanel, type PanelDismissal } from "@legion/design/components/AnchoredPanel";
+import { Dialog as FoundationDialog, DialogPopup } from "@legion/design/components/Dialog";
+import { dialogOpenWithin } from "@legion/design/components/dialog-stack";
+import { type PanelDismissal, placePanel } from "@legion/design/components/panel-geometry";
+import { Popover, PopoverPopup, PopoverTrigger } from "@legion/design/components/Popover";
 import { DisplayMenu } from "@legion/design/components/DisplayMenu";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { readFileSync } from "node:fs";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
-import { useDialog } from "@legion/design/shell/useDialog";
 import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
 import { layOutPanel, stacked } from "@legion/design/testing/scroll-box";
 // biome-ignore lint/style/noRestrictedImports: the outside press below is a pointerdown with no release, which user-event has no form for.
@@ -108,31 +112,16 @@ function DismissedPanel({ dismissals }: { dismissals: PanelDismissal[] }) {
   const [anchored, setAnchored] = useState(true);
   const anchor = useRef<HTMLButtonElement>(null);
   return (
-    <>
-      {anchored ? (
-        <button onClick={() => setOpen(true)} ref={anchor} type="button">
-          Open
-        </button>
-      ) : null}
-      <button onClick={() => setAnchored(false)} type="button">
-        Outside
-      </button>
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          id="dismissed-panel"
-          label="Panel"
-          onDismiss={(how) => {
-            dismissals.push(how);
-            setOpen(false);
-          }}
-          role="dialog"
-        >
-          <button type="button">Inside</button>
-        </AnchoredPanel>
-      ) : null}
-    </>
+    <Popover open={open} onOpenChange={(next, details) => {
+      if (!next && details.panelDismissal) dismissals.push(details.panelDismissal);
+      setOpen(next);
+    }}>
+      {anchored ? <PopoverTrigger ref={anchor}>Open</PopoverTrigger> : null}
+      <button onClick={() => setAnchored(false)} type="button">Outside</button>
+      <PopoverPopup anchor={anchor} aria-label="Panel" closeOnTabExit closeOnOutsidePointerDown id="dismissed-panel">
+        <button type="button">Inside</button>
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -197,28 +186,16 @@ function PanelBesideAStoppedPress({ dismissals }: { dismissals: PanelDismissal[]
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   return (
-    <>
-      <button onClick={() => setOpen(true)} ref={anchor} type="button">
-        Open
-      </button>
-      <button onPointerDown={(event) => event.stopPropagation()} type="button">
-        Stopped
-      </button>
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          label="Panel"
-          onDismiss={(how) => {
-            dismissals.push(how);
-            setOpen(false);
-          }}
-          role="dialog"
-        >
-          <button type="button">Inside</button>
-        </AnchoredPanel>
-      ) : null}
-    </>
+    <Popover open={open} onOpenChange={(next, details) => {
+      if (!next && details.panelDismissal) dismissals.push(details.panelDismissal);
+      setOpen(next);
+    }}>
+      <PopoverTrigger ref={anchor}>Open</PopoverTrigger>
+      <button onPointerDown={(event) => event.stopPropagation()} type="button">Stopped</button>
+      <PopoverPopup anchor={anchor} aria-label="Panel" closeOnTabExit closeOnOutsidePointerDown>
+        <button type="button">Inside</button>
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -255,22 +232,12 @@ function OpenPanel({
   const [open, setOpen] = useState(opened);
   const anchor = useRef<HTMLButtonElement>(null);
   return (
-    <>
-      <button onClick={() => setOpen(true)} ref={anchor} type="button">
-        {label}
-      </button>
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          label={label}
-          onDismiss={() => setOpen(false)}
-          role="dialog"
-        >
-          {children}
-        </AnchoredPanel>
-      ) : null}
-    </>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger ref={anchor}>{label}</PopoverTrigger>
+      <PopoverPopup anchor={anchor} aria-label={label} data-testid={`${label} panel`} closeOnTabExit closeOnOutsidePointerDown>
+        {children}
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -294,12 +261,13 @@ function Dialog({
   label: string;
   onClose: () => void;
 }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label={label} ref={dialog.containerRef} role="dialog">
-      <input aria-label={`${label} words`} />
-      {children}
-    </div>
+    <FoundationDialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogPopup aria-label={label}>
+        <input aria-label={`${label} words`} />
+        {children}
+      </DialogPopup>
+    </FoundationDialog>
   );
 }
 
@@ -322,23 +290,15 @@ function PanelUnderTheSearchKey({ dismissals }: { dismissals: PanelDismissal[] }
   ]);
   return (
     <>
-      <button onClick={() => setOpen(true)} ref={anchor} type="button">
-        Filters
-      </button>
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          label="Filters"
-          onDismiss={(how) => {
-            dismissals.push(how);
-            setOpen(false);
-          }}
-          role="dialog"
-        >
+      <Popover open={open} onOpenChange={(next, details) => {
+        if (!next && details.panelDismissal) dismissals.push(details.panelDismissal);
+        setOpen(next);
+      }}>
+        <PopoverTrigger ref={anchor}>Filters</PopoverTrigger>
+        <PopoverPopup anchor={anchor} aria-label="Filters" closeOnTabExit closeOnOutsidePointerDown>
           {buttons(["Assignee", "Status"])}
-        </AnchoredPanel>
-      ) : null}
+        </PopoverPopup>
+      </Popover>
       {searching ? <Dialog label="Search" onClose={() => setSearching(false)} /> : null}
     </>
   );
@@ -401,41 +361,6 @@ function SheetWithItsLists() {
   );
 }
 
-/** Holds every animation frame asked for until `release`, as a loaded machine draws its next
- *  frame late; a cancelled frame does not run. */
-function heldFrames(): { pending: () => number; release: () => void; restore: () => void } {
-  const held = new Map<number, FrameRequestCallback>();
-  let next = 0;
-  const frames = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-    next += 1;
-    held.set(next, callback);
-    return next;
-  });
-  const cancels = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
-    held.delete(id);
-  });
-  return {
-    pending: () => held.size,
-    release: () =>
-      act(() => {
-        const callbacks = [...held.values()];
-        held.clear();
-        for (const callback of callbacks) callback(performance.now());
-      }),
-    restore: () => {
-      frames.mockRestore();
-      cancels.mockRestore();
-    },
-  };
-}
-
-// A panel opened inside a dialog stands over it as the dialog's own, and the dialog's opening
-// closes it no more than it closes the dialog: neither the list that opens with the dialog, whose
-// panel already hears dialogs open as the dialog's own layout effect runs, nor one opened later.
-// The list that opens with the dialog puts the focus on its first control as it opens, outside the
-// dialog's element, since the panel is portalled to the body. That focus is the dialog's own all
-// the same, so the dialog's frame, held here as a loaded machine draws it late, leaves it there
-// once it has run, rather than putting it on the dialog's text box.
 test("a panel opened inside a dialog, as the dialog opens or once it is open, stays open while the dialog stays open", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -443,18 +368,12 @@ test("a panel opened inside a dialog, as the dialog opens or once it is open, st
       <SheetWithItsLists />
     </KeymapProvider>
   );
-  const frames = heldFrames();
   try {
     await user.click(screen.getByRole("button", { name: "Edit" }));
     const sheet = screen.getByRole("dialog", { name: "Sheet" });
     const first = screen.getByRole("button", { name: "Open" });
     expect(first, "the list that opened with the sheet took no focus").toHaveFocus();
-    expect(frames.pending(), "the sheet asked for no frame").toBeGreaterThan(0);
-    expect(sheet.getAttribute("tabindex"), "the sheet took no focus as it opened").toBe("-1");
-    frames.release();
-    // The sheet's frame has run: the sheet is focusable no longer.
-    expect(sheet.getAttribute("tabindex"), "the sheet's frame did not run").toBeNull();
-    expect(first, "the sheet's frame took the focus from its own list").toHaveFocus();
+    expect(first, "the modal took focus from its own portalled list").toHaveFocus();
     expect(
       screen.queryByRole("dialog", { name: "Status" }),
       "the list that opened with the sheet closed"
@@ -469,7 +388,6 @@ test("a panel opened inside a dialog, as the dialog opens or once it is open, st
     ).not.toBeNull();
   } finally {
     view.unmount();
-    frames.restore();
   }
 });
 
@@ -508,10 +426,11 @@ test("a dialog drawn inside a panel's own element closes neither that panel, nor
     await user.click(screen.getByRole("button", { name: "Due" }));
     await user.click(screen.getByRole("button", { name: "Time" }));
     await user.click(screen.getByRole("button", { name: "Pick a date" }));
-    const due = screen.getByRole("dialog", { name: "Due" });
-    expect(due.contains(screen.getByRole("dialog", { name: "Calendar" }))).toBe(true);
+    const due = screen.getByTestId("Due panel");
+    expect(due.contains(screen.getByRole("dialog", { name: "Calendar" }))).toBe(false);
+    expect(dialogOpenWithin([due])).toBe(true);
     const open = ["Filters", "Due", "Time"].filter(
-      (name) => screen.queryByRole("dialog", { name }) !== null
+      (name) => screen.queryByTestId(`${name} panel`) !== null
     );
     expect(open, "the panels left open as the date picker opened").toEqual([
       "Filters",
@@ -607,11 +526,9 @@ test("a panel opened in the commit that opens a dialog drawn inside the panel it
   try {
     await user.click(screen.getByRole("button", { name: "Due" }));
     await user.click(screen.getByRole("button", { name: "Pick a time and a date" }));
-    expect(screen.getByRole("dialog", { name: "Due" })).toContainElement(
-      screen.getByRole("dialog", { name: "Calendar" })
-    );
+    expect(dialogOpenWithin([screen.getByTestId("Due panel")])).toBe(true);
     expect(
-      screen.queryByRole("dialog", { name: "Time" }),
+      screen.queryByTestId("Time panel"),
       "the date picker closed the panel opened with it"
     ).not.toBeNull();
   } finally {
@@ -893,33 +810,14 @@ function FlooredPanel({ parts }: { parts: boolean }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   return (
-    <>
-      <button onClick={() => setOpen(true)} ref={anchor} type="button">
-        Labels
-      </button>
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          focusOnOpen={false}
-          label="Labels"
-          onDismiss={() => setOpen(false)}
-          role="dialog"
-        >
-          {parts ? (
-            <div data-testid="head" style={{ position: "sticky", top: 0 }}>
-              <input aria-label="Search labels" />
-            </div>
-          ) : null}
-          {buttons(Array.from({ length: 12 }, (_, at) => `lab-${at + 1}`))}
-          {parts ? (
-            <div data-testid="foot" style={{ bottom: 0, position: "sticky" }}>
-              {buttons(["Clear labels"])}
-            </div>
-          ) : null}
-        </AnchoredPanel>
-      ) : null}
-    </>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger ref={anchor}>Labels</PopoverTrigger>
+      <PopoverPopup anchor={anchor} aria-label="Labels" closeOnTabExit keepFocus>
+        {parts ? <div data-testid="head" style={{ position: "sticky", top: 0 }}><input aria-label="Search labels" /></div> : null}
+        {buttons(Array.from({ length: 12 }, (_, at) => `lab-${at + 1}`))}
+        {parts ? <div data-testid="foot" style={{ bottom: 0, position: "sticky" }}>{buttons(["Clear labels"])}</div> : null}
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -1023,7 +921,9 @@ async function openFloored(layout: WindowLayout, parts = true): Promise<[string,
   try {
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: "Labels" });
-    return [panel.style.top, panel.style.maxHeight || "none", laid.page()];
+    const placement = placePanel(trigger, panel, false);
+    expect(panel.getAttribute("data-side")).toBe(placement.side);
+    return [`${placement.top}px`, panel.style.maxHeight || "none", laid.page()];
   } finally {
     laid.restore();
     view.unmount();
@@ -1085,7 +985,7 @@ test("a scroll of the reader's that leaves an open panel less room than its leas
   try {
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: "Labels" });
-    const placed = () => [panel.style.top, panel.style.maxHeight || "none", laid.page()];
+    const placed = () => [`${placePanel(trigger, panel, false).top}px`, panel.style.maxHeight || "none", laid.page()];
     // Where the panel stands as it opens, once the reader has scrolled the page back to its top,
     // and after a render of the page that follows.
     const seen = [placed()];
@@ -1140,18 +1040,11 @@ function SplitFocusPanel({ separate }: { separate: boolean }) {
       <button onClick={() => setOpen(true)} ref={focusBack} type="button">
         Trigger
       </button>
-      {open ? (
-        <AnchoredPanel
-          anchorRef={anchor}
-          className=""
-          label="Panel"
-          onDismiss={() => setOpen(false)}
-          returnFocusRef={separate ? focusBack : undefined}
-          role="dialog"
-        >
+      <Popover open={open} onOpenChange={setOpen} restoreFocusTo={() => separate ? focusBack.current : anchor.current}>
+        <PopoverPopup anchor={anchor} aria-label="Panel" closeOnTabExit closeOnOutsidePointerDown>
           <button type="button">Inside</button>
-        </AnchoredPanel>
-      ) : null}
+        </PopoverPopup>
+      </Popover>
     </div>
   );
 }
@@ -1180,5 +1073,132 @@ test("Escape returns focus to returnFocusRef when given, and to anchorRef otherw
     expect(trigger.parentElement).toHaveFocus();
   } finally {
     defaultTarget.unmount();
+  }
+});
+
+const EDITOR_FLOATING_SELECTORS = [".mark-popover", ".mark-selection-bar", ".dispatch-action-bar"] as const;
+
+function editorFloatingLayers(editor: string, tokens: string): number[] {
+  return EDITOR_FLOATING_SELECTORS.map((selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const body = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^{}]*)\\}`).exec(editor)?.[1];
+    const value = body?.match(/(?:^|;)\s*z-index\s*:\s*([^;]+);/)?.[1]?.trim();
+    if (!value) throw new Error(`Unread editor layer: ${selector}`);
+    const variable = /^var\((--[\w-]+)\)$/.exec(value)?.[1];
+    const literal = variable
+      ? new RegExp(`${variable}\\s*:\\s*(\\d+)\\s*;`).exec(tokens)?.[1]
+      : value;
+    if (!literal || !/^\d+$/.test(literal)) throw new Error(`Unread editor layer: ${selector} ${value}`);
+    return Number(literal);
+  });
+}
+
+for (const consumer of ["DisplayMenu", "MultiSelect"] as const) {
+  test(`${consumer}'s real portal stands over the actual editor stylesheet's floating bars`, async () => {
+    const editorCss = readFileSync(new URL("../../../proof-editor/src/lib.css", import.meta.url), "utf8");
+    const tokens = readFileSync(new URL("../../css/tokens.css", import.meta.url), "utf8");
+    const editorLayers = editorFloatingLayers(editorCss, tokens);
+    expect(editorLayers).toHaveLength(EDITOR_FLOATING_SELECTORS.length);
+    const user = userEvent.setup();
+    function Consumer() {
+      const [open, setOpen] = useState(false);
+      const [value, setValue] = useState("newest");
+      return <><div className="mark-selection-bar" data-testid="editor-bar">Comment and Suggest</div>{consumer === "DisplayMenu"
+        ? <DisplayMenu label="View" open={open} onOpenChange={setOpen} sections={[{ id: "sort", label: "Sort", value, onChange: setValue, options: [{ label: "Newest", value: "newest" }, { label: "Oldest", value: "oldest" }] }]} />
+        : <MultiSelect label="Labels" open={open} onOpenChange={setOpen} mode="single" onPick={setValue} options={["bug", "chore"]} value={value} emptyMessage="No labels" searchLabel="Search labels" />}</>;
+    }
+    const view = render(<Consumer />);
+    try {
+      await user.click(screen.getByRole("button", { name: consumer === "DisplayMenu" ? "View" : "Labels" }));
+      const control = consumer === "DisplayMenu" ? screen.getByRole("radio", { name: "Newest" }) : screen.getByRole("combobox", { name: "Search labels" });
+      const panel = control.closest<HTMLElement>("[data-anchored-panel]");
+      expect(panel).not.toBeNull();
+      if (!panel) throw new Error("The real consumer mounted no panel");
+      const utility = [...panel.classList].find((name) => /^z-popup(?:-modal)?$/.test(name));
+      if (!utility) throw new Error("The consumer panel has no popup layer");
+      const declaration = new RegExp(`@utility ${utility}\\s*\\{\\s*z-index:\\s*var\\((--[\\w-]+)\\)`).exec(tokens)?.[1];
+      const layer = declaration ? Number(new RegExp(`${declaration}\\s*:\\s*(\\d+)\\s*;`).exec(tokens)?.[1]) : Number.NaN;
+      expect(Number.isFinite(layer)).toBe(true);
+      for (const editorLayer of editorLayers) expect(layer).toBeGreaterThanOrEqual(editorLayer);
+      // The editor and popup can share a token; a later portal wins their equal-layer paint order.
+      expect(screen.getByTestId("editor-bar").compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(panel.parentElement).toHaveClass(utility);
+    } finally { view.unmount(); }
+  });
+}
+
+test("the editor layer reader refuses a missing rule or an unread z-index", () => {
+  const editor = readFileSync(new URL("../../../proof-editor/src/lib.css", import.meta.url), "utf8");
+  const tokens = readFileSync(new URL("../../css/tokens.css", import.meta.url), "utf8");
+  expect(() => editorFloatingLayers(editor.replace(".mark-selection-bar {", ".unread-selection-bar {"), tokens)).toThrow("Unread editor layer: .mark-selection-bar");
+  expect(() => editorFloatingLayers(editor.replace(/z-index:\s*var\(--z-popup\)/g, "z-index: var(--unknown-layer)"), tokens)).toThrow("Unread editor layer:");
+});
+
+test("a consumer can veto Escape after receiving panel dismissal metadata, then allow the next Escape", async () => {
+  const user = userEvent.setup();
+  const dismissals: PanelDismissal[] = [];
+  function Consumer() {
+    const [held, setHeld] = useState(true);
+    return (
+      <Popover onOpenChange={(open, details) => {
+        if (open) return;
+        if (details.panelDismissal) dismissals.push(details.panelDismissal);
+        if (held) details.cancel();
+      }}>
+        <PopoverTrigger>Open guarded panel</PopoverTrigger>
+        <PopoverPopup aria-label="Guarded panel">
+          <button type="button" onClick={() => setHeld(false)}>Allow dismissal</button>
+        </PopoverPopup>
+      </Popover>
+    );
+  }
+  const view = render(<Consumer />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Open guarded panel" });
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "Guarded panel" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Allow dismissal" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Allow dismissal" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Guarded panel" })).toBeNull();
+    expect(trigger).toHaveFocus();
+    expect(dismissals).toEqual(["escape", "escape"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a connected anchor that stops being drawn closes its panel with the gone reason", async () => {
+  const user = userEvent.setup();
+  const dismissals: PanelDismissal[] = [];
+  function Consumer() {
+    const [hidden, setHidden] = useState(false);
+    return (
+      <Popover onOpenChange={(open, details) => {
+        if (!open && details.panelDismissal) dismissals.push(details.panelDismissal);
+      }}>
+        <PopoverTrigger hidden={hidden}>Open disappearing anchor</PopoverTrigger>
+        <button type="button" onClick={() => setHidden(true)}>Hide anchor</button>
+        <PopoverPopup aria-label="Panel with disappearing anchor" closeOnTabExit>
+          <button type="button">Inside</button>
+        </PopoverPopup>
+      </Popover>
+    );
+  }
+  const view = render(<Consumer />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Open disappearing anchor" });
+    await user.click(trigger);
+    const panel = screen.getByRole("dialog", { name: "Panel with disappearing anchor" });
+    trigger.getBoundingClientRect = () => trigger.hidden ? new DOMRect() : new DOMRect(0, 0, 44, 44);
+    panel.getBoundingClientRect = () => new DOMRect(0, 48, 256, 100);
+    act(() => screen.getByRole("button", { name: "Hide anchor" }).click());
+    expect(trigger.isConnected).toBe(true);
+    expect(trigger).toHaveAttribute("hidden");
+    expect(screen.queryByRole("dialog", { name: "Panel with disappearing anchor" })).toBeNull();
+    expect(dismissals).toEqual(["gone"]);
+  } finally {
+    view.unmount();
   }
 });

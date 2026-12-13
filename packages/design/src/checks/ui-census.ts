@@ -1212,23 +1212,6 @@ function inspectSource(
         }
       }
     }
-    if (ts.isImportDeclaration(node)) {
-      const bindings = node.importClause?.namedBindings;
-      const importsPanel =
-        bindings &&
-        ts.isNamedImports(bindings) &&
-        bindings.elements.some(
-          (entry) =>
-            !entry.isTypeOnly && (entry.propertyName ?? entry.name).text === "AnchoredPanel"
-        );
-      if (
-        !node.importClause?.isTypeOnly &&
-        (importsPanel ||
-          (ts.isStringLiteral(node.moduleSpecifier) &&
-            /(?:^|\/)AnchoredPanel(?:\.js)?$/.test(node.moduleSpecifier.text)))
-      )
-        record("control", node, "direct AnchoredPanel import");
-    }
     if (
       ((ts.isPropertyAccessExpression(node) && node.name.text === "control") ||
         (ts.isElementAccessExpression(node) &&

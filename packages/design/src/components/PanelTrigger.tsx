@@ -439,6 +439,7 @@ export function PanelPopup({
         `${PANEL_FRAME} type-body font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"}`
       }
       closeOnTabExit
+      heightCapRem={20}
       data-anchored-panel=""
       keepFocus={!focusOnOpen}
       aria-label={label}

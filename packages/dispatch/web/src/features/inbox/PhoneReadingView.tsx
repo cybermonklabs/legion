@@ -1,4 +1,6 @@
 import { Button } from "@legion/design";
+import { type HoldPanel } from "@legion/design/components/panel-nesting";
+import { Popover, PopoverPopup, PopoverTrigger } from "@legion/design/components/Popover";
 import { placeInView, putTheBoxAt } from "@legion/design/shell/readers-place";
 import { canvasText, card } from "@legion/design/theme/shell-classes";
 import {
@@ -15,14 +17,13 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { ReadingViewMenuSlot, ReadingViewSlotsContext } from "./reading-view-slots";
 
 /** The reading view's way to the rows beside the open one, in the order the list draws them:
  *  undefined where the open row has no row that side (`PaneSelection.neighbour`). */
@@ -134,7 +135,8 @@ export function PhoneReadingView({
   const id = rowId(row);
   const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
-  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const [menuSlot, setMenuSlot] = useState<{ menu: HTMLDivElement; hold: HoldPanel } | null>(null);
+  const menu = menuSlot?.menu ?? null;
   const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
   const menuOpen = menuFor === id;
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
@@ -151,27 +153,18 @@ export function PhoneReadingView({
     }
   }, [closeMenu, selectionShown]);
   const panelRef = useRef<HTMLElement | null>(null);
-  const menuRef = useCallback((node: HTMLDivElement | null) => {
+  const menuRef = useCallback((node: HTMLDivElement | null, hold: HoldPanel) => {
     panelRef.current = node;
-    setMenu(node);
+    setMenuSlot(node === null ? null : { menu: node, hold });
   }, []);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const onMenuOpenChange = useCallback(
     (open: boolean) => (open ? openMenu() : closeMenu()),
     [closeMenu, openMenu]
   );
-  // A panel a control of More opens - a Snooze's list - is part of More while it stands open
-  // (`EnclosingPanel`, which the head draws its controls in), so a pick in it leaves More open with
-  // the control's refusal and its Retry in sight.
-  const holdPanels = usePanelDismiss({
-    onOpenChange: onMenuOpenChange,
-    open: menuOpen,
-    panelRef,
-    triggerRef,
-  });
   const slots = useMemo(
-    () => ({ closeMenu, holdPanels, mark, menu }),
-    [closeMenu, holdPanels, mark, menu]
+    () => ({ closeMenu, holdPanels: menuSlot?.hold ?? null, mark, menu }),
+    [closeMenu, menuSlot, mark, menu]
   );
   // What a key asked of More, run in the commit that shows it, once its controls can take focus.
   const afterShown = useRef<(() => void) | null>(null);
@@ -259,25 +252,21 @@ export function PhoneReadingView({
       >
         <PhoneShape shape="next" />
       </Button>
-      <Button
-        variant="ghost"
+      <PopoverTrigger
         aria-controls={menuId}
         aria-expanded={menuOpen}
         aria-label="More"
         className={phoneControl}
         data-inbox-more=""
-        onClick={menuOpen ? closeMenu : openMenu}
         ref={triggerRef}
-        type="button"
+        render={<Button variant="ghost" />}
       >
         <PhoneShape shape="more" />
-      </Button>
+      </PopoverTrigger>
     </>
   );
   return (
-    // One column and one row of `minmax(0, 1fr)`: an implicit track is as wide as its widest
-    // item's narrowest form, and the pane would widen it past the screen. The strip and the panel
-    // are positioned over the body, so only the body takes the grid's cell.
+    <Popover open={menuOpen} onOpenChange={onMenuOpenChange}>
     <div
       className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
       data-inbox-reading-row={id}
@@ -299,17 +288,21 @@ export function PhoneReadingView({
       {selectionShown && itemControlsHost !== null
         ? createPortal(itemControls, itemControlsHost)
         : null}
-      {/* Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
-          Chromium and WebKit do not: -1 takes that stop away, while each control the menu holds
-          still takes the focus by Tab and is scrolled into view. */}
-      <div
-        className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-[var(--size-touch-target)]"} z-popup max-h-[calc(100%-var(--size-touch-target))] overflow-y-auto rounded-card border p-3 shadow-lg ${card}`}
+      <PopoverPopup
+        align="end"
+        anchor={triggerRef}
+        aria-label="More"
+        className={`w-[calc(100vw-var(--space-4))] max-h-[calc(100dvh-var(--size-touch-target))] overflow-y-auto rounded-card border p-3 shadow-lg ${card}`}
+        closeOnOutsidePointerDown
         data-inbox-more-menu=""
-        hidden={!menuOpen}
         id={menuId}
-        ref={menuRef}
-        tabIndex={-1}
-      />
+        initialFocus={false}
+        keepMounted
+        scrollOnFocus
+        sideOffset={0}
+      >
+        <ReadingViewMenuSlot onMount={menuRef} />
+      </PopoverPopup>
       <div
         className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-[var(--size-touch-target)]"}`}
         ref={body}
@@ -317,5 +310,6 @@ export function PhoneReadingView({
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
       </div>
     </div>
+    </Popover>
   );
 }
