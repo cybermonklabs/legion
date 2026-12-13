@@ -96,13 +96,16 @@ begin
       return true;
     end if;
     -- The parent table's own fence trigger must hold the same class over the mapped columns.
-    -- A trigger's arguments are its NUL-terminated strings (pg_trigger.tgargs), which
-    -- encode(…, 'escape') renders with each NUL as the four characters \000, so the comparison
-    -- splits them back into the array the trigger was made with.
+    -- pg_trigger.tgargs holds a trigger's arguments as bytes, each argument in the database's
+    -- encoding and followed by one NUL byte, so the comparison builds those bytes from kind and
+    -- mapped. A text rendering of tgargs would not do: encode(…, 'escape') writes each NUL as the
+    -- four characters \000 and each backslash as two, and rtrim(…, '\000') trims a set of
+    -- characters, not that suffix: every final 0 and backslash, which reads a column col10 as col1.
     if not k.confrelid = any(seen)
         and exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
           where t.tgrelid = k.confrelid and p.proname = 'legion_tree_fence'
-            and string_to_array(rtrim(encode(t.tgargs, 'escape'), '\000'), '\000') = kind || mapped)
+            and t.tgargs = (select string_agg(convert_to(arg, getdatabaseencoding()) || decode('00', 'hex'), ''::bytea order by n)
+              from unnest(kind || mapped) with ordinality u(arg, n)))
         and legion_fence_cascades(k.confrelid, kind, mapped, seen) then
       return true;
     end if;
