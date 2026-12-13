@@ -576,8 +576,11 @@ type loneCRActRoute struct {
 	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
 	// (v2_asks.go:879, :923), so the warning build takes a broker's interior CR there too.
 	skipsCompare bool
-	// approve: the route needs approve, which a broker token holds only as a confirmed box sign-in.
-	approve        bool
+	// approve: the route needs approve, which a confirmed box sign-in's broker token holds.
+	approve bool
+	// approveOnly: the route's state takes approve but refuses a confirmed box sign-in
+	// (CreatesCredentialStates, approve_policy.go:252); the approve-only token reaches it.
+	approveOnly    bool
 	keyed          bool
 	ordinaryStatus int
 	personEntry    string
@@ -645,8 +648,11 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 				var request *http.Request
 				if broker {
 					token := rig.brokerToken
-					if route.approve {
+					switch {
+					case route.approve:
 						token = rig.approveToken
+					case route.approveOnly:
+						token = rig.approveOnlyToken
 					}
 					request = rig.caller.presenting(t, method, path, token, body)
 				} else {
@@ -838,8 +844,6 @@ var loneCRRow2Routes = []loneCRActRoute{
 			return http.MethodPut, "/api/v2/asks/" + ask + "/state", loneCRWithActor(map[string]any{"state": "declined", "reason": "No view."}, actor), loneCRUnchangedApartFromKeys
 		},
 	},
-	// Approving or denying needs approve, and the one session-proving broker token that holds it, a
-	// confirmed box sign-in, is refused those two states (CreatesCredentialStates, approve_policy.go:252).
 	loneCRCredentialStateRoute("approved", true),
 	loneCRCredentialStateRoute("denied", true),
 	loneCRCredentialStateRoute("dismissed", false),
@@ -944,9 +948,9 @@ func loneCRAskStateRoute(state string, viaBody bool) loneCRActRoute {
 	return route
 }
 
-func loneCRCredentialStateRoute(state string, personOnly bool) loneCRActRoute {
+func loneCRCredentialStateRoute(state string, approveOnly bool) loneCRActRoute {
 	return loneCRActRoute{
-		name: "PUT /api/v2/credential-requests/{id}/state", branch: "state:" + state + "/", symbol: "actingPerson", keyed: true, personOnly: personOnly,
+		name: "PUT /api/v2/credential-requests/{id}/state", branch: "state:" + state + "/", symbol: "actingPerson", keyed: true, approveOnly: approveOnly,
 		personEntry: "r02-put-api-v2-credential-requests-id-state-q-session-state-" + state + "-person-token",
 		brokerEntry: "r02-put-api-v2-credential-requests-id-state-q-session-state-" + state + "-broker-own-session",
 		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {

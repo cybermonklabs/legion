@@ -202,12 +202,6 @@ func (p *loneCRHTTPProbe) snapshot() string {
 	return strings.Join(p.calls, "\n")
 }
 
-func (p *loneCRHTTPProbe) count() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.calls)
-}
-
 func loneCRGitHubOptions(t *testing.T, fake *fakeGitHubApp, probe *loneCRHTTPProbe) testServerOptions {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -230,44 +224,35 @@ type loneCRFieldRig struct {
 	handler       http.Handler
 	database      *store.Store
 	served        *server
-	deps          Deps
 	documentClock *clocktest.Fake
 	probes        []loneCRFieldProbe
 	logs          *logBuffer
 
-	brokerRig    *brokerTokenRig
-	controller   *controllerAPIRig
-	broker       *fakeBrokerRig
-	brokerCalls  func() int
-	caller       *brokerCaller
-	brokerToken  string
-	approveToken string
-	personal     agentTokenResponse
+	controller       *controllerAPIRig
+	caller           *brokerCaller
+	brokerToken      string
+	approveToken     string
+	approveOnlyToken string
+	personal         agentTokenResponse
 
-	files         *loneCRRecordingFileStore
-	githubProbe   *loneCRHTTPProbe
-	listenerProbe *loneCRHTTPProbe
-	stream        *agentstream.Memory
-	live          *liveRegistry
-	sends         *[]map[string]any
-	fakeListener  *fakeListener
-
-	projects   int
-	revisions  map[string]int
-	cachedProj map[string]string
-	fixtures   map[string]string
+	stream       *agentstream.Memory
+	live         *liveRegistry
+	fakeListener *fakeListener
+	projects     int
+	revisions    map[string]int
+	cachedProj   map[string]string
+	fixtures     map[string]string
 }
 
 func newLoneCRFieldRig(t *testing.T, options testServerOptions, probes ...loneCRFieldProbe) *loneCRFieldRig {
 	t.Helper()
 	docClock := clocktest.New(time.Now())
 	options.documentClock = docClock
-	handler, database, deps, served := newRegisteredTestServer(t, options)
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	return &loneCRFieldRig{
 		handler:       handler,
 		database:      database,
 		served:        served,
-		deps:          deps,
 		documentClock: docClock,
 		probes:        probes,
 		revisions:     map[string]int{},
@@ -282,25 +267,25 @@ func newLoneCRBrokerFieldRig(t *testing.T, options testServerOptions, probes ...
 	options.documentClock = docClock
 	brokerRig := newBrokerTokenRigOn(t, options)
 	caller := newBrokerCaller(t)
-	const token, approveToken = "lone-cr-person-broker-token", "lone-cr-sign-in-approve-token"
+	const token, approveToken, approveOnlyToken = "lone-cr-person-broker-token", "lone-cr-sign-in-approve-token", "lone-cr-approve-only-token"
 	brokerRig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
 	brokerRig.broker.Says(approveToken, signInApproveAnswer(caller.jkt))
+	brokerRig.broker.Says(approveOnlyToken, approveOnlyAnswer(caller.jkt))
 	personal := mintPersonalToken(t, brokerRig.handler, brokerTestPerson, actingTokenName, nil)
 	return &loneCRFieldRig{
-		handler:       brokerRig.handler,
-		database:      brokerRig.database,
-		served:        brokerRig.served,
-		deps:          brokerRig.deps,
-		documentClock: docClock,
-		probes:        probes,
-		brokerRig:     brokerRig,
-		caller:        caller,
-		brokerToken:   token,
-		approveToken:  approveToken,
-		personal:      personal,
-		revisions:     map[string]int{},
-		cachedProj:    map[string]string{},
-		fixtures:      map[string]string{},
+		handler:          brokerRig.handler,
+		database:         brokerRig.database,
+		served:           brokerRig.served,
+		documentClock:    docClock,
+		probes:           probes,
+		caller:           caller,
+		brokerToken:      token,
+		approveToken:     approveToken,
+		approveOnlyToken: approveOnlyToken,
+		personal:         personal,
+		revisions:        map[string]int{},
+		cachedProj:       map[string]string{},
+		fixtures:         map[string]string{},
 	}
 }
 
@@ -313,10 +298,8 @@ func newLoneCRControllerFieldRig(t *testing.T, options testServerOptions, probes
 		handler:       ctrl.handler,
 		database:      ctrl.database,
 		served:        ctrl.served,
-		deps:          ctrl.deps,
 		documentClock: docClock,
 		probes:        probes,
-		brokerRig:     ctrl.brokerTokenRig,
 		controller:    ctrl,
 		caller:        ctrl.caller,
 		revisions:     map[string]int{},
