@@ -80,6 +80,7 @@ harness_test(
     env_inherit = [
         "LEGION_ID_COREUTILS",
         "LEGION_ID_KERNEL",
+        "LEGION_ID_PYTHON",
         "LEGION_RUNNER_TOOLS",
     ],
     tags = [
