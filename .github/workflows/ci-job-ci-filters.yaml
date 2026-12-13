@@ -65,6 +65,14 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+      # Without this step, the actionlint target would pull its image inside its own run. Pulled
+      # here, before Bazel's step, from the reference the unit passes it, the target reads no
+      # registry.
+      - name: Pull the actionlint image its target runs
+        run: >-
+          docker pull "$(jq -er '.configurations[] | select(.name == "ci-filters") | .flags[]
+          | select(startswith("--test_env=ACTIONLINT_IMAGE=")) | ltrimstr("--test_env=ACTIONLINT_IMAGE=")'
+          .github/ci/configurations.json)"
       # The job's three checks, each a target: every workflow file GitHub can read and its size
       # (check-workflow-files.sh); actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint
       # row names, passed to its target below, with .github/actionlint.yaml, whose shellcheck reads

@@ -1,0 +1,5 @@
+kind: Changed
+body: Declare the Docker server, buildx and BuildKit identities and the shared runner tools as inputs of the worker image target.
+time: 2026-12-13T08:43:28Z
+custom:
+    Issue: pr8960

@@ -95,6 +95,12 @@ step_test(
         "//tools/proxyreplay/cmd/proxy-replay:context_files",
         "//tools/proxyreplay/cmd/proxy-verify:context_files",
     ],
+    env_inherit = [
+        "LEGION_ID_BUILDKIT",
+        "LEGION_ID_BUILDX",
+        "LEGION_ID_DOCKER_SERVER",
+        "LEGION_RUNNER_TOOLS",
+    ],
     tags = [
         "no-sandbox",
         "requires-network",

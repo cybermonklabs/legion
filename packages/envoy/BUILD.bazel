@@ -977,6 +977,11 @@ step_test(
         "//scripts:go-licenses/go.sum",
         "//scripts:go-third-party-notices.sh",
     ],
+    env_inherit = [
+        "LEGION_ID_BUILDX",
+        "LEGION_ID_DOCKER_SERVER",
+        "LEGION_RUNNER_TOOLS",
+    ],
     tags = [
         "no-sandbox",
         "requires-network",

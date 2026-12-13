@@ -59,6 +59,13 @@ go_test(
         "//tools:quality/npm/package.json",  # keep
     ],
     embed = [":tools"],
+    # Docker cancellation uses the runner daemon, host sleep and kernel process settings.
+    env_inherit = [
+        "LEGION_ID_COREUTILS",
+        "LEGION_ID_DOCKER_SERVER",
+        "LEGION_ID_KERNEL",
+        "LEGION_RUNNER_TOOLS",
+    ],  # keep
     # TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's
     # Docker on GitHub Actions.
     tags = [

@@ -50,6 +50,13 @@ harness_test(
         "gh-read.sh",
         "test-lib.sh",
     ],
+    env_inherit = [
+        "LEGION_ID_COREUTILS",
+        "LEGION_ID_GH",
+        "LEGION_ID_KERNEL",
+        "LEGION_ID_PYTHON",
+        "LEGION_RUNNER_TOOLS",
+    ],
     tags = [
         "exclusive",
         "no-sandbox",
@@ -69,6 +76,11 @@ harness_test(
         "test-lib.sh",
         "testdata/gh-read/api-404.stderr",
         "testdata/gh-read/pages-json-404-slurp.stderr",
+    ],
+    env_inherit = [
+        "LEGION_ID_COREUTILS",
+        "LEGION_ID_KERNEL",
+        "LEGION_RUNNER_TOOLS",
     ],
     tags = [
         "exclusive",
@@ -908,6 +920,13 @@ harness_test(
         "disk_watch.py",
         "test-lib.sh",
     ],
+    env_inherit = [
+        "LEGION_ID_COREUTILS",
+        "LEGION_ID_KERNEL",
+        "LEGION_ID_NAMESPACES",
+        "LEGION_ID_PYTHON",
+        "LEGION_RUNNER_TOOLS",
+    ],
     tags = ["no-sandbox"],
 )
 
@@ -1183,8 +1202,8 @@ harness_test(
 # Job ci-filters, the second check: actionlint over every workflow file, a docker run of the
 # actionlint copy .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml,
 # over the checkout. The unit passes that copy's reference with
-# --test_env=ACTIONLINT_IMAGE=<the row's digest reference>, so the pin is written in the job's
-# workflow, where .github/scripts/check-ci-images.sh reads it.
+# --test_env=ACTIONLINT_IMAGE=<the row's digest reference> (.github/ci/configurations.json), and
+# the job pulls that image before Bazel runs, so the target's docker run reads no registry.
 step_test(
     name = "actionlint",
     command = [
@@ -1198,6 +1217,10 @@ step_test(
         "//:.github/actionlint.yaml",
         "//:github_workflows",
         "//.github/actions:tree",
+    ],
+    env_inherit = [
+        "LEGION_ID_DOCKER_SERVER",
+        "LEGION_RUNNER_TOOLS",
     ],
     tags = [
         "no-sandbox",

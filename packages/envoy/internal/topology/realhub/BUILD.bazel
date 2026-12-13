@@ -31,6 +31,14 @@ go_test(
         "//packages/envoy/infra/cmd/envoy-infra",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
+    # The pre-cut CPU launcher is Python, the loopback claim directory is named by the user, and
+    # admission timing reads kernel settings outside runfiles.
+    env_inherit = [
+        "LEGION_ID_KERNEL",
+        "LEGION_ID_PYTHON",
+        "LEGION_ID_USER",
+        "LEGION_RUNNER_TOOLS",
+    ],  # keep
     # Three servers and calloutd need loopback ports outside the sandbox. Admission timing is
     # measured alone on the envoy-go-alone runner, with no other test target running beside it.
     tags = [
