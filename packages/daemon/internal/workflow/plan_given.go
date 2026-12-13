@@ -259,19 +259,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if !e.cfg.Deployment.PodSlots && len(e.cfg.Deployment.PodVolumes) == 0 && !e.cfg.Deployment.GHDirBesideFiles {
 		return given, nil, nil
 	}
-	slots := map[claim.Agent]claim.Role{}
-	for _, step := range given.steps {
-		if step.PlanAgent().Owner() {
-			continue
-		}
-		_, name := record.PlaceAgents(step, true, claim.Role(step.Role))
-		if name == "" {
-			name = claim.RoleAgentName(claim.Role(step.Role))
-		}
-		if _, seen := slots[name]; !seen {
-			slots[name] = claim.Role(step.Role)
-		}
-	}
+	slots := record.AssignedPlanSlots(ctx, given.steps, claims, e.cfg.Deployment, fact.Plan.Roles)
 	if refused := plan.AssignedSlotRefusals(fact.Plan, e.cfg.Deployment, slots); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}

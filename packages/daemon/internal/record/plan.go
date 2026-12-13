@@ -439,6 +439,49 @@ func (s PlanStep) AgentName() claim.Agent {
 	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
+// AssignedPlanSlots uses prospective rows because registration must refuse collisions before
+// writing them. The runtime also materializes usable logical names when every step selects another
+// claim. Ownership follows pods.AgentRoleSQL; PlaceAgents remains the start's selection rule.
+func AssignedPlanSlots(ctx context.Context, steps []PlanStep, claims NameClaims, deployment plan.Deployment, planned []plan.PlanRole) map[claim.Agent]claim.Role {
+	first := map[claim.Agent]int{}
+	for i, step := range steps {
+		name := step.AgentName()
+		if name == "" {
+			continue
+		}
+		if earlier, seen := first[name]; !seen || stepOrder(step, steps[earlier]) < 0 {
+			first[name] = i
+		}
+	}
+	slots := map[claim.Agent]claim.Role{}
+	for _, step := range steps {
+		if step.PlanAgent().Owner() {
+			continue
+		}
+		role := claim.Role(step.Role)
+		if name := step.AgentName(); name != "" {
+			ownRole := claims[name].Role
+			if ownRole == "" {
+				ownRole = claim.Role(steps[first[name]].Role)
+			}
+			if _, seen := slots[name]; !seen && !pods.ClaimNameReserved(ctx, name, ownRole) &&
+				(plan.IsLegionName(string(ownRole)) || deployment.Defines(string(ownRole)) ||
+					slices.ContainsFunc(planned, func(def plan.PlanRole) bool { return def.Name == string(ownRole) })) {
+				slots[name] = ownRole
+			}
+			step.OfAnotherRole = ownRole != role || pods.ClaimNameReserved(ctx, name, role)
+		}
+		_, name := PlaceAgents(step, true, role)
+		if name == "" {
+			name = claim.RoleAgentName(role)
+		}
+		if _, seen := slots[name]; !seen {
+			slots[name] = role
+		}
+	}
+	return slots
+}
+
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
 // its id, the steps of each task by its id, ordered by place, and the roles the plan defines,
 // ordered by name. Steps and Roles are never nil.

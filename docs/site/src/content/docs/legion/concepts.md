@@ -255,8 +255,8 @@ The owner keeps that rule, which Legion does not check.
 Legion stores each key's identity and reserves the name it held across plan versions.
 An agent with no key belongs to its task and step.
 An agent that needs a reserved name instead gets a numbered name such as `implementer-2`.
-A step runs on that stored name only when it is its own role's name or a numbered name of that role.
-A keyed step on another role runs on that role's own claim.
+A step keeps its stored name when its agent belongs to that step's role, unless another configured role reserves that name.
+Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 The owner writes the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
