@@ -410,7 +410,10 @@ func ownRead(reason string, readMade bool) string {
 // A message the cursor finishes unapplied (cursor.finishesUnapplied) writes nothing, hands no
 // read to the rule, and queues on the project's runner behind it the call for the owed read that
 // callRead decides. A holder of a store the cursor drops goes on to the rule with no reason of its
-// own (judge) and is never applied (cursor.drops).
+// own (judge) and is never applied (cursor.drops). A message of another run of the cursor's store
+// at or below the cursor's stream position is finished with nothing owed, the fill that passed it
+// having taken the cursor's own run, but where it holds the owed read it goes on to the rule with
+// no reason of its own too and is never applied.
 // A message that does not follow the position because its first sequence is past the next one
 // (stateMessage.beyondNext) writes nothing and hands no read to the rule, where the attempt has
 // not had the cursor filled yet: it answers outcomeFill, and the caller fills the cursor from the
@@ -443,14 +446,17 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		result, err := endHold(ctx, tx, project, current, attempt.seq, message.StateID, source)
 		return result, nil, err
 	}
+	predecessor := false
 	if current.follows(source.Identity()) && current.holdsStore(message.StateID) {
 		if current.streamSeq == nil && !attempt.filled && !attempt.readFilled {
 			return outcomeFill, nil, nil
 		}
 		// A bootstrap can recover a restored run beyond retained messages from its predecessor.
-		// Those earlier deliveries must not replay the predecessor's higher counter afterward.
-		if current.streamSeq != nil && attempt.seq > 0 && attempt.seq <= *current.streamSeq &&
-			current.run != nil && message.Run != *current.run {
+		// Those earlier deliveries must not replay the predecessor's higher counter afterward. One
+		// that holds the owed read still makes or defers it, or no delivery would ever make it.
+		predecessor = current.streamSeq != nil && attempt.seq > 0 && attempt.seq <= *current.streamSeq &&
+			current.run != nil && message.Run != *current.run
+		if predecessor && !current.heldBy(attempt.seq) {
 			return outcomeDone, nil, nil
 		}
 	}
@@ -481,6 +487,9 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		if reason == "" {
 			reason = ownRead(ReadReasonGap, attempt.readMade)
 		}
+	}
+	if predecessor {
+		result, reason = outcomeForgotten, ""
 	}
 	attempt.cursor, attempt.reason = current, reason
 	if finishes, _ := current.finishesUnapplied(message, source.Identity(), attempt.seq); finishes {

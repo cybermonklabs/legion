@@ -119,7 +119,10 @@ func (in *Intake) finished(msg *natsgo.Msg) {
 // its events may be past that read's snapshot. A message of the cursor's store at or below the
 // cursor that follows it, which holds no read, while no whole read of the project is in flight,
 // is no gap: it is finished with nothing owed and nothing written (outcomeDone), the batch that
-// moved the cursor past it having taken its events.
+// moved the cursor past it having taken its events. So is a message of another run of the
+// cursor's store at or below the cursor's stream position that holds no read, whatever read is in
+// flight, as applyBatch finishes it: the fill that set that position passed it, and a later fill
+// reads the stream, not the deliveries.
 //
 // Every other message owes a read: ReadReasonStore for a message of another store than the one a
 // read verified behind the source, as judge answers it, unless the cursor drops it (cursor.drops);
@@ -167,6 +170,10 @@ func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (ou
 	ours := current.follows(identity) && current.holdsStore(message.StateID) && !dropped
 	if ours && unfollowed == "" && current.lastSeq != nil && message.Seq <= *current.lastSeq &&
 		!current.heldBy(attempt.seq) && !in.readsNow(project) {
+		return outcomeDone, nil
+	}
+	if ours && current.run != nil && message.Run != *current.run && current.streamSeq != nil && attempt.seq > 0 &&
+		attempt.seq <= *current.streamSeq && !current.heldBy(attempt.seq) {
 		return outcomeDone, nil
 	}
 	reason := ReadReasonGap

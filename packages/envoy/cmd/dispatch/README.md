@@ -3343,6 +3343,7 @@ A trigger of the table (`legion_event_cursors_stream_seq_stale`) clears both whe
 A fill reads the stream from the sequence after the position to its end, with a stored-message read (STREAM.MSG.GET with `next_by_subj`), a grant Dispatch's NATS user holds already, which takes no message of the durable's window.
 With no stream position, the fill starts at sequence 1, the first retained message where earlier ones expired, and seeks a message matching both the cursor's store and run before taking higher sequences.
 Older retained runs, including higher counters left before a same-store restore, are not replayed as the restored daemon's new moves.
+A delivery of such a run at or below the stream position, on the runner or beside it past the cap, is finished with nothing owed; one that holds the owed read still makes or defers that read, as any holder does, and is never applied.
 If same-store messages remain but no matching run can be found, the fill leaves the baseline unchanged and permits the read rule to request a snapshot.
 A good snapshot naming the cursor's own store and run can establish the missing stream position without reapplying predecessor runs.
 A failed answer records no unverified observations on that legacy baseline; an answer naming another run still needs a retained anchor for the cursor's run.
