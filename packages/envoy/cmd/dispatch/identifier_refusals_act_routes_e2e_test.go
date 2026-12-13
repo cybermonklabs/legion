@@ -188,6 +188,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	}
 	path := pattern
 	body := map[string]any{}
+	var headers http.Header
 	switch {
 	case strings.Contains(pattern, "credential-") || strings.Contains(pattern, "machine-login") || strings.Contains(pattern, "signins/"):
 		path = strings.ReplaceAll(path, "{id}", "actrow-record")
@@ -320,6 +321,17 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			body["state"] = state
 		} else if entry.Method == http.MethodPatch || strings.HasSuffix(pattern, "/body") {
 			body["body"] = "Corrected comment."
+			if strings.HasSuffix(pattern, "/body") {
+				readAns := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodGet, "/api/v2/comments/"+id+"/body", "")
+				if readAns.status != http.StatusOK {
+					t.Fatalf("%s read comment body ETag for %s: status=%d body=%s", env.Stack.Role, id, readAns.status, string(readAns.body))
+				}
+				etag := strings.TrimSpace(readAns.header.Get("ETag"))
+				if etag == "" {
+					t.Fatalf("%s GET /api/v2/comments/%s/body returned empty ETag", env.Stack.Role, id)
+				}
+				headers = http.Header{"If-Match": {etag}}
+			}
 		}
 	case strings.Contains(pattern, "/messages/{id}"):
 		issue := actRowSeedIssue(t, env, "Message owner")
@@ -458,7 +470,11 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	default:
 		t.Fatalf("no act-row request fixture for %s %s", entry.Method, entry.Pattern)
 	}
-	return actRowSetInput(entry, path, body, session)
+	req := actRowSetInput(entry, path, body, session)
+	if len(headers) > 0 {
+		req.Headers = headers
+	}
+	return req
 }
 
 func actRowBuildMark(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, session string) identifierBuiltRequest {

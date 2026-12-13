@@ -265,9 +265,11 @@ func actRowBindExplicit(
 	pattern := entry.Pattern
 
 	switch {
+	case strings.HasSuffix(pattern, "/comments/{id}/body"):
+		actRowBindCommentBodyRow(ctx, lPool, rPool, lRec.CommentID, rRec.CommentID, lRoot, rRoot, built, binder)
+
 	case strings.Contains(pattern, "/comments/{id}") && !strings.Contains(pattern, "/followers"):
 		actRowBindCommentRow(ctx, lPool, rPool, lRec.CommentID, rRec.CommentID, lRoot, rRoot, built, binder)
-
 	case strings.Contains(pattern, "/asks/{id}/rewrites"):
 		actRowBindAskRewriteRow(ctx, lPool, rPool, lRec.AskID, rRec.AskID, lRoot, rRoot, built, binder)
 
@@ -375,6 +377,78 @@ func actRowBindCommentRow(
 	actRowBindExactTS(built, lRoot, rRoot, "$.edited_at", "comments.edited_at", lRow.editedAt, rRow.editedAt, false)
 	actRowBindExactTS(built, lRoot, rRoot, "$.resolved_at", "comments.resolved_at", lRow.resolvedAt, rRow.resolvedAt, false)
 	actRowBindExactTS(built, lRoot, rRoot, "$.deleted_at", "comments.deleted_at", lRow.deletedAt, rRow.deletedAt, false)
+}
+
+func actRowBindCommentBodyRow(
+	ctx context.Context, lPool, rPool *pgxpool.Pool,
+	lCommentID, rCommentID string, lRoot, rRoot any,
+	built *identifierBuiltRequest, binder *identifierIDBinder,
+) {
+	if lCommentID == "" || rCommentID == "" {
+		return
+	}
+	load := func(pool *pgxpool.Pool, id string) (int, []string, bool) {
+		var rev int
+		if err := pool.QueryRow(ctx, `SELECT coalesce(st.revision, 0) FROM comments c LEFT JOIN comment_block_state st ON st.comment_id = c.id WHERE c.id = $1::uuid`, id).Scan(&rev); err != nil {
+			return 0, nil, false
+		}
+		rows, err := pool.Query(ctx, `SELECT block_id FROM comment_blocks WHERE comment_id = $1::uuid AND position IS NOT NULL ORDER BY position`, id)
+		if err != nil {
+			return 0, nil, false
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var bid string
+			if err := rows.Scan(&bid); err != nil {
+				return 0, nil, false
+			}
+			ids = append(ids, bid)
+		}
+		return rev, ids, rows.Err() == nil
+	}
+	lRev, lBlocks, lOK := load(lPool, lCommentID)
+	rRev, rBlocks, rOK := load(rPool, rCommentID)
+	if !lOK || !rOK {
+		return
+	}
+	actRowBindExactID(built, binder, lRoot, rRoot, "$.id", "comments.id", lCommentID, rCommentID)
+	if len(lBlocks) == len(rBlocks) {
+		for i := range lBlocks {
+			actRowBindExactID(built, binder, lRoot, rRoot, fmt.Sprintf("$.blocks[%d].id", i), "comment_blocks.block_id", lBlocks[i], rBlocks[i])
+		}
+	}
+	built.DeriveETag = func(left, right identifierObservedAnswer) (string, string, string) {
+		lTag, lOK := actRowCommentBodyETag(left.Body, lRev)
+		rTag, rOK := actRowCommentBodyETag(right.Body, rRev)
+		if !lOK || !rOK {
+			return "", "", ""
+		}
+		return lTag, rTag, "commentBodyV2.etag"
+	}
+}
+
+func actRowCommentBodyETag(body []byte, revision int) (string, bool) {
+	var decoded struct {
+		ID      string `json:"id"`
+		Body    string `json:"body"`
+		Indexed bool   `json:"indexed"`
+		Blocks  []struct {
+			ID   string `json:"id"`
+			From int    `json:"from"`
+			To   int    `json:"to"`
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil || decoded.ID == "" {
+		return "", false
+	}
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "%d %s %t %d %d\n", len(decoded.ID), decoded.ID, decoded.Indexed, len(decoded.Blocks), len(decoded.Body))
+	_, _ = hash.Write([]byte(decoded.Body))
+	for _, block := range decoded.Blocks {
+		_, _ = fmt.Fprintf(hash, "\n%d %s %d %d", len(block.ID), block.ID, block.From, block.To)
+	}
+	return fmt.Sprintf(`"%d-%x"`, revision, hash.Sum(nil)), true
 }
 
 func actRowBindAskRow(
