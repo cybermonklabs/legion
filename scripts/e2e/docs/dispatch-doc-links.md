@@ -95,6 +95,7 @@ Everything goes in `--out`.
   the single reads of each first load, each with its request, its answer and the seed's token for the record it reads;
   the entry chunk the tree's SPA build names and each `web_build` the access log names, which is the client bundle the pages loaded;
   the access-log line of each read of several records of the first loads, whose `user_agent` is `doc-links/<mode>/<context>/multi-<n>`, with its `status`, `elapsed_ms`, `bytes`, `db_ms` and `db_wait_ms`;
+  a member whose single read answered a server fault writes a line of its own under the same `user_agent`, with `member_of`, and that line is not listed here;
   and the CPU the run had.
 
 The run prints one verdict line before its last: the steps as the ledger judged them, base's negative controls, and the single reads of each first load.
