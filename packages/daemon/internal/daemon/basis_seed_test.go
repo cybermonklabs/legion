@@ -573,14 +573,14 @@ type cueReadsCounted struct {
 	reads int
 }
 
-func (s *cueReadsCounted) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]record.DesignGate, error) {
+func (s *cueReadsCounted) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, ancestor, artifactID string) ([]record.DesignGate, error) {
 	s.reads++
-	return s.Store.GatesForBasisArtifact(ctx, tx, artifactID)
+	return s.Store.GatesForBasisArtifact(ctx, tx, ancestor, artifactID)
 }
 
-func (s *cueReadsCounted) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]record.DesignGate, error) {
+func (s *cueReadsCounted) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ancestor, ask string) ([]record.DesignGate, error) {
 	s.reads++
-	return s.Store.GatesByPendingAsk(ctx, tx, ask)
+	return s.Store.GatesByPendingAsk(ctx, tx, ancestor, ask)
 }
 
 func (s *cueReadsCounted) GatesRestingOn(ctx context.Context, tx pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
