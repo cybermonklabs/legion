@@ -2089,12 +2089,22 @@ func createProjectDoc(disp *runningDispatch, project, name, content string) (str
 		return "", fmt.Errorf("create project doc %s: status=%d err=%v", name, status, err)
 	}
 	var out struct {
-		ID string `json:"id"`
+		ID       string `json:"id"`
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil || out.ID == "" {
+	if err := json.Unmarshal(body, &out); err != nil {
 		return "", fmt.Errorf("decode created doc id: %w", err)
 	}
-	return out.ID, nil
+	id := out.Artifact.ID
+	if id == "" {
+		id = out.ID
+	}
+	if id == "" {
+		return "", fmt.Errorf("decode created doc id: missing artifact.id in %d-byte response", len(body))
+	}
+	return id, nil
 }
 
 func captureListenerCall(rec *recorder, id binaryIdentity, caseID, seeding, method, urlTmpl, fullURL string, hdr http.Header, body any, notes string) error {
