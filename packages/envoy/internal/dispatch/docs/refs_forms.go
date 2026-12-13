@@ -325,7 +325,8 @@ select a.pid, a.xact_start, now()
 // oneSourceSeedMayRun reports whether the walk may run its next batch. Its first complete read
 // captures the transactions then open; the gate opens, for the life of the process, once none of
 // them still runs. A transaction whose start this login cannot read leaves the capture undone,
-// since a hidden start cannot be told from one that predates the migration.
+// since a hidden start cannot be told from one that predates the migration. After capture, a
+// hidden start cannot prove that the transaction captured for that backend has ended.
 func (s *Service) oneSourceSeedMayRun(ctx context.Context) (bool, error) {
 	gate := &s.oneSourceSeedGate
 	if gate.opened {
@@ -353,6 +354,11 @@ func (s *Service) oneSourceSeedMayRun(ctx context.Context) (bool, error) {
 		}
 		if !started.Valid {
 			hidden = pid
+			for transaction := range gate.members {
+				if transaction.pid == pid {
+					gate.members[transaction] = true
+				}
+			}
 			continue
 		}
 		transaction := oneSourceSeedTransaction{pid: pid, started: started.Time.UTC()}
