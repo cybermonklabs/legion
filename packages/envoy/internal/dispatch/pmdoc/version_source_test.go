@@ -381,6 +381,48 @@ func TestSourceRangesKeepCRLFAndMultibyteBytes(t *testing.T) {
 	})
 }
 
+// A version that starts with a byte order mark is listed as the same version without it - a task
+// list written right behind the mark is that list, not a paragraph - and each typed block's range
+// is the range it has without the mark three bytes on, so it cuts the same bytes from the version
+// as stored: past front matter too, and where U+0000 and CR LF line endings follow the mark.
+func TestTypedSourceRangesCountTheByteOrderMark(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, text string }{
+		{name: "a task list first", text: "- [x] <!-- -->\n\n:::requirement{#r-task}\nBody.\n:::\n"},
+		{name: "front matter", text: "---\ntitle: a\n---\n\n:::requirement{#r-front}\nBody.\n:::\n"},
+		{name: "U+0000 and CR LF", text: "a\x00b\r\n\r\n:::requirement{#r-nul}\r\nx\x00y\r\n:::\r\n"},
+		{name: "front matter, U+0000 and CR LF", text: "---\r\ntitle: a\x00b\r\n---\r\n\r\n:::requirement{#r-front}\r\nx\x00y\r\n:::\r\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plain, err := VersionSource(test.text)
+			if err != nil {
+				t.Fatalf("VersionSource(%q): %v", test.text, err)
+			}
+			markdown := "\ufeff" + test.text
+			blocks, err := VersionSource(markdown)
+			if err != nil {
+				t.Fatalf("VersionSource(%q): %v", markdown, err)
+			}
+			if got, want := listedPaths(blocks), listedPaths(plain); !reflect.DeepEqual(got, want) {
+				t.Fatalf("VersionSource(%q) lists %q, want %q, the listing without the mark", markdown, got, want)
+			}
+			var want []wantTypedSource
+			for _, block := range typedSourcesOf(plain) {
+				want = append(want, wantTypedSource{
+					path: block.Path, typ: block.Type, savedID: block.SavedID,
+					from: block.Typed.From + 3, to: block.Typed.To + 3,
+					text:       test.text[block.Typed.From:block.Typed.To],
+					attributes: block.Typed.Attributes,
+				})
+			}
+			if len(want) == 0 {
+				t.Fatalf("VersionSource(%q) lists no typed block, so the row holds no range", test.text)
+			}
+			checkTypedSources(t, test.name, markdown, blocks, want)
+		})
+	}
+}
+
 // A typed block at every level a document admits one - inside another typed block, a list item,
 // a quote, a quote in a quote, a footnote definition - is listed at the range of its own bytes as
 // the version stored them, whatever form its fences take: a longer fence, an indented opening

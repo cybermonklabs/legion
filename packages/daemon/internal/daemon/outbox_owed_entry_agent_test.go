@@ -127,9 +127,9 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
-				},
+				}},
 			}
 			if err := runner.execute(ctx, start.row); err != nil {
 				t.Fatalf("run the owed-entry start row: %v", err)
