@@ -28,6 +28,8 @@ import { spendPageClock } from "./round-trips";
 
 export const HTML_FLOW_MAIN = "2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b";
 export const SAVE_WAIT = 600;
+/** Yjs's UndoManager default `captureTimeout`, which the editor's shared Undo manager keeps. */
+const YJS_CAPTURE_TIMEOUT_MS = 500;
 export const UNREADABLE = "Dispatch cannot read this description as markdown";
 
 export interface HtmlFlowArtifactBinding {
@@ -311,7 +313,7 @@ export class FlowEvidence {
     });
   }
   async capture(editor: Locator, when: string): Promise<FlowSnapshot> {
-    const state = await snapshot(editor);
+    const state = await flowEditorSnapshot(editor);
     this.add(when, { ...state, chrome: await accessChrome(editor) });
     return state;
   }
@@ -345,7 +347,15 @@ export async function heldEditor(editor: Locator): Promise<void> {
     .toBe(true);
 }
 
-export function snapshot(editor: Locator): Promise<FlowSnapshot> {
+/** Yjs joins every change made within its capture window of the last, by `Date.now`, into one
+ *  Undo step, and a paused page clock holds `Date.now` still. Without spending that window a paste
+ *  and the edit after it would be undone together, where a person's later edit is its own step.
+ *  It fires the page's timers due inside the window, so no row calls it with a save held armed. */
+export async function closeUndoCapture(page: Page): Promise<void> {
+  await page.clock.runFor(YJS_CAPTURE_TIMEOUT_MS);
+}
+
+export function flowEditorSnapshot(editor: Locator): Promise<FlowSnapshot> {
   return editor.evaluate((root) => {
     const handle = window.__dispatchEditorHandles?.get(root);
     if (!handle) throw new Error("the real editor has no test handle");
@@ -440,7 +450,7 @@ export async function selectHTML(editor: Locator, value: string, occurrence = 0)
     },
     { value, occurrence }
   );
-  await expect.poll(async () => (await snapshot(editor)).from).toBeGreaterThan(0);
+  await expect.poll(async () => (await flowEditorSnapshot(editor)).from).toBeGreaterThan(0);
 }
 
 export async function setItemSpread(
@@ -616,6 +626,12 @@ export async function assertWriters(
   expectFlow(written.headlessReading, fixture, words);
   const [liveExpected, liveRead] = engineReadBack(state.doc, state.markdown);
   const [headlessExpected, headlessRead] = engineReadBack(state.doc, written.headless);
+  evidence.add(`${when}:canonical comparison`, {
+    liveExpected,
+    liveRead,
+    headlessExpected,
+    headlessRead,
+  });
   expect(liveRead, "the existing complete canonical live-writer comparison").toEqual(liveExpected);
   expect(headlessRead, "the existing complete canonical headless-writer comparison").toEqual(
     headlessExpected
@@ -790,14 +806,17 @@ export async function produceNativeHistoryState(
 ): Promise<void> {
   const ePair = fixture.key === "six" || fixture.key === "seven";
   await nativePaste(page, editor, sources[fixture.key]);
+  await closeUndoCapture(page);
   if (ePair)
     expect(
-      occurrences((await snapshot(editor)).doc).find((one) => one.value === fixture.html)?.spread,
+      occurrences((await flowEditorSnapshot(editor)).doc).find((one) => one.value === fixture.html)
+        ?.spread,
       "E needs the actual loaded true spread"
     ).toBe(true);
   if (fixture.key !== "minimal") {
     await placeCaretIn(editor, "after", fixture.key === "reported" ? "z" : "before");
     await page.keyboard.type(" F");
+    await closeUndoCapture(page);
   }
   if (ePair) await setItemSpread(editor, fixture.html, false);
 }
@@ -841,7 +860,7 @@ export async function nativeCycle(
   const cdp = await compose(page, cycle.text);
   try {
     await expect
-      .poll(async () => (await snapshot(editor)).composing, {
+      .poll(async () => (await flowEditorSnapshot(editor)).composing, {
         message:
           cycle.text === ""
             ? "The genuine empty-start actuator prerequisite is unmet: CDP empty text cancels composition and is not a native empty start."
@@ -858,7 +877,7 @@ export async function nativeCycle(
     ).toBe(true);
     if (cycle.text)
       await expect
-        .poll(async () => JSON.stringify((await snapshot(editor)).doc))
+        .poll(async () => JSON.stringify((await flowEditorSnapshot(editor)).doc))
         .toContain(cycle.text);
     const during = await evidence.capture(editor, "native composition active");
     if (repaired && cycle.text) {
@@ -887,16 +906,16 @@ export async function nativeCycle(
     }
     if (peer && cycle.text) {
       await expect
-        .poll(async () => JSON.stringify((await snapshot(peer.editor)).doc))
+        .poll(async () => JSON.stringify((await flowEditorSnapshot(peer.editor)).doc))
         .toContain(cycle.text);
-      const remote = await snapshot(peer.editor);
+      const remote = await flowEditorSnapshot(peer.editor);
       evidence.add("actual second client during native composition", remote);
       if (repaired) expectFlow(remote.doc, fixture, cycle.text);
     }
     if (peer && cycle.peerTiming !== "none") {
       if (cycle.peerTiming !== "redraw-empty") await emptyNativeWords(page, editor, cycle.text);
       await expect
-        .poll(async () => (await snapshot(editor)).composing, {
+        .poll(async () => (await flowEditorSnapshot(editor)).composing, {
           message: "empty native input ended composition before the peer timing under test",
         })
         .toBe(true);
@@ -945,14 +964,14 @@ export async function nativeCycle(
           throw new Error("the pre-commit real document read omitted its independent Go tree");
         expectFlow(saved.markdown_tree as DocumentJSON, fixture, words);
         expect(
-          (await snapshot(editor)).composing,
+          (await flowEditorSnapshot(editor)).composing,
           "the actual service read and timeout must not end native composition"
         ).toBe(true);
       }
     }
     const endingText = cycle.peerTiming === "empty-redraw-new" ? "New" : cycle.text;
     await endComposition(cdp, cycle.ending, endingText);
-    await expect.poll(async () => (await snapshot(editor)).composing).toBe(false);
+    await expect.poll(async () => (await flowEditorSnapshot(editor)).composing).toBe(false);
     const settled = await evidence.capture(editor, "native composition settled");
     if (repaired) {
       expect(
@@ -981,7 +1000,7 @@ export async function nativeCycle(
       for (const state of [settled, undone, redone])
         expect(JSON.stringify(state.doc)).toContain("peer");
       await expect(peer.editor).toContainText("peer");
-      if (repaired) expectFlow((await snapshot(peer.editor)).doc, fixture);
+      if (repaired) expectFlow((await flowEditorSnapshot(peer.editor)).doc, fixture);
     }
     return [before, during, settled, undone, redone];
   } finally {
@@ -1086,7 +1105,6 @@ export interface PriorityObservation {
   writes: SaveWrite[];
   local: string[];
   stored: string | undefined;
-  interruptedBeforeSettlement: boolean;
 }
 export interface PriorityHost {
   open(page: Page, id: string): Promise<void>;
@@ -1102,7 +1120,6 @@ export async function priorityScenario(
   const on = process === undefined ? {} : { process };
   const fixture = flowFixtures.find((one) => one.key === scenario.fixture);
   let firstPeerAt: number | undefined;
-  let interruptedBeforeSettlement = false;
   let holdingWrites = scenario.order === "before-timer";
   const heldWrites = Promise.withResolvers<void>();
   const releaseWrites = () => {
@@ -1242,12 +1259,12 @@ export async function priorityScenario(
   if (scenario.interleaving === 3) await placeCaretIn(editor, "after", "before");
   else await selectHTML(editor, fixture.html);
   const chromeBefore = await accessChrome(editor);
-  const beforeNative = await snapshot(editor);
+  const beforeNative = await flowEditorSnapshot(editor);
   const cdp = await compose(page, "Composed");
   const allLocal: string[] = [];
   try {
     if (scenario.empty) await emptyNativeWords(page, editor, "Composed");
-    await expect.poll(async () => (await snapshot(editor)).composing).toBe(true);
+    await expect.poll(async () => (await flowEditorSnapshot(editor)).composing).toBe(true);
     const active = await evidence.capture(editor, "composition before saves");
     allLocal.push(active.markdown);
     if (repaired && !scenario.empty && scenario.interleaving !== 3)
@@ -1267,7 +1284,6 @@ export async function priorityScenario(
         0,
         "the timer's actual requests settle"
       );
-      interruptedBeforeSettlement ||= !(await snapshot(editor)).composing;
       if (repaired && scenario.empty)
         expect(writes.length, "empty preparation must hold the save").toBe(count);
       else if (repaired) {
@@ -1275,7 +1291,7 @@ export async function priorityScenario(
           .poll(() => writes.length)
           .toBeGreaterThanOrEqual(pendingWrite ? count : count + 1);
         await expect.poll(() => writes.at(-1)?.status).toBe(200);
-        const state = await snapshot(editor);
+        const state = await flowEditorSnapshot(editor);
         expectFlow(
           bothWriters({ ...state, markdown: writes.at(-1)?.text ?? "" }).liveReading,
           fixture
@@ -1287,7 +1303,7 @@ export async function priorityScenario(
       await patchPriority(priority.id, { description: text }, { ...on, login: "bob" });
       evidence.add(label, { text, stored: await stored() });
       if (host) {
-        const textWhileWaiting = (await snapshot(editor)).doc;
+        const textWhileWaiting = (await flowEditorSnapshot(editor)).doc;
         evidence.add("native input holds the timer while real peer reads arrive", {
           doc: textWhileWaiting,
         });
@@ -1318,7 +1334,6 @@ export async function priorityScenario(
       await expect
         .poll(() => observations.at(-1)?.text, { message: `${label} never arrived at the reader` })
         .toBe(text);
-      interruptedBeforeSettlement ||= !(await snapshot(editor)).composing;
     };
     if (
       scenario.order === "after-timer" ||
@@ -1341,7 +1356,7 @@ export async function priorityScenario(
       await peer(sources[scenario.arrival], "peer O saved");
       if (repaired) {
         await expect.poll(() => accessChrome(editor)).toEqual(chromeBefore);
-        expect((await snapshot(editor)).composing).toBe(true);
+        expect((await flowEditorSnapshot(editor)).composing).toBe(true);
       }
       if (scenario.returnBase) await peer(base, "peer B saved after O");
       if (scenario.returnBase !== "A") releaseWrites();
@@ -1351,7 +1366,7 @@ export async function priorityScenario(
           selectionStart: 12,
           selectionEnd: 12,
         });
-        const ownText = (await snapshot(editor)).markdown;
+        const ownText = (await flowEditorSnapshot(editor)).markdown;
         await timer();
         if (repaired)
           await expect
@@ -1384,7 +1399,7 @@ export async function priorityScenario(
     if (scenario.dueEmpty) await page.clock.runFor(SAVE_WAIT);
     if (repaired)
       expect(
-        (await snapshot(editor)).composing,
+        (await flowEditorSnapshot(editor)).composing,
         "access, answers and waiting arrivals must not interrupt native composition"
       ).toBe(true);
     if (repaired) {
@@ -1398,7 +1413,7 @@ export async function priorityScenario(
         "no native end precedes the chosen settlement event"
       ).toHaveLength(0);
     }
-    allLocal.push((await snapshot(editor)).markdown);
+    allLocal.push((await flowEditorSnapshot(editor)).markdown);
     evidence.add("before settlement", {
       writes: [...writes],
       events: await editorEvents(page),
@@ -1456,6 +1471,15 @@ export async function priorityScenario(
     }
     releaseWrites();
     await page.clock.runFor(SAVE_WAIT);
+    await expect
+      .poll(
+        () =>
+          writes.filter((write) => write.status === undefined && write.failure === undefined)
+            .length,
+        { message: "every write the page sent answers before the stored read" }
+      )
+      .toBe(0);
+    // Every write the page sent has answered just above, so this is the server's settled text.
     const server = await stored();
     evidence.add("after settlement", {
       stored: server,
@@ -1562,6 +1586,15 @@ export async function priorityScenario(
         expect(redraw, "the latest arrival is drawn only after access is applied").toBeGreaterThan(
           access
         );
+      await expect
+        .poll(
+          () =>
+            writes.filter((write) => write.status === undefined && write.failure === undefined)
+              .length,
+          { message: "every write the page sent answers before the stored read" }
+        )
+        .toBe(0);
+      // Every write the page sent has answered just above, so this is the server's settled text.
       const current = await stored();
       if (current?.description.trim()) {
         await heldEditor(editor);
@@ -1608,7 +1641,6 @@ export async function priorityScenario(
       writes,
       local: allLocal,
       stored: (await stored())?.description,
-      interruptedBeforeSettlement,
     };
   } finally {
     releaseAnswer?.();
@@ -1719,7 +1751,7 @@ export async function reopenDocumentScenario(
     "the current cached-read route must not serve stale renderer bytes"
   ).toBe(base.markdown);
   expectFlow(
-    bothWriters({ ...(await snapshot(editor)), markdown: base.markdown }).liveReading,
+    bothWriters({ ...(await flowEditorSnapshot(editor)), markdown: base.markdown }).liveReading,
     fixture
   );
   const history = await page.request.get(`/api/v1/artifacts/${id}/versions/${producer.version}`, {
@@ -1779,7 +1811,7 @@ export async function reopenDocumentScenario(
     "A service write of B-persisted state",
     "Zed"
   );
-  const live = await snapshot(editor);
+  const live = await flowEditorSnapshot(editor);
   const newStamp = saved.rendering;
   expect(
     newStamp.rendererVersion,
@@ -1813,7 +1845,7 @@ export async function reopenDocumentScenario(
     const restored = documentEditor(fresh);
     await heldEditor(restored);
     await expect(restored).toContainText("Zed");
-    expectFlow((await snapshot(restored)).doc, fixture, "Zed");
+    expectFlow((await flowEditorSnapshot(restored)).doc, fixture, "Zed");
     await placeCaretIn(restored, "after", "Zed");
     await fresh.keyboard.type(" again");
     await storedDocument(fresh, id, evidence, "fresh A second save", "Zed again");
@@ -1828,7 +1860,8 @@ export async function reopenDocumentScenario(
       "Zed"
     );
     expectFlow(
-      bothWriters({ ...(await snapshot(restored)), markdown: empty.markdown }).liveReading,
+      bothWriters({ ...(await flowEditorSnapshot(restored)), markdown: empty.markdown })
+        .liveReading,
       fixture
     );
     const historicalAgain = await fresh.request.get(
@@ -1858,11 +1891,12 @@ export async function sinkFollowingItem(
     throw new Error("the sink producer requires a sublist fixture");
   await nativePaste(page, editor, fixture.key === "six" ? sources.sinkSix : sources.sinkSeven);
   expect(
-    occurrences((await snapshot(editor)).doc).find((one) => one.value === fixture.html)?.only
+    occurrences((await flowEditorSnapshot(editor)).doc).find((one) => one.value === fixture.html)
+      ?.only
   ).toBe(true);
   await placeCaretIn(editor, "before", fixture.child ?? "");
   await page.keyboard.press("Tab");
-  const result = await snapshot(editor);
+  const result = await flowEditorSnapshot(editor);
   expectFlow(result.doc, fixture);
   expect(occurrences(result.doc).find((one) => one.value === fixture.html)?.spread).toBe(false);
 }
@@ -1874,6 +1908,7 @@ export async function interactionScenario(
   repaired: boolean
 ): Promise<FlowSnapshot[]> {
   await nativePaste(page, editor, sources.holders);
+  await closeUndoCapture(page);
   const value = "<!--\nequal value\n-->";
   const before = await evidence.capture(editor, "main-producible holder state");
   const states = [before];
@@ -1902,7 +1937,9 @@ export async function interactionScenario(
     .filter({ hasText: /^Between ordered lists\.$/ })
     .first();
   await expect(target).toBeVisible();
+  // The pointer act needs the visible target's current coordinates, not a choice between UI states.
   const to = await target.boundingBox();
+  // The pointer act needs the visible atom's current coordinates, not a choice between UI states.
   const from = await atom.boundingBox();
   if (!to || !from) throw new Error("the real atom or its target has no pointer box");
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -1954,6 +1991,7 @@ export async function baselineControlScenario(
     html ? sources.nonOpening : sources[source],
     html ? sources[source] : undefined
   );
+  await closeUndoCapture(page);
   const loaded = await evidence.capture(editor, `baseline control ${source}`);
   expect(occurrences(loaded.doc).length).toBeGreaterThan(0);
   const writer = bothWriters(loaded).headless;
@@ -1977,6 +2015,11 @@ export async function baselineControlScenario(
     await page.keyboard.type("Zed");
     edited.push(await evidence.capture(editor, `baseline control ${source} edit ${index}`));
     await page.keyboard.press("ControlOrMeta+z");
+    await expect
+      .poll(async () => (await flowEditorSnapshot(editor)).doc, {
+        message: `Undo of baseline control ${source} edit ${index} must restore the loaded control`,
+      })
+      .toEqual(loaded.doc);
   }
   if (source === "unknownHTML") {
     expect(found).toHaveLength(1);
@@ -2002,6 +2045,7 @@ export async function dependencyHistoryScenario(
   };
   await nativePaste(page, editor, sources.siblings);
   await expect(peerEditor).toContainText("sibling block");
+  await closeUndoCapture(page);
   await placeCaretIn(editor, "after", "Unrelated F.");
   await page.keyboard.type(" F-event");
   await page.clock.runFor(SAVE_WAIT);
@@ -2028,12 +2072,12 @@ export async function dependencyHistoryScenario(
   await selectHTML(editor, fixture.html);
   const cdp = await compose(page, "Zed");
   try {
-    await expect.poll(async () => (await snapshot(editor)).composing).toBe(true);
-    if (repaired) expectFlow((await snapshot(editor)).doc, fixture, "Zed");
+    await expect.poll(async () => (await flowEditorSnapshot(editor)).composing).toBe(true);
+    if (repaired) expectFlow((await flowEditorSnapshot(editor)).doc, fixture, "Zed");
     await emptyNativeWords(page, editor, "Zed");
     await expect(peerEditor).not.toContainText("Zed");
     await expect
-      .poll(async () => (await snapshot(editor)).composing, {
+      .poll(async () => (await flowEditorSnapshot(editor)).composing, {
         message: "the peer dependency must arrive during an active native composition",
       })
       .toBe(true);

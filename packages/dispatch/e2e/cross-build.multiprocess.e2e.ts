@@ -57,6 +57,7 @@ import {
   dependencyHistoryScenario,
   FlowEvidence,
   type FlowSnapshot,
+  flowEditorSnapshot,
   flowFixtures,
   HTML_FLOW_MAIN,
   type HtmlFlowArtifactBinding,
@@ -78,7 +79,6 @@ import {
   saveScenarios,
   selectHTML,
   sinkFollowingItem,
-  snapshot,
   sources,
   storedDocument,
   withoutBlockIds,
@@ -2042,7 +2042,9 @@ test("old and new builds keep ordinary flow paragraphs through a rolling save", 
           await selectHTML(editor, "<!--\nequal value\n-->");
           await page.keyboard.press("ArrowRight");
           await page.keyboard.press("ArrowLeft");
-          expect((await snapshot(editor)).from).toBe((await snapshot(editor)).to);
+          expect((await flowEditorSnapshot(editor)).from).toBe(
+            (await flowEditorSnapshot(editor)).to
+          );
           await page.keyboard.press("ControlOrMeta+b");
           await page.keyboard.type("Zed");
           const typed = await evidence.capture(editor, "rolling marked edit");
@@ -2050,7 +2052,9 @@ test("old and new builds keep ordinary flow paragraphs through a rolling save", 
           expect(JSON.stringify(typed.doc)).toContain('"type":"strong"');
           if (pageProcess === "a") expect(occurrences(typed.doc)[0]?.only).toBe(true);
           await page.keyboard.press("ControlOrMeta+z");
-          expect(withoutBlockIds((await snapshot(editor)).doc)).toEqual(withoutBlockIds(start.doc));
+          expect(withoutBlockIds((await flowEditorSnapshot(editor)).doc)).toEqual(
+            withoutBlockIds(start.doc)
+          );
           await page.keyboard.press("ControlOrMeta+Shift+z");
           await expect
             .poll(
@@ -2075,7 +2079,7 @@ test("old and new builds keep ordinary flow paragraphs through a rolling save", 
               selectionStart: 6,
               selectionEnd: 6,
             });
-            evidence.add("rolling native composition", await snapshot(editor));
+            evidence.add("rolling native composition", await flowEditorSnapshot(editor));
             await cdp.send("Input.insertText", { text: "Native" });
           } finally {
             await cdp.detach();
@@ -2176,6 +2180,8 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
       } finally {
         await evidence.finish();
         await page.close();
+        // A page's held clock is its context's; the next page must load with timers running.
+        await context.clock.resume();
       }
       for (const source of ["single", "inlineReaders", "unknownHTML", "whitespaceHTML"] as const) {
         const issue = await createIssue(
@@ -2195,6 +2201,8 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
         } finally {
           await evidence.finish();
           await page.close();
+          // A page's held clock is its context's; the next page must load with timers running.
+          await context.clock.resume();
         }
       }
       for (const history of ["local", "shared"] as const) {
@@ -2231,6 +2239,8 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
           await historyEvidence.finish();
           await peerPage.close();
           await historyPage.close();
+          // Both pages are gone, so resuming cannot spend the next scenario's held timers.
+          await context.clock.resume();
         }
       }
       for (const history of ["local", "shared"] as const)
@@ -2242,7 +2252,10 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
               history
             );
             const page = await context.newPage();
-            const peerPage = await context.newPage();
+            // The second client has a context of its own: a page's clock is its context's, and
+            // one opened beside the paused composing page would stall after its first read.
+            const peerContext = await splitContext(browser, process, process);
+            const peerPage = await peerContext.newPage();
             const evidence = new FlowEvidence(
               page,
               info,
@@ -2272,8 +2285,10 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
               );
             } finally {
               await evidence.finish();
-              await peerPage.close();
+              await peerContext.close();
               await page.close();
+              // A page's held clock is its context's; the next page must load with timers running.
+              await context.clock.resume();
             }
           }
         }
@@ -2299,6 +2314,8 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
         } finally {
           await evidence.finish();
           await page.close();
+          // A page's held clock is its context's; the next page must load with timers running.
+          await context.clock.resume();
         }
       }
     } finally {
@@ -2494,6 +2511,8 @@ test("instrumented component control compares main and repair public canWrite tr
         } finally {
           await evidence.finish();
           await page.close();
+          // A page's held clock is its context's; the next page must load with timers running.
+          await context.clock.resume();
         }
       }
     } finally {
