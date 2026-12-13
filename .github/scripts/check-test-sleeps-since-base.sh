@@ -49,6 +49,7 @@ envoy_packages=(
   internal/store
   internal/testnats
   internal/testnats/cmd/calloutd
+  internal/testnats/cmd/fixturebuckets
   internal/testnats/cmd/loopbackhost
   internal/testnats/cmd/natsd
   internal/testnats/hooktest
@@ -74,10 +75,12 @@ envoy_packages=(
 infra_packages=(
   aws
   aws/rendering
+  buckets
   cmd/envoy-infra
   cmd/pulumi-resource-envoy-infra
   core
   gcp
+  internal/flagerr
   internal/natschart
   internal/providers
   internal/pulumitest

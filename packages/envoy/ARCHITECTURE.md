@@ -81,7 +81,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 ## The infrastructure module
 
-- `infra/` is the Go module `github.com/sjawhar/envoy/infra`: the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register, `routes` records a clustered hub's pods and checks its routes over its route authorization's rollout).
+- `infra/` is the Go module `github.com/sjawhar/envoy/infra`: the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command, whose package comment lists its subcommands (`infra/cmd/envoy-infra/main.go`).
 
 - The root `go.work` binds this module with `packages/daemon`, `packages/envoy` and `tools`.
   Go and Bazel resolve one version of each dependency across those four modules; there is no nested workspace.

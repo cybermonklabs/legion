@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -166,6 +167,18 @@ func created(t *testing.T, js natsgo.JetStreamContext, bucket string) time.Time 
 	return info.Created
 }
 
+type brokenStdout struct {
+	remaining int
+}
+
+func (w *brokenStdout) Write(p []byte) (int, error) {
+	if w.remaining == 0 {
+		return 0, io.ErrClosedPipe
+	}
+	w.remaining--
+	return len(p), nil
+}
+
 // Every writer proven ended, recreate deletes the bucket and creates it again with its copied
 // configuration: a new stream with the session bucket's age. The kubelet's runtime list of every
 // node is read, and the host query is taken twice, before the delete and before the create.
@@ -196,6 +209,42 @@ func TestRecreateOnceEveryWriterIsProvenEnded(t *testing.T) {
 	}
 	if len(w.hostAnswers["box-1"]) != 0 {
 		t.Fatalf("the host was queried %d times, want twice", 2-len(w.hostAnswers["box-1"]))
+	}
+	for _, c := range []struct {
+		name      string
+		remaining int
+		recreated bool
+		proofs    int
+	}{
+		{"proof before delete", 0, false, 1},
+		{"delete report", 1, true, 2},
+		{"proof after delete", 2, true, 2},
+		{"create report", 3, true, 2},
+	} {
+		t.Run("stdout refuses "+c.name, func(t *testing.T) {
+			before := created(t, js, bus.SessionBucket)
+			w := &world{hostAnswers: map[string][]string{"box-1": {clean(212), clean(213)}}}
+			var stderr bytes.Buffer
+			code := command(context.Background(), []string{"recreate", "--nats", uri, "--bucket", bus.SessionBucket, "--host", "box-1"},
+				&brokenStdout{remaining: c.remaining}, &stderr, w.run, http.DefaultClient)
+			if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
+				t.Fatalf("recreate with stdout refusing %s = %d, want 1 naming the write failure:\n%s", c.name, code, stderr.String())
+			}
+			info, err := js.StreamInfo("KV_" + bus.SessionBucket)
+			if err != nil {
+				t.Fatalf("read the bucket after stdout refused %s: %v", c.name, err)
+			}
+			if c.recreated {
+				if !info.Created.After(before) || info.Config.MaxAge != bus.SessionBucketMaxAge {
+					t.Fatalf("stdout refused %s: bucket created %s (before %s), max age %s; want the recreate completed", c.name, info.Created, before, info.Config.MaxAge)
+				}
+			} else if !info.Created.Equal(before) {
+				t.Fatalf("stdout refused the proof before delete, but the bucket changed: created %s, was %s", info.Created, before)
+			}
+			if len(w.calls) != c.proofs {
+				t.Fatalf("stdout refused %s: took %d proofs, want %d", c.name, len(w.calls), c.proofs)
+			}
+		})
 	}
 }
 
@@ -412,6 +461,40 @@ func TestACreateWithABucketMissingTakesTheProof(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr, "--first-deployment: the server holds KV_") || len(w.calls) != 1 {
 		t.Fatalf("create --first-deployment with every bucket there = %d, calls %q, want its proof taken and refused\n%s%s", code, w.calls, stdout, stderr)
 	}
+	for _, c := range []struct {
+		name      string
+		remaining int
+		created   bool
+	}{
+		{"existing bucket before the first create", 1, false},
+		{"first create in the sequence", 2, true},
+	} {
+		t.Run("stdout refuses "+c.name, func(t *testing.T) {
+			uri, js := server(t)
+			makeBuckets(t, js, bus.SessionBucket)
+			before := created(t, js, bus.SessionBucket)
+			w := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
+			var stderr bytes.Buffer
+			code := command(context.Background(), []string{"create", "--nats", uri, "--host", "box-1",
+				"--bucket", bus.SessionBucket, "--bucket", bus.RoleClaimBucket, "--bucket", bus.InterestBucket},
+				&brokenStdout{remaining: c.remaining}, &stderr, w.run, http.DefaultClient)
+			if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
+				t.Fatalf("create with stdout refusing %s = %d, want 1 naming the write failure:\n%s", c.name, code, stderr.String())
+			}
+			if after := created(t, js, bus.SessionBucket); !after.Equal(before) {
+				t.Fatalf("create changed an existing bucket: created %s, was %s", after, before)
+			}
+			for _, bucket := range []string{bus.RoleClaimBucket, bus.InterestBucket} {
+				_, err := js.StreamInfo("KV_" + bucket)
+				if c.created && err != nil {
+					t.Fatalf("stdout refusal interrupted the create of %s: %v", bucket, err)
+				}
+				if !c.created && !errors.Is(err, natsgo.ErrStreamNotFound) {
+					t.Fatalf("stdout refusal before the first create left %s: %v, want it still missing", bucket, err)
+				}
+			}
+		})
+	}
 }
 
 // No inventory is a usage error, with --first-deployment as without it: an empty server is no
@@ -544,7 +627,10 @@ func TestThisMachineBlocksAsProcessOneOfItsNamespace(t *testing.T) {
 		w := &world{hostAnswers: map[string][]string{here: {clean(180)}}}
 		f := fence{thisMachine: true, pid: c.pid, run: w.run}
 		var out bytes.Buffer
-		blockers := f.proveThisMachine(context.Background(), &out)
+		blockers, err := f.proveThisMachine(context.Background(), &out)
+		if err != nil {
+			t.Fatalf("print the proof: %v", err)
+		}
 		if blocked := len(blockers) > 0; blocked != c.blocked || len(w.calls) != c.calls {
 			t.Fatalf("pid %d: blockers %q, calls %q; want blocked %t and %d calls", c.pid, blockers, w.calls, c.blocked, c.calls)
 		}
@@ -1023,11 +1109,15 @@ func (r *streamRequests) take(t *testing.T) []string {
 	if err := r.conn.Flush(); err != nil {
 		t.Fatalf("flush the stream request watch: %v", err)
 	}
+	queued, _, err := r.sub.Pending()
+	if err != nil {
+		t.Fatalf("count the queued stream requests: %v", err)
+	}
 	var requests []string
-	for {
+	for range queued {
 		msg, err := r.sub.NextMsg(50 * time.Millisecond)
 		if err != nil {
-			return requests
+			t.Fatalf("read a queued stream request: %v", err)
 		}
 		if strings.HasPrefix(msg.Reply, racerInbox+".") {
 			continue
@@ -1036,6 +1126,7 @@ func (r *streamRequests) take(t *testing.T) []string {
 			requests = append(requests, request)
 		}
 	}
+	return requests
 }
 
 // A --nats URL may carry its credential in its userinfo, a token or a user and password, which

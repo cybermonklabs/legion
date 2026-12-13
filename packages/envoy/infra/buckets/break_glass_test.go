@@ -2,11 +2,14 @@ package buckets
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
@@ -21,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Until the auth service's cutover, an operator who holds no key of the buckets user runs
@@ -101,6 +105,24 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	if !reflect.DeepEqual(created.Config, normal.Config) {
 		t.Fatalf("create --break-glass made %+v\nthe normal path makes %+v", created.Config, normal.Config)
 	}
+	t.Run("stdout refuses the first create report", func(t *testing.T) {
+		w := &world{}
+		var stderr bytes.Buffer
+		buckets := []string{bus.RoleClaimBucket, bus.KnownSessionBucket}
+		args := append([]string{"create", "--break-glass", "--operator", "operator@example.com", "--nats", uri}, bucketFlags(buckets...)...)
+		code := command(context.Background(), args, &brokenStdout{}, &stderr, w.run, http.DefaultClient)
+		if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
+			t.Fatalf("break-glass create with stdout refusing its report = %d, want 1 naming the write failure:\n%s", code, stderr.String())
+		}
+		if len(w.calls) != 0 {
+			t.Fatalf("create --break-glass took a writer proof: %v", w.calls)
+		}
+		for _, bucket := range buckets {
+			if _, err := js.StreamInfo("KV_" + bucket); err != nil {
+				t.Fatalf("stdout refusal interrupted the create of %s: %v", bucket, err)
+			}
+		}
+	})
 }
 
 // A break-glass create only creates. With the session bucket there, holding a key, it refuses,
@@ -355,7 +377,12 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 		if r.err = makeBucket(js); r.err != nil {
 			return
 		}
-		r.made, r.err = awaitStream(js, stream)
+		// Only the test goroutine can fail; the racer must release the relay on give-up.
+		r.err = testwait.InHelper("race", "the hub to answer for "+stream, func() bool {
+			var err error
+			r.made, err = js.StreamInfo(stream)
+			return err == nil
+		})
 	}()
 	return r
 }
@@ -371,18 +398,6 @@ func answerTo(replies *natsgo.Subscription, reply string) (string, error) {
 		if msg.Subject == reply {
 			return string(msg.Data), nil
 		}
-	}
-}
-
-// awaitStream reads stream until the hub answers for it, or 10 s pass.
-func awaitStream(js natsgo.JetStreamContext, stream string) (*natsgo.StreamInfo, error) {
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		info, err := js.StreamInfo(stream)
-		if err == nil || time.Now().After(deadline) {
-			return info, err
-		}
-		time.Sleep(25 * time.Millisecond)
 	}
 }
 
