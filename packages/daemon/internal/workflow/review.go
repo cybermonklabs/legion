@@ -110,7 +110,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 // whatever the wake's task names in its place.
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
 	return classify.SettlementCandidate{Head: fact.HeadSHA, CheckRuns: fact.CheckRuns, Generation: fact.Generation, Snapshot: fact.Snapshot,
-		Failing: fact.Failing, Cancelled: fact.Cancelled, Statuses: fact.Statuses}
+		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses}
 }
 
 // logUnappliedSettlement names a settlement checks does not apply to pr, the record as it stood
@@ -531,16 +531,18 @@ func (v settledView) line() string {
 // with the jobs that depend on it, which skip again under new run ids; a full re-run gives each
 // skipped job a new run; and a review or an edit can land while the re-run runs. The worker that
 // re-ran the red check is woken by that settlement (wakeOnSettlement), even where its line, which
-// keeps the failed check's word, is told's already, so that tellChecks tells it to no role.
+// keeps the failed check's word, is told's already, so that tellChecks tells it to no role. So is
+// a newer run GitHub skipped of a check told failed or cancelled: the check keeps that word, since
+// a skipped run says nothing of it (record.AttemptRun.RanNothing), and the run is a newer run of it.
 //
 // A settlement in which no run changed - a newer generation of the same runs, or one whose commit
 // statuses the decoder could not read - is never this, and neither is one whose only change is
 // newer runs that keep their word, with no skipped run among them: tellChecks tells none whose
 // line is told's already, and the wake (wakeOnSettlement) wakes on it. A head's first settlement,
 // where none stood before it (told.head "") or the one that stood is another head's, is never
-// this; nor is one in which a skipped run replaces a run told by another word, since that check's
-// word changed, nor one that adds a run of a check new to the head that is not skipped, nor one
-// that changes a commit status beside its skipped runs.
+// this; nor is one in which a skipped run replaces a run of a check told neither failed nor
+// cancelled, since that check's word changed, nor one that adds a run of a check new to the head
+// that is not skipped, nor one that changes a commit status beside its skipped runs.
 func (v settledView) changesOnlySkippedRuns(told settledView) bool {
 	if told.head == "" || v.head != told.head || v.statuses != told.statuses {
 		return false
