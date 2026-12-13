@@ -133,7 +133,9 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 // operator gathered, each file held to its manifest, in the order the files give them and each
 // once, the first copy of a line standing for every other: its bytes, which keep copies to hold
 // them past the call, the line it reads as, and its identity (lineIdentity). Pre-reach gate facts
-// and slot and physical-phase state go to their separate carried files. A nil keep gathers those alone.
+// and slot and physical-phase state go to their separate carried files, and so do pre-reach
+// history facts; a later line of a pre-reach observation goes to none of them, which hold the
+// first line of each (raw.Observations). A nil keep gathers those alone.
 // audit, where set, takes each file's whole-file sha256 as the one pass over it reads it, and
 // each pre-reach line before the carries take it (a native-evidence migration's preflight).
 func (c *collection) eachDaemonLine(digests gatheredDigests,
@@ -144,6 +146,7 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 		return err
 	}
 	seen := map[[sha256.Size]byte]bool{}
+	var observations raw.Observations
 	c.gatheredGates = c.cfg.RefreshLogs || !c.takes(raw.RawCarriedGatesFile)
 	c.gatheredSlots = c.cfg.RefreshLogs || !c.takes(raw.RawCarriedSlotsFile)
 	for _, file := range files {
@@ -177,7 +180,11 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 				return nil
 			}
 			if when.Before(c.reach) {
-				if historyListed {
+				first, err := observations.Repeats(file, at, parsed)
+				if err != nil {
+					return fmt.Errorf("collect: %w", err)
+				}
+				if historyListed && first == "" {
 					if err := c.history.keep(line, parsed, &sum, c.reach); err != nil {
 						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
 					}
@@ -186,6 +193,9 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 					if err := audit.preReach(line, parsed, &sum); err != nil {
 						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
 					}
+				}
+				if first != "" {
+					return nil
 				}
 				if c.gatheredGates {
 					c.carryGate(raw.SourcedLine{Line: line}, parsed)

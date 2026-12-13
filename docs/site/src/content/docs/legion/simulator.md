@@ -64,6 +64,7 @@ It writes the selected issue keys with each original grant payload and its compl
 For each issue, `carried/phases.jsonl` keeps the latest authoritative physical phase before the reach in the applicable generation.
 A later leave, linger, readmission, hold release or generation boundary fences an older observation.
 Equal-time observations keep their stable gathered order, and duplicate copies do not move the state again.
+A later line of a pre-reach observation, one with the `observation` id of a line before it, reaches no carry, as step 7 says.
 The carried records are JSONL objects with `sourceSha256` and `line`; a slot record also has an `issues` list selecting the surviving grants.
 `line` is the original JSON object, or a JSON string of its exact bytes when a multiline payload needs quoting to keep the record on one line.
 `collect.json` names each carried file when present, and `raw.json` checks its digest.
@@ -698,6 +699,16 @@ An established earlier or carried start remains valid after its slot is released
 Unestablished start or lifecycle history is incomplete input, not a started or unstarted default.
 Only dependent numeric readings are omitted and written as null; independently valid work can continue.
 An admission judgement that needs the missing lifecycle state refuses the run with the field and interval.
+
+Seven of the daemon's lines name the observation they record in `observation`: `workflow: GitHub's merge state of a pull request was read`, `admission: a pass moved slots`, `workflow: the conflict rule was evaluated`, `workflow: the conflict state at a phase entry`, `admission: a delivery rank decision was taken`, `admission: the delivery rank is unread` and `admission: the delivery rank state at the daemon's start`.
+Another line's attribute of that name, such as the one `wake: could not stamp a resume` writes, is no id.
+The daemon commits the id with the observation and writes the line after the commit, so a stop between the two writes the line again at the next start, under the same id, message and meaning, with only its own `time` later.
+`build` counts one observation per id: in the order it reads lines, the history carry, then the slot carry, then `log.jsonl`, the first line of an id is the observation, and a later line of the same id, message and meaning, whatever its `time`, is dropped before anything reads it.
+The one line both carries hold, at the same `time`, is one line.
+An id on two messages, on two lines that say two different things apart from their `time`, or on a line written before a line of the same id read before it, refuses the window, naming both lines.
+`collect` refuses in the same way a pre-reach observation whose lines the gathered files give out of the order the daemon wrote them.
+A slot carry line that is a later line of an observation is refused too: `collect` carries the first line of each pre-reach observation.
+A line with no `observation` is one observation of its own, as before any release wrote the key, and a line with an id is never a later line of one without, nor one without of one with.
 
 Before the log reach, `build` reads each saved Dispatch observation in sequence under the source build established by a separate release record.
 A status move out of the workflow ends that run unless a later daemon write proves it was set back, or retained native activity contradicts the exit before the next status change.

@@ -61,6 +61,9 @@ type rawDirData struct {
 	// carriedLines is the identity (sourcedIdentity) of each line the gate and phase carries
 	// hold, which the history carry reads through them, once.
 	carriedLines map[string]bool
+	// observations is the first line of each observation the history carry, the slot carry and
+	// the log give, read in that order, before anything reads them.
+	observations Observations
 	launcher     []LauncherLine
 	events       map[string][]readEvent
 	settings     []SettingsEvent
@@ -483,9 +486,13 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}
-			if parsed != nil {
-				d.logLines = append(d.logLines, parsed)
+			if parsed == nil {
+				return nil
 			}
+			if first, err := d.observations.Repeats(name, lineNo, parsed); err != nil || first != "" {
+				return err
+			}
+			d.logLines = append(d.logLines, parsed)
 			return nil
 		})
 	case RawCarriedGatesFile:
@@ -512,6 +519,12 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 			}
 			if !parsed.Head().Time.Before(reach) {
 				return fmt.Errorf("line %d: carried slot is not before log reach %s", lineNo, reach)
+			}
+			if first, err := d.observations.Repeats(name, lineNo, parsed); err != nil {
+				return err
+			} else if first != "" {
+				return fmt.Errorf("line %d: the carried slot line is a later line of the observation %s, whose first line is %s: the "+
+					"slot carry holds the first line of each observation", lineNo, parsed.Head().Observation, first)
 			}
 			grants := slotGrants(parsed)
 			for _, issue := range held.Issues {
@@ -568,6 +581,9 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 			}
 			if traced == nil {
 				traced = parsed
+			}
+			if first, err := d.observations.Repeats(name, lineNo, traced); err != nil || first != "" {
+				return err
 			}
 			d.historyLines = append(d.historyLines, historyLine{line: traced, issues: issues, identity: sourcedIdentity(held), lineNo: lineNo})
 			return nil

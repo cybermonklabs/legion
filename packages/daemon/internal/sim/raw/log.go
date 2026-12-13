@@ -49,12 +49,14 @@ const CauseUnrecorded = "unrecorded"
 const DesignStepSpec = "spec"
 
 // LineHead is what every daemon log line the reader keeps carries whatever its kind: the msg the
-// daemon wrote it under and the time the daemon wrote it, the line's own time attribute. A Cloud
-// Logging export's timestamp is when the log store took the line in, a moment later, and is not
-// read.
+// daemon wrote it under, the time the daemon wrote it, the line's own time attribute, and the
+// observation the line records, its `observation` attribute as the line writes it, "" for a line
+// that carries none or whose msg names no observation (observingMsgs). A Cloud Logging export's
+// timestamp is when the log store took the line in, a moment later, and is not read.
 type LineHead struct {
-	Msg  string
-	Time time.Time
+	Msg         string
+	Time        time.Time
+	Observation string
 }
 
 // Head is h. Every line type embeds its head, so a reader of a LogLine of any kind reads the
@@ -789,6 +791,12 @@ func parseLogLine(line []byte, observe bool) (LogLine, error) {
 	if attrs.err != nil {
 		return nil, fmt.Errorf("the log line %s %w", line, attrs.err)
 	}
+	head := LineHead{Msg: msg, Time: at}
+	id, keyed := raw[observationKey]
+	keyed = keyed && observingMsgs[msg]
+	if keyed && !isNull(id) {
+		head.Observation = string(id)
+	}
 	kind := logKindOf(msg)
 	if kind == nil && observe {
 		if i := slices.IndexFunc(traceLogKinds, func(k logKind) bool { return k.msg == msg }); i >= 0 {
@@ -803,7 +811,7 @@ func parseLogLine(line []byte, observe bool) (LogLine, error) {
 		if json.Unmarshal(raw["issue"], &observation.Issue) != nil || observation.Issue == "" {
 			return nil, nil
 		}
-		observation.LineHead = LineHead{Msg: msg, Time: at}
+		observation.LineHead = head
 		if tree, ok := raw["tree"]; ok && json.Unmarshal(tree, &observation.Tree) != nil {
 			observation.Tree = ""
 		}
@@ -848,7 +856,10 @@ func parseLogLine(line []byte, observe bool) (LogLine, error) {
 		}
 		return observation, nil
 	}
-	parsed := kind.read(LineHead{Msg: msg, Time: at}, attrs)
+	if keyed && head.Observation == "" {
+		return nil, fmt.Errorf("the %q line at %s has a null %s", msg, at.Format(time.RFC3339Nano), observationKey)
+	}
+	parsed := kind.read(head, attrs)
 	if attrs.err != nil {
 		return nil, fmt.Errorf("the %q line at %s %w", msg, at.Format(time.RFC3339Nano), attrs.err)
 	}

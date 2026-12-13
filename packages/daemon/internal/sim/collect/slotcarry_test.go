@@ -327,6 +327,59 @@ func TestPreReachSlotsUseTheLatestGrantAndStableEqualTimeOrder(t *testing.T) {
 	}
 }
 
+// preReachPass is a pass that gives ACME-1 a slot before the reach, written at clock under the
+// observation id obs-1.
+func preReachPass(clock string) string {
+	return `{"time":"2001-03-05T` + clock + `Z","msg":"admission: a pass moved slots","observation":"obs-1","slots":1,"cap":4,` +
+		`"given":[{"issue":"ACME-1","kind":"queued_root"}],"taken":[],"passed":[]}`
+}
+
+// A pass the daemon wrote again after a stop, under the observation id of its first line, is that
+// pass and no later grant: written after a release of the slot it gave, it does not carry the slot
+// the release closed.
+func TestAPreReachRepeatOfAPassCarriesNoSlot(t *testing.T) {
+	t.Parallel()
+	released := `{"time":"2001-03-05T08:50:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	fixture.cfg.Logs = []string{slotlessDaemonInput(t, fixture),
+		writeInput(t, t.TempDir(), "pre-reach.jsonl", strings.Join([]string{preReachPass("08:40:00"), released, preReachPass("08:55:00")}, "\n")+"\n")}
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatal(err)
+	}
+	w, err := raw.Build(out, raw.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Issues["ACME-1"].Timeline.Slots; len(got) != 0 {
+		t.Errorf("the repeat of the released pass carried a holding: %+v", got)
+	}
+	if carried := bytes.TrimSpace(rawFiles(t, out)[slotCarryPath]); len(carried) != 0 {
+		t.Errorf("the slot carry holds %s; want no grant", carried)
+	}
+}
+
+// The first line a collection reads of an observation stands for it only where the gathered files
+// give its lines in the order the daemon wrote them: a later line read before the first refuses
+// the collection, naming both, rather than carrying the later line's grant.
+func TestAPreReachRepeatReadBeforeItsFirstLineIsRefused(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	dir := t.TempDir()
+	fixture.cfg.Logs = []string{slotlessDaemonInput(t, fixture),
+		writeInput(t, dir, "a.jsonl", preReachPass("08:55:00")+"\n"), writeInput(t, dir, "b.jsonl", preReachPass("08:40:00")+"\n")}
+	_, err := Collect(context.Background(), fixture.cfg)
+	if err == nil {
+		t.Fatal("Collect carried the pass's later line, read before its first")
+	}
+	for _, part := range []string{"out of the order the daemon wrote it", "a.jsonl line", "b.jsonl line"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("Collect refused with %q, which does not name %q", err, part)
+		}
+	}
+}
+
 func TestCarriedSlotPayloadBytesSurviveAMultilineGatheredArray(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "raw")
