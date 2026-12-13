@@ -54,8 +54,11 @@ go_test(
         "engine_test.go",
         "inline_source_test.go",
         "write_after_refusal_test.go",
+        "write_request_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
+    ],
     embed = [":mdengine"],
     deps = ["//packages/envoy/internal/cputest"],
 )

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -181,7 +182,8 @@ func (e *Engine) Write(ctx context.Context, doc json.RawMessage) (WriteResult, e
 // writings assembles as it assembles it, and a writing that passes ceiling stops there and answers
 // a *Refusal of the kind RefusalPastCeiling. A ceiling of 0 holds the write to nothing.
 func (e *Engine) WriteWithin(ctx context.Context, doc json.RawMessage, ceiling int) (WriteResult, error) {
-	request, err := json.Marshal(writeRequest{Op: "write", Doc: doc, Ceiling: ceiling})
+	r := writeRequest{Op: "write", Doc: doc, Ceiling: ceiling}
+	request, err := r.marshal()
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -248,7 +250,8 @@ func (e *Engine) WithoutHTMLComments(ctx context.Context, value string) (HTMLCom
 }
 
 func (e *Engine) TableCodePipes(ctx context.Context, doc json.RawMessage) ([]TableCodePipeFact, error) {
-	request, err := json.Marshal(writeRequest{Op: "tableCodePipes", Doc: doc})
+	r := writeRequest{Op: "tableCodePipes", Doc: doc}
+	request, err := r.marshal()
 	if err != nil {
 		return nil, err
 	}
@@ -298,6 +301,66 @@ type writeRequest struct {
 	Op      string          `json:"op"`
 	Doc     json.RawMessage `json:"doc"`
 	Ceiling int             `json:"ceiling,omitempty"`
+}
+
+// Reformatting an already encoded document through json.Marshal allocates several times its
+// size. Copy it once when no compaction or escaping can change its bytes.
+func (r writeRequest) marshal() ([]byte, error) {
+	if (r.Op != "write" && r.Op != "tableCodePipes") || !compactAsMarshaled(r.Doc) {
+		return json.Marshal(r)
+	}
+	size := len(`{"op":"","doc":}`) + len(r.Op) + len(r.Doc)
+	if r.Ceiling != 0 {
+		size += len(`,"ceiling":`) + 20
+	}
+	request := make([]byte, 0, size)
+	request = append(request, `{"op":"`...)
+	request = append(request, r.Op...)
+	request = append(request, `","doc":`...)
+	request = append(request, r.Doc...)
+	if r.Ceiling != 0 {
+		request = append(request, `,"ceiling":`...)
+		request = strconv.AppendInt(request, int64(r.Ceiling), 10)
+	}
+	return append(request, '}'), nil
+}
+
+func compactAsMarshaled(doc json.RawMessage) bool {
+	if !utf8.Valid(doc) || !json.Valid(doc) {
+		return false
+	}
+	inString, depth := false, 0
+	for index := 0; index < len(doc); index++ {
+		switch doc[index] {
+		case '<', '>', '&':
+			return false
+		case 0xE2:
+			if index+2 < len(doc) && doc[index+1] == 0x80 && (doc[index+2] == 0xA8 || doc[index+2] == 0xA9) {
+				return false
+			}
+		case '"':
+			inString = !inString
+		case '\\':
+			index++
+		case ' ', '\t', '\n', '\r':
+			if !inString {
+				return false
+			}
+		case '{', '[':
+			if !inString {
+				depth++
+				// The request's outer object also counts toward encoding/json's depth limit.
+				if depth >= 10_000 {
+					return false
+				}
+			}
+		case '}', ']':
+			if !inString {
+				depth--
+			}
+		}
+	}
+	return true
 }
 
 type writeAttributesRequest struct {

@@ -9,8 +9,7 @@
  * (./table-continuation.ts). The items of a list in a quote or a footnote definition are spaced
  * as the reader counts blank lines there (./quoted-list-spacing.ts). A line ending in inline code
  * stays one before a tag that opens no block (./code-span-lines.ts). An ordered list's numbers are
- * written as markers can carry them (`list`). A colon before a letter in a link's or an image's
- * destination or title is written as it is (`DESTINATIONS`).
+ * written as markers can carry them (`list`).
  */
 import { directiveToMarkdown } from "mdast-util-directive";
 import { defaultHandlers, type Handle, type Options } from "mdast-util-to-markdown";
@@ -164,24 +163,9 @@ const extension: Options = {
   ],
 };
 
-/** Where the writer writes a link's or an image's destination or title. mdast-util-directive
- *  escapes a colon before a letter wherever phrasing is written, for the text directive it would
- *  open, so `mailto:a@b.test` was written `mailto\:a@b.test`; no text directive opens in a
- *  destination or a title, so the colon is written as it is there. */
-const DESTINATIONS = ["destinationLiteral", "destinationRaw", "titleQuote", "titleApostrophe"] as const;
-
-/** Registers value rules on the same serializer whose handlers write blocks and inline content.
- *  It runs after `remarkContainerDirectives` (./remark-plugins.ts), whose writer's colon escape it
- *  keeps out of `DESTINATIONS`. */
+/** Registers value rules on the same serializer whose handlers write blocks and inline content. */
 export function remarkWrittenValues(this: Processor): void {
   const data = this.data();
   if (!data.toMarkdownExtensions) data.toMarkdownExtensions = [];
-  for (const registered of data.toMarkdownExtensions) {
-    for (const pattern of registered.unsafe ?? []) {
-      if (pattern.character === ":" && pattern.after === "[A-Za-z]") {
-        pattern.notInConstruct = [...[pattern.notInConstruct ?? []].flat(), ...DESTINATIONS];
-      }
-    }
-  }
   data.toMarkdownExtensions.push(extension);
 }
