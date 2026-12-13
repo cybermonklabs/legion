@@ -6,12 +6,14 @@ import (
 	"compress/gzip"
 	"container/list"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,7 +54,7 @@ const commentListPieceBytes = 256 << 10
 // 88 bytes on a 64-bit build that the allocator rounds to 96, rounded up again.
 const commentListRowBytes = 128
 
-// commentListEntryBytes is what one kept list costs beyond what its rows, pieces and marks hold
+// commentListEntryBytes is what one kept list costs beyond what its rows and pieces hold
 // (commentList.charge) and the bytes of its key's strings: the cache's entry, its slot in the map
 // and its element in the order, and the list itself. It is a round number above what those come to
 // on a 64-bit build, because the figure it keeps honest is the memory a flood of empty lists under
@@ -93,29 +95,69 @@ type commentListPiece struct {
 
 // commentListStamp names one state of a comment list's history: the watermark; raisedBy, the
 // transaction that last raised it (Postgres's xmin of its comment_watermarks row, 0 where no row
-// stands); and epoch, the moment the database server started, as docs.DocumentStamp names a
-// document's state by the transaction that wrote its head. The watermark alone names no state: a
-// database taken back under a running server sets it back, and the writes after raise it again
-// through values it held before, with other comments. Each raise is a transaction of its own, and
-// a restore writes the row under one of its own. A restore that sets the transaction counter back
-// (a point-in-time recovery, a failover to a replica that lost the newest commits, a load into
-// another cluster) runs on another start of a server, which the epoch tells apart, so two readings
-// of one stamp read one history. That costs one whole build of each kept list, and a new validator
-// of each list, after each restart of the database server. xmin is 32 bits and wraps: a false
-// match needs the watermark raised to the same value by a transaction exactly 2^32 after the raise
-// it replaced, on one run of the server, while a list read at the old one is still kept.
+// stands); epoch, the moment the database server started; and storage, the identity of the tables
+// and triggers that keep the history (commentListStorageSQL). Every write of a row a list reads
+// raises the list's watermark and marks the comment, in the transaction that writes it, and the
+// watermark only rises (migration 20261213074229's guard). So under one epoch and one storage, two
+// readings at one watermark read the same rows, and the comments marked past a kept watermark are
+// every comment written since. A restore, a TRUNCATE, a table rewritten, a trigger disabled or a
+// trigger function replaced changes the storage; a load into another cluster, a point-in-time
+// recovery or a restart changes the epoch. Each costs one whole build of each kept list and a new
+// validator of each list. The one write no stamp sees is DML under session_replication_role =
+// replica, which runs no trigger and so raises no watermark; the base's validators miss it too.
+// xmin is 32 bits and wraps: at one watermark a false match needs the same value raised by a
+// transaction exactly 2^32 after the raise it replaced, on one run of the server.
 type commentListStamp struct {
 	watermark int64
 	raisedBy  uint32
 	epoch     int64
+	storage   string
 }
 
 // commentListStampSQL is the select list of a list's stamp, read from w, the list's
 // comment_watermarks row as a table of its seq and its xmin, empty where the list has no row.
 const commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
-	floor(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint`
+	floor(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint, ` + commentListStorageSQL
 
-// commentListMark is one row of comment_list_marks as a kept list holds it: the comment, the value
+// commentListStorageSQL is a stamp's storage: the hash of the oid and relfilenode of each table a
+// comment list is read and marked from, of the oid, xmin and enabled state of each trigger that
+// marks or guards those tables with its function's oid and xmin, and of comment_list_mark's oid and
+// xmin; or the empty string where one of them is missing (commentListStamp.settle). A table's
+// relfilenode changes when it is truncated or rewritten (VACUUM FULL, CLUSTER, a rewriting ALTER
+// TABLE); a trigger's row is written again when it is disabled or enabled, a function's when it is
+// replaced; a restore with --clean makes each of them again. Each is looked up by its name as the
+// statement runs (to_regclass, to_regprocedure), through the search path that resolves the
+// statement's own table names: a '...'::regclass literal is resolved when a statement is prepared,
+// and a statement a connection keeps would go on naming a table a restore dropped.
+const commentListStorageSQL = `coalesce((
+	select case when count(*) = 11 then md5(string_agg(part, ',' order by part)) end
+	from (
+		select concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) as part
+		from unnest(array['comments', 'comment_mentions', 'comment_deliveries', 'comment_watermarks', 'comment_list_marks']) as kept(name)
+		join pg_class c on c.oid = to_regclass(kept.name)
+		union all
+		select concat_ws(' ', 'trigger', t.tgname, t.oid, t.xmin, t.tgenabled, p.oid, p.xmin)
+		from (values ('comments', 'comments_watermark'), ('comment_mentions', 'comment_mentions_watermark'),
+		             ('comment_deliveries', 'comment_deliveries_watermark'), ('comment_watermarks', 'comment_watermarks_guard'),
+		             ('comment_list_marks', 'comment_list_marks_guard')) as kept(rel, name)
+		join pg_trigger t on t.tgrelid = to_regclass(kept.rel) and t.tgname = kept.name
+		join pg_proc p on p.oid = t.tgfoid
+		union all
+		select concat_ws(' ', 'function', p.proname, p.oid, p.xmin)
+		from pg_proc p where p.oid = to_regprocedure('comment_list_mark(text, uuid, uuid)')
+	) as storage
+), '')`
+
+// settle gives a stamp read with no storage a value no other reading shares, so no kept list
+// builds from it and no validator built on it is matched: a missing trigger means writes may move
+// no watermark.
+func (s *commentListStamp) settle() {
+	if s.storage == "" {
+		s.storage = "missing " + rand.Text()
+	}
+}
+
+// commentListMark is one row of comment_list_marks as an update reads it: the comment, the value
 // its mark holds, and the transaction that wrote the mark.
 type commentListMark struct {
 	comment [16]byte
@@ -130,14 +172,11 @@ type commentList struct {
 	createdAt time.Time
 	rows      []*commentListRow
 	pieces    []commentListPiece
-	// marks is every mark of the list's owner at or below its watermark, by comment, as they stood
-	// there (updateCommentList), or nil where the list holds none: a whole build reads none.
-	marks []commentListMark
 	// size is the length of the plain answer, and deflated the length of its pieces compressed.
 	size     int
 	deflated int
-	// charge is what the rows, the pieces and the marks hold (newCommentList); the cache charges it
-	// beside the list's entry and key (commentListEntrySize).
+	// charge is what the rows and the pieces hold (newCommentList); the cache charges it beside the
+	// list's entry and key (commentListEntrySize).
 	charge int64
 }
 
@@ -270,8 +309,11 @@ func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, nam
 	var answer *commentList
 	var err error
 	// An issue's key comes back once the issue that held it is gone (commentListETag), and the
-	// new issue's comments are none of the old list's.
-	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) {
+	// new issue's comments are none of the old list's. A database the basis reads in other storage
+	// or under another start can lack comment_list_marks altogether, which the update reads, so it
+	// is built whole without reading the marks.
+	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
+		kept.storage == basis.storage && kept.epoch == basis.epoch {
 		answer, err = s.updateCommentList(ctx, kept, owner, filter, trees)
 	} else {
 		answer, err = s.buildCommentList(ctx, owner, filter, trees, basis)
@@ -287,8 +329,7 @@ func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, nam
 
 // buildCommentList reads owner's list whole (loadOwnerComments). The list is kept at the stamp the
 // request's validator read, which is no later than the rows it reads, so a write between the two
-// is read again by the next build rather than missed. It holds no marks: reading them would add a
-// statement to every whole build, so its first update reads them (updateCommentList).
+// is read again by the next build rather than missed.
 func (s *server) buildCommentList(ctx context.Context, owner owner, filter string, trees bool, basis commentListBasis) (*commentList, error) {
 	comments, err := s.loadOwnerComments(ctx, s.deps.Store.Pool, everyReader, owner, filter)
 	if err != nil {
@@ -301,7 +342,7 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 	if err != nil {
 		return nil, err
 	}
-	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil, nil), nil
+	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil), nil
 }
 
 // updateCommentList builds owner's list from kept: it reads, in one snapshot, the comments marked
@@ -311,15 +352,7 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 // write after it, so kept holds it as the snapshot does, and a write of two rows is read whole or
 // not at all. That holds only where the history the snapshot reads continues the one kept was read
 // at (commentList.continuedBy); where it does not, the list is built whole and kept at the stamp
-// the snapshot read. The new list holds kept's marks with each marked comment's mark as it stands
-// now.
-//
-// A list built whole holds no marks, so its first update reads every mark of the owner at or below
-// the new watermark in its first statement, and builds from kept only where the mark at kept's
-// watermark still stands; elsewhere it builds the list whole again, holding none. That costs a
-// whole build of each read whose kept watermark's comment was written again before the list held
-// marks: a read or two after a process starts, or after a list was built whole, of a list whose
-// newest comment is being delivered.
+// the snapshot read.
 func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
 	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
@@ -331,36 +364,19 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var now commentListStamp
-	var marked, seeded commentListMarkColumns
-	var fence []uint32
-	seed := `'{}'::uuid[], '{}'::bigint[], '{}'::xid[]`
-	if kept.marks == nil {
-		seed = commentListMarksSQL(column, "m.seq <= coalesce(w.seq, 0)")
-	}
+	var marked commentListMarkColumns
 	if err := tx.QueryRow(ctx, `
-		select `+commentListStampSQL+`,
-		       `+commentListMarksSQL(column, "m.seq > $2")+`,
-		       array(select m.xmin from comment_list_marks m where m.`+column+` = $1 and m.seq = $2),
-		       `+seed+`
+		select `+commentListStampSQL+`, `+commentListMarksSQL(column, "m.seq > $2")+`
 		from (values (1)) as one(x) left join (select seq, xmin from comment_watermarks where `+column+` = $1) w on true
-	`, value, kept.watermark).Scan(&now.watermark, &now.raisedBy, &now.epoch,
-		&marked.comments, &marked.seqs, &marked.xmins, &fence, &seeded.comments, &seeded.seqs, &seeded.xmins); err != nil {
+	`, value, kept.watermark).Scan(&now.watermark, &now.raisedBy, &now.epoch, &now.storage,
+		&marked.comments, &marked.seqs, &marked.xmins); err != nil {
 		return nil, fmt.Errorf("read the comments marked past the kept list: %w", err)
 	}
+	now.settle()
 	markedMarks := marked.marks()
-	continues, err := kept.continuedBy(ctx, tx, column, value, now, markedMarks, fence)
-	if err != nil {
-		return nil, err
-	}
-	if !continues {
+	if !kept.continuedBy(now, markedMarks) {
 		_ = tx.Rollback(ctx)
 		return s.buildCommentList(ctx, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt})
-	}
-	var marks []commentListMark
-	if kept.marks != nil {
-		marks = mergeCommentListMarks(kept.marks, markedMarks)
-	} else {
-		marks = seeded.marks()
 	}
 	ids := make([]string, len(markedMarks))
 	changed := make(map[string]bool, len(markedMarks))
@@ -440,41 +456,26 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		rows = append(rows, row)
 	}
 	rows = append(rows, freshRows[next:]...)
-	return newCommentList(now, kept.createdAt, rows, kept.pieces, marks), nil
+	return newCommentList(now, kept.createdAt, rows, kept.pieces), nil
 }
 
-// continuedBy says whether now, a stamp read in tx's snapshot, continues the history l was read at,
-// so that the comments marked past l's watermark (marked, by comment) are every change since. The
-// database server must not have restarted (the epoch), and:
-//   - the watermark stands at l's, raised by the same transaction; or
-//   - it stands past l's, and the one mark at l's watermark (fence, the transaction of each mark
-//     there) is the one l's raise wrote, which no later write of its comment has moved; or
-//   - it stands past l's, l holds its marks, and every mark at or below l's watermark, read in tx's
-//     snapshot by a statement of its own, is the one l holds, but for the comments marked past it.
-//
-// Each mark holds the newest value its comment raised the list to, so in a continuous history the
-// marks at or below a watermark change only by moving past it: a write of the comment whose mark
-// stood at l's watermark, as its own delivery attempts make within seconds of its post, only moves
-// it past. A restore writes the marks it loads under its own transaction, a rewind deletes or
-// rewrites the marks past its point, and the writes after either land at or below l's watermark
-// under new transactions, so each leaves a mark there that l does not hold.
-func (l *commentList) continuedBy(ctx context.Context, tx pgx.Tx, column, value string, now commentListStamp, marked []commentListMark, fence []uint32) (bool, error) {
+// continuedBy says whether now, a stamp read in an update's snapshot, continues the history l was
+// read at, so that the comments marked past l's watermark (marked) are every change since: the
+// database server has not restarted, the storage is the one l was read in (commentListStamp), and
+// the watermark stands at l's, raised by the same transaction, or past it, where the raise to it
+// marked a comment (a mark at the watermark under the transaction that raised it). That last rule
+// refuses a raise that marked nothing, such as a hand-written UPDATE of the watermark; every raise
+// of the triggers marks a comment in the call that raises (comment_list_mark).
+func (l *commentList) continuedBy(now commentListStamp, marked []commentListMark) bool {
 	switch {
-	case now.epoch != l.epoch || now.watermark < l.watermark:
-		return false, nil
+	case now.epoch != l.epoch || now.storage != l.storage || now.watermark < l.watermark:
+		return false
 	case now.watermark == l.watermark:
-		return now.raisedBy == l.raisedBy, nil
-	case len(fence) == 1 && fence[0] == l.raisedBy:
-		return true, nil
-	case l.marks == nil:
-		return false, nil
+		return now.raisedBy == l.raisedBy
 	}
-	var stood commentListMarkColumns
-	if err := tx.QueryRow(ctx, `select `+commentListMarksSQL(column, "m.seq <= $2"), value, l.watermark).
-		Scan(&stood.comments, &stood.seqs, &stood.xmins); err != nil {
-		return false, fmt.Errorf("read the marks at or below the kept list's watermark: %w", err)
-	}
-	return marksStand(l.marks, marked, stood.marks()), nil
+	return slices.ContainsFunc(marked, func(mark commentListMark) bool {
+		return mark.seq == now.watermark && mark.xmin == now.raisedBy
+	})
 }
 
 // commentListMarksSQL is three array subqueries over the marks of the owner whose column is $1 that
@@ -498,51 +499,6 @@ func (c commentListMarkColumns) marks() []commentListMark {
 		marks[index] = commentListMark{comment: c.comments[index], seq: c.seqs[index], xmin: c.xmins[index]}
 	}
 	return marks
-}
-
-// marksStand says whether stood, every mark at or below a kept list's watermark as a snapshot reads
-// them, is kept, the marks the list holds, less the comments marked past that watermark (marked),
-// each with the same value and transaction. All three are by comment.
-func marksStand(kept, marked, stood []commentListMark) bool {
-	next, at := 0, 0
-	for _, mark := range kept {
-		for next < len(marked) && bytes.Compare(marked[next].comment[:], mark.comment[:]) < 0 {
-			next++
-		}
-		if next < len(marked) && marked[next].comment == mark.comment {
-			continue
-		}
-		if at == len(stood) || stood[at] != mark {
-			return false
-		}
-		at++
-	}
-	return at == len(stood)
-}
-
-// mergeCommentListMarks is kept with each comment of marked in place of its mark there, or beside
-// the others where kept has none; both are by comment, and so is what it answers.
-func mergeCommentListMarks(kept, marked []commentListMark) []commentListMark {
-	if len(marked) == 0 {
-		return kept
-	}
-	merged := make([]commentListMark, 0, len(kept)+len(marked))
-	at, next := 0, 0
-	for at < len(kept) || next < len(marked) {
-		switch {
-		case next == len(marked) || at < len(kept) && bytes.Compare(kept[at].comment[:], marked[next].comment[:]) < 0:
-			merged = append(merged, kept[at])
-			at++
-		case at < len(kept) && kept[at].comment == marked[next].comment:
-			merged = append(merged, marked[next])
-			at++
-			next++
-		default:
-			merged = append(merged, marked[next])
-			next++
-		}
-	}
-	return merged
 }
 
 // replyBlockMember is the key of the member that holds the block a reply answers. It is the last
@@ -601,11 +557,11 @@ func commentListOrder(a, b *commentListRow) int {
 	return 0
 }
 
-// newCommentList is the list of rows at stamp, holding marks, compressed in pieces. A full piece of
-// kept that holds the same rows at the same place in the new list is taken as it is; every other
-// run of rows is compressed again, a run that has not filled a piece among them, so a list that
-// grows at its end compresses its last piece again rather than gathering pieces of one row each.
-func newCommentList(stamp commentListStamp, createdAt time.Time, rows []*commentListRow, kept []commentListPiece, marks []commentListMark) *commentList {
+// newCommentList is the list of rows at stamp, compressed in pieces. A full piece of kept that
+// holds the same rows at the same place in the new list is taken as it is; every other run of rows
+// is compressed again, a run that has not filled a piece among them, so a list that grows at its
+// end compresses its last piece again rather than gathering pieces of one row each.
+func newCommentList(stamp commentListStamp, createdAt time.Time, rows []*commentListRow, kept []commentListPiece) *commentList {
 	reusable := make(map[*commentListRow]*commentListPiece, len(kept))
 	for index := range kept {
 		if kept[index].textLen >= commentListPieceBytes {
@@ -645,10 +601,8 @@ func newCommentList(stamp commentListStamp, createdAt time.Time, rows []*comment
 		built.pieces = append(built.pieces, compressCommentListPiece(rows[start:end], start == 0, text))
 		start = end
 	}
-	built.marks = marks
 	built.charge = int64(cap(rows))*int64(unsafe.Sizeof((*commentListRow)(nil))) +
-		int64(cap(built.pieces))*int64(unsafe.Sizeof(commentListPiece{})) +
-		int64(cap(marks))*int64(unsafe.Sizeof(commentListMark{}))
+		int64(cap(built.pieces))*int64(unsafe.Sizeof(commentListPiece{}))
 	for _, piece := range built.pieces {
 		built.size += piece.textLen
 		built.deflated += len(piece.deflated)

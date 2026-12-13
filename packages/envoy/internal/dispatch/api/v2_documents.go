@@ -711,13 +711,13 @@ type artifactCommentsV2Query struct {
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
 // artifactCommentsV2ETag is commentListETag for one page of a document's /api/v2 comment list: the
-// document, the list's watermark with the transaction that raised it and the start of the database
-// server (commentListStamp), the document's event sequence and the page, under a line naming the
-// version, so no validator one version gave matches the other's answer.
+// document, the list's watermark with the transaction that raised it, the start of the database
+// server and the storage (commentListStamp), the document's event sequence and the page, under a
+// line naming the version, so no validator one version gave matches the other's answer.
 func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		artifactID, basis.watermark, basis.raisedBy, basis.epoch, basis.lastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
+		artifactID, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
 	return s.listETag(hash, trees)
 }
 

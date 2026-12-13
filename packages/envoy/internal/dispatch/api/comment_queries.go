@@ -71,10 +71,11 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // the same reason (eventFeedETag). A document's list needs none, since its owner is a uuid that
 // never comes back.
 //
-// The transaction that last raised the watermark is in the hash too (commentListStamp), on an
-// issue's list and a document's alike: a database taken back under a running process sets both
-// counters back and keeps the issue's created_at, and the writes after it can bring both counters
-// to a reading this process answered before, with other comments.
+// The transaction that last raised the watermark, the start of the database server and the
+// identity of the tables and triggers that keep the list's history are in the hash too
+// (commentListStamp), on an issue's list and a document's alike: a database taken back under a
+// running process sets both counters back and keeps the issue's created_at, and the writes after
+// it can bring both counters to a reading this process answered before, with other comments.
 //
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
 // ETag, and the subject the display tree read is logged against.
@@ -172,7 +173,8 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 // a row holds the list's owner at all.
 type commentListBasis struct {
 	// commentListStamp is the list's own counter, which every write the list shows raises, the
-	// transaction that last raised it and the start of the database server.
+	// transaction that last raised it, the start of the database server and the identity of the
+	// tables and triggers that keep it.
 	commentListStamp
 	lastSeq   int64     // the newest event sequence of the list's owner
 	createdAt time.Time // an issue's, which tells it from every other issue to hold its key
@@ -212,9 +214,11 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	}
 	var basis commentListBasis
 	var createdAt *time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage,
+		&basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
+	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
 	return basis, nil
 }
@@ -226,11 +230,12 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 // takes the key of one gone (answerCommentList), so its created_at is written beside the key as
 // eventFeedETag writes it. The watermark alone names no state of the list either, since a
 // database taken back under the server sets it back (commentListStamp), so the transaction that
-// raised it and the start of the database server are written beside it.
+// raised it, the start of the database server and the storage are written beside it.
 func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nlast_seq=%d\n",
-		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.lastSeq)
+	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
+		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
+		basis.storage, basis.lastSeq)
 	if page != nil {
 		before := ""
 		if page.before != nil {

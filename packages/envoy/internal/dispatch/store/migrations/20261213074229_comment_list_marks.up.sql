@@ -88,3 +88,39 @@ begin
   end loop;
   return null;
 end $$;
+
+-- A reader that kept a list at watermark W reads only the comments marked past W, so it holds only
+-- while a watermark never goes back and a mark never goes away or down: a watermark set back lets
+-- later writes land at values the reader already read past, and a mark deleted or lowered hides
+-- the write it marked. Every write of the triggers raises a watermark by one and moves a mark up
+-- to it, for the same owner and the same comment, and no code deletes a row of either table, so
+-- these guards refuse every other update and every delete. They are ordinary triggers, as every
+-- trigger of the store is: a restore that loads these tables with the triggers off, or writes them
+-- under session_replication_role = replica, passes them, and the comment lists' stamp tells the
+-- restore by the storage it leaves (api's commentListStamp).
+create function comment_watermarks_guard() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    raise exception 'a comment list''s watermark is never deleted';
+  end if;
+  if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id then
+    raise exception 'a comment list''s watermark only rises, and keeps its list';
+  end if;
+  return new;
+end $$;
+create trigger comment_watermarks_guard before update or delete on comment_watermarks
+  for each row execute function comment_watermarks_guard();
+
+create function comment_list_marks_guard() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'DELETE' then
+    raise exception 'a comment''s mark is never deleted';
+  end if;
+  if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id
+      or new.comment_id <> old.comment_id then
+    raise exception 'a comment''s mark only rises, and keeps its list and its comment';
+  end if;
+  return new;
+end $$;
+create trigger comment_list_marks_guard before update or delete on comment_list_marks
+  for each row execute function comment_list_marks_guard();
