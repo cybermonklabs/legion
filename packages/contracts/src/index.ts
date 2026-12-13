@@ -25,6 +25,7 @@ export * from "./envoy-native-digest";
 export * from "./envoy-native-frames";
 export * from "./envoy-native-receipts";
 export * from "./envoy-native-records";
+export * from "./envoy-native-roles";
 export * from "./envoy-native-subjects";
 export * from "./envoy-session";
 export * from "./github-addresses";
