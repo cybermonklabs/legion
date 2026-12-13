@@ -1034,9 +1034,9 @@ async function withoutExecCommand(page: Page): Promise<() => Promise<void>> {
 }
 
 for (const command of ["native edit", "unavailable command"] as const) {
-  // A mode pick removes its token and one space and leaves the caret at the end of the box, as the
-  // composer's own write does at `main`, also with text on both sides of the token. The pick alone
-  // is one undo step: its undo puts back the token and the caret after it, and its redo the end.
+  // A mode pick removes its token and one space and leaves the caret at the end of the box, also
+  // with text on both sides of the token. The pick alone is one undo step: its undo puts back the
+  // token and the caret after it, and its redo the end.
   // Native textarea editing and undo, including the host write when execCommand is unavailable.
   // SLOW(>=2s): opens the live composer, types around a mode trigger, then picks, undoes and redoes.
   test(`agent live composer: a mode pick between words undoes and redoes its caret through ${command} @webkit @firefox`, async ({
@@ -1210,13 +1210,13 @@ for (const focus of ["another control", "none"] as const) {
 }
 
 // An attachment's reference that lands in an ask's answer box drawn in a row's document editor
-// moves no focus, as at `main`, and where the box holds the focus one undo and one redo take the
-// append back and give it back, moving none either (R2). The row's editor puts its caret back in
-// its block at each move of the page's selection, which WebKit reports for a box's own native
-// edit, so such a box takes its host's write (`textarea-edit.ts`'s `HOST_WRITES_ATTRIBUTE`): the
-// focus leaving the box at all, even to come back, is the fault, so the row records every focus
-// move. A press on the box leaves the focus in it in Firefox and WebKit; in Chromium the row's
-// editor takes the focus back from the press, as at `main`, and the box holds none to undo in.
+// moves no focus, and where the box holds the focus one undo and one redo take the append back and
+// give it back, moving none either (R2). The row's editor puts its caret back in its block at each
+// move of the page's selection, which WebKit reports for a box's own native edit, so such a box
+// takes its host's write (`textarea-edit.ts`'s `HOST_WRITES_ATTRIBUTE`): the focus leaving the box
+// at all, even to come back, is the fault, so the row records every focus move. A press on the box
+// leaves the focus in it in Firefox and WebKit; in Chromium the row's editor takes the focus back
+// from the press, and the box holds none to undo in.
 // Native textarea editing and undo.
 // SLOW(>=2s): opens a requirement row's editor in the outline and uploads a real file into it.
 test("staged row's ask answer: an attachment append after a press on the box moves no focus @webkit @firefox", async ({
@@ -1263,12 +1263,12 @@ test("staged row's ask answer: an attachment append after a press on the box mov
   }
 });
 
-// A list key in an ask's answer box drawn in a row's document editor is the browser's own edit,
-// as at `main` (`textarea-edit.ts`'s `replaceNatively`), though the box takes its host's write for
-// its other edits: a key the box does not answer goes on to the browser's Tab, which takes the
-// focus out of the row and ends its editing. Each key is one undo step that redo gives back, and
-// the focus stays in the box throughout. Firefox alone: Chromium's row editor takes a press on the
-// box back, and WebKit types no letter into it, both as at `main`. Native textarea editing and undo.
+// A list key in an ask's answer box drawn in a row's document editor is the browser's own edit
+// (`textarea-edit.ts`'s `replaceNatively`), though the box takes its host's write for its other
+// edits: a key the box does not answer goes on to the browser's Tab, which takes the focus out of
+// the row and ends its editing. Each key is one undo step that redo gives back, and the focus stays
+// in the box throughout. Firefox alone: Chromium's row editor takes a press on the box back, and
+// WebKit types no letter into it. Native textarea editing and undo.
 // SLOW(>=2s): opens a requirement row's editor in the outline and types a list into its box.
 test("staged row's ask answer: Tab and Shift+Tab in a list indent in place and keep the focus @firefox", async ({
   browserName,

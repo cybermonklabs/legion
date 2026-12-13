@@ -267,7 +267,7 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
 /** Runs after reference-picker keys. The native edit reaches the box's history as one step and
  *  leaves the reader's selection carried through the edit, in its direction: the step's undo puts
  *  back the selection the key found, and its redo the carried one. It is the browser's own edit
- *  in every box, one in a row's document editor too, as at `main` (`replaceNatively`). */
+ *  in every box, one in a row's document editor too (`replaceNatively`). */
 export function textareaListKey(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
   field: HTMLTextAreaElement

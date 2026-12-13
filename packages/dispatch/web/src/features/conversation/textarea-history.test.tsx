@@ -818,9 +818,8 @@ for (const direction of ["forward", "none", "backward"] as const) {
 }
 
 // A box inside a row's document editor takes its host's write for the edits it makes itself, but
-// a list key's edit stays the browser's own there, as at `main`: without it the key goes on to
-// the browser's Tab and the focus leaves the box. The row gives the page the browser's
-// `insertText` command.
+// a list key's edit stays the browser's own there: without it the key goes on to the browser's
+// Tab and the focus leaves the box. The row gives the page the browser's `insertText` command.
 test("a list Tab in a box whose page takes the host's write is still the browser's own edit and one undo step that redo gives back", async () => {
   await withInsertText(async () => {
     const user = userEvent.setup();

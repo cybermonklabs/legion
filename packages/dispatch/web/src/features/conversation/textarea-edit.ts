@@ -150,9 +150,8 @@ export function takeHostEdits(
  * The mark of an element whose page answers each move of the page's selection inside it: a
  * row's document editor, which puts its caret back in the row's block (`issue-page/node-caret.ts`,
  * `StagedDocument.tsx`). WebKit reports a box's own native edit as such a move, and the answer
- * took the focus from a box drawn there, so a box inside the mark takes its host's write instead
- * (`replaceInTextarea`), as at `main`. A list key's edit was the browser's own at `main`, and
- * stays so there (`replaceNatively`).
+ * takes the focus from a box drawn there, so a box inside the mark takes its host's write instead
+ * (`replaceInTextarea`). A list key's edit stays the browser's own there (`replaceNatively`).
  */
 export const HOST_WRITES_ATTRIBUTE = "data-host-writes";
 
