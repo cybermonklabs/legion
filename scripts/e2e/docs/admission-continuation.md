@@ -56,7 +56,7 @@ The three steps are:
    Each return reaches its next actual task while B keeps its unchanged row.
    The inserted slot and the wait-ending Dispatch event's processed mark must have the same PostgreSQL transaction ID.
    Every wait counts zero, and acceptance, retro and merging each count once.
-   Each count is asserted again on the state returned after owed admission passes and a current delivery-rank decision settle, so a transient row retained from the preceding phase cannot satisfy it.
+   Each count is read after the step's own phase or applied Dispatch fact, once owed admission passes and a current delivery-rank decision settle, never by waiting for the expected holders, so a transient row retained from the preceding phase fails the count itself.
    Each of the five binding signals separately refuses new work with free capacity, and A's returns continue under those readings.
    Removing A's label preserves its started run; B and C have no permission, row, runtime start or queued start before admission permits them.
    Each check that a new run has not started reads only once the daemon has paid every admission pass owed for the facts it applied before the check and a current delivery-rank decision covers the line, so a start that the owed pass or the rank read's pass makes fails the check.
