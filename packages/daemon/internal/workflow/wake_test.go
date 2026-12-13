@@ -111,7 +111,9 @@ func seedReleasedClaim(t *testing.T, pool *pgxpool.Pool, role claim.Role, sessio
 }
 
 // seedReleasedClaimOf records the claim of issue's role, an issue of the rig's tree, as a release
-// leaves it, serving the run of generation serving (0 for none).
+// leaves it, serving the run of generation serving (0 for none). Its session is held too
+// (claim_sessions), as every session a claim records is on a database only this release's daemons
+// ran (store's HoldRecordedSessions): a session's wake takes the tree of the claim that holds it.
 func seedReleasedClaimOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, session string, serving int64) {
 	t.Helper()
 	token := wakeTokenOf(t, issue, role)
@@ -120,6 +122,13 @@ func seedReleasedClaimOf(t *testing.T, pool *pgxpool.Pool, issue string, role cl
 		values ($1, $5, 'LEGION-208', $6, $2, 1, $3, '', 'suspended', 'released', $4, 0, 0, 0, 0)`,
 		string(token), string(role), session, serving, wakeProjectToken(t), issue); err != nil {
 		t.Fatalf("seed the released %s claim of %s: %v", role, issue, err)
+	}
+	if session == "" {
+		return
+	}
+	if _, err := pool.Exec(context.Background(), `insert into claim_sessions (project, kind, name, claim) values ($1, 'session', $2, $3)`,
+		wakeProjectToken(t), session, string(token)); err != nil {
+		t.Fatalf("hold the session of the released %s claim of %s: %v", role, issue, err)
 	}
 }
 
