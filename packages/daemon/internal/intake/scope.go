@@ -1,7 +1,6 @@
 package intake
 
 import (
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -50,12 +49,8 @@ func ScopeOf(fact Fact) treelock.Scope {
 	case PullRequestSynchronized:
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestReview:
-		if strings.EqualFold(f.State, "approved") {
-			// The review App's approval moves its issue out of reviewing, and that move reads
-			// across trees: the admission load cell's smoke at 27e85b77 saw every such approval
-			// refused under its tree ("needs exclusive") and run again.
-			return treelock.Exclusive()
-		}
+		// DESIGN arm 3: an approval runs on its pull request's tree; its move's reads of the
+		// steps resting on the issue are guarded by the issue's tree (ProjectReadOfAncestors).
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestChecks:
 		return pullRequestScope(f.Repo, f.Number)
@@ -109,7 +104,9 @@ func ScopeOf(fact Fact) treelock.Scope {
 		return treelock.ForIssueIfRecorded(f.Key)
 	}
 	if issue, ok := IssueOf(fact); ok {
-		return treelock.ForIssues(issue)
+		// DESIGN arm 3: an unrecorded issue gives no tree; a write or a project read the fact
+		// then makes is refused by the fences and runs again exclusive.
+		return treelock.ForIssueIfRecorded(issue)
 	}
 	return treelock.Exclusive()
 }
