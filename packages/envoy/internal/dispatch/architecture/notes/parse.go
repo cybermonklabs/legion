@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// DependencyKind is the kind of a depends_on edge: Build where the component's code imports the
-// target's, else Runtime, where the component reaches the target only as it runs (an event
-// subject, an HTTP route, a wire contract, a deploy). An edge of both is Build.
+// DependencyKind is a depends_on edge's kind: Build where the component's code imports or may import
+// the target's (a module note's import permission is Build), Runtime where it reaches the target only
+// as it runs (an event subject, an HTTP route, a wire contract, a deploy). An edge of both is Build.
 type DependencyKind string
 
 const (

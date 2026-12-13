@@ -15,6 +15,15 @@ test("a note that starts with one byte order mark writes the edges it writes wit
   expect([...edgesOf("alpha.md", mark + note.slice(0, note.indexOf("\n\nAlpha")))]).toEqual(want);
 });
 
+test("the old server's list-form notes keep their targets without dependency kinds", () => {
+  const want: [string, string][] = [
+    ["beta", "-"],
+    ["gamma", "-"],
+  ];
+  expect([...edgesOf("legacy.md", "---\ndepends_on: [beta, gamma]\n---\n")]).toEqual(want);
+  expect([...edgesOf("empty.md", "---\ndepends_on: []\n---\n")]).toEqual([]);
+});
+
 test("an immediately closed front-matter block has no edges, with or without one byte order mark", () => {
   for (const text of [
     "---\n---\n",
@@ -27,15 +36,19 @@ test("an immediately closed front-matter block has no edges, with or without one
   }
 });
 
-test("a front-matter block with no closing line opens no front matter", () => {
+test("a front-matter block with no closing line is unclosed", () => {
   expect(() => edgesOf("open.md", `${mark}---\ndepends_on: {beta: build}\n`)).toThrow(
-    "open.md opens with no front matter"
+    "open.md has unclosed front matter"
   );
 });
 
 test("malformed YAML and a non-fence closing line are refused", () => {
-  expect(() => edgesOf("bad.md", "---\ndepends_on: [\n---\n")).toThrow();
-  expect(() => edgesOf("bad.md", "---\ndepends_on: {}\n---oops\n")).toThrow();
+  expect(() => edgesOf("bad.md", "---\ndepends_on: [\n---\n")).toThrow(
+    "the front matter of bad.md"
+  );
+  expect(() => edgesOf("bad.md", "---\ndepends_on: {}\n---oops\n")).toThrow(
+    "bad.md has unclosed front matter"
+  );
 });
 
 test("the line behind two byte order marks opens no front matter, as notes.Parse reads it", () => {

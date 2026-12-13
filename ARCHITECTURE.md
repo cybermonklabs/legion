@@ -105,5 +105,5 @@ The root notes are:
 
 When a component's responsibilities or dependencies change, update its package's `ARCHITECTURE.md`.
 When its code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
-Write `depends_on` on one line, giving each edge its kind: `build` where the note's code imports the target, else `runtime`, as in `{a: build, b: runtime}` or `{}`.
+Write `depends_on` on one line, giving each edge its kind: `build` where the note's code imports or may import the target's code (a module note's permission to import is `build`), `runtime` where the component reaches the target only as it runs (events, HTTP calls, a deploy, a wire contract), and `build` for an edge of both, as in `{a: build, b: runtime}` or `{}`.
 Make each update in the same pull request as the change.

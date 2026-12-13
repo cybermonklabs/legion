@@ -9,11 +9,12 @@ export const noKind = "-";
  *  mapping of each target to its kind, or the list form of the commit before the kinds, each of
  *  whose edges has no kind. A note with no depends_on, or a null one, has no edge. As notes.Parse
  *  does, it passes over one byte order mark the note starts with; a second mark is the first line's
- *  text, so a note behind two opens no front matter. A note that opens with no front matter, or
- *  whose depends_on is neither form, throws naming `file`. */
+ *  text, so a note behind two opens no front matter. A note that opens with no front matter, has
+ *  an unclosed block, or whose depends_on is neither form, throws naming `file`. */
 export function edgesOf(file: string, text: string): Map<string, string> {
+  if (!/^\uFEFF?---\r?(?:\n|$)/.test(text)) throw new Error(`${file} opens with no front matter`);
   const front = /^\uFEFF?---\r?\n((?:[^\n]*\n)*?)---\r?(?:\n|$)/.exec(text);
-  if (front === null) throw new Error(`${file} opens with no front matter`);
+  if (front === null) throw new Error(`${file} has unclosed front matter (no closing --- line)`);
   let fields: unknown;
   try {
     fields = Bun.YAML.parse(front[1] ?? "");
