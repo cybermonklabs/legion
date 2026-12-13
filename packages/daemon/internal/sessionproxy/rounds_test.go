@@ -669,7 +669,10 @@ func TestRoundCredentialErrorsNeverFormatNestedAPIBodies(t *testing.T) {
 
 // The margin is also enforced at the round's actual start, not just token arrival.
 func TestQueuedRoundRejectsStaleTokenAndEndsBeforeReplacedTokenExpiry(t *testing.T) {
-	r := newRoundRig(t, nil)
+	r := newRoundRig(t, func(cfg *Config, _ *roundRig) {
+		cfg.roundTiming.round = 4 * time.Second
+		cfg.roundTiming.attempt = 3 * time.Second
+	})
 	r.waitRounds(t, 1)
 	before := r.instance.dialCount.Load()
 	r.proxy.rounds.round(testwait.Context(t), testInstance, roundToken{token: oauth2.Token{AccessToken: impersonatedLoginToken, Expiry: time.Now().Add(49 * time.Minute)}})
@@ -685,6 +688,48 @@ func TestQueuedRoundRejectsStaleTokenAndEndsBeforeReplacedTokenExpiry(t *testing
 		if !strings.Contains(line, "result=incomplete") {
 			t.Error(line)
 		}
+	}
+
+	r.instance.mu.Lock()
+	r.instance.script = []string{"silent", "silent"}
+	r.instance.mu.Unlock()
+	replaces := time.Now().Add(2500 * time.Millisecond)
+	r.proxy.rounds.mu.Lock()
+	r.proxy.rounds.last.Expiry = replaces
+	r.proxy.rounds.mu.Unlock()
+	cached, err := r.proxy.rounds.settings.login.Token()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached.Expiry = time.Now().Add(time.Minute)
+	r.token.Store(1)
+	source := &roundLoginSource{source: r.proxy.rounds.settings.login, rounds: r.proxy.rounds}
+	if _, err := source.Token(); err != nil {
+		t.Fatal(err)
+	}
+	line := r.waitRounds(t, 4)[3]
+	if r.instance.dialCount.Load() == before {
+		t.Fatal("replacement round made no dial")
+	}
+	fields := make(map[string]string)
+	for _, field := range strings.Fields(line) {
+		if key, value, ok := strings.Cut(field, "="); ok {
+			fields[key] = value
+		}
+	}
+	started, err := time.Parse(time.RFC3339Nano, fields["started"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	elapsed, err := time.ParseDuration(fields["duration"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !started.Add(elapsed).Before(replaces) {
+		t.Fatalf("replacement round ended after the token it replaced expired: %s", line)
+	}
+	if fields["completed"] != "0" || fields["result"] != "incomplete" {
+		t.Fatalf("silent replacement round was not cut off: %s", line)
 	}
 }
 
