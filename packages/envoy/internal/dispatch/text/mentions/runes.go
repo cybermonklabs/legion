@@ -52,10 +52,9 @@ const longestWholeReferenceRunes = 1024
 // reference does, and it closes what it leaves open (closeCut). Inside an inline link or picture
 // around a reference, the head is the editor's writer's writing of that link's parsed tree, its
 // words (a picture's caption) shortened until it fits the bound, its address and title kept
-// (closeLink). Inside a code span, the head is the span's opening run of backticks, the longest
-// start of its content that fits the bound and a closing run as wide as the opening one, read back
-// as that one span, so what the span holds reads as code; where no character of the content fits,
-// the head is the span's opening backticks alone (closeSpan). Where no word of a link fits the
+// (closeLink). Inside a code span, the engine writes an inline-code node holding the longest
+// content prefix allowed by the cut's original fence budget, with that original fence preferred.
+// Where no character fits, the original opening backticks remain (closeSpan). Where no word of a link fits the
 // bound, the closed link would not read as that link, or its written words are not the start of
 // the words the text writes - a cut the writer escapes, such as one leaving a bracket open - the
 // cut by length stands as it is. A bare reference has nothing to close, so the cut by length can
@@ -162,7 +161,7 @@ func headOf(window string, truncated bool, cut, floor int, ellipsis string, orig
 			return reference.end >= len(window)
 		})
 	}
-	spans, read, err := windowSpans(window, truncated)
+	spans, err := windowSpans(window, truncated)
 	if err != nil {
 		return "", err
 	}
@@ -173,7 +172,7 @@ func headOf(window string, truncated bool, cut, floor int, ellipsis string, orig
 	if end > floor {
 		return window[:end], nil
 	}
-	return closeCut(window, read, written, spans, cut)
+	return closeCut(window, written, spans, cut)
 }
 
 // headEnd is where the head of window cut at cut ends (HeadRefs): cut moved back past every
@@ -229,16 +228,15 @@ func headEnd(window string, written []cutReference, spans []text.CodeRange, cut 
 // back leaves nothing (HeadRefs), with what it leaves open closed so the head reads what it holds
 // as the text does: the inline link or picture around a reference the cut is in (closeLink), or
 // else the code span it is in (closeSpan). Where it is in neither, or in a link it cannot close
-// and in no span, it is window[:cut]. read is window as windowSpans read it, whose spans may run
-// past window's end.
-func closeCut(window, read string, written []cutReference, spans []text.CodeRange, cut int) (string, error) {
+// and in no span, it is window[:cut].
+func closeCut(window string, written []cutReference, spans []text.CodeRange, cut int) (string, error) {
 	head, closed, err := closeLink(window, written, cut)
 	if err != nil || closed {
 		return head, err
 	}
 	for _, span := range spans {
 		if span.Start < cut && cut < span.End {
-			return closeSpan(window, read, span, cut)
+			return closeSpan(window, span, cut)
 		}
 	}
 	return window[:cut], nil
@@ -301,28 +299,31 @@ func linkWordsStart(source string, link text.LinkRange) int {
 	return link.Open + 1
 }
 
-// closeSpan is the head of window cut at cut inside span, closed: window up to the end of the
-// span's opening run of backticks (span.Opener), the longest start of the span's content that fits
-// within the runes of window from the span's start to cut beside a closing run as wide as the
-// opening one, and that closing run, where the parser reads the result as one code span. The span
-// keeps its own fence, which its content may need. A start that ends in whitespace or a backtick is
-// not tried. The span's source is read's, which may run past window where windowSpans closed it
-// there. Where no character of the content fits, the head is window up to the end of the opening
-// run, so what the span holds reads nowhere: cut by length, even a `#q` of `#q12` would read as a
-// live reference.
-func closeSpan(window, read string, span text.CodeRange, cut int) (string, error) {
-	fence := read[span.Start:span.Opener]
-	if span.End-len(fence) <= span.Opener {
+// Closing a cut must not admit more content merely because the writer could use a shorter fence.
+func closeSpan(window string, span text.CodeRange, cut int) (string, error) {
+	width := span.Opener - span.Start
+	if span.End-width <= span.Opener {
 		return window[:min(cut, span.Opener)], nil
 	}
-	content := []rune(read[span.Opener : span.End-len(fence)])
-	room := utf8.RuneCountInString(window[span.Start:cut]) - 2*utf8.RuneCountInString(fence)
+	content := []rune(window[span.Opener : span.End-width])
+	bound := utf8.RuneCountInString(window[span.Start:cut])
+	room := bound - 2*width
+	paragraph := headNode{Type: "paragraph", Content: []headNode{{
+		Type: "text", Marks: []headMark{{Type: "inlineCode"}},
+	}}}
 	for size := min(len(content)-1, room); size > 0; size-- {
 		start := string(content[:size])
 		if last, _ := utf8.DecodeLastRuneInString(start); last == '`' || isWhitespace(last) {
 			continue
 		}
-		closed := fence + start + fence
+		paragraph.Content[0].Text = start
+		closed, err := writtenParagraph(paragraph, width)
+		if err != nil {
+			return "", err
+		}
+		if utf8.RuneCountInString(closed) > bound {
+			continue
+		}
 		code, err := text.CodeRanges(closed)
 		if err != nil {
 			return "", err
@@ -334,70 +335,36 @@ func closeSpan(window, read string, span text.CodeRange, cut int) (string, error
 	return window[:min(cut, span.Opener)], nil
 }
 
-// windowSpans is every code span window writes, its blocks left out, as the editor's parser
-// reads it (text.CodeRanges), and the text it read them from: a cut inside a span the head does
-// not close leaves its opening backticks as text, and what the span held - an address in it
-// included - read as prose, where a cut inside a fenced block leaves the rest of the head in the
-// block as the text has it. A window with no backtick holds no code span, and is not parsed for
-// one.
-//
-// A window that stops short of the text (truncated) is read with a line after it that closes a
-// span of any width it could open (closingLine): the first span the window leaves open in the
-// paragraph it ends in may close past the window, so the line closes it and it runs past the
-// window's end, as a span whose closing run ends at that end does, whose run the text may carry on.
-// Either crosses every cut after its start. A span the window opens in an earlier paragraph is
-// closed by none, and one the window opens after such a span is inside it, so the line closes
-// neither.
-func windowSpans(window string, truncated bool) ([]text.CodeRange, string, error) {
+// EOF closes inline tokens even when the window's last paragraph can continue. The native
+// continuation scope and unresolved opener facts distinguish that case from an ended paragraph.
+func windowSpans(window string, truncated bool) ([]text.CodeRange, error) {
 	if !strings.Contains(window, "`") {
-		return nil, window, nil
+		return nil, nil
 	}
-	read := window
-	if truncated {
-		read += closingLine(window)
-	}
-	code, err := text.CodeRanges(read)
+	tree, err := text.SyntaxTree(window)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return slices.DeleteFunc(code, func(code text.CodeRange) bool {
-		return code.Block || code.Start >= len(window)
-	}), read, nil
-}
-
-// closingLine is a line to read after window that continues the paragraph window ends in, if one
-// is open there, and closes the first span it leaves open: an `x`, so the line opens no block of
-// its own and reads as that paragraph's text, then a run of each width a run of backticks in
-// window has, and that width less one, widest last and each after a space, so no two join. The
-// parser decides which run, if any, opens a span the line then closes; the line only offers it a
-// closing run of every width one could open with.
-func closingLine(window string) string {
-	var widths []int
-	for at := strings.IndexByte(window, '`'); at >= 0; {
-		end := at
-		for end < len(window) && window[end] == '`' {
-			end++
-		}
-		widths = append(widths, end-at, end-at-1)
-		next := strings.IndexByte(window[end:], '`')
-		if next < 0 {
-			break
-		}
-		at = end + next
+	syntax, err := text.SyntaxOf(window, tree)
+	if err != nil {
+		return nil, err
 	}
-	slices.Sort(widths)
-	var line strings.Builder
-	if !strings.HasSuffix(window, "\n") {
-		line.WriteByte('\n')
+	code := slices.DeleteFunc(syntax.Code, func(span text.CodeRange) bool { return span.Block })
+	if !truncated || tree.Data == nil || tree.Data.ParagraphContinuation == nil {
+		return code, nil
 	}
-	line.WriteByte('x')
-	for _, width := range slices.Compact(widths) {
-		if width > 0 {
-			line.WriteByte(' ')
-			line.WriteString(strings.Repeat("`", width))
+	scope := tree.Data.ParagraphContinuation
+	start, opener := len(window), 0
+	for _, fact := range tree.Data.InlineSource {
+		if fact.Type == "codeTextUnclosed" && scope.Start <= fact.Start && fact.Start < start && fact.Start < fact.End && fact.End <= scope.End {
+			start, opener = fact.Start, fact.End
 		}
 	}
-	return line.String()
+	if start < len(window) {
+		code = slices.DeleteFunc(code, func(span text.CodeRange) bool { return span.Start >= start })
+		code = append(code, text.CodeRange{Start: start, Opener: opener, End: len(window) + opener - start})
+	}
+	return code, nil
 }
 
 type cutReference struct {

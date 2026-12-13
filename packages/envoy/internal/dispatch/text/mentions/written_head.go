@@ -73,7 +73,7 @@ func writtenHead(source string, room int) (string, bool, error) {
 			continue
 		}
 		paragraph.Content = shortened
-		written, err := writtenParagraph(paragraph)
+		written, err := writtenParagraph(paragraph, 0)
 		if err != nil {
 			return "", false, err
 		}
@@ -99,7 +99,7 @@ func writtenCaption(paragraph headNode, room int) (string, bool, error) {
 		shortened := picture
 		shortened.Attrs = attrs
 		paragraph.Content = []headNode{shortened}
-		written, err := writtenParagraph(paragraph)
+		written, err := writtenParagraph(paragraph, 0)
 		if err != nil {
 			return "", false, err
 		}
@@ -112,12 +112,12 @@ func writtenCaption(paragraph headNode, room int) (string, bool, error) {
 
 // writtenParagraph is what the editor's writer writes for a document of paragraph alone, less the
 // line endings it ends with.
-func writtenParagraph(paragraph headNode) (string, error) {
+func writtenParagraph(paragraph headNode, codeFenceWidth int) (string, error) {
 	raw, err := json.Marshal(headNode{Type: "doc", Content: []headNode{paragraph}})
 	if err != nil {
 		return "", err
 	}
-	written, err := text.WriteDocument(raw)
+	written, err := text.WriteDocumentWithCodeFence(raw, codeFenceWidth)
 	if err != nil {
 		return "", err
 	}

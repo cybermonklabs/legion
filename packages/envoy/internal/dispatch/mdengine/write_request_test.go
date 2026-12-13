@@ -78,13 +78,15 @@ func TestWritesRefuseInvalidJSONBeforeCallingTheEngine(t *testing.T) {
 	engine := startEngine(t, Config{Instances: 1}, f.Schema)
 	ctx := context.Background()
 	for _, doc := range []json.RawMessage{{}, []byte(`{"type":`), []byte(`{"type":"doc"} trailing`)} {
-		for _, op := range []string{"write", "writeWithin", "tableCodePipes"} {
+		for _, op := range []string{"write", "writeWithin", "writeWithCodeFence", "tableCodePipes"} {
 			var err error
 			switch op {
 			case "write":
 				_, err = engine.Write(ctx, doc)
 			case "writeWithin":
 				_, err = engine.WriteWithin(ctx, doc, WriteLimits{Ceiling: 20, Cap: 10})
+			case "writeWithCodeFence":
+				_, err = engine.WriteWithCodeFence(ctx, doc, 2)
 			case "tableCodePipes":
 				_, err = engine.TableCodePipes(ctx, doc)
 			}
@@ -95,4 +97,71 @@ func TestWritesRefuseInvalidJSONBeforeCallingTheEngine(t *testing.T) {
 		}
 	}
 	expectFirstCall(t, engine, f)
+}
+
+func TestWriteCodeFenceRequestBytesEqualJSONMarshal(t *testing.T) {
+	for _, doc := range []json.RawMessage{[]byte(`{"type":"doc"}`), []byte(" {\"type\": \"doc\"}\n")} {
+		for _, width := range []int{0, 1, 2, -1, math.MaxInt} {
+			request := writeRequest{Op: "write", Doc: doc, InlineCodeFenceWidth: width}
+			got, err := request.marshal()
+			want, wantErr := json.Marshal(request)
+			if (err == nil) != (wantErr == nil) || !bytes.Equal(got, want) {
+				t.Fatalf("fence width %d: got %s, %v; want %s, %v", width, got, err, want, wantErr)
+			}
+		}
+	}
+}
+
+func TestWriteWithCodeFenceKeepsCodeValueAndBoundaries(t *testing.T) {
+	fixture := readFixture(t)
+	engine := startEngine(t, Config{Instances: 1}, fixture.Schema)
+	ctx := context.Background()
+	policy := ReadPolicy{SoftBreaks: SoftBreaksSpace, RawHTML: RawHTMLRefuse, TypedBlocks: TypedBlocksNone}
+	for _, row := range []struct {
+		name, value, written string
+		width                int
+	}{
+		{"original fence", "abcde", "``abcde``\n", 2},
+		{"invalid preference", "ab`cd", "``ab`cd``\n", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			doc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","marks":[{"type":"inlineCode"}],"text":` + strconv.Quote(row.value) + `}]}]}`)
+			got, err := engine.WriteWithCodeFence(ctx, doc, row.width)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Markdown != row.written {
+				t.Fatalf("write = %q, want %q", got.Markdown, row.written)
+			}
+			read, err := engine.Read(ctx, got.Markdown, policy, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tree struct {
+				Content []struct {
+					Content []struct {
+						Type, Text string
+						Marks      []struct{ Type string }
+					}
+				}
+			}
+			if err := json.Unmarshal(read.Doc, &tree); err != nil {
+				t.Fatal(err)
+			}
+			if len(tree.Content) != 1 || len(tree.Content[0].Content) != 1 {
+				t.Fatalf("read back %s, want one code text", read.Doc)
+			}
+			value := tree.Content[0].Content[0]
+			if value.Type != "text" || value.Text != row.value || len(value.Marks) != 1 || value.Marks[0].Type != "inlineCode" {
+				t.Fatalf("read back %s, want code %q", read.Doc, row.value)
+			}
+			if read.Syntax == nil || len(read.Syntax.Children) != 1 || len(read.Syntax.Children[0].Children) != 1 {
+				t.Fatalf("read back syntax %+v, want one code span", read.Syntax)
+			}
+			span := read.Syntax.Children[0].Children[0]
+			if span.Type != "inlineCode" || span.From != 0 || span.To != len(row.written)-1 {
+				t.Fatalf("read back syntax %+v, want one whole code span", span)
+			}
+		})
+	}
 }
