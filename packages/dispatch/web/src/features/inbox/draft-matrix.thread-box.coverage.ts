@@ -539,10 +539,6 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers("InboxBody | - | form | if (kept === undefined)", { reason: REASONS[13] }),
-  ...answers(
-    "InboxBody | - | form | if (sameLayout && ((inHand && listed !== undefined) || out || written))",
-    { reason: REASONS[13] }
-  ),
   ...answers("InboxBody | - | form | if (inHand)", { reason: REASONS[13] }),
   ...answers("usePaneSelection | - | form | (columns || entry.inboxDefaultPick !== true) ? …", {
     reason: REASONS[13],
