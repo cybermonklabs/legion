@@ -218,7 +218,7 @@ function AgentStateMark({
   state,
   words = STATE_WORDS,
 }: {
-  /** Whether the mark follows the name, after the space `SessionAgentName` draws before it. */
+  /** Whether the mark follows the name, after its generated visual space. */
   after?: boolean;
   lastSeen: number | undefined;
   state: AgentState;
@@ -237,8 +237,6 @@ function AgentStateMark({
   return (
     <span
       aria-label={tooltips ? words.labels[state] : reading}
-      // A following mark takes its gap from the space before it, not its own left margin.
-      // Leave a leading mark's classes unchanged, including their recorded shape tokens.
       className={`${(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}${
         after ? " mr-0" : ""
       }`}
@@ -597,9 +595,8 @@ export function SessionAgentName({
     ) : (
       <span {...page?.authorText}>{attribution}</span>
     );
-  // The state mark, which leads the name or, in a byline that draws the agent's avatar, follows
-  // it (`markAfterName`) after a space. The space collapses where the line wraps, so a mark that
-  // moves to the next line starts where every wrapped line starts.
+  // Generated whitespace collapses at a wrapped line's start without adding another textual
+  // separator to the byline the host supplies.
   const mark = (
     <AgentStateMark
       after={markAfterName}
@@ -629,7 +626,7 @@ export function SessionAgentName({
       {markAfterName ? null : mark}
       {named}
       {shownAttribution}
-      {markAfterName ? " " : null}
+      {markAfterName ? <span aria-hidden="true" className="before:content-['_']" /> : null}
       {markAfterName ? mark : null}
       {liveLink}
     </span>
