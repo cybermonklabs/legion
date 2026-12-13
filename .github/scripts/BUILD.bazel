@@ -1381,6 +1381,7 @@ exports_files(
         "//bazel:__pkg__",
         "//docs/site:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
@@ -1415,6 +1416,7 @@ bun_script_test(
     data = ["//:tree"],
     directory = ".",
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 # Citations can name any tracked source. Its Go scanner reads the inherited host Go cache.
@@ -1431,6 +1433,7 @@ bun_script_test(
         "no-sandbox",
         "quality",
     ],
+    visibility = ["//:__pkg__"],
 )
 
 # These repository scans discover inputs across the checkout rather than from a fixed path list.
@@ -1443,6 +1446,7 @@ harness_test(
         "no-sandbox",
         "quality",
     ],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1454,6 +1458,7 @@ harness_test(
         "no-sandbox",
         "quality",
     ],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1465,6 +1470,7 @@ harness_test(
         "no-sandbox",
         "quality",
     ],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1476,6 +1482,7 @@ harness_test(
         "no-sandbox",
         "quality",
     ],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1487,6 +1494,7 @@ harness_test(
         "no-sandbox",
         "quality",
     ],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1499,6 +1507,7 @@ harness_test(
         "no-sandbox",
         "quality",
     ],
+    visibility = ["//:__pkg__"],
 )
 
 # Pin and fixed-rule checks declare the complete files their existing scripts read.
@@ -1512,6 +1521,7 @@ harness_test(
         "//:bun.lock",
     ],
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1519,6 +1529,7 @@ harness_test(
     src = "check-zod-version.sh",
     data = ["//:bun_install_inputs"],
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1529,6 +1540,7 @@ harness_test(
         "//packages/daemon/cmd/legion:all_files",
     ],
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1539,6 +1551,7 @@ harness_test(
         "//packages/daemon:go.mod",
     ],
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1549,6 +1562,7 @@ harness_test(
         "//packages/daemon:docker/azure-cli/requirements.txt",
     ],
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1564,6 +1578,7 @@ harness_test(
         "//packages/envoy/loadtest:all_files",
     ],
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1571,6 +1586,7 @@ harness_test(
     src = "check-fireevent-reasons.sh",
     data = ["//packages/dispatch:reads_github_scripts"],
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1581,6 +1597,7 @@ harness_test(
         "//packages/proof-editor:reads_github_scripts",
     ],
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 harness_test(
@@ -1593,6 +1610,7 @@ harness_test(
         "//.github/actions:tree",
     ],
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 # History readers retain checkout execution and the existing comparison contract.
@@ -1641,6 +1659,7 @@ harness_test(
         "no-sandbox",
         "quality",
     ],
+    visibility = ["//:__pkg__"],
 )
 
 # Cross-builds need every platform's source and license files, not one Go configuration's closure.

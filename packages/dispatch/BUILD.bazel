@@ -197,6 +197,7 @@ bun_script_test(
     git_index = True,
     script = "census:structure",
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 # Include every supported source extension and dot path, not just today's TypeScript.
@@ -209,6 +210,7 @@ bun_script_test(
     data = [":all_files"],
     directory = ".",
     tags = ["quality"],
+    visibility = ["//:__pkg__"],
 )
 
 # The guidance and scripts groups read repository-wide citations and workflow calls.
