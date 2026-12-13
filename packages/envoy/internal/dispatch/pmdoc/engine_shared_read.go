@@ -3,15 +3,17 @@ package pmdoc
 import (
 	"container/list"
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 )
 
-// sharedReads keeps the engine's answers to strict reads that asked for no syntax tree, so the
+// sharedReads keeps the engine's answers to strict reads (with or without a syntax tree), so the
 // steps of one write that read the same Markdown under the same policy make one engine call between
 // them: an upload's parse of what its caller sent, the read-back of the rendering it stores where
 // that is the same text, and the measure of that rendering (MeasureDocument). Each step still
@@ -20,16 +22,19 @@ import (
 // failure are never kept, so each of them stays the reader's own.
 //
 // An entry is found only by everything the engine read: the exact Markdown it was sent, the policy
-// apart from its element budget, and the engine's schema generation, which every install moves, so
-// a read under another block schema never finds it. A read with
-// an element budget takes only an entry read with one at the same Server offset and at most as many
-// Remaining elements: that read got this answer, so a read allowed more would get it too. A read
-// without one takes any entry, without the weight.
+// apart from its element budget, whether it asked for the syntax tree, the engine, and the engine's
+// schema generation, which every install moves, so a read under another block schema never finds
+// it. A read without syntax may also take an entry kept with syntax, with the syntax tree and
+// question blocks left off. A read with an element budget takes only an entry read with one at the
+// same Server offset and at most as many Remaining elements: that read got this answer, so a read
+// allowed more would get it too. A read without one takes any entry, without the weight.
 //
-// The bound is sharedReadBytes of entries, each charged its Markdown, its document's JSON and its
-// spans, and sharedReadEntries entries. A write of the largest document keeps about 2.5 MB here
-// between its parse and its measure, one request apart, so the bound keeps the reads of a dozen
-// such writes in flight, and the entry count keeps a stream of small reads from growing the list.
+// The bound is sharedReadBytes of entries, each charged its Markdown, its document's JSON, its
+// spans' backing arrays and strings, its question blocks, and its syntax tree's nodes, slices,
+// maps and strings (sharedReadSize), and sharedReadEntries entries. A write of the largest
+// document keeps a few megabytes here between its parse and its measure, one request apart, so the
+// bound keeps the reads of several such writes in flight, and the entry count keeps a stream of
+// small reads from growing the list.
 var sharedReads atomic.Pointer[sharedReadCache]
 
 func init() { sharedReads.Store(newSharedReadCache(sharedReadBytes, sharedReadEntries)) }
@@ -37,14 +42,14 @@ func init() { sharedReads.Store(newSharedReadCache(sharedReadBytes, sharedReadEn
 const (
 	sharedReadBytes   = 32 << 20
 	sharedReadEntries = 1024
-	// sharedReadEntryBytes is what an entry costs beyond its Markdown, its document and its spans.
-	sharedReadEntryBytes = 256
-	sharedReadSpanBytes  = 64
+	// sharedReadOverheadBytes is what a map slot and list element hold beyond the sharedRead struct.
+	sharedReadOverheadBytes = int64(unsafe.Sizeof(sharedRead{}) + unsafe.Sizeof(list.Element{}) + 64)
 )
 
 type sharedReadKey struct {
 	source     string
 	policy     mdengine.ReadPolicy
+	syntax     bool
 	engine     *mdengine.Engine
 	generation int
 }
@@ -71,16 +76,17 @@ func newSharedReadCache(maxBytes int64, maxEntries int) *sharedReadCache {
 }
 
 // readShared is e.Read of source under policy, answered from sharedReads where it holds the same
-// read. The answer is the caller's own to change: its spans are a copy.
+// read. Its spans and question blocks are copies the caller may change; its syntax tree is shared
+// and immutable, so a caller that changes it copies it first (cloneSyntax).
 func readShared(e *mdengine.Engine, source string, policy mdengine.ReadPolicy, syntax bool) (mdengine.ReadResult, error) {
-	if syntax || policy.TypedBlocks != mdengine.TypedBlocksStrict {
+	if policy.TypedBlocks != mdengine.TypedBlocksStrict || policy.MintIDs {
 		return e.Read(context.Background(), source, policy, syntax)
 	}
 	generation, generationErr := e.ReadGeneration()
 	if generationErr != nil {
 		return e.Read(context.Background(), source, policy, syntax)
 	}
-	key := sharedReadKey{source: source, policy: policy, engine: e, generation: generation}
+	key := sharedReadKey{source: source, policy: policy, syntax: syntax, engine: e, generation: generation}
 	key.policy.Elements = nil
 	cache := sharedReads.Load()
 	if result, ok := cache.get(key, policy.Elements); ok {
@@ -98,6 +104,20 @@ func readShared(e *mdengine.Engine, source string, policy mdengine.ReadPolicy, s
 func (c *sharedReadCache) get(key sharedReadKey, budget *mdengine.ElementBudget) (mdengine.ReadResult, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if result, ok := c.takeLocked(key, budget, false); ok {
+		return result, true
+	}
+	if !key.syntax {
+		withSyntax := key
+		withSyntax.syntax = true
+		if result, ok := c.takeLocked(withSyntax, budget, true); ok {
+			return result, true
+		}
+	}
+	return mdengine.ReadResult{}, false
+}
+
+func (c *sharedReadCache) takeLocked(key sharedReadKey, budget *mdengine.ElementBudget, stripSyntax bool) (mdengine.ReadResult, bool) {
 	element, ok := c.byKey[key]
 	if !ok {
 		return mdengine.ReadResult{}, false
@@ -109,6 +129,12 @@ func (c *sharedReadCache) get(key sharedReadKey, budget *mdengine.ElementBudget)
 	c.order.MoveToFront(element)
 	result := entry.result
 	result.Blocks = copySpans(result.Blocks)
+	if stripSyntax {
+		result.Syntax = nil
+		result.AskBlocks = nil
+	} else {
+		result.AskBlocks = slices.Clone(result.AskBlocks)
+	}
 	if budget == nil {
 		result.Elements = 0
 	}
@@ -116,8 +142,14 @@ func (c *sharedReadCache) get(key sharedReadKey, budget *mdengine.ElementBudget)
 }
 
 func (c *sharedReadCache) put(key sharedReadKey, budget *mdengine.ElementBudget, result mdengine.ReadResult) {
-	size := int64(len(key.source)+len(result.Doc)+sharedReadEntryBytes) + int64(sharedReadSpanBytes*len(result.Blocks))
-	if size > c.maxBytes || c.maxEntries == 0 {
+	if c.maxEntries == 0 || c.maxBytes <= 0 {
+		return
+	}
+	key.source = strings.Clone(key.source)
+	result.Blocks = copySpans(result.Blocks)
+	result.AskBlocks = slices.Clone(result.AskBlocks)
+	size := sharedReadSize(key.source, result)
+	if size > c.maxBytes {
 		return
 	}
 	c.mu.Lock()
@@ -130,8 +162,6 @@ func (c *sharedReadCache) put(key sharedReadKey, budget *mdengine.ElementBudget,
 		}
 		c.remove(element)
 	}
-	key.source = strings.Clone(key.source)
-	result.Blocks = copySpans(result.Blocks)
 	if budget != nil {
 		kept := *budget
 		budget = &kept
@@ -162,4 +192,126 @@ func copySpans(spans []mdengine.BlockSpan) []mdengine.BlockSpan {
 		out[index] = span
 	}
 	return out
+}
+
+// cloneSyntax is a deep copy of node, for a reader that changes a syntax tree sharedReads may keep.
+func cloneSyntax(node *mdengine.SyntaxNode) (*mdengine.SyntaxNode, error) {
+	encoded, err := json.Marshal(node)
+	if err != nil {
+		return nil, err
+	}
+	var copied mdengine.SyntaxNode
+	if err := json.Unmarshal(encoded, &copied); err != nil {
+		return nil, err
+	}
+	return &copied, nil
+}
+
+// sharedReadSize is the heap bytes one entry retains: its Markdown, its document's JSON array,
+// every span's Path and Attributes backing arrays and strings, every question block, and every
+// node, slice, map and string of its syntax tree.
+func sharedReadSize(source string, result mdengine.ReadResult) int64 {
+	size := sharedReadOverheadBytes + int64(len(source)) + int64(cap(result.Doc))
+	size += int64(cap(result.Blocks)) * int64(unsafe.Sizeof(mdengine.BlockSpan{}))
+	for _, span := range result.Blocks {
+		size += int64(cap(span.Path)) * int64(unsafe.Sizeof(int(0)))
+		size += int64(cap(span.Attributes)) * int64(unsafe.Sizeof(mdengine.WrittenAttribute{}))
+		for _, attr := range span.Attributes {
+			size += int64(len(attr.Name) + len(attr.Value))
+		}
+	}
+	size += int64(cap(result.AskBlocks)) * int64(unsafe.Sizeof(mdengine.AskBlock{}))
+	for _, ask := range result.AskBlocks {
+		size += int64(len(ask.ID) + len(ask.CopiedFrom))
+	}
+	if result.Syntax != nil {
+		size += int64(unsafe.Sizeof(mdengine.SyntaxNode{})) + syntaxNodeSize(result.Syntax)
+	}
+	return size
+}
+
+func syntaxNodeSize(node *mdengine.SyntaxNode) int64 {
+	size := int64(len(node.Type))
+	size += int64(cap(node.Children)) * int64(unsafe.Sizeof(mdengine.SyntaxNode{}))
+	for index := range node.Children {
+		size += syntaxNodeSize(&node.Children[index])
+	}
+	for _, present := range []bool{node.Depth != nil, node.Start != nil} {
+		if present {
+			size += int64(unsafe.Sizeof(int(0)))
+		}
+	}
+	for _, present := range []bool{node.Ordered != nil, node.Spread != nil, node.Checked != nil} {
+		if present {
+			size += int64(unsafe.Sizeof(false))
+		}
+	}
+	for _, text := range []*string{node.Lang, node.Meta, node.URL, node.Alt, node.Title, node.Name, node.Label, node.Identifier, node.Value} {
+		if text != nil {
+			size += int64(unsafe.Sizeof("")) + int64(len(*text))
+		}
+	}
+	if len(node.Attributes) > 0 {
+		// Map table overhead plus one bucket slot per entry.
+		size += 64 + int64(len(node.Attributes))*48
+		for name, value := range node.Attributes {
+			size += int64(len(name))
+			if value != nil {
+				size += int64(unsafe.Sizeof("")) + int64(len(*value))
+			}
+		}
+	}
+	size += int64(cap(node.Align)) * int64(unsafe.Sizeof((*string)(nil)))
+	for _, align := range node.Align {
+		if align != nil {
+			size += int64(unsafe.Sizeof("")) + int64(len(*align))
+		}
+	}
+	if node.Data != nil {
+		size += syntaxFactsSize(node.Data)
+	}
+	return size
+}
+
+func syntaxFactsSize(facts *mdengine.SyntaxFacts) int64 {
+	size := int64(unsafe.Sizeof(*facts))
+	if facts.Resource != nil {
+		size += int64(unsafe.Sizeof(*facts.Resource))
+	}
+	if facts.Fence != nil {
+		size += int64(unsafe.Sizeof(*facts.Fence))
+	}
+	if facts.FenceLines != nil {
+		size += int64(unsafe.Sizeof(*facts.FenceLines))
+		if facts.FenceLines.Closing != nil {
+			size += int64(unsafe.Sizeof(*facts.FenceLines.Closing))
+		}
+	}
+	if facts.CodeSpan != nil {
+		size += int64(unsafe.Sizeof(*facts.CodeSpan))
+	}
+	if facts.Marker != nil {
+		size += int64(unsafe.Sizeof(*facts.Marker))
+	}
+	if facts.Directive != nil {
+		size += int64(unsafe.Sizeof(*facts.Directive))
+		if facts.Directive.Closing != nil {
+			size += int64(unsafe.Sizeof(*facts.Directive.Closing))
+		}
+		size += int64(cap(facts.Directive.ContentStarts)) * int64(unsafe.Sizeof(int(0)))
+	}
+	if facts.Label != nil {
+		size += int64(unsafe.Sizeof(*facts.Label))
+	}
+	size += int64(cap(facts.Escapes)+cap(facts.CellDelimiters)+cap(facts.ContentStarts)+cap(facts.ContentColumns)+cap(facts.ValueStarts)) * int64(unsafe.Sizeof(int(0)))
+	size += int64(cap(facts.QuotePrefixes)) * int64(unsafe.Sizeof(mdengine.QuotePrefixFacts{}))
+	size += int64(cap(facts.ValueLeads)) * int64(unsafe.Sizeof(mdengine.ValueLeadFacts{}))
+	size += int64(cap(facts.InlineSource)) * int64(unsafe.Sizeof(mdengine.InlineSourceFact{}))
+	for _, fact := range facts.InlineSource {
+		size += int64(len(fact.Type) + len(fact.Marker) + len(fact.Kind))
+		if fact.LabelEnd != nil {
+			size += int64(unsafe.Sizeof(int(0)))
+		}
+	}
+	return size
 }
