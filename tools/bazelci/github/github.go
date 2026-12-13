@@ -263,6 +263,48 @@ func (c *Client) Compare(ctx context.Context, base, head string) (string, error)
 	return cmp.Status, nil
 }
 
+// PullRequest is the part of a pull request a provenance reader binds: its current head commit
+// and the branch it merges into.
+type PullRequest struct {
+	Number int64 `json:"number"`
+	Head   struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+}
+
+// PullRequest reads pull request number. GitHub serves a public repository's pull requests to a
+// token without the pull-requests permission.
+func (c *Client) PullRequest(ctx context.Context, number int64) (*PullRequest, error) {
+	var pr PullRequest
+	if err := c.getJSON(ctx, "/pulls/"+strconv.FormatInt(number, 10), &pr); err != nil {
+		return nil, err
+	}
+	if pr.Number != number || pr.Head.SHA == "" || pr.Base.Ref == "" {
+		return nil, fmt.Errorf("GET /repos/%s/pulls/%d: the answer has no head or base", c.repo, number)
+	}
+	return &pr, nil
+}
+
+// MergeBase reads the merge base GitHub's comparison of head with base names.
+func (c *Client) MergeBase(ctx context.Context, base, head string) (string, error) {
+	var cmp struct {
+		MergeBase struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	path := "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head) + "?per_page=1"
+	if err := c.getJSON(ctx, path, &cmp); err != nil {
+		return "", err
+	}
+	if cmp.MergeBase.SHA == "" {
+		return "", fmt.Errorf("GET /repos/%s%s: the answer has no merge base", c.repo, path)
+	}
+	return cmp.MergeBase.SHA, nil
+}
+
 // listCap is the most runs GitHub lists for one query that filters a workflow's runs by status,
 // event, branch or created (https://docs.github.com/en/rest/actions/workflow-runs): past it the
 // pages are empty, although total_count counts every run.

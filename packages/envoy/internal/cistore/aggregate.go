@@ -144,7 +144,7 @@ func (s *Store) awaitedCheck(r cachedRecord) string {
 
 // rowOf is the row the store's copy keeps of st at revision: cachedOf, with st's gate (gateOf).
 // Every row the store makes goes through it, the copy's (decodeRecord), a write's (casState) and a
-// claim's judgement of the durable record (ClaimSettlement).
+// claim's judgement of the durable record (ClaimSettlement, TakeOverClaim).
 //
 // A record that waits for its repository's aggregate check (gateAggregateWaiting) waits on an end
 // too: that check run's webhook may be lost, as an end webhook may, and a read of GitHub writes the
