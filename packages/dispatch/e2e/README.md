@@ -790,7 +790,11 @@ bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone 
 
 The Inbox's separate timing row measures its Dismissed view:
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
-threads: at most 1.25 times the median with 250, from eleven loads of each.
+threads: at most 1.25 times the median with 250, from thirty-two loads of each.
+The loads go in pairs, one of each list, and the pairs alternate which list goes first; six pairs
+before them warm up and are not counted, and each page leaves the view as soon as its load is read.
+Its report gives each load's time to the first row and when whoami, the Inbox's asks and the
+Dismissed page's read ran.
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
 long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
@@ -811,7 +815,7 @@ Each fresh page, stored page and cold load opens a context of its own, but the w
 edit runs in the first fresh page and the typing in the last cold load: when that page failed, that
 step fails without running and opens no context.
 A context close that throws or passes its deadline fails the row softly too.
-In CI, Playwright goes on to a row's next step after a missed deadline, but the 6-minute bound of
+In CI, Playwright goes on to a row's next step after a missed deadline, but the 8-minute bound of
 the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
 deadlines than that bound's margin ends the leg at that step, which fails by name
 ([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
