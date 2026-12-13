@@ -482,9 +482,9 @@ var treesBeforeTheRepair = map[string]func(repeats int) string{
 // (packages/proof-editor/docs/upstream.md) to the bundle's complete answers under Bun, with the
 // real adapter's default limits, and a shape whose tree before the repair is known
 // (treesBeforeTheRepair) to that tree. Each doubling may use at most 2.5 times the previous size's
-// CPU time, and a call past the limit (ErrCPULimit) fails. A window spans enough clock steps to
-// measure even the smallest read; the least of three windows leaves collection and compilation
-// noise out.
+// CPU time, and a call past the limit (ErrCPULimit) fails. Each size is read before its timed
+// windows so a first call at that size is not compared with repeated calls at another size.
+// All windows and sizes retain the same engine.
 func TestCostlyInlineReadsStayLinear(t *testing.T) {
 	f := readFixture(t)
 	if len(f.CostReads) == 0 {
@@ -506,7 +506,7 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 			if shape.Policy != nil {
 				policy = *shape.Policy
 			}
-			for _, reading := range shape.Readings {
+			for index, reading := range shape.Readings {
 				markdown := shape.markdown(reading.Repeats)
 				if len(markdown) != reading.Bytes {
 					t.Fatalf("%s/%d has %d bytes, want %d", shape.Name, reading.Repeats, len(markdown), reading.Bytes)
@@ -515,50 +515,16 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var least time.Duration
-				for sample := range 3 {
-					var answer string
-					var elapsed time.Duration
-					cpu := cputest.MeasureThread(func(runs int) func() {
-						return func() {
-							started := time.Now()
-							for range runs {
-								answer, err = engine.call(ctx, request)
-								if err != nil {
-									t.Fatalf("%d bytes: the call answered %v (ErrCPULimit=%t)", len(markdown), err, errors.Is(err, ErrCPULimit))
-								}
-							}
-							elapsed = time.Since(started) / time.Duration(runs)
-						}
-					})
-					t.Logf("%d bytes, sample %d: CPU %v, elapsed %v", len(markdown), sample+1, cpu, elapsed)
-					if least == 0 || cpu < least {
-						least = cpu
-					}
-					decoded, err := decodeAnswer(answer)
-					if err != nil {
-						t.Fatalf("%d bytes: answered %v", len(markdown), err)
-					}
-					if before, ok := treesBeforeTheRepair[shape.Name]; ok && sample == 0 {
-						var doc docOutline
-						if err := json.Unmarshal(decoded.Doc, &doc); err != nil {
-							t.Fatal(err)
-						}
-						if got, want := doc.String(), before(reading.Repeats); got != want {
-							t.Fatalf("%d bytes: read as %.300s, want the tree before the repair, %.300s", len(markdown), got, want)
-						}
-					}
-					digest := fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
-					if len(answer) != reading.AnswerBytes || digest != reading.AnswerSHA256 {
-						t.Fatalf("%d bytes: answer has %d bytes, SHA-256 %s; Bun answered %d bytes, SHA-256 %s",
-							len(markdown), len(answer), digest, reading.AnswerBytes, reading.AnswerSHA256)
-					}
-				}
+				least := measureCostRead(t, engine, len(markdown), 1, func() (string, error) {
+					return engine.call(ctx, request)
+				}, func(answer string, first bool) {
+					checkCostReadAnswer(t, shape, index, answer, first)
+				})
 				t.Logf("%d bytes: least CPU %v of the %v limit", len(markdown), least, DefaultCPULimit)
 				if previousRepeats > 0 && reading.Repeats == 2*previousRepeats {
 					ratio := float64(least) / float64(previous)
 					t.Logf("%d -> %d repetitions: %.2fx the CPU time", previousRepeats, reading.Repeats, ratio)
-					if least > previous*5/2 {
+					if costReadPastGrowthBound(previous, least) {
 						t.Errorf("%d -> %d repetitions: CPU %v -> %v (%.2fx, at most 2.5x)",
 							previousRepeats, reading.Repeats, previous, least, ratio)
 					}
@@ -567,6 +533,121 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 			}
 		})
 	}
+}
+
+const costReadWindows = 5
+
+func measureCostRead(t *testing.T, engine *Engine, size, callsPerRead int, read func() (string, error), check func(string, bool)) time.Duration {
+	t.Helper()
+	before := engine.Calls()
+	warm, err := read()
+	if err != nil {
+		t.Fatalf("%d bytes: warm call answered %v", size, err)
+	}
+	if got := engine.Calls() - before; got != uint64(callsPerRead) {
+		t.Fatalf("%d bytes: warm call made %d engine calls, want %d", size, got, callsPerRead)
+	}
+	check(warm, false)
+	var least time.Duration
+	for sample := range costReadWindows {
+		var answer string
+		var elapsed time.Duration
+		repetitions := 0
+		before := engine.Calls()
+		cpu := cputest.MeasureThread(func(runs int) func() {
+			repetitions += runs
+			return func() {
+				started := time.Now()
+				for range runs {
+					answer, err = read()
+					if err != nil {
+						t.Fatalf("%d bytes: the call answered %v (ErrCPULimit=%t)", size, err, errors.Is(err, ErrCPULimit))
+					}
+				}
+				elapsed = time.Since(started) / time.Duration(runs)
+			}
+		})
+		calls := engine.Calls() - before
+		if want := uint64(repetitions) * uint64(callsPerRead); calls != want {
+			t.Fatalf("%d bytes: %d timed repetitions made %d engine calls, want %d", size, repetitions, calls, want)
+		}
+		t.Logf("%d bytes, sample %d: CPU %v, elapsed %v", size, sample+1, cpu, elapsed)
+		t.Logf("%d bytes, sample %d: %d engine calls for %d timed repetitions (%d calls per read)", size, sample+1, calls, repetitions, callsPerRead)
+		if least == 0 || cpu < least {
+			least = cpu
+		}
+		check(answer, sample == 0)
+	}
+	return least
+}
+
+func checkCostReadAnswer(t *testing.T, shape costShape, index int, answer string, first bool) {
+	t.Helper()
+	reading := shape.Readings[index]
+	decoded, err := decodeAnswer(answer)
+	if err != nil {
+		t.Fatalf("%d bytes: answered %v", reading.Bytes, err)
+	}
+	if before, ok := treesBeforeTheRepair[shape.Name]; ok && first {
+		var doc docOutline
+		if err := json.Unmarshal(decoded.Doc, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := doc.String(), before(reading.Repeats); got != want {
+			t.Fatalf("%d bytes: read as %.300s, want the tree before the repair, %.300s", reading.Bytes, got, want)
+		}
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
+	if len(answer) != reading.AnswerBytes || digest != reading.AnswerSHA256 {
+		t.Fatalf("%d bytes: answer has %d bytes, SHA-256 %s; Bun answered %d bytes, SHA-256 %s",
+			reading.Bytes, len(answer), digest, reading.AnswerBytes, reading.AnswerSHA256)
+	}
+}
+
+func costReadPastGrowthBound(smaller, larger time.Duration) bool {
+	return larger > smaller*5/2
+}
+
+func TestCostlyInlineReadTimingRejectsQuadraticWork(t *testing.T) {
+	f := readFixture(t)
+	for _, shape := range f.CostReads {
+		if shape.Name != "emphasis delimiters" {
+			continue
+		}
+		engine := startEngine(t, Config{}, f.Schema)
+		ctx := context.Background()
+		if _, err := engine.Read(ctx, "Warm.\n", strictPolicy, false); err != nil {
+			t.Fatal(err)
+		}
+		var previous time.Duration
+		for index, reading := range shape.Readings {
+			copies := reading.Repeats / shape.Readings[0].Repeats
+			request, err := json.Marshal(costRequest{Op: "read", Markdown: shape.markdown(reading.Repeats), Policy: strictPolicy, Syntax: shape.Syntax})
+			if err != nil {
+				t.Fatal(err)
+			}
+			least := measureCostRead(t, engine, reading.Bytes, copies, func() (string, error) {
+				var answer string
+				for range copies {
+					var err error
+					answer, err = engine.call(ctx, request)
+					if err != nil {
+						return "", err
+					}
+				}
+				return answer, nil
+			}, func(answer string, first bool) {
+				checkCostReadAnswer(t, shape, index, answer, first)
+			})
+			if previous > 0 && costReadPastGrowthBound(previous, least) {
+				t.Logf("quadratic control rejected: CPU %v -> %v (%.2fx, at most 2.5x)", previous, least, float64(least)/float64(previous))
+				return
+			}
+			previous = least
+		}
+		t.Fatal("growth timing accepted a whole-input read repeated once per input unit")
+	}
+	t.Fatal("fixture has no emphasis-delimiter control")
 }
 
 func TestContentRunsFindEveryLogicalStart(t *testing.T) {

@@ -106,6 +106,11 @@ It converts positions only for nodes the count visits, stops a text at the first
 The native parse guard and nesting refusals keep their own counts and precedence.
 `tests/element-budget.test.ts` holds the text walk to its refusal byte; `tests/element-stop.test.ts` holds the existing guard lines and weighted refusals.
 
+`mdengine`'s `TestCostlyInlineReadsStayLinear` keeps one engine per shape across its recorded sizes.
+It reads each size once before measuring the least of five calling-thread CPU windows, and checks the engine-call count of every untimed read and timed repetition.
+Every returned answer is held to the bundle's expected bytes and tree, and the 2.5x doubling bound and the recorded inputs stay unchanged.
+`TestCostlyInlineReadTimingRejectsQuadraticWork` uses the same measurement and verdict while repeating whole-input reads in proportion to the input, so accepting that quadratic work fails the test.
+
 `src/code-span-lines.ts` accepts a per-write preferred inline-code fence width so a source-preserving excerpt can keep its original fence.
 The handler accepts it only when it is a positive safe integer and no backtick run in the value has that width; otherwise it uses `fenceOf`.
 Padding is unchanged, and an absent preference keeps canonical writing unchanged.
