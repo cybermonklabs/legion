@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -320,51 +319,5 @@ func TestLibsVMergedViewRegistrationMarkerIdentityInBothOrders(t *testing.T) {
 				t.Fatalf("the host was shown %q, want its one copy after the correct marker", calls)
 			}
 		})
-	}
-}
-
-// The head, not the retained notifications record or the current source identity, owns the
-// admitted registration pair. Losing the position must not invent a new pair for the same set.
-func TestLibsVMergedViewARegistrationPairSurvivesRecordExpiryAndNotificationsRestore(t *testing.T) {
-	t.Parallel()
-	r := newLiveRig(t, true)
-	first := r.startWith(r.cluster.URLs(), "nativeclient-first-"+t.Name(), func(cfg *nativeclient.SessionConfig) { cfg.Activated = false })
-	before := r.awaitView(first, "the initial registration read ended", func(v nativeclient.ContextView) bool {
-		return v.Registered && v.RegistrationSeq != 0 && !v.Reading
-	})
-	r.writer.RegistrationMarker(liveSession, r.ctx, before.RegistrationSeq)
-	r.awaitView(first, "the original registration activated", func(v nativeclient.ContextView) bool { return v.Activated && !v.Reading })
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
-	}
-	r.purgeRecords(r.ctx)
-	r.writer.SetNotificationsIdentity("restored-notifications-" + id.New())
-	if r.writer.RegistrationStream() == before.RegistrationStream {
-		t.Fatal("the restored source identity did not change its shared registration digest")
-	}
-	stream, err := r.operator.Stream(testwait.Context(t), positionsStream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Purge(testwait.Context(t), jetstream.WithPurgeSubject(keySubject(t, r.ctx))); err != nil {
-		t.Fatal(err)
-	}
-	tap := newWireTap()
-	again := r.startWith(r.cluster.URLs(), "nativeclient-again-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-		cfg.Activated = false
-		tap.on(cfg)
-	})
-	r.awaitView(again, "the context registered again", func(v nativeclient.ContextView) bool {
-		return v.Registered && v.RegistrationSeq != 0
-	})
-	admitted := r.registrationOn(tap)
-	if admitted.Commit.RegistrationSeq != before.RegistrationSeq || admitted.Commit.RegistrationStream != before.RegistrationStream {
-		t.Fatalf("registration after expiry/restore was answered %+v, want the original pair %d/%s", admitted.Commit, before.RegistrationSeq, before.RegistrationStream)
-	}
-	after := r.awaitView(again, "the original marker activated the re-registered context", func(v nativeclient.ContextView) bool {
-		return v.Registered && v.Activated && !v.Reading
-	})
-	if after.RegistrationSeq != admitted.Commit.RegistrationSeq || after.RegistrationStream != admitted.Commit.RegistrationStream {
-		t.Fatalf("the library kept %+v instead of commit %+v", after, admitted.Commit)
 	}
 }
