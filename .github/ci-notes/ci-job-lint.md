@@ -10,10 +10,10 @@ lint queues its twenty-nine independent check commands through the harness pool,
 each multi-line script an exported shell function as in envoy-go-build, in two groups.
 Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step,
 the base-commit fetch and setup-bazel: the install gives them node_modules; the bun.lock check rewrites
-bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
-step finds main's commit under the group and fetches it; the fetch step fetches each base commit
-the daemon API contract check, ShellCheck and the quality report compare with that the checkout
-lacks; and setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
+bun.lock, which check-playwright-version.sh and the tree-wide scans read.
+On a merge group the base step finds main's commit under the group and fetches it; a staging dispatch takes its base from `changes`.
+The fetch step fetches each base commit the daemon API contract check, ShellCheck and the quality report compare with that the checkout lacks; setup-bazel puts bazel on the PATH.
+The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
 no pooled command fetches with a depth. Five are queued after setup-go and the `go-notices` restore,
 since every command that runs `go` takes the PATH and cache they leave. The daemon API contract
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is

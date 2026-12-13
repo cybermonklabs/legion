@@ -244,6 +244,31 @@ check "the lines are #2846's commit, the entry ahead, then #2847's" "$(is "$out"
 check "it found main's tip as the range's base" \
   "$(contains "$err" "^edited-migrations base: $main, the merge base of HEAD $behind with main $main: ")"
 
+echo "case: staging lists all entries from its named base"
+BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
+  entries_of workflow_dispatch "$behind" "$behind" --staging
+check "it answers" "$(is "$status" 0)"
+check "it lists both entries in order" "$(is "$out" "$ahead 2846"$'\n'"$behind 2847")"
+
+echo "case: staging refuses an unnamed commit"
+BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
+  entries_of workflow_dispatch "$unnamed" "$unnamed" --staging
+check "it refuses" "$(is "$status" 1)"
+check "it names the commit" "$(contains "$err" "^::error::commit $unnamed of the merge bot staging .* names no pull request: ")"
+check "it prints no line" "$(is "$out" "")"
+
+echo "case: staging refuses an empty range"
+BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
+  entries_of workflow_dispatch "$main" "$main" --staging
+check "it refuses" "$(is "$status" 1)"
+check "it prints no line" "$(is "$out" "")"
+
+echo "case: an ordinary dispatch cannot use the staging reader"
+BOT_STAGING=false MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
+  entries_of workflow_dispatch "$behind" "$behind" --staging
+check "it refuses" "$(is "$status" 1)"
+check "it prints no line" "$(is "$out" "")"
+
 echo "case: the reader refuses a commit that names no pull request, naming the commit and not its subject"
 entries_of merge_group "$unnamed" "$unnamed" 2849
 check "it refuses" "$(is "$status" 1)"
