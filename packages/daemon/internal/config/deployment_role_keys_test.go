@@ -193,6 +193,13 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 	if got := cfg.Projects["DEMO"].DefaultSteps; len(got) != 2 || got[1].Role != "checker" {
 		t.Errorf("DefaultSteps = %v, want [implementer checker]", got)
 	}
+	cfg, err = Load(writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker, reviewer, checker]}\n")+checkerRole), noEnv)
+	if err != nil {
+		t.Fatalf("Load of default_steps naming the role at two steps: %v", err)
+	}
+	if got := cfg.Projects["DEMO"].DefaultSteps; len(got) != 4 || got[1].Role != "checker" || got[3].Role != "checker" {
+		t.Errorf("DefaultSteps = %v, want [implementer checker reviewer checker]", got)
+	}
 
 	for _, tc := range []struct{ name, path, want string }{
 		{"a hook of the role without roles", rolesFile(t, hook),
@@ -212,10 +219,6 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 		{"default_steps whose role of the deployment does implementation work after the implementer",
 			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker]}\n")+strings.Replace(checkerRole, "type: testing", "type: implementation", 1)),
 			"projects.DEMO.default_steps: task default names checker at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."},
-		// A role runs at most one step of a task, a role of the deployment as Legion's own.
-		{"default_steps that name a role of the deployment at two steps",
-			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker, reviewer, checker]}\n")+checkerRole),
-			"projects.DEMO.default_steps: task default names the role checker at steps 2 and 4. This release of Legion does not carry it out yet."},
 		{"a refusal of an earlier key first", writeConfigFile(t, steps("  DEMO: {default_steps: [tester]}\n")+"admission_cap: 0\n"),
 			"admission_cap must be a positive integer"},
 	} {
