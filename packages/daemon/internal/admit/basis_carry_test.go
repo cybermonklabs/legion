@@ -532,7 +532,7 @@ func TestAHandOverCarriesAStepWithNoStandingBasisClosedWithTheRestTheOldRootHad(
 				t.Fatalf("the gates resting on %s are of %v, want %v", carryAncestor, got, wantResting)
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
-				waiting, err := record.NewStore().GatesByPendingAsk(context.Background(), tx, carryAsk)
+				waiting, err := record.NewStore().GatesByPendingAsk(context.Background(), tx, carryAncestor, carryAsk)
 				if err != nil {
 					t.Fatalf("read the gates pending on %s: %v", carryAsk, err)
 				}
