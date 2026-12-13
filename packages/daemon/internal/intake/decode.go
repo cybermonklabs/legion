@@ -1444,7 +1444,9 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 // concludes every other run (stampedRuns), and those lists come first there, so a name the
 // listener put in both (which it never does) is still failed or cancelled. A name the group gives
 // with no run in check_runs changes nothing, and a settlement without the group names no run
-// skipped.
+// skipped. The optional concluded_runs, the older run that stands for a check whose latest run
+// GitHub skipped, is read on its own (rawConcludedRuns) into PullRequestChecks.Concluded, and puts
+// no conclusion on a run of check_runs.
 func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (fact Fact, unread []string, refused string) {
 	number, ok := rawNumber(raw, "number")
 	if !ok {
@@ -1499,8 +1501,10 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 			}
 		}
 	}
+	concluded, unreadConcluded := rawConcludedRuns(raw["concluded_runs"])
+	unread = append(unread, unreadConcluded...)
 	checks := PullRequestChecks{Repo: linkName(links, repository, number), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation,
-		Snapshot: snapshot, Failing: failed, Cancelled: cancelled}
+		Snapshot: snapshot, Failing: failed, Cancelled: cancelled, Concluded: concluded}
 	statuses, defect := rawStatuses(raw["statuses"])
 	if defect != "" {
 		checks.StatusesUnread = true
@@ -1508,6 +1512,69 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	}
 	checks.Statuses = statuses
 	return checks, unread, ""
+}
+
+// concludedGroups is the conclusion each group a concluded run can be in comes to, as the
+// settlement's groups of check_runs come to them (decodeChecks, classify's stampedRuns): passed
+// succeeded, failed failed, cancelled was cancelled, and skipped - a neutral run, which the
+// listener groups skipped - is skipped.
+var concludedGroups = map[string]record.RunConclusion{
+	"passed":    record.RunSucceeded,
+	"failed":    record.RunFailed,
+	"cancelled": record.RunCancelled,
+	"skipped":   record.RunSkipped,
+}
+
+// rawConcludedRuns reads a settlement's optional concluded_runs, sorted by name: for a check whose
+// latest run GitHub concluded skipped, the newest run of the name that concluded otherwise, as
+// {name, id, conclusion, group}. Each run carries the conclusion of its group (concludedGroups)
+// and GitHub's word where it is one (rawConclusionWord). Nothing in it is a field the daemon orders
+// a settlement by, so nothing in it refuses the settlement: an absent or null list is none, a list
+// that does not parse is none, and an entry with no name, an id not above 0, a group that is none
+// of the four or a name already read is left out, each named in unread; a word that is not one
+// costs its run the word alone. A daemon of the release before reads no such field and decides
+// as before.
+func rawConcludedRuns(value json.RawMessage) (runs []record.AttemptRun, unread []string) {
+	if value == nil || string(value) == "null" {
+		return nil, nil
+	}
+	var incoming []struct {
+		Name       string          `json:"name"`
+		ID         int64           `json:"id"`
+		Conclusion json.RawMessage `json:"conclusion"`
+		Group      string          `json:"group"`
+	}
+	if err := json.Unmarshal(value, &incoming); err != nil {
+		return nil, []string{"concluded_runs does not parse as a list of runs, each a name, an id and a group: no older run of a skipped check is read"}
+	}
+	seen := make(map[string]struct{}, len(incoming))
+	for _, item := range incoming {
+		conclusion, grouped := concludedGroups[item.Group]
+		_, twice := seen[item.Name]
+		var defect string
+		switch {
+		case item.Name == "":
+			defect = "concluded_runs names a run with no name"
+		case item.ID <= 0:
+			defect = fmt.Sprintf("concluded_runs[%s] has the id %d, not above 0", item.Name, item.ID)
+		case !grouped:
+			defect = fmt.Sprintf("concluded_runs[%s] is in the group %q, not passed, failed, cancelled or skipped", item.Name, item.Group)
+		case twice:
+			defect = fmt.Sprintf("concluded_runs names %q twice", item.Name)
+		}
+		if defect != "" {
+			unread = append(unread, defect+": that run is not read")
+			continue
+		}
+		seen[item.Name] = struct{}{}
+		word, unreadable := rawConclusionWord(item.Conclusion)
+		if unreadable != "" {
+			unread = append(unread, "concluded_runs["+item.Name+"].conclusion "+unreadable+": the run is read without it")
+		}
+		runs = append(runs, record.AttemptRun{Name: item.Name, ID: item.ID, Conclusion: conclusion, GitHubConclusion: word})
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i].Name < runs[j].Name })
+	return runs, unread
 }
 
 func githubIdentity(raw map[string]json.RawMessage) (int, string, bool) {
