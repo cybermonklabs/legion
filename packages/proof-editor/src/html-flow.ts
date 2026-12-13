@@ -4,7 +4,8 @@
  * reading. `./html-blocks` registers it in place of upstream's, under
  * `codes.lessThan`, with upstream's disabled by name.
  *
- * One line differs, in `tagName`, where a complete tag (an HTML block of kind 7) is found:
+ * Two places differ, both where a complete tag (an HTML block of kind 7) is found. The first is
+ * one line, in `tagName`:
  *
  *     // upstream
  *     return self.interrupt && !self.parser.lazy[self.now().line]
@@ -12,12 +13,22 @@
  *     return self.interrupt
  *
  * so a kind-7 block never opens while interrupting, on a lazy line as on any other. CommonMark
- * forbids a type-7 block from interrupting a paragraph at all, and goldmark, which the Dispatch
- * server reads documents with, obeys that. Upstream's exception let `<b>` on the continuation line
- * of `> a` open a block, which exits the containers behind the lazy line; milkdown has no node for
- * a block of HTML there, so it dropped the block, its container and the container's text, and a
- * reader saw neither the quote nor the word `a`. The server reads that body as one quoted
- * paragraph of `a ` and the inline HTML `<b>`, which is what this construct now reads too.
+ * says a type-7 block cannot interrupt a paragraph, and a lazy continuation line still belongs to
+ * that paragraph. Upstream's exception let `<b>` on the continuation line of `> a` open a block,
+ * which exits the containers behind the lazy line; milkdown has no node for a block of HTML there,
+ * so it dropped the block, its container and the container's text, and a reader saw neither the
+ * quote nor the word `a`. This construct reads that body as one quoted paragraph of `a ` and the
+ * inline HTML `<b>`.
+ *
+ * The second keeps a `/` after the first character of an unquoted attribute value in that value,
+ * as CommonMark 0.31.2 reads it: one line, `code === codes.slash ||`, is gone from
+ * `completeAttributeValueUnquoted`'s list of characters that end a value, and
+ * `completeAttributeValueBefore` gains three lines, an `if` that sends a `/` opening the value
+ * where that list sent it, with a comment of three lines above it. So `<img src=img/a.png>` alone
+ * on its line opens a kind-7 block, which takes the lines after it up to a blank line, as
+ * CommonMark specifies. A value that opens with `/` reads as upstream reads it, an empty value and
+ * then `/>` or nothing: `<a href=/docs/x>` and `<kbd a=//b>` open no block and stay a paragraph's
+ * text, whose inline construct reads the tag, and `<kbd a=/>` still opens one on its `/>`.
  *
  * The rest is a faithful copy: the same states in the same order, the same `resolveTo`,
  * `concrete: true`, and the same `htmlFlow` and `htmlFlowData` token types, so
@@ -554,6 +565,13 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
       return completeAttributeValueBefore;
     }
 
+    // A value that opens with `/` keeps upstream's reading, an empty value and then `/>` or
+    // nothing: CommonMark reads such a value whole, but a block opened on it would take the next
+    // line, such as the text after a root-relative link alone on its line, that reads back today.
+    if (code === codes.slash) {
+      return completeAttributeNameAfter(code);
+    }
+
     return completeAttributeValueUnquoted(code);
   }
 
@@ -599,7 +617,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
       code === codes.eof ||
       code === codes.quotationMark ||
       code === codes.apostrophe ||
-      code === codes.slash ||
       code === codes.lessThan ||
       code === codes.equalsTo ||
       code === codes.greaterThan ||

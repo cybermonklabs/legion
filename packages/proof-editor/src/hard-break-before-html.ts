@@ -437,13 +437,14 @@ function engineKeepsLine(readSyntax: ReadSyntax, above: string, line: string): b
 }
 
 /** Whether `readSyntax` reads `line`, written lazily after `above` (with no prefix of the
- *  containers `above` stands in), as one more line of the paragraph `above` continues: a quote
- *  stands for any container, since a lazy line continues a paragraph by the same rule in each. A
- *  delimiter row makes no table there. */
+ *  containers `above` stands in), as one more line of the paragraph `above` continues: a list
+ *  item stands for any container, since a lazy line continues a paragraph by the same rule in
+ *  each, and a line that opens with a quote's marker, which a quote would read as its own line,
+ *  opens a quote there and ends the item. A delimiter row makes no table on a lazy line. */
 function engineKeepsLazyLine(readSyntax: ReadSyntax, above: string, line: string): boolean {
-  const [quote, ...rest] = readSyntax(`> |\n> ${above}\n${line}`).children;
-  if (rest.length > 0 || quote?.type !== "blockquote") return false;
-  const [paragraph, ...others] = quote.children;
+  const [list, ...rest] = readSyntax(`- |\n  ${above}\n${line}`).children;
+  if (rest.length > 0 || list?.type !== "list" || list.children.length !== 1) return false;
+  const [paragraph, ...others] = list.children[0]?.children ?? [];
   return (
     others.length === 0 && paragraph?.type === "paragraph" && paragraph.position?.end.line === 3
   );

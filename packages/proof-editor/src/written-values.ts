@@ -121,12 +121,9 @@ const containerDirective: Handle = (node, parent, state, info) => {
 /** The largest number a list item's marker holds: CommonMark reads at most nine digits. */
 const LARGEST_ORDERED = 999_999_999;
 
-/** Whether `node`, a list right after a table in a tight list item, has a first item opening with
- *  an empty paragraph before a single-level empty sublist. Putting that sublist on the item's
- *  marker line (e.g. `* *` or `1. *`) avoids writing a bare marker line directly beneath the
- *  table, which older goldmark-backed readers take as a table body row and refuse (`markBlockRows`),
- *  while reading back as the exact same nested list in both readers. Stopped at one empty sublist
- *  so three bullet markers never join into a `* * *` thematic break. */
+/** Older server readers take a bare marker after a table as another table row and refuse it, so
+ *  keep two nested empty list markers on one line. This applies to one empty sublist only:
+ *  three bullet markers on one line could become a `* * *` thematic break. */
 function sublistOnMarkerLineAfterTable(
   node: Parameters<typeof defaultHandlers.list>[0]
 ): Parameters<typeof defaultHandlers.list>[0] {

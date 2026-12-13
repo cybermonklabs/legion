@@ -1,28 +1,23 @@
 /**
- * Writes a strong, emphasis or strikethrough whose delimiter run cannot open or close with U+000B
- * or U+0085 right inside it as no mark: its words stay, unmarked by it, and every other mark stays.
+ * Writes a strong, emphasis or strikethrough whose delimiter run cannot open or close as no mark:
+ * its words stay, unmarked by it, and every other mark stays.
  *
- * Neither character can be written as a numeric character reference: both readers decode `&#11;`
- * and `&#133;` as U+FFFD, so the writers write each as itself, and its class beside a run is
- * fixed. goldmark, Go's reader, takes both for whitespace. micromark, the browser editor's engine,
- * takes U+000B for whitespace and U+0085 for neither whitespace nor punctuation
- * (micromark-util-character's `unicodeWhitespace` is `/\s/`, its `unicodePunctuation` is
- * `\p{P}|\p{S}`). A run of `~~` opens and closes by the same flanking rules as a run of `*` in both
- * readers, so the rule covers all three marks.
+ * U+000B and U+0085 cannot be written as numeric character references: the engine decodes
+ * `&#11;` and `&#133;` as U+FFFD. The writer therefore writes each character itself, fixing its
+ * class beside a run. micromark takes U+000B for whitespace and U+0085 for neither whitespace nor
+ * punctuation (micromark-util-character's `unicodeWhitespace` is `/\s/`, its
+ * `unicodePunctuation` is `\p{P}|\p{S}`). Strikethrough uses the same flanking rules as emphasis.
  *
- * Each run is judged as the writer writes it (`failingRuns`): beside the character, the run or the
- * syntax that stands next to it in the Markdown, and a run of one character joined with the runs
- * of that character beside it into the one run the readers see. A run fails where U+000B or U+0085
- * stands right inside it, after an opening run or before a closing one: goldmark opens no run right
- * before whitespace and closes none right after it.
+ * Each run is judged as the writer writes it (`failingRuns`), including adjacent runs of the
+ * same delimiter character. U+000B right inside an opening or closing run prevents that run
+ * from opening or closing. U+0085 inside a run is letter-like and does not cause this failure.
  *
- * U+0085 right outside a run may keep the engine alone from opening or closing it. That does not
- * ask for an isolated mark to be removed: goldmark can still read it, and the writer keeps that
- * reading. Where the mark overlaps another, its run may pair with that mark's run instead and
- * change the other's range, so such a run is still prevented.
- * U+000B outside a run is whitespace to both readers, as a space is, and fails nothing; so does
- * anything the writer writes between the run and the character, such as a link's syntax or the run
- * of a mark written with another delimiter character.
+ * U+0085 right outside a run can prevent it from opening or closing. Where the mark overlaps
+ * another, its run left as text could pair with the other's run and move that mark's range,
+ * so the failing run is prevented. An isolated mark is left for the writer's spelling trials
+ * in ./without-empty-texts.ts, which check the engine's reading.
+ * U+000B outside a run is whitespace, as a space is, and fails nothing. Syntax between the
+ * run and the character, such as a link's syntax or another delimiter character, separates them.
  *
  * Touching marks of one type are one mark to the readers, but the writers write each with the
  * marker it holds, so a junction between two held with `*` and `_` is a run of its own, and a mark

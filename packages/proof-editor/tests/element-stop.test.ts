@@ -24,7 +24,9 @@ beforeAll(async () => {
  *  first read of a write whose limit is `remaining`. */
 function read(markdown: string, remaining?: number, server = 0): EngineAnswer {
   const elements =
-    remaining === undefined ? {} : { elements: { remaining, server, limit: remaining, nodes: 0 } };
+    remaining === undefined
+      ? {}
+      : { elements: { remaining, server, limit: remaining, nodes: 0, padding: 10_000 } };
   return host.call({
     op: "read",
     markdown,
@@ -199,6 +201,48 @@ test.each(["", "\ufeff", "\ufeff\ufeff"])(
   }
 );
 
+/** A strict read under one write's limit with `padding` cells left for its tables' short rows. */
+function readPadding(markdown: string, padding: number, limit = 65_536): EngineAnswer {
+  return host.call({
+    op: "read",
+    markdown,
+    policy: { ...strict, elements: { remaining: 65_536, server: 0, limit, nodes: 0, padding } },
+  });
+}
+
+const paddingBomb = `${"| header ".repeat(500)}|\n${"| --- ".repeat(500)}|\n${"| body |\n".repeat(500)}`;
+
+test("a table whose padding the write refuses leaves the guard to the rest of the parse", () => {
+  expect(refusal(readPadding(paddingBomb, 249_499))).toEqual({
+    message: JSON.stringify({ tables: 1, cells: 249_500, written: 1_000, implied: 250_500 }),
+    kind: "tablePadding",
+  });
+  expect(JSON.parse(refusal(readPadding(paddingBomb, 249_500)).message).stopped).toBe(true);
+  const items = "- x\n".repeat(70_000);
+  const stopped = refusal(readPadding(`${items}\n${paddingBomb}`, 10_000));
+  expect(stopped.kind).toBe("elements");
+  const detail = JSON.parse(stopped.message) as { at: number; stopped?: boolean };
+  expect(detail.stopped).toBe(true);
+  expect(detail.at).toBeLessThan(items.length);
+});
+
+test.each(["| x |", "x", "|", "||", "x | y", "| x || z |", "| x\\|y |", "| x | y |  "])(
+  "a table guard pads each row by the cells its tree holds: %j",
+  (row) => {
+    const markdown = `${"| a ".repeat(40)}|\n${"| - ".repeat(40)}|\n${`${row}\n`.repeat(400)}`;
+    const whole = read(markdown);
+    if (!("doc" in whole)) throw new Error(JSON.stringify(whole));
+    const rows = (whole.doc as { content: { content: { content?: unknown[] }[] }[] }).content[0]
+      ?.content;
+    expect(rows?.length).toBe(401);
+    const padding = (rows ?? []).reduce((sum, each) => sum + 40 - (each.content?.length ?? 0), 0);
+    const refused = refusal(readPadding(markdown, padding - 1, 6_000));
+    expect(refused.kind).toBe("tablePadding");
+    expect(JSON.parse(refused.message).cells).toBe(padding);
+    expect(JSON.parse(refusal(readPadding(markdown, padding, 6_000)).message).stopped).toBe(true);
+  }
+);
+
 test.each([
   ["inline nesting before a list", () => `${inlineNesting}\n\n${"- a\n".repeat(70_000)}`, 65_538],
   ["inline nesting after a list", () => `${"- a\n".repeat(70_000)}\n\n${inlineNesting}`, 65_536],
@@ -240,7 +284,10 @@ test("a strict guard holds the nodes a write's reads counted against twice its l
     host.call({
       op: "read",
       markdown: items,
-      policy: { ...strict, elements: { remaining, server: 0, limit: 65_536, nodes } },
+      policy: {
+        ...strict,
+        elements: { remaining, server: 0, limit: 65_536, nodes, padding: 10_000 },
+      },
     });
   const first = call(65_536, 0);
   const counted = "guardNodes" in first && first.guardNodes !== undefined ? first.guardNodes : 0;

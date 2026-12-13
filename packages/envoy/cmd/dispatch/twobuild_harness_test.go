@@ -17,11 +17,11 @@
 // builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
-// DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
-// that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
+// DISPATCH_PREVIOUS_BUILD. A missing previous build fails the suite; a directory it names
+// that lacks a part also fails, naming the parts it lacks. One row of the transition file
 // runs another earlier build instead, the first-rollout build named by
-// DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
-// than firstRolloutRelease. The current side is this tree: its server from cmdtest.Build, its CLI
+// DISPATCH_FIRST_ROLLOUT_BUILD, which the same-build pairing intentionally leaves unset.
+// When supplied, that build must be of firstRolloutRelease. The current side is this tree: its server from cmdtest.Build, its CLI
 // run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
@@ -95,7 +95,7 @@ type previousBuild struct {
 // DISPATCH_FIRST_ROLLOUT_BUILD (openBuild).
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openBuild(t, previousBuildVariable, "--previous-release")
+	return openBuild(t, previousBuildVariable, "--previous-release", true)
 }
 
 // openFirstRolloutBuild also fails the test when the build's COMMIT is another commit than
@@ -103,7 +103,7 @@ func openPreviousBuild(t *testing.T) previousBuild {
 func openFirstRolloutBuild(t *testing.T) previousBuild {
 	t.Helper()
 	buildArguments := "--commit " + firstRolloutRelease
-	build := openBuild(t, firstRolloutBuildVariable, buildArguments)
+	build := openBuild(t, firstRolloutBuildVariable, buildArguments, false)
 	if build.commit != firstRolloutRelease {
 		t.Fatalf("%s=%s is a build of commit %s, but the first-rollout build is commit %s (firstRolloutRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
 			firstRolloutBuildVariable, build.dir, build.commit, firstRolloutRelease, buildArguments)
@@ -111,13 +111,17 @@ func openFirstRolloutBuild(t *testing.T) previousBuild {
 	return build
 }
 
-// openBuild reads the build the variable names. It skips the test when the variable is unset,
-// naming the build-dispatch-build.sh arguments that build it, and fails it when the directory the
-// variable names lacks any part a row reads.
-func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
+// openBuild reads the build the variable names, and fails the test when the directory it names
+// lacks any part a row reads. An unset variable fails a row that requires the build, naming the
+// build-dispatch-build.sh arguments that build it; only a build a pairing may lack skips there.
+func openBuild(t *testing.T, variable, buildArguments string, required bool) previousBuild {
 	t.Helper()
 	dir, set := os.LookupEnv(variable)
 	if !set {
+		if required {
+			t.Fatalf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
+				variable, buildArguments, variable)
+		}
 		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
 			variable, buildArguments, variable)
 	}

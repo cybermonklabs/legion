@@ -82,11 +82,11 @@ func workRows(race bool) []workRow {
 // text of n units and one of workScale times n, and the count of the work of the larger grows
 // less than workBound times the count of the smaller (workVerdict). The count is of the statements
 // that the judgment executes in this package and in every package outside the standard library
-// that it imports (countedPackages: ste, the reader pmdoc, goldmark and its extensions, the
-// server's reference grammar text, golang.org/x/text and the rest), each counted by the coverage
-// counter of its block in a build of this package's tests (counted_work_test.go), less the
-// statements of a run that builds the text and does not judge it: building the text, an extracted
-// row's markdown among it, is not the judgment's work, and reading that markdown is. No load of
+// that it imports (countedPackages), each counted by the coverage counter of its block in a
+// build of this package's tests (counted_work_test.go). The JavaScript engine's work inside V8
+// is not counted. The count subtracts the statements of a run that builds the text without judging
+// it: building the text, an extracted row's markdown among it, is not the judgment's work, and
+// reading that markdown is. No load of
 // the machine, no collector and no race detector moves the count, so each text is judged once here
 // and once in the counted build. The race build judges each row at a smaller n (workRaceShrink),
 // to the same verdict and bound. A row whose judgment finds no finding of its rule at either size
@@ -104,10 +104,9 @@ func workRows(race bool) []workRow {
 // regular expression's search, strings.Index and strings.Count, utf8.RuneCountInString,
 // slices.Contains, and the runtime's copies and maps. So the count sees a walk for each pair where
 // the pass that the walk repeats is code of a counted package, and sees one statement a step where
-// that pass is a call into the standard library. The fifteen walks that the rows are for, each
-// broken into a walk for each pair once when this table read CPU time, to show that its rows
-// failed, and four of them again for the count (workBound), are these, each with the code that
-// holds it:
+// that pass is a call into the standard library. The walks exercised by these rows, each
+// broken into a walk for each pair when this table read CPU time, and four again for the count
+// (workBound), include these, each with the code that holds it:
 //
 //   - ste-lint's count of a column from the start of the line (many semicolons, many phrasal verbs,
 //     many marketing adjectives, many nominalizations): ste's columns.at, whose count is runes,
@@ -144,10 +143,6 @@ func workRows(race bool) []workRow {
 //     read CPU time, the walk grew the row's count 22.3 times. The walk adds about 3n² statements
 //     to the row's 16,000 or so a statement, so it fails the bound from about n = 372 on, and the
 //     row's n is 750, where it grew the count 46.5 times.
-//   - goldmark's own footnote reference parser, which reads every definition for each reference
-//     (many footnotes, one statement that refers to many footnotes): a loop of goldmark's
-//     extension package, in place of which pmdoc's footnoteReferenceParser reads maps; both are
-//     counted.
 //   - the record of the footnotes a text was given, made new for each text (many statements that
 //     refer to one long footnote, to one footnote of many links, or to one chain of footnotes):
 //     footnoteJudge.walk, of this package.

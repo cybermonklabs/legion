@@ -13,10 +13,10 @@
  * (./directive-container.ts). A body the service accepted nests within the bound, so no opener in
  * one is ever refused and it reads exactly as it read before.
  *
- * A list opener opens a list *and* its first item, so it takes two of the service's levels; a
- * later item of an open list stands where the first one did and takes none, as goldmark's list
- * items carry no guard of their own (nesting.go). A quote opener takes one. A `:::` container
- * takes one as well, which ./directive-container.ts records into the same count.
+ * A list opener opens a list *and* its first item, so it takes two levels. A later item of the
+ * same list replaces the first item's level rather than adding depth (`bound`'s `isFresh`
+ * check). A quote opener takes one level. A `:::` container takes one as well, which
+ * ./directive-container.ts records into the same count.
  *
  * Footnote definitions, which the service counts, are not counted here: the browser reads them
  * through micromark-extension-gfm-footnote, whose construct this module does not rewrite. So a
