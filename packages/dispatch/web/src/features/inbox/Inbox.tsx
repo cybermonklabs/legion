@@ -3320,7 +3320,9 @@ function InboxBody({
   // reader's own change of the list's query - who it is for, its filters, section, agent or
   // view - asks for another list, so across that change the hand holds a row only while the new
   // list lists it, whatever its band holds.
-  const handId = anchor?.id;
+  //
+  // The reading view hides the list; a hover left on the row that opened it is no live hand.
+  const handId = mode === "reading" ? undefined : anchor?.id;
   const typed = words.join(" ");
   const heldBefore = heldUnder.current;
   const heldUnderWords =
@@ -3401,7 +3403,7 @@ function InboxBody({
     if (kept === undefined) continue;
     held.push(kept);
     if (listed === undefined) ownSend.holdPastRead(id);
-    if (sameLayout && (inHand || out || written)) {
+    if (sameLayout) {
       keptBands.add(kept.group);
     }
     if (inHand) handHeld = kept;

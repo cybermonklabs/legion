@@ -23,6 +23,7 @@ A hand-on is made with Hand this question to, in the card's More actions menu.
 A successful Assign to me or hand-on removes the row only if it leaves the reader's list.
 A change the reader makes to the list's own filters, section, agent or view removes the row at once only if the new list excludes it, as typing in the search box does.
 These rules do not depend on whether another row shares the group.
+While a reading view hides the list, a pointer left over the old list row does not keep that row or view open.
 
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
