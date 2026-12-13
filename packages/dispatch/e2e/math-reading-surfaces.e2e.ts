@@ -1,6 +1,6 @@
 /** @stack real GitHub bodies arrive without stored trees, attribution reasons are written by the
  *  server's read-through, a reference card draws its target's tree as the server stores it, and
- *  priority descriptions draw in the real document editor. */
+ *  priority descriptions and documents draw in the real document editor. */
 import { DISPATCH_READING_MATH_FORMS } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { READING_MATH_TEXT_WORDS } from "../web/src/__tests__/reading-math";
@@ -14,6 +14,7 @@ import {
   putProjectDefaultRepository,
   recordCheckResult,
 } from "./api";
+import { documentEditor, openSpec } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { sql } from "./psql";
 import {
@@ -277,4 +278,22 @@ test("priority-description: both description editors draw each stored math form 
   const rowEditor = page.getByRole("textbox", { exact: true, name: "Description of #1" });
   await expect(rowEditor).toBeVisible();
   await expectMathReading(rowEditor);
+});
+
+// SLOW(>=2s): writes a spec, then opens it in its editor and as its first version.
+test("document-body and document-version-body: the editor and a past version draw each stored math form once", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Math documents" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: READING_MATH_TEXT,
+    title: "Math document",
+  });
+  await openSpec(page, issue.key, READING_MATH_LINE.slice(0, 7));
+  await expectMathReading(documentEditor(page));
+  await page.goto(`/issues/${issue.key}/artifact/spec?v=1`);
+  const version = page.getByRole("region", { name: "Document version 1" });
+  await expect(version).toBeVisible();
+  await expectMathReading(version);
 });

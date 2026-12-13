@@ -1172,6 +1172,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
       "packages/dispatch/web/src/features/doc/document-references.tsx",
     ],
+    proof: {
+      file: "packages/dispatch/e2e/math-reading-surfaces.e2e.ts",
+      test: "document-body and document-version-body: the editor and a past version draw each stored math form once",
+    },
     reach: "/projects/<PROJECT>/documents/<SLUG>, the document's body",
     reason: EDITOR_REASON,
     record: true,
@@ -1180,6 +1184,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     files: ["packages/dispatch/web/src/features/doc/VersionView.tsx"],
+    proof: {
+      file: "packages/dispatch/e2e/math-reading-surfaces.e2e.ts",
+      test: "document-body and document-version-body: the editor and a past version draw each stored math form once",
+    },
     reach: "/projects/<PROJECT>/documents/<SLUG>?v=<N>, a past version's body",
     reason: `${EDITOR_REASON} A past version is drawn by the same editor, read-only.`,
     record: true,
