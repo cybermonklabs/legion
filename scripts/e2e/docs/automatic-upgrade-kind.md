@@ -18,7 +18,8 @@ The live proof that an ordinary automatic upgrade keeps a task's work, its sessi
 The driver is `packages/daemon/internal/daemon/automatic_upgrade_live_test.go` (`-tags e2e`), with its world in `automatic_upgrade_world_live_test.go` and the `legion.yaml` of each boot in `automatic_upgrade_config_test.go`.
 It runs on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor from [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh), `legion-upgrade-<pid>`, as [`role-profile-kind.sh`](./role-profile-kind.md#role-profile-kindsh) does.
 The whole daemon boots its own Sandbox runtime and runs one task of a scratch project: one root in implementing, whose implementer runs on Oh My Pi in an issue pod.
-The seed stores version 1 with one task running its implementer step before `startRoles` starts the worker.
+The seed stores version 1 of the owner's plan before `startRoles` starts the worker: task `a`, running its `implementer` step, and task `b`, which needs `a` and so is the one task that merges, waiting with a `reviewer` step.
+Task `a` takes its branch as a task's first start gives it (`record.Store.AssignTaskBranch`): the issue's own branch, which the pull request is on and every push of the run goes to.
 The project's controller is the operator's (`controller: operator`), and the run starts none, so no controller can agree a minute or forward an approval.
 
 The run's world is the driver's own, in a container of the worker image on the kind network, every service bound on that container's address, which the pods reach:
@@ -46,15 +47,16 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`part1-the-release-takes-the-pod-after-the-push`|the next release takes the pod and the implementer stands suspended, with no round opened in part 1|
 |`part1-the-task-resumes-in-its-session`|the released worker's backstop brings the implementer back in one new pod of the second image alone; its first turn carries the turns of its session before the release, and the daemon lists the same session|
 |`part1-the-work-is-recovered-after-the-release`|the new pod's workspace holds work 1 and origin does; the task stands in implementing at its generation, its claim has not failed, and the question is open|
-|`part2-the-plan-names-a-slot-the-pod-was-built-without`|while the implementer's turn of work 2 runs, the driver writes the plan in force with a later step of `implementer-2`, a slot the pod was built without, and the daemon opens an update round over the pod|
+|`part2-the-plan-names-a-slot-the-pod-was-built-without`|while the implementer's turn of work 2 runs, the driver gives version 2 of the plan, which changes waiting task `b` to `implementer:followup`; the daemon names that agent `implementer-2`, a slot the pod was built without, and opens an update round over the pod|
 |`part2-the-first-round-keeps-the-pod-with-unpushed-work`|the round's read finds work 2 and keeps the pod: the round ends with no replacement, the keep names the pod and the work, and origin does not hold work 2|
 |`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 2, and origin's issue branch holds it; the stand-in keeps that turn open|
 |`part2-a-second-round-replaces-the-pod`|a second round opens over the pod and, at its bound, replaces it with a pod built with the slot `implementer-2` while the push's turn still runs|
 |`part2-the-task-resumes-in-its-session-with-its-work`|the implementer's first turn in the replacement pod, which the task the replacement cut off opens when the daemon sends it again, carries its session's turns, the daemon lists the same session, and the pod's workspace holds work 1 and work 2; the task and the question are kept|
 |`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
 
-The driver writes the plan in force itself (`nameSecondImplementer`): its next version keeps the task and adds, after its implementer step, a step of the implementer's role whose agent is `implementer-2` (`claim.NumberedAgentName`).
-`register_plan` refuses that plan, since `plan.Supported` refuses a role named at two steps of one task; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
+The driver gives version 2 as `register_plan` does once it has read the document (`nameSecondImplementer`): the plan's checks (`plan.Refusals`), then `intake.PlanGiven` under the route's own id, with version 1 as the plan in force the route read, applied through the workflow.
+The workflow takes it because it changes only waiting task `b` and keeps running task `a`, its step and its agent; its naming of agents keeps `a`'s implementer and gives the key `followup` the agent `implementer-2` (`record.NameAgents`).
+The plan's agents include those of waiting tasks, so the pod lacks a slot while `b` cannot start yet; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
 Where no turn of the implementer opens on its own where the driver waits for one (the refusal's message, or the resume after the second round), the driver delivers a task through the operator's API and `report.json` records it as a person's act.
 
 Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_CONTROL` set, and passes only where the driver fails at its step:
