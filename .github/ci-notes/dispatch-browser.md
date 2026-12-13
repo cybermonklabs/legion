@@ -996,6 +996,36 @@ The configured action does not consume the prepared image/settings JSON; shared 
 The direct native route, `.github/scripts/dispatch-browser-shard-by-name.sh <job> <shard> <lane>`, passes `SERVICE_IMAGES_JSON` and `SERVICE_SETTINGS_JSON` to that same shared service writer, then runs exactly the named target without affected-target selection.
 Its BEP is `$RUNNER_TEMP/bazel-test/<job>-shard-<shard>/bep.json`; only the full lane passes the legacy environment variable.
 
+## Prepared non-shard browser inputs
+
+The same `runtime-inputs browser` command accepts `--profile chromium-alone`, `chromium-bus`, `firefox-alone`, `webkit-alone`, `multiprocess`, `embedder` or `ask-card`.
+It hashes the supplied prepared inputs without building them or starting a provider.
+The default profile and explicit `--profile shard` retain the existing shard projection.
+
+Every new profile requires `--dispatch-bin`, positive `--connections`, repeatable `--browser-path` and `--native-path`, and `--postgresql-settings-json`.
+Paths resolve from `--root`; selected browser and native payloads share the existing bounded byte closure.
+The four alone profiles require the unchanged image's `--postgresql-bin` tree and read the `alone` job's pinned container image/options.
+The three host profiles require `--postgresql-image` and inspect the existing Docker engine and image defaults through the shared service encoder.
+Only Chromium bus consumes `--natsd`, bound by its caller to the declared Bazel-built executable.
+Multiprocess also requires `--issuer-bin`, `--previous-web-dist` and its sibling `COMMIT`; a supplied `--retention-web-dist` requires the same complete build shape, while absence remains explicit.
+
+The settings JSON comes from the native provider's own settings/argument producer, not another PostgreSQL flag table.
+Each phase contains the complete ordered `server_settings` array and effective `run` object.
+Multiprocess names `two-builds`, `multiprocess` and `oidc`; other profiles name `default`.
+The output remains the same two canonical `images=` and `settings=` lines.
+These profile inputs do not grant cache eligibility or establish native rendering/lifecycle equivalence.
+Their production caller wiring and configured identity transport remain separate from this API.
+
+## Ask-card retained outputs
+
+`dispatch-browser-shard-outputs.sh ask-card <bep.json>` reads only `//packages/dispatch:e2e_ask_card`.
+It restores `test.outputs/playwright-report.json` to `RUNNER_TEMP/playwright-report.json` and `test.outputs/e2e/test-results/` beneath the existing checkout upload path, `packages/dispatch/e2e/test-results/`.
+The report keeps its native BEP spelling for the Playwright reader.
+A missing report fails while available diagnostics remain; a passing report needs no fabricated trace or nonempty results directory.
+Adjacent retained testlogs take precedence over overwritten live results.
+The three-argument shard interface retains its own blob, row and file-store requirements; ask-card does not acquire them.
+The native ask-card workflow/producer conversion is separate from this restoration mode.
+
 ## File store check
 
 Each target runs the shared `one-collection.sh check` against its own prepared store after the suite, whether the suite passed or failed.

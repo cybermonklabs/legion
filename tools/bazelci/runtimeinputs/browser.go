@@ -13,19 +13,36 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Browser describes already-prepared browser inputs. It starts no server or build.
-// Root and PostgreSQLBin let callers identify their actual prepared trees.
+// Browser names prepared inputs; it starts no server or build. An empty Profile
+// keeps the original shard projection. Other profiles resolve explicit paths from Root.
 type Browser struct {
-	Root          string
-	Lane          string
-	LegacyWebDist string
-	PostgreSQLBin string
-	Connections   string
+	Root             string
+	Lane             string
+	LegacyWebDist    string
+	PostgreSQLBin    string
+	Connections      string
+	Profile          string
+	DispatchBin      string
+	IssuerBin        string
+	NATSD            string
+	BrowserPaths     []string
+	NativePaths      []string
+	PreviousWebDist  string
+	RetentionWebDist string
+	PostgreSQLImage  string
+	// PostgreSQLSettings comes from the native producer, not a second flag table.
+	// Each phase holds the complete ordered server_settings and a nonempty run
+	// object with effective provider settings and symbolic per-stack path roles.
+	// Multiprocess requires two-builds, multiprocess and oidc; others use default.
+	PostgreSQLSettings map[string]any
 }
 
 // BrowserInputs returns the browser-specific images/settings JSON values consumed by Services.
 // Nested identities use the same encoder as every other runtime input.
 func BrowserInputs(host Host, prepared Browser) (map[string]any, map[string]any, error) {
+	if prepared.Profile != "" && prepared.Profile != "shard" {
+		return preparedBrowserInputs(host, prepared)
+	}
 	if prepared.Lane != "full" && prepared.Lane != "pull-request" && prepared.Lane != "references" {
 		return nil, nil, errors.New("browser lane must be full, pull-request or references")
 	}
@@ -108,26 +125,9 @@ func BrowserInputs(host Host, prepared Browser) (map[string]any, map[string]any,
 		}
 		tools[name] = value
 	}
-	workflowBytes, err := os.ReadFile(path(".github/workflows/dispatch-browser.yaml"))
+	container, err := browserContainer(prepared.Root, "shard")
 	if err != nil {
 		return nil, nil, err
-	}
-	var workflow struct {
-		Jobs struct {
-			Shard struct {
-				Container struct {
-					Image   string
-					Options string
-				}
-			}
-		}
-	}
-	if err := yaml.Unmarshal(workflowBytes, &workflow); err != nil {
-		return nil, nil, errors.New("cannot read browser workflow container inputs")
-	}
-	container := workflow.Jobs.Shard.Container
-	if container.Image == "" {
-		return nil, nil, errors.New("browser workflow has no shard container image")
 	}
 	connections, ok := new(big.Int).SetString(strings.TrimSpace(prepared.Connections), 10)
 	if !ok {
@@ -149,4 +149,246 @@ func BrowserInputs(host Host, prepared Browser) (map[string]any, map[string]any,
 		"artifacts": artifactID, "tools": tools, "container_options": container.Options,
 		"postgresql": map[string]any{"connections": json.Number(connections.String()), "server_binaries": serverID},
 	}}, nil
+}
+
+type browserContainerInput struct {
+	Image   string
+	Options string
+}
+
+func browserContainer(root, job string) (browserContainerInput, error) {
+	var container browserContainerInput
+	data, err := os.ReadFile(filepath.Join(root, ".github/workflows/dispatch-browser.yaml"))
+	if err != nil {
+		return container, err
+	}
+	var workflow struct{ Jobs map[string]yaml.Node }
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		return container, errors.New("cannot read browser workflow container inputs")
+	}
+	var selected struct{ Container browserContainerInput }
+	node, ok := workflow.Jobs[job]
+	if !ok || node.Decode(&selected) != nil {
+		return container, fmt.Errorf("cannot read browser workflow %s container inputs", job)
+	}
+	if selected.Container.Image == "" {
+		return container, fmt.Errorf("browser workflow has no %s container image", job)
+	}
+	return selected.Container, nil
+}
+
+func preparedBrowserInputs(host Host, prepared Browser) (map[string]any, map[string]any, error) {
+	alone := false
+	switch prepared.Profile {
+	case "chromium-alone", "chromium-bus", "firefox-alone", "webkit-alone":
+		alone = true
+	case "multiprocess", "embedder", "ask-card":
+	default:
+		return nil, nil, fmt.Errorf("unknown prepared browser profile: %s", prepared.Profile)
+	}
+	text := strings.TrimSuffix(prepared.Connections, "\n")
+	connections, ok := new(big.Int).SetString(text, 10)
+	if !ok || connections.Sign() <= 0 || connections.String() != text || !connections.IsInt64() || connections.Int64() > 9007199254740991 {
+		return nil, nil, errors.New("browser connections must be a positive safe whole number")
+	}
+	phases := []string{"default"}
+	if prepared.Profile == "multiprocess" {
+		phases = []string{"two-builds", "multiprocess", "oidc"}
+	}
+	if len(prepared.PostgreSQLSettings) != len(phases) {
+		return nil, nil, errors.New("browser requires actual PostgreSQL settings for every native phase")
+	}
+	for _, name := range phases {
+		phase, _ := prepared.PostgreSQLSettings[name].(map[string]any)
+		run, _ := phase["run"].(map[string]any)
+		if len(run) == 0 || !browserSettingsList(phase["server_settings"]) {
+			return nil, nil, fmt.Errorf("browser PostgreSQL phase %s requires server_settings and run settings from the native producer", name)
+		}
+	}
+	if len(prepared.BrowserPaths) == 0 || len(prepared.NativePaths) == 0 {
+		return nil, nil, errors.New("browser requires selected browser and native payload paths")
+	}
+	r := newRunner(host)
+	closure := newBrowserClosure(r, browserRuntimeEntries, browserRuntimeBytes)
+	selected := map[string]any{}
+	add := func(name, path, kind string) error {
+		if path == "" {
+			return fmt.Errorf("browser requires prepared %s", name)
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(prepared.Root, path)
+		}
+		path, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if kind == "directory" && !info.IsDir() || (kind == "file" || kind == "executable") && !info.Mode().IsRegular() {
+			return fmt.Errorf("browser %s requires a prepared %s: %s", name, kind, path)
+		}
+		if kind == "executable" && !isExecutable(path) {
+			return fmt.Errorf("browser executable is not executable: %s", path)
+		}
+		before, already := len(closure.files), closure.added[path]
+		if err := closure.add(path, false); err != nil {
+			return err
+		}
+		if info.IsDir() && !already && len(closure.files) == before {
+			found := false
+			prefix := path + string(filepath.Separator)
+			for file := range closure.files {
+				if strings.HasPrefix(file, prefix) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("browser runtime input is empty: %s", path)
+			}
+		}
+		selected[name] = path
+		return nil
+	}
+	for _, input := range []struct{ name, path, kind string }{
+		{"dispatch", prepared.DispatchBin, "executable"},
+		{"dashboard", "packages/dispatch/web/dist", "directory"},
+		{"contracts", "packages/contracts/dist", "directory"},
+		{"generated_api", "packages/contracts/src/dispatch-api.generated.ts", "file"},
+		{"openapi", "packages/contracts/schemas/dispatch-openapi.json", "file"},
+	} {
+		if err := add(input.name, input.path, input.kind); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, payload := range []struct {
+		name  string
+		paths []string
+	}{{"browser", prepared.BrowserPaths}, {"native", prepared.NativePaths}} {
+		for i, path := range payload.paths {
+			if err := add(fmt.Sprintf("%s/%d", payload.name, i), path, "payload"); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if prepared.Profile == "chromium-bus" {
+		if err := add("natsd", prepared.NATSD, "executable"); err != nil {
+			return nil, nil, err
+		}
+	}
+	if prepared.Profile == "multiprocess" {
+		if err := add("issuer", prepared.IssuerBin, "executable"); err != nil {
+			return nil, nil, err
+		}
+		for _, build := range []struct{ name, path string }{
+			{"previous", prepared.PreviousWebDist}, {"retention", prepared.RetentionWebDist},
+		} {
+			if build.name == "retention" && build.path == "" {
+				selected["retention"] = nil
+				continue
+			}
+			if err := add(build.name, build.path, "directory"); err != nil {
+				return nil, nil, err
+			}
+			if err := add(build.name+"_commit", filepath.Join(filepath.Dir(build.path), "COMMIT"), "file"); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	images, settings := map[string]any{}, map[string]any{}
+	postgres := map[string]any{"connections": json.Number(connections.String())}
+	projection := map[string]any{"profile": prepared.Profile, "postgresql": postgres}
+	if alone {
+		container, err := browserContainer(prepared.Root, "alone")
+		if err != nil {
+			return nil, nil, err
+		}
+		if !strictReference.MatchString(container.Image) {
+			return nil, nil, errors.New("browser alone container must have a pinned sha256 image")
+		}
+		if err := add("postgresql", prepared.PostgreSQLBin, "directory"); err != nil {
+			return nil, nil, err
+		}
+		for _, name := range []string{"postgres", "initdb", "pg_ctl"} {
+			if err := add("postgresql/"+name, filepath.Join(prepared.PostgreSQLBin, name), "executable"); err != nil {
+				return nil, nil, err
+			}
+		}
+		images["dispatch-browser"] = container.Image
+		projection["container_options"] = container.Options
+		postgres["provider"], postgres["phases"] = "binaries", prepared.PostgreSQLSettings
+	} else {
+		serviceImages, serviceSettings, err := Services(nil, nil, nil,
+			map[string]any{"dispatch-browser-postgresql": prepared.PostgreSQLSettings},
+			map[string]any{"dispatch-browser-postgresql": prepared.PostgreSQLImage}, inspectBrowserImage)
+		if err != nil {
+			return nil, nil, err
+		}
+		engine, err := r.dockerDaemon(lookPath("docker", host.Path))
+		if err != nil {
+			return nil, nil, err
+		}
+		if engine == nil {
+			return nil, nil, errors.New("browser image provider requires an available Docker engine")
+		}
+		version := engine.(map[string]any)["version"].(map[string]any)
+		engineSettings := engine.(map[string]any)["settings"].(map[string]any)
+		versionNumber, _ := version["Version"].(string)
+		serverVersion, _ := engineSettings["ServerVersion"].(string)
+		if versionNumber == "" || serverVersion == "" {
+			return nil, nil, errors.New("browser image provider requires Docker engine version and settings metadata")
+		}
+		images = serviceImages["images"].(map[string]any)
+		settings = serviceSettings["settings"].(map[string]any)
+		projection["docker_daemon"], postgres["provider"] = engine, "image"
+	}
+	artifacts, err := inputidentity.Identity(map[string]any{"selected": selected, "payloads": closure.value()})
+	if err != nil {
+		return nil, nil, err
+	}
+	projection["artifacts"] = artifacts
+	settings["dispatch-browser"] = projection
+	return images, settings, nil
+}
+
+func browserSettingsList(value any) bool {
+	switch list := value.(type) {
+	case []string:
+		if len(list) == 0 {
+			return false
+		}
+		for _, item := range list {
+			if item == "" {
+				return false
+			}
+		}
+		return true
+	case []any:
+		if len(list) == 0 {
+			return false
+		}
+		for _, item := range list {
+			if text, ok := item.(string); !ok || text == "" {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func inspectBrowserImage(reference string) (map[string]any, error) {
+	image, err := DockerImageInspect(reference)
+	if err != nil {
+		return nil, err
+	}
+	config, _ := image["Config"].(map[string]any)
+	architecture, _ := image["Architecture"].(string)
+	system, _ := image["Os"].(string)
+	if config == nil || architecture == "" || system == "" {
+		return nil, errors.New("browser PostgreSQL image requires inspected defaults and platform metadata")
+	}
+	return image, nil
 }

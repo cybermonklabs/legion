@@ -98,6 +98,10 @@ func TestCommandUsageErrors(t *testing.T) {
 		nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
 		{"runner", "--require", "unknown"}, {"services", "--require", "python"}, {"runner", "--verify"},
 		{"checkout", "--images-json", "{}"}, {"browser"}, {"browser", "--lane", "unknown"},
+		{"runner", "--profile", "ask-card"}, {"services", "--dispatch-bin", "/unused"},
+		{"browser", "--profile", "unknown"}, {"browser", "--profile", "shard"},
+		{"browser", "--profile", "ask-card", "--lane", "unknown"},
+		{"checkout", "--browser-path", "/unused"}, {"runner", "--postgresql-settings-json", "{}"},
 		{"services", "--require", "browser_runtime"},
 	} {
 		var stdout, stderr bytes.Buffer
@@ -483,4 +487,123 @@ func TestRunnerBrowserRuntimeCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCommandFailure(t, []string{"runner", "--require", "browser_runtime"}, "font.ttf")
+}
+
+func TestBrowserPreparedCommand(t *testing.T) {
+	for _, profile := range []string{"shard", "chromium-alone", "chromium-bus", "firefox-alone", "webkit-alone", "multiprocess", "embedder", "ask-card"} {
+		t.Run(profile, func(t *testing.T) {
+			root := t.TempDir()
+			put := func(name, text string, mode os.FileMode) {
+				t.Helper()
+				path := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				write(t, path, text, mode)
+			}
+			for _, name := range []string{
+				"packages/dispatch/web/dist/index.html", "packages/contracts/dist/index.js",
+				"packages/contracts/src/dispatch-api.generated.ts", "packages/contracts/schemas/dispatch-openapi.json",
+				"dispatch", "issuer", "natsd", "browser/chrome", "native.so",
+				"postgres/postgres", "postgres/initdb", "postgres/pg_ctl",
+				"previous/web/index.html", "previous/COMMIT", "retention/web/index.html", "retention/COMMIT",
+			} {
+				put(name, "prepared "+name, 0o755)
+			}
+			reference := "example/browser@sha256:" + strings.Repeat("a", 64)
+			put(".github/workflows/dispatch-browser.yaml", "jobs:\n  shard:\n    container:\n      image: "+reference+"\n  alone:\n    container:\n      image: "+reference+"\n      options: --ipc=host --init\n", 0o644)
+			put("image.json", `[{"Id":"sha256:`+strings.Repeat("b", 64)+`","Architecture":"amd64","Os":"linux","Config":{"Env":["PGDATA=/data"],"Entrypoint":["docker-entrypoint.sh"],"Cmd":["postgres"],"User":"postgres","WorkingDir":"/"}}]`, 0o644)
+			put("version.json", `{"Version":"27.5.1","GitCommit":"engine-one"}`, 0o644)
+			put("info.json", `{"ServerVersion":"27.5.1","SecurityOptions":[],"Runtimes":{}}`, 0o644)
+			put("bin/docker", "#!/bin/sh\ncase \"$1\" in\nimage) /bin/cat '"+root+"/image.json' ;;\nversion) /bin/cat '"+root+"/version.json' ;;\ninfo) /bin/cat '"+root+"/info.json' ;;\n*) exit 9 ;;\nesac\n", 0o755)
+			t.Setenv("PATH", root+"/bin")
+			t.Setenv("CONNECTIONS", "72")
+			t.Setenv("DISPATCH_E2E_LEGACY_WEB_DIST", root+"/previous/web")
+			args := []string{"browser", "--root", root}
+			if profile == "shard" || strings.HasSuffix(profile, "-alone") || profile == "chromium-bus" {
+				args = append(args, "--postgresql-bin", root+"/postgres")
+			}
+			if profile == "shard" {
+				for _, name := range []string{"dispatch", "dev-oidc-issuer", "broker", "requestseed", "natsd"} {
+					put("packages/envoy/out/dispatch-e2e-broker/"+name, "static "+name, 0o755)
+				}
+				for _, name := range strings.Fields("node openssl weed wget timeout setsid env tee mkfifo awk tail cat tr cut basename date ls ps sleep") {
+					put("bin/"+name, "tool "+name, 0o755)
+				}
+				args = append(args, "--lane", "full")
+			} else {
+				settings := `{"default":{"server_settings":["max_connections=75","pg_textsearch.compress_segments=off"],"run":{"user":"postgres","socket_mount":"stack-owned"}}}`
+				if profile == "multiprocess" {
+					settings = `{"two-builds":{"server_settings":["max_connections=75"],"run":{"stall":false}},"multiprocess":{"server_settings":["max_connections=75"],"run":{"stall":true}},"oidc":{"server_settings":["max_connections=75"],"run":{"stall":true}}}`
+					args = append(args, "--issuer-bin", root+"/issuer", "--previous-web-dist", root+"/previous/web")
+				}
+				args = append(args, "--profile", profile, "--connections", "72", "--dispatch-bin", root+"/dispatch",
+					"--browser-path", root+"/browser", "--native-path", root+"/native.so",
+					"--postgresql-image", "example/postgres@sha256:"+strings.Repeat("c", 64),
+					"--postgresql-settings-json", settings)
+				if profile == "chromium-bus" {
+					args = append(args, "--natsd", root+"/natsd")
+				}
+			}
+			compute := func(args []string) string {
+				t.Helper()
+				var stdout, stderr bytes.Buffer
+				if code := run(args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+					t.Fatalf("exit %d stdout %q stderr %q", code, &stdout, &stderr)
+				}
+				lines := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
+				if len(lines) != 2 || !strings.HasPrefix(lines[0], "images=") || !strings.HasPrefix(lines[1], "settings=") {
+					t.Fatalf("unexpected browser output: %q", &stdout)
+				}
+				for _, line := range lines {
+					_, text, _ := strings.Cut(line, "=")
+					value, err := runtimeinputs.ParseObject(text)
+					if err != nil {
+						t.Fatal(err)
+					}
+					canonical, err := inputidentity.Canonical(value)
+					if err != nil || string(canonical) != text {
+						t.Fatalf("noncanonical browser JSON: %q, %v", text, err)
+					}
+				}
+				return stdout.String()
+			}
+			baseline := compute(args)
+			if profile == "shard" {
+				if compute(append(append([]string{}, args...), "--profile", "shard")) != baseline {
+					t.Fatal("explicit shard profile changed old CLI output")
+				}
+				return
+			}
+			put("dispatch", "changed selected Dispatch", 0o755)
+			changed := compute(args)
+			if changed == baseline {
+				t.Fatal("CLI omitted selected executable bytes")
+			}
+			put("unrelated/file", "not consumed", 0o644)
+			if compute(args) != changed {
+				t.Fatal("CLI hashed unrelated bytes")
+			}
+			if profile == "multiprocess" {
+				retained := compute(append(append([]string{}, args...), "--retention-web-dist", root+"/retention/web"))
+				if retained == changed {
+					t.Fatal("CLI omitted optional retention transition")
+				}
+				if err := os.Remove(root + "/retention/COMMIT"); err != nil {
+					t.Fatal(err)
+				}
+				assertCommandFailure(t, append(append([]string{}, args...), "--retention-web-dist", root+"/retention/web"), "COMMIT")
+				if compute(args) != changed {
+					t.Fatal("absent retention read an unselected build")
+				}
+			}
+			assertCommandFailure(t, append(append([]string{}, args...), "--postgresql-settings-json", "{}"), "actual PostgreSQL settings")
+			assertCommandFailure(t, append(append([]string{}, args...), "--dispatch-bin", root+"/missing"), "missing")
+			if !strings.HasSuffix(profile, "-alone") && profile != "chromium-bus" {
+				assertCommandFailure(t, append(append([]string{}, args...), "--postgresql-image", ""), "pinned")
+				put("version.json", "null", 0o644)
+				assertCommandFailure(t, args, "Docker engine")
+			}
+		})
+	}
 }

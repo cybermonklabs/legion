@@ -299,6 +299,252 @@ check "fails" "$(is "$status" 1)"
 check "names the missing first-invocation snapshot" \
   "$(contains "$out" 'daily comparison has no retained first-invocation test outputs')"
 
+ask_card_fixture() {
+  local dir live result=$2
+  dir=$(fixture "$1")
+  live="$dir/live/testlogs/packages/dispatch/e2e_ask_card"
+  mkdir -p "$live/test.outputs/e2e/test-results/rewrite-chromium" \
+    "$dir/workspace/packages/dispatch/e2e" "$dir/restored"
+  jq -n --arg result "$result" \
+    '{suites: [], errors: [], stats: {expected: (if $result == "PASSED" then 1 else 0 end),
+      unexpected: (if $result == "FAILED" then 1 else 0 end), flaky: 0, skipped: 0}}' \
+    > "$live/test.outputs/playwright-report.json"
+  printf '%s trace\n' "$result" > "$live/test.outputs/e2e/test-results/rewrite-chromium/trace.zip"
+  printf '%s context\n' "$result" > "$live/test.outputs/e2e/test-results/rewrite-chromium/error-context.md"
+  printf '%s log\n' "$result" > "$live/test.log"
+  jq -n --arg live "$live" --arg result "$result" '
+    {id: {testResult: {label: "//packages/dispatch:e2e_ask_card", run: 1, shard: 1, attempt: 1}},
+     testResult: {status: $result,
+       testActionOutput: (["test.log", "test.outputs/playwright-report.json",
+         "test.outputs/e2e/test-results/rewrite-chromium/trace.zip",
+         "test.outputs/e2e/test-results/rewrite-chromium/error-context.md"] |
+         map({name: ., uri: ("file://" + $live + "/" + .)}))}}' > "$dir/bep.json"
+  echo "$dir"
+}
+
+retain_ask_card_outputs() {
+  local dir=$1 snapshot="$1/testlogs/packages/dispatch/e2e_ask_card"
+  mkdir -p "$snapshot"
+  cp -RL -- "$dir/live/testlogs/packages/dispatch/e2e_ask_card/." "$snapshot/"
+}
+
+run_ask_card_outputs() {
+  set +e
+  out=$(RUNNER_TEMP="$1/restored" GITHUB_WORKSPACE="$1/workspace" \
+    "$outputs_script" ask-card "$1/bep.json" 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: ask-card restores retained failure outputs, not overwritten live outputs"
+dir=$(ask_card_fixture ask-card-retained-failure FAILED)
+retain_ask_card_outputs "$dir"
+mkdir "$dir/daily"
+live="$dir/live/testlogs/packages/dispatch/e2e_ask_card/test.outputs"
+snapshot="$dir/testlogs/packages/dispatch/e2e_ask_card/test.outputs"
+printf 'fresh report\n' > "$live/playwright-report.json"
+printf 'fresh trace\n' > "$live/e2e/test-results/rewrite-chromium/trace.zip"
+printf 'fresh context\n' > "$live/e2e/test-results/rewrite-chromium/error-context.md"
+mkdir -p "$dir/workspace/packages/dispatch/e2e/test-results" "$dir/restored/leg-report"
+echo stale > "$dir/workspace/packages/dispatch/e2e/test-results/stale"
+echo unrelated > "$dir/restored/leg-report/keep"
+run_ask_card_outputs "$dir"
+check "restores a complete failed-test report" "$(is "$status" 0)"
+check "restores the ordinary native JSON byte for byte" \
+  "$(cmp -s "$snapshot/playwright-report.json" "$dir/restored/playwright-report.json" && echo true || echo false)"
+for file in trace.zip error-context.md; do
+  check "restores the ordinary native result $file byte for byte" \
+    "$(cmp -s "$snapshot/e2e/test-results/rewrite-chromium/$file" \
+      "$dir/workspace/packages/dispatch/e2e/test-results/rewrite-chromium/$file" && echo true || echo false)"
+done
+check "removes previous checkout results" \
+  "$([ ! -e "$dir/workspace/packages/dispatch/e2e/test-results/stale" ] && echo true || echo false)"
+check "leaves shard artifacts alone" "$(is "$(cat "$dir/restored/leg-report/keep")" unrelated)"
+
+echo "case: ask-card restores materialized outputs without a retained snapshot"
+dir=$(ask_card_fixture ask-card-live PASSED)
+run_ask_card_outputs "$dir"
+check "restores successfully" "$(is "$status" 0)"
+check "restores the native JSON without changing its BEP source" \
+  "$(cmp -s "$dir/live/testlogs/packages/dispatch/e2e_ask_card/test.outputs/playwright-report.json" \
+    "$dir/restored/playwright-report.json" && echo true || echo false)"
+
+echo "case: adjacent ask-card outputs take precedence without a daily directory"
+dir=$(ask_card_fixture ask-card-adjacent PASSED)
+retain_ask_card_outputs "$dir"
+rm "$dir/live/testlogs/packages/dispatch/e2e_ask_card/test.outputs/playwright-report.json"
+run_ask_card_outputs "$dir"
+check "restores successfully" "$(is "$status" 0)"
+
+for storage in live retained; do
+  echo "case: ask-card restores encoded file URIs and raw POSIX names from $storage outputs"
+  dir=$(ask_card_fixture "ask-card $storage 100% café" PASSED)
+  live="$dir/live/testlogs/packages/dispatch/e2e_ask_card"
+  name='e2e/test-results/rewrite-chromium/trace 100% café\%2e%2e.zip'
+  mkdir "$dir/native"
+  echo "ordinary native trace" > "$dir/native/trace.zip"
+  ln -s "$dir/native/trace.zip" "$live/test.outputs/$name"
+  jq --arg name "test.outputs/$name" --arg live "$live" '
+    .testResult.testActionOutput += [{name: $name, uri: ("file://" + $live + "/" + $name)}] |
+    .testResult.testActionOutput |= map(.uri |=
+      ("file://" + (ltrimstr("file://") | split("/") | map(@uri) | join("/"))))' \
+    "$dir/bep.json" > "$dir/changed.json"
+  mv "$dir/changed.json" "$dir/bep.json"
+  if [ "$storage" = retained ]; then
+    retain_ask_card_outputs "$dir"
+    mkdir "$dir/daily"
+    echo "fresh native trace" > "$dir/native/trace.zip"
+  fi
+  run_ask_card_outputs "$dir"
+  check "restores successfully" "$(is "$status" 0)"
+  check "preserves spaces, percent, Unicode and literal POSIX backslashes" \
+    "$(is "$(cat "$dir/workspace/packages/dispatch/$name")" "ordinary native trace")"
+  check "restores the native report" "$([ -s "$dir/restored/playwright-report.json" ] && echo true || echo false)"
+done
+
+for missing in unnamed unmaterialized empty; do
+  echo "case: ask-card refuses a $missing report but keeps available diagnostics"
+  dir=$(ask_card_fixture "ask-card-report-$missing" FAILED)
+  retain_ask_card_outputs "$dir"
+  report="$dir/testlogs/packages/dispatch/e2e_ask_card/test.outputs/playwright-report.json"
+  case "$missing" in
+    unnamed)
+      jq '.testResult.testActionOutput |= map(select(.name != "test.outputs/playwright-report.json"))' \
+        "$dir/bep.json" > "$dir/changed.json"
+      mv "$dir/changed.json" "$dir/bep.json"
+      ;;
+    unmaterialized) rm "$report" ;;
+    empty) : > "$report" ;;
+  esac
+  run_ask_card_outputs "$dir"
+  check "fails instead of borrowing the live report" "$(is "$status" 1)"
+  check "names the required native report" "$(contains "$out" 'playwright-report.json')"
+  check "keeps retained failure diagnostics" \
+    "$(is "$(cat "$dir/workspace/packages/dispatch/e2e/test-results/rewrite-chromium/error-context.md")" "FAILED context")"
+done
+
+echo "case: a missing retained ask-card trace cannot borrow the overwritten live trace"
+dir=$(ask_card_fixture ask-card-retained-trace-missing FAILED)
+retain_ask_card_outputs "$dir"
+mkdir "$dir/daily"
+rm "$dir/testlogs/packages/dispatch/e2e_ask_card/test.outputs/e2e/test-results/rewrite-chromium/trace.zip"
+run_ask_card_outputs "$dir"
+check "fails" "$(is "$status" 1)"
+check "does not restore the live trace" \
+  "$([ ! -e "$dir/workspace/packages/dispatch/e2e/test-results/rewrite-chromium/trace.zip" ] && echo true || echo false)"
+check "keeps the available report" "$([ -s "$dir/restored/playwright-report.json" ] && echo true || echo false)"
+
+for missing in bep snapshot; do
+  echo "case: ask-card with no $missing cannot reuse previous checkout results"
+  dir=$(ask_card_fixture "ask-card-missing-$missing" PASSED)
+  mkdir -p "$dir/workspace/packages/dispatch/e2e/test-results"
+  echo old > "$dir/workspace/packages/dispatch/e2e/test-results/trace.zip"
+  echo old > "$dir/restored/playwright-report.json"
+  case "$missing" in
+    bep) rm "$dir/bep.json" ;;
+    snapshot) mkdir "$dir/daily" ;;
+  esac
+  run_ask_card_outputs "$dir"
+  check "fails" "$(is "$status" 1)"
+  check "removes the previous checkout's tree and report" \
+    "$([ ! -e "$dir/workspace/packages/dispatch/e2e/test-results" ] &&
+      [ ! -e "$dir/restored/playwright-report.json" ] && echo true || echo false)"
+done
+
+echo "case: a passing ask-card report needs no trace or nonempty result tree"
+dir=$(ask_card_fixture ask-card-empty-tree PASSED)
+live="$dir/live/testlogs/packages/dispatch/e2e_ask_card/test.outputs"
+rm -rf "$live/e2e/test-results/rewrite-chromium"
+jq '.testResult.testActionOutput |= map(select(.name | startswith("test.outputs/e2e/test-results/") | not))' \
+  "$dir/bep.json" > "$dir/changed.json"
+mv "$dir/changed.json" "$dir/bep.json"
+retain_ask_card_outputs "$dir"
+mkdir -p "$dir/workspace/packages/dispatch/e2e/test-results"
+echo old > "$dir/workspace/packages/dispatch/e2e/test-results/trace.zip"
+run_ask_card_outputs "$dir"
+check "restores successfully" "$(is "$status" 0)"
+check "does not fabricate or retain a trace" \
+  "$([ ! -e "$dir/workspace/packages/dispatch/e2e/test-results/trace.zip" ] && echo true || echo false)"
+check "keeps the native report at its BEP spelling" "$([ -s "$dir/restored/playwright-report.json" ] && echo true || echo false)"
+
+for target in e2e_embedder e2e_full_shard_1 e2e_ask_card_other; do
+  echo "case: ask-card cannot borrow $target outputs"
+  dir=$(ask_card_fixture "ask-card-wrong-$target" PASSED)
+  retain_ask_card_outputs "$dir"
+  jq --arg label "//packages/dispatch:$target" '.id.testResult.label = $label' \
+    "$dir/bep.json" > "$dir/changed.json"
+  mv "$dir/changed.json" "$dir/bep.json"
+  run_ask_card_outputs "$dir"
+  check "fails" "$(is "$status" 1)"
+  check "restores no other target's report" "$([ ! -e "$dir/restored/playwright-report.json" ] && echo true || echo false)"
+done
+
+echo "case: another target's report cannot fill ask-card's missing report in the same BEP"
+dir=$(ask_card_fixture ask-card-mixed-targets PASSED)
+retain_ask_card_outputs "$dir"
+jq '. as $other | .testResult.testActionOutput |= map(select(.name != "test.outputs/playwright-report.json")) |
+  ., ($other | .id.testResult.label = "//packages/dispatch:e2e_embedder")' \
+  "$dir/bep.json" > "$dir/changed.json"
+mv "$dir/changed.json" "$dir/bep.json"
+run_ask_card_outputs "$dir"
+check "fails" "$(is "$status" 1)"
+check "does not borrow the other report" "$([ ! -e "$dir/restored/playwright-report.json" ] && echo true || echo false)"
+
+for path in ../escape /escape e2e/test-results/../../escape e2e/test-results/./escape \
+  e2e/test-results//escape; do
+  echo "case: ask-card refuses unsafe output-relative path $path"
+  dir=$(ask_card_fixture "ask-card-unsafe-${path//\//-}" FAILED)
+  retain_ask_card_outputs "$dir"
+  jq --arg name "test.outputs/$path" \
+    '.testResult.testActionOutput += [{name: $name, uri: .testResult.testActionOutput[2].uri}]' \
+    "$dir/bep.json" > "$dir/changed.json"
+  mv "$dir/changed.json" "$dir/bep.json"
+  run_ask_card_outputs "$dir"
+  check "fails" "$(is "$status" 1)"
+  check "identifies the unsafe name" "$(contains "$out" 'invalid cached output name')"
+  check "keeps safe diagnostics" \
+    "$([ -s "$dir/workspace/packages/dispatch/e2e/test-results/rewrite-chromium/error-context.md" ] && echo true || echo false)"
+  check "creates no escaped output" \
+    "$([ ! -e "$dir/restored/escape" ] && [ ! -e "$dir/workspace/packages/dispatch/e2e/escape" ] && echo true || echo false)"
+done
+
+for mapping in other-target traversal encoded-traversal; do
+  echo "case: ask-card refuses a retained test.log mapping through $mapping"
+  dir=$(ask_card_fixture "ask-card-log-$mapping" PASSED)
+  retain_ask_card_outputs "$dir"
+  case "$mapping" in
+    other-target) testdir=packages/dispatch/e2e_embedder ;;
+    traversal | encoded-traversal) testdir=packages/dispatch/e2e_ask_card/../e2e_embedder ;;
+  esac
+  mkdir -p "$dir/testlogs/packages/dispatch/e2e_embedder"
+  cp -R "$dir/testlogs/packages/dispatch/e2e_ask_card/." "$dir/testlogs/packages/dispatch/e2e_embedder/"
+  jq --arg live "$dir/live/testlogs/$testdir" \
+    '.testResult.testActionOutput |= map(.uri = ("file://" + $live + "/" + .name))' \
+    "$dir/bep.json" > "$dir/changed.json"
+  mv "$dir/changed.json" "$dir/bep.json"
+  if [ "$mapping" = encoded-traversal ]; then
+    jq '.testResult.testActionOutput |= map(.uri |= sub("/\\.\\./"; "/%2e%2e/"))' \
+      "$dir/bep.json" > "$dir/changed.json"
+    mv "$dir/changed.json" "$dir/bep.json"
+  fi
+  run_ask_card_outputs "$dir"
+  check "fails" "$(is "$status" 1)"
+  check "does not restore the other target's report" "$([ ! -e "$dir/restored/playwright-report.json" ] && echo true || echo false)"
+done
+
+echo "case: ask-card cannot use another target's live report URI"
+dir=$(ask_card_fixture ask-card-wrong-live-source PASSED)
+other="$dir/live/testlogs/packages/dispatch/e2e_embedder/test.outputs"
+mkdir -p "$other"
+cp "$dir/live/testlogs/packages/dispatch/e2e_ask_card/test.outputs/playwright-report.json" "$other/"
+jq --arg uri "file://$other/playwright-report.json" \
+  '.testResult.testActionOutput |= map(if .name == "test.outputs/playwright-report.json" then .uri = $uri else . end)' \
+  "$dir/bep.json" > "$dir/changed.json"
+mv "$dir/changed.json" "$dir/bep.json"
+run_ask_card_outputs "$dir"
+check "fails" "$(is "$status" 1)"
+check "does not borrow the live report" "$([ ! -e "$dir/restored/playwright-report.json" ] && echo true || echo false)"
+
 # The existing native CI invocation of this harness also covers the target lifecycle.
 bash "$script_dir/dispatch-browser-shard-suite.test.sh"
 

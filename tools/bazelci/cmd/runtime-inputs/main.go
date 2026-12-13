@@ -5,6 +5,7 @@
 //	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--docker-images-json JSON] [--bazelrc PATH]
 //	runtime-inputs checkout [--root DIR] [--verify]
 //	runtime-inputs browser --lane {full,pull-request,references}
+//	runtime-inputs browser --profile PROFILE --dispatch-bin PATH --connections N --browser-path PATH --native-path PATH --postgresql-settings-json JSON [provider options]
 //
 // Exit codes: 0 done, 1 computation/refusal failure, 2 usage error. Checkout verification
 // is silent on success; browser prints images/settings JSON for GITHUB_OUTPUT. Services with
@@ -34,6 +35,8 @@ type options struct {
 	verify                                   bool
 	lane                                     string
 	bazelrc                                  string
+	browser                                  runtimeinputs.Browser
+	postgresqlSettings                       string
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -51,6 +54,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&opts.verify, "verify", false, "refuse missing, invalid or stale LEGION_CHECKOUT_STATE")
 	flags.StringVar(&opts.lane, "lane", "", "prepared browser lane: full, pull-request or references")
 	flags.StringVar(&opts.bazelrc, "bazelrc", "", "services only: write identities to this absolute path as test:ci --test_env lines instead of printing them")
+	flags.StringVar(&opts.browser.Profile, "profile", "shard", "browser profile: shard, chromium-alone, chromium-bus, firefox-alone, webkit-alone, multiprocess, embedder or ask-card")
+	flags.StringVar(&opts.browser.DispatchBin, "dispatch-bin", "", "selected prepared Dispatch executable")
+	flags.StringVar(&opts.browser.IssuerBin, "issuer-bin", "", "multiprocess: selected prepared OIDC issuer executable")
+	flags.StringVar(&opts.browser.NATSD, "natsd", "", "chromium-bus: selected Bazel-built natsd executable")
+	flags.StringVar(&opts.browser.PostgreSQLBin, "postgresql-bin", "", "alone: unchanged browser image PostgreSQL 18 bin directory; shard default is /usr/lib/postgresql/18/bin")
+	flags.StringVar(&opts.browser.PostgreSQLImage, "postgresql-image", "", "host profiles: preloaded digest-pinned native PostgreSQL image")
+	flags.StringVar(&opts.browser.Connections, "connections", "", "native requested connections before PostgreSQL reserved slots; shard default is CONNECTIONS")
+	flags.StringVar(&opts.browser.PreviousWebDist, "previous-web-dist", "", "multiprocess: actual previous build web directory, with sibling COMMIT")
+	flags.StringVar(&opts.browser.RetentionWebDist, "retention-web-dist", "", "multiprocess: selected retention web directory with sibling COMMIT; empty means no retention build")
+	flags.StringVar(&opts.postgresqlSettings, "postgresql-settings-json", "{}", "native phase objects with complete ordered server_settings and effective run settings; phases: default, or two-builds/multiprocess/oidc")
+	flags.Func("browser-path", "selected browser payload file or dedicated directory (repeatable)", func(path string) error {
+		opts.browser.BrowserPaths = append(opts.browser.BrowserPaths, path)
+		return nil
+	})
+	flags.Func("native-path", "consumed native library, font, locale, PostgreSQL support or loader payload path (repeatable)", func(path string) error {
+		opts.browser.NativePaths = append(opts.browser.NativePaths, path)
+		return nil
+	})
 	flags.Func("require", "required runner input (repeatable); browser_runtime also declares the host screenshot browser, fonts, locale and timezone", func(name string) error {
 		if !runtimeinputs.ValidRequirement(name) {
 			return fmt.Errorf("unknown runner input: %s", name)
@@ -83,9 +104,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		switch f.Name {
 		case "require":
 			invalid = invalid || opts.kind != "runner"
-		case "root", "verify":
+		case "root":
+			invalid = invalid || opts.kind != "checkout" && opts.kind != "browser"
+		case "verify":
 			invalid = invalid || opts.kind != "checkout"
-		case "lane":
+		case "lane", "profile", "dispatch-bin", "issuer-bin", "natsd", "postgresql-bin", "postgresql-image",
+			"connections", "previous-web-dist", "retention-web-dist", "postgresql-settings-json", "browser-path", "native-path":
 			invalid = invalid || opts.kind != "browser"
 		case "services-json", "images-json", "settings-json", "docker-images-json":
 			invalid = invalid || opts.kind != "runner" && opts.kind != "services"
@@ -94,7 +118,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 			invalid = invalid || opts.kind != "services"
 		}
 	})
-	if invalid || opts.kind == "browser" && opts.lane != "full" && opts.lane != "pull-request" && opts.lane != "references" {
+	if opts.kind == "browser" {
+		switch opts.browser.Profile {
+		case "shard":
+			invalid = invalid || opts.lane == ""
+		case "chromium-alone", "chromium-bus", "firefox-alone", "webkit-alone", "multiprocess", "embedder", "ask-card":
+		default:
+			invalid = true
+		}
+		invalid = invalid || opts.lane != "" && opts.lane != "full" && opts.lane != "pull-request" && opts.lane != "references"
+	}
+	if invalid {
 		fmt.Fprintln(stderr, "runtime-inputs: option does not apply to the selected kind\n"+usage)
 		return 2
 	}
@@ -172,10 +206,23 @@ func identities(opts options) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		images, settings, err := runtimeinputs.BrowserInputs(host, runtimeinputs.Browser{
-			Root: ".", Lane: opts.lane, LegacyWebDist: os.Getenv("DISPATCH_E2E_LEGACY_WEB_DIST"),
-			PostgreSQLBin: "/usr/lib/postgresql/18/bin", Connections: os.Getenv("CONNECTIONS"),
-		})
+		prepared := opts.browser
+		prepared.Root, prepared.Lane = opts.root, opts.lane
+		if prepared.Profile == "" || prepared.Profile == "shard" {
+			prepared.LegacyWebDist = os.Getenv("DISPATCH_E2E_LEGACY_WEB_DIST")
+			if prepared.PostgreSQLBin == "" {
+				prepared.PostgreSQLBin = "/usr/lib/postgresql/18/bin"
+			}
+			if prepared.Connections == "" {
+				prepared.Connections = os.Getenv("CONNECTIONS")
+			}
+		} else {
+			prepared.PostgreSQLSettings, err = runtimeinputs.ParseObject(opts.postgresqlSettings)
+			if err != nil {
+				return "", errors.New("--postgresql-settings-json: invalid JSON object")
+			}
+		}
+		images, settings, err := runtimeinputs.BrowserInputs(host, prepared)
 		if err != nil {
 			return "", err
 		}
