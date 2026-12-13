@@ -18,7 +18,9 @@
 #   repository <os> <arch>
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
 #       --config=ci --keep_going --nobuild //...` (covering changes, lint's graph queries and every
-#       non-manual target under the default configuration) and `--nobuild` for every distinct
+#       non-manual target under the default configuration), then `bazel mod graph --output=json`,
+#       the module graph bazel-diff reads in ci.yaml's changes job, whose module archives the
+#       analysis does not fetch, and `--nobuild` for every distinct
 #       --config=<x> set used by jobs on that platform (over the union of their units' patterns,
 #       covering manual targets and tag-gated dependencies), executing zero build actions. Any
 #       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
@@ -140,6 +142,16 @@ with open(out_path, "w") as out:
         out.write(json.dumps(batch) + "\n")
 PY
     fetch_batch graph //...
+    # The module graph bazel-diff reads in the `changes` job (`bazel mod graph --output=json`):
+    # it fetches module archives the analysis above never needs, such as rules_jvm_external's,
+    # so without them in the cache every pull request's selection downloads them from GitHub
+    # and fails while GitHub's release downloads do.
+    echo "::group::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json"
+    if ! "$bazel" mod graph --output=json > /dev/null; then
+      echo "::error::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json failed"
+      failed=1
+    fi
+    echo "::endgroup::"
     mapfile -t lines < "$work/fetches.jsonl"
     n=0
     for line in "${lines[@]}"; do
