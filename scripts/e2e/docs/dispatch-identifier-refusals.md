@@ -12,6 +12,8 @@
   Quiesce waits for unsettled live documents, outbox work, in-flight GitHub stand-in calls, and the native listener durable to drain.
   Probe diffs name each new stream message by stream, sequence, and subject, and each new GitHub call by method, path, and status.
   Never boots `W` on a database migrated beyond `W`.
+  For `fetchHolderLiveness`'s nil-Envoy claim 503 branch where normal `cmd/dispatch` startup defaults an empty `ENVOY_URL` to `defaultEnvoyURL`, the wrapper also builds one separately labelled API-host harness executable per revision (from `packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt` against that revision's own `routes.BuildAppContext`/`routes.New` production code with `EnvoyURL` empty); it is always labelled as an API-host harness against the named revision, never `cmd/dispatch` or a serving image.
+  Because first-stage `actorWithOriginLineFeeds` (`W` `internal/dispatch/api/server.go:1822,1886-1901`) already normalizes CRs in `actor.origin.session_title` to LF, complete and production modes also build a separately identified pre-first-stage seeding build (normal `cmd/dispatch` at `02efb736c39624d5fc8333c724dfe20a36082655`, where `bearerSessionActor` at `server.go:1745-1803` stored raw origin titles verbatim) to write historical CR-bearing origin-title claims through the real claim routes before `W` upgrades and writes the lone-CR holder-ID claims; in production mode, both seeders write only the isolated fixture database and are never compared roles.
 
 - `dispatch-identifier-refusals-recovery.sh`
 
@@ -26,6 +28,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [BASE_BIN=<envoy-dispatch>] [BASE_COMMIT=<40-hex>] [BASE_CLI=<bin/dispatch.ts>] \
   [WARNING_BIN=<envoy-dispatch>] [WARNING_COMMIT=<40-hex>] [WARNING_CLI=<bin/dispatch.ts>] \
   [LISTENER_BIN=<envoy-listener>] [BASE_LISTENER_BIN=<envoy-listener>] [WARNING_LISTENER_BIN=<envoy-listener>] \
+  [APIHOST_BIN=<apihost-harness>] [BASE_APIHOST_BIN=<apihost-harness>] [WARNING_APIHOST_BIN=<apihost-harness>] \
+  [PRESTAGE_SEED_BIN=<prestage-envoy-dispatch>] \
   [ISSUER_BIN=<dev-oidc-issuer>] \
   [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
   [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
@@ -98,14 +102,19 @@ bash "$REMOTE" --ref <P> --namespace builds-linux --project linux --one-shot --d
 
 - `LEGION_TEST_PG_DSN` — required loopback PostgreSQL server checked through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh).
 
-- `DISPATCH_BIN`, `DISPATCH_COMMIT`, `DISPATCH_CLI`, `LISTENER_BIN` — head `H` (or production `P`) binaries and CLI.
-  When omitted, the wrapper builds `envoy-dispatch` and `envoy-listener` from the checkout stamped with `main.buildCommit` and `internal/buildversion.commit`.
+- `DISPATCH_BIN`, `DISPATCH_COMMIT`, `DISPATCH_CLI`, `LISTENER_BIN`, `APIHOST_BIN` — head `H` (or production `P`) binaries, CLI, and separately labelled nil-Envoy API-host harness executable.
+  When omitted, the wrapper builds `envoy-dispatch`, `envoy-listener`, and the per-revision API-host harness from the checkout stamped with `main.buildCommit` and `internal/buildversion.commit`.
+  The API-host harness is labelled as an API-host harness against the named revision, never `cmd/dispatch` or a serving image.
 
-- `BASE_BIN`, `BASE_COMMIT`, `BASE_CLI`, `BASE_LISTENER_BIN` — exact incorporated main control `B`.
+- `BASE_BIN`, `BASE_COMMIT`, `BASE_CLI`, `BASE_LISTENER_BIN`, `BASE_APIHOST_BIN` — exact incorporated main control `B` (including its per-revision API-host harness).
   Never defaults to `W`; missing inputs fail before any test starts.
 
-- `WARNING_BIN`, `WARNING_COMMIT`, `WARNING_CLI`, `WARNING_LISTENER_BIN` — historical warning release `W` (default `WARNING_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d`).
+- `WARNING_BIN`, `WARNING_COMMIT`, `WARNING_CLI`, `WARNING_LISTENER_BIN`, `WARNING_APIHOST_BIN` — historical warning release `W` (default `WARNING_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d`, including its per-revision API-host harness).
   Built from `RT_SECOND_ROOT` when its `HEAD` matches or from `git archive`.
+
+- `PRESTAGE_SEED_BIN` — optional prebuilt pre-first-stage `envoy-dispatch` seeding binary at `02efb736c39624d5fc8333c724dfe20a36082655` (`4dd31079^1`).
+  When omitted in complete and production modes, the wrapper fetches that exact commit by SHA if not already local, builds `./cmd/dispatch`, and records it separately under `seeding_builds.pre_first_stage_dispatch` (never as W/B/H/P or a serving proof).
+  In production mode, the wrapper also builds `WARNING_APIHOST_BIN` at `WARNING_COMMIT` as an isolated fixture-DB writer only (`seeding_builds.warning_apihost_seeder`, with `roles.W` remaining `null`).
 
 - `IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT` — positive Go duration passed to `go test -timeout`, printed in the run header and recorded in `manifest.json`.
   Defaults by mode: `2h` (`warning-only`), `9h` (`complete`), `4h` (`production`); runs with `IDENTIFIER_REFUSALS_GO_TEST_RUN` follow the same per-mode defaults unless explicitly overridden.
@@ -129,6 +138,8 @@ Each run writes `manifest.json` holding:
 
 - `checkout_head`, `incorporated_main`, `build_seconds`, `go_test_timeout`, `issuer_sha256`
 
-- `roles.W`, `roles.B`, `roles.H_or_P`: each with `commit`, `archive_source`, `dispatch_sha256`, `listener_sha256`, `cli_sha256`
+- `roles.W`, `roles.B`, `roles.H_or_P`: each with `commit`, `archive_source`, `dispatch_sha256`, `listener_sha256`, `cli_sha256`, and `apihost_harness` (`label`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, `go_version_m_revision`)
+
+- `seeding_builds.pre_first_stage_dispatch` (and `seeding_builds.warning_apihost_seeder` in production mode): separately identified fixture seeders with `label`, `commit`, `archive_source`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, and `go_version_m_revision`
 
 Each leak finding summary prints only `[case=<id> field=<field> surface=<surface> loc=<path> layer=<layer> side=<left|right> sha256=<digest>]`.
