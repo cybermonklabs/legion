@@ -38,8 +38,8 @@ import process from "node:process";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { ParserState } from "@milkdown/transformer";
-import { thematicBreak } from "micromark-core-commonmark";
-import type { Construct, Effects, Point, TokenizeContext } from "micromark-util-types";
+import { list, thematicBreak } from "micromark-core-commonmark";
+import type { Code, Construct, Effects, Point, State, TokenizeContext } from "micromark-util-types";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -701,3 +701,35 @@ test.each([640, 2_560])(
     expect(retained).toBeLessThan(items / 4);
   }
 );
+
+test("micromark: a deep list reuses one continuation attempt across blank lines", () => {
+  const continuation = list.continuation;
+  if (continuation === undefined) throw new Error("native list construct has no continuation");
+  const tokenize = continuation.tokenize;
+  const blankOks = new Set<State>();
+  let blankCalls = 0;
+  continuation.tokenize = function (effects, ok, nok) {
+    const inner = tokenize.call(this, effects, ok, nok);
+    return (code: Code) => {
+      if (code === null || code === -5 || code === -4 || code === -3) {
+        blankCalls++;
+        blankOks.add(ok);
+      }
+      return inner(code);
+    };
+  };
+  try {
+    let markdown = "";
+    for (let level = 0; level < 10; level++) markdown += `${"  ".repeat(level)}- a\n`;
+    markdown += `${"\n".repeat(200)}${"  ".repeat(9)}- b\n`;
+    const root = unified().use(remarkParse).parse(markdown) as unknown as MdastNode;
+    expect(blankCalls).toBeGreaterThanOrEqual(2_000);
+    expect(blankOks.size).toBe(1);
+    let deepest: MdastNode | undefined = root.children?.[0];
+    for (let level = 1; level < 10; level++) deepest = deepest?.children?.[0]?.children?.[1];
+    expect(deepest?.type).toBe("list");
+    expect(deepest?.children?.length).toBe(2);
+  } finally {
+    continuation.tokenize = tokenize;
+  }
+});

@@ -7,6 +7,7 @@ export const packages = [
     sources: [
       { file: "lib/initialize/document.js", marker: "lazyScanFrom" },
       { file: "lib/initialize/document.js", marker: "elementCount" },
+      { file: "lib/initialize/document.js", marker: "blankListContinue" },
       { file: "lib/initialize/text.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementGuard" },
       { file: "lib/create-tokenizer.js", marker: "lastFinishedChunks" },
