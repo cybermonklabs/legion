@@ -48,7 +48,7 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	typeOverRecorded(t, service, artifactID, editor, "before", "after")
+	typeOver(t, editor, "before", "after")
 	waitForSettlementOwed(t, service, artifactID)
 
 	if err := service.Shutdown(testwait.Context(t)); err != nil {
