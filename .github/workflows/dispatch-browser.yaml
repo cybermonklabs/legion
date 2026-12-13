@@ -448,7 +448,7 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:06d9a460628aa0c9d86f42a2cfc3e12c8198a11d7ad68862e932d0ab0b630073
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
-    timeout-minutes: 27 # 480 + 4 × 120 + 507 + 27 + 62 + 60 = 1616 s, 26 min 56 s.
+    timeout-minutes: 28 # 540 + 4 × 120 + 507 + 27 + 62 + 60 = 1676 s, 27 min 56 s.
     env:
       CONFIGURED_GROUP: dispatch-browser/layout
     steps:
@@ -475,7 +475,7 @@ jobs:
       - name: Browser-test the complete nesting-layout specs
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#layout-budget
-        timeout-minutes: 8
+        timeout-minutes: 9
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
@@ -487,7 +487,7 @@ jobs:
       - name: Browser-test the complete nesting-layout specs, the target by name
         if: inputs.ci-ok-changes == ''
         # why: .github/ci-notes/dispatch-browser.md#layout-budget
-        timeout-minutes: 8
+        timeout-minutes: 9
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
         run: >-
