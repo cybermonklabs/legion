@@ -23,8 +23,8 @@ if [ ! -f "$report" ]; then
   exit 0
 fi
 # One line per passing result: the class it belongs to and its duration in
-# milliseconds. `stub` and `stub-phone` are the stubbed layer; every other project is
-# a row against the real stack.
+# milliseconds. `stub`, `stub-phone` and `stub-layout`, each a project whose name starts
+# with `stub`, are the stubbed layer; every other project is a row against the real stack.
 jq -r '[.. | objects | select(has("specs")) | .specs[] | .tests[]] | .[]
   | (if (.projectName | startswith("stub")) then "stubbed" else "real-stack" end) as $class
   | .results[] | select(.status == "passed") | "\($class) \(.duration)"' "$report" \

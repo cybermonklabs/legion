@@ -115,7 +115,10 @@ const PREFIXED_FLAGS = [
       "role:<name> in mentions, in the order given among the --mention values. Dispatch " +
       "delivers the comment to the session that holds the role, whichever session that is, " +
       "retries a send that does not go through, and records every attempt on the comment. One " +
-      "role per flag, repeated; an empty name is refused before anything is sent.",
+      "role per flag, repeated; an empty name is refused before anything is sent. The result " +
+      "reports each attempt's recorded state, holder and kept copy. Its audience is a write-time " +
+      "snapshot, not a delivery receipt. Claims and routes can change before publication. " +
+      "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
   },
 ] as const;
 

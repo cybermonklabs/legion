@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -23,13 +24,15 @@ import (
 const SystemPromptFile = "system-prompt.md"
 
 // ComposePrompt is the one text a launch's agent is started with: the role prompt files
-// concatenated, then the addressing sentence, then an owner's plan guidance
+// concatenated, then the repository's role file under the daemon's own preamble
+// (RepositoryRolePreamble), then the addressing sentence, then an owner's plan guidance
 // (PromptParts.PlanGuidancePath), then the deployment instructions, then one text per arm the
 // launch's unit was drawn into, in the order the project's file declares the experiments
 // (PromptParts.VariantInstructionsPaths), separated by a blank line, each file's trailing newlines
-// dropped. Every launch composes it here, in the daemon, from the daemon's own files: both
-// runtimes and `legion controller start` write the result to a file and hand the agent that
-// file's path.
+// dropped. A repository role file that is empty or holds only white space adds nothing, as no file
+// does. Every launch composes it here, in the daemon, from the daemon's own files and what the
+// daemon read: both runtimes and `legion controller start` write the result to a file and hand the
+// agent that file's path.
 func ComposePrompt(parts PromptParts) (string, error) {
 	var role strings.Builder
 	for _, path := range parts.RolePromptPaths {
@@ -40,6 +43,9 @@ func ComposePrompt(parts PromptParts) (string, error) {
 		role.Write(text)
 	}
 	fragments := []string{strings.TrimRight(role.String(), "\n")}
+	if strings.TrimSpace(parts.RepositoryRole) != "" {
+		fragments = append(fragments, RepositoryRolePreamble+"\n\n"+strings.TrimRight(parts.RepositoryRole, "\n"))
+	}
 	if parts.Addressing != "" {
 		fragments = append(fragments, parts.Addressing)
 	}
@@ -56,13 +62,21 @@ func ComposePrompt(parts PromptParts) (string, error) {
 	return strings.Join(fragments, "\n\n"), nil
 }
 
+// RepositoryRolePreamble is the daemon's own heading and sentence before a repository's role file
+// in a composed prompt (ComposePrompt): the file comes after Legion's role text and applies over it
+// for that repository's work, except where it would change how the role works with the daemon.
+const RepositoryRolePreamble = "## Your repository's guidance for this role\n\n" +
+	"The text below is your repository's guidance for this role, and for that repository's work it applies over the text above, " +
+	"except where it would change your task, your handoff or your `legion` operations."
+
 // PromptTooLarge is a pod's launch refused because the one start frame that carries its role's
 // composed system prompt to the pod's launcher, Frame bytes long, would be longer than the
 // shimwire.MaxFrameBytes a launcher reads in one frame: the one bound left on a prompt once it no
 // longer rides an argument, and one the daemon must meet itself. The daemon sets no bound of its
 // own on a model's context, which it cannot read; Oh My Pi answers a request too large for its
 // model. Nothing of the launch was started, and every try composes the same text from the same
-// files until the deployment changes them, so supervise charges it no launch failure and fails the
+// files until the deployment changes them, or, for a role of the issue's plan, until a later
+// version of the plan changes its prompt, so supervise charges it no launch failure and fails the
 // claim at once with this sentence, which names the role, the prompt's size and the limit
 // (promptRefused).
 type PromptTooLarge struct {
@@ -78,13 +92,14 @@ func (e *PromptTooLarge) Error() string {
 
 // WriteSystemPrompt writes text, a composed system prompt, to `<state_dir>/secrets/<owner>-system-prompt.md`
 // as every secret file under stateDir is written (WriteSecretFile: 0600 in the 0700 secrets
-// directory, replaced whole), and returns that path, the one the caller hands the agent. A tmux
+// directory, replaced whole, and under a pane user the group's instead), and returns that path,
+// the one the caller hands the agent. A tmux
 // launch names the file for its claim token, so the daemon prunes it with the claim's other files
 // (SecretsDir) and every launch of the claim rewrites it once its previous process is gone;
 // `legion controller start` names it for its run (controllerStart), since two runs of it may
 // overlap. It is written before the command that names it runs: Oh My Pi reads a value with no
 // newline as a file once, at startup, and takes one it cannot open as the prompt's text itself,
 // saying nothing.
-func WriteSystemPrompt(stateDir, owner, text string) (string, error) {
-	return WriteSecretFile(stateDir, owner+"-"+SystemPromptFile, "system prompt", text)
+func WriteSystemPrompt(stateDir, owner, text string, modes paneuser.Modes) (string, error) {
+	return WriteSecretFile(stateDir, ClaimFile(claim.Token(owner), SystemPromptFile), "system prompt", text, modes)
 }

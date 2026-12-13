@@ -34,6 +34,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -49,13 +50,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -890,7 +891,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -938,7 +940,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1044,8 +1046,8 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	// The publisher owns the stream, as the server's does, so the intakes bind their durables.
-	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -1056,7 +1058,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1391,12 +1393,18 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 
 // relayedPool opens a test database and a store.Pool on it through a databaseRelay, and answers a
 // health probe through the relay before it returns, so the health pool holds one connection open
-// and a probe's failure once the relay freezes is the freeze's. The pool pings every connection it
-// hands out, as pgxpool pings one idle for over a second, so a connection taken once the relay has
-// frozen is held by a ping the frozen database never answers, without the test waiting out that
-// second. The pool closes when the test ends, after the relay has closed every connection through
-// it (cleanups run last registered first), so a probe still held by the frozen relay holds no
-// close; closing it again after closePool's row closed it does nothing.
+// and a probe's failure once the relay freezes is the freeze's. That probe is the health pool's
+// first read, and pays its cold dial: it waits for the database's answer up to the test's give-up,
+// not within the store's bound (store.HealthProbeTimeout), which the rows below test on fakes of
+// their own. A database that never answers the dial fails the test on the test database URL's own
+// connect_timeout (testdb.WithConnectDeadline), and one that answers the dial but never the read on
+// the open connection fails it at the probe's deadline, the test's give-up, with the probe's own
+// context.DeadlineExceeded. The pool pings every connection it hands out, as pgxpool pings one idle
+// for over a second, so a connection taken once the relay has frozen is held by a ping the frozen
+// database never answers, without the test waiting out that second. The pool closes when the test
+// ends, after the relay has closed every connection through it (cleanups run last registered
+// first), so a probe still held by the frozen relay holds no close; closing it again after
+// closePool's row closed it does nothing.
 func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -1420,7 +1428,7 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 		t.Fatalf("open a pool through the relay: %v", err)
 	}
 	pool = store.NewPool(opened)
-	if _, err := pool.Healthy(context.Background()); err != nil {
+	if _, err := pool.HealthyOnBy(context.Background(), clock.Real(), clock.DeadlineAt(testwait.GiveUpAt(t))); err != nil {
 		t.Fatalf("health probe through the relay: %v", err)
 	}
 	return pool, relay
@@ -1433,13 +1441,14 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 // deadline. TestHealthzAnswersWhilePostgresStopsAnswering holds the cold case, the probe's first
 // dial. The row warms the health connection through the relay (relayedPool), freezes the relay, and
 // runs the probe on context.Background(), which sets no deadline, through store.Pool.HealthyOn on a
-// clocktest.Fake: store.Pool.Healthy, which /healthz calls, is HealthyOn on clock.Real, and the
-// shutdown's probe calls HealthyOn on its bounds' clock, which shutdownProbes sets to clock.Real in
-// every process, so the bound the fake holds is the one a deployment's probe runs under, in both
-// callers. The row requires the probe to arm the store's bound and nothing else, to be still waiting
-// on the frozen connection a nanosecond before that bound, and to fail with context.DeadlineExceeded
-// once the fake reaches it. A store that bounds only the dial (the two seconds moved into the pool's
-// ConnectTimeout, say) arms nothing on the fake and fails the row at testwait's deadline. Its
+// clocktest.Fake: /healthz calls HealthyOnBy on clock.Real with the end dispatchHandler takes, which
+// main leaves at the zero value, the store's bound, and the shutdown's probe calls HealthyOn on its
+// bounds' clock, which shutdownProbes sets to clock.Real in every process, so both callers in a
+// deployment run under the bound the fake holds. The row requires the probe to arm the store's
+// bound and nothing else, to be still waiting on the frozen connection a nanosecond before that
+// bound, and to fail with context.DeadlineExceeded once the fake reaches it. A store that bounds
+// only the dial (the two seconds moved into the pool's ConnectTimeout, say) arms nothing on the
+// fake and fails the row at testwait's deadline. Its
 // verdict reads no clock (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The
 // probe waits on pgxpool's ping of the open connection, as /healthz's probe every few seconds does
 // once its connection has been idle for over a second.
@@ -1886,6 +1895,10 @@ type dispatchOptions struct {
 	// sets DISPATCH_NATS_DISABLED=1 instead, which is what every test but the multiprocess
 	// ones wants: they have no NATS to reach.
 	NATSURL string
+	// SkipProvision skips the harness's call to bustest.ProvisionStream.
+	SkipProvision bool
+	// BindPort makes Dispatch bind this port itself instead of inheriting a listening socket.
+	BindPort int
 	// SigningKey is DISPATCH_SIGNING_KEY, the HMAC key session cookies are signed with. Empty
 	// leaves it unset, so the process writes one of its own into its data dir.
 	SigningKey string
@@ -1929,6 +1942,7 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 // caller's environment, and a loopback port the kernel chose and the test holds from that moment,
 // which the process inherits as DISPATCH_LISTEN_FD and serves on, so no other program can take the
 // port before it serves. DISPATCH_PORT names the same port, which Dispatch checks against the socket.
+// BindPort instead lets a test prove the process never tries to bind.
 // A process whose Env names ENVOY_URL and neither of Dispatch's identity settings presents an
 // identity of its own at that listener, as a deployment does: without one Dispatch refuses every
 // send (envoy.ErrNoListenerIdentity). Its ENVOY_ACCOUNT_TOKEN_FILE holds any token, since the
@@ -1958,7 +1972,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		webDist = home
 	}
 	cmd := exec.Command(binary)
-	held := cmdtest.HoldPort(t)
+	port := options.BindPort
+	var held *cmdtest.HeldPort
+	if port == 0 {
+		held = cmdtest.HoldPort(t)
+		port = held.Port
+	}
 	cmd.Dir = home
 	environment := map[string]string{
 		"HOME":                             home,
@@ -1969,7 +1988,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
-		"DISPATCH_PORT":                    strconv.Itoa(held.Port),
+		"DISPATCH_PORT":                    strconv.Itoa(port),
 		"DISPATCH_WEB_DIST":                webDist,
 		"DISPATCH_TEST_HOOKS":              "1",
 		// Both thresholds, so the stall warning arrives and repeats inside a test's patience
@@ -1981,6 +2000,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
 		environment["NATS_URLS"] = options.NATSURL
+		if !options.SkipProvision {
+			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
+		}
 	}
 	if options.SigningKey != "" {
 		environment["DISPATCH_SIGNING_KEY"] = options.SigningKey
@@ -2004,7 +2026,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	if held != nil {
+		held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	}
 	// Sorted, so a failure's process listing and a test's own log read the same whichever run
 	// printed them: Go's map iteration order is not.
 	slices.Sort(cmd.Env)
@@ -2018,7 +2042,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: held.Port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -2221,11 +2245,24 @@ func (a httpAnswer) String() string {
 // call sends body as the test's login and requires status, returning the response body.
 func (p *dispatchProcess) call(t *testing.T, method, path, body string, status int) []byte {
 	t.Helper()
-	answer := p.send(t, method, path, body, asUser(dispatchTestLogin))
-	if answer.status != status {
-		t.Fatalf("%s %s: status %d, want %d: %s", method, path, answer.status, status, answer.body)
+	answer, err := p.tryCall(method, path, body, status)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return answer.body
+	return answer
+}
+
+// tryCall is call for a goroutine other than the test's: it answers a transport error, or a status
+// other than status with the body, as its error, and never fails the test.
+func (p *dispatchProcess) tryCall(method, path, body string, status int) ([]byte, error) {
+	answer, err := p.trySend(method, path, body, asUser(dispatchTestLogin))
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	if answer.status != status {
+		return nil, fmt.Errorf("%s %s: status %d, want %d: %s", method, path, answer.status, status, answer.body)
+	}
+	return answer.body, nil
 }
 
 // send is trySend on the test's goroutine: a process it cannot reach fails the test.
@@ -2371,6 +2408,9 @@ func (p *dispatchProcess) openEditor(t *testing.T, artifactID, want string) *doc
 func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want string) *docstest.Peer {
 	t.Helper()
 	editor := docstest.Dial(t, p.documentURL(artifactID), http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
+	if _, err := editor.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+		t.Fatalf("authenticate %s's editor: %v:\n%s", login, err, p.Output.String())
+	}
 	if err := editor.AwaitText(t, markdown, want); err != nil {
 		t.Fatalf("%v:\n%s", err, p.Output.String())
 	}

@@ -79,6 +79,7 @@ case $1 in
         fsync | full_page_writes | synchronous_commit) value=off ;;
         max_connections) value=1030 ;;
         max_prepared_transactions) value=10 ;;
+        pg_textsearch.compress_segments) value=off ;;
         shared_memory_size) value=171MB ;;
         log_error_verbosity) value=default ;;
         *) echo "fake docker: no setting $setting" >&2; exit 2 ;;
@@ -124,13 +125,13 @@ run_script() {
 # run [VAR=value ...] -- <arguments>: run_script with the script beside this file.
 run() { run_script "$script" "$@"; }
 
-all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1030 max_prepared_transactions=10 shm_size=1073741824"
+all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1030 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
 
 echo "case: --command prints the server's command line"
 run -- --command
 check "exits 0" "$(is "$status" 0)"
 check "prints postgres and one -c per setting, in the read-back's order" \
-  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10")"
+  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a server on every setting, with a 1 GiB /dev/shm"
@@ -143,7 +144,7 @@ check "then prints the service, the container, each value as read and the shared
 check "reads every setting in one docker exec, and the shm size in one docker inspect" \
   "$(is "$(grep -c '' <<<"$calls")" 2)"
 check "asks the named container with show" \
-  "$(contains "$calls" '^exec c0ffee psql -U postgres -XAt -v ON_ERROR_STOP=1 -c show fsync .* -c show max_prepared_transactions -c show shared_memory_size$')"
+  "$(contains "$calls" '^exec c0ffee psql -U postgres -XAt -v ON_ERROR_STOP=1 -c show fsync .* -c show max_prepared_transactions -c show pg_textsearch.compress_segments -c show shared_memory_size$')"
 check "and inspects that container's /dev/shm" \
   "$(contains "$calls" '^inspect --format {{.HostConfig.ShmSize}} c0ffee$')"
 
@@ -166,6 +167,13 @@ run FAKE_PG_VALUES=synchronous_commit=on -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the setting, what it read and what it wants" \
   "$(contains "$out" '^::error::the Postgres service postgres reports synchronous_commit=on, not off$')"
+check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
+
+echo "case: a server whose command: line leaves out pg_textsearch.compress_segments, so it compresses segments"
+run FAKE_PG_VALUES=pg_textsearch.compress_segments=on -- c0ffee postgres
+check "exits 1" "$(is "$status" 1)"
+check "names the setting, what it read and what it wants" \
+  "$(contains "$out" '^::error::the Postgres service postgres reports pg_textsearch.compress_segments=on, not off$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
 echo "case: a server off two settings, as a service with no command: line runs"
@@ -193,7 +201,7 @@ echo "case: an answer with a line missing"
 run FAKE_PG_LINES=3 -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "says how many lines it read for how many settings" \
-  "$(contains "$out" '^::error::postgres: the server in c0ffee answered 3 lines for 6 settings')"
+  "$(contains "$out" '^::error::postgres: the server in c0ffee answered 3 lines for 7 settings')"
 check "prints no read-back line" "$(is "$(contains "$out" '^postgres: c0ffee:')" false)"
 
 echo "case: a docker inspect that fails"

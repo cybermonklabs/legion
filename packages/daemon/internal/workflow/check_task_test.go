@@ -203,20 +203,19 @@ func TestTheCheckTaskAsksForAWakeOnEveryPendingButTheLastLooks(t *testing.T) {
 	}
 }
 
-// A defect a look finds is routed as the tester's prompt routes it (prompts/go/tester.md) and as
-// skill://legion-worker/references/findings.md says. A fail of the issue's own requirement starts
-// the issue's next change and goes to no controller; a defect outside the issue goes as that
-// reference says, and the task names the reference rather than a route of its own. The task is the
-// text in front of the tester at every look, so a task that sent every such defect to the tester's
-// own controller, or that kept the ask for a decision alone, would overrule the prompt it comes
-// with.
+// A defect a look finds is routed as the tester's role prompt routes it. A fail of the issue's
+// own requirement starts the issue's next change and goes to no controller; a defect outside the
+// issue goes as that prompt says, and the task names the prompt rather than a route of its own.
+// The task is the text in front of the tester at every look, so a task that sent every such defect
+// to the tester's own controller, or that kept the ask for a decision alone, would overrule the
+// prompt it comes with.
 func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 	t.Parallel()
 	for _, last := range []bool{false, true} {
 		task := checkTaskFor(wakeMerge, "merge-43", last)
 		for _, want := range []string{
 			"A fail starts the next change of this issue, so send it to no controller.",
-			"A defect outside this issue still goes as skill://legion-worker/references/findings.md says.",
+			"A defect outside this issue goes as your role prompt says for a defect outside the change.",
 			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
 		} {
 			if !strings.Contains(task, want) {
@@ -329,7 +328,7 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			line := lines[at]
 			for _, want := range []string{"The newest read of the Verification document is not usable", unread, "The daemon asked for a fresh read of the checks.",
 				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check", "names no ci_check",
-				"Record a production or graph check's result at the commit of the build the live system runs, which holds merge commit merge-43.",
+				"Record a production or graph check's result at the commit dispatch results names as its program's deploy, which must hold merge commit merge-43.",
 				"Record any other check's result at a commit of the merge's branch that holds merge commit merge-43."} {
 				if !strings.Contains(line, want) {
 					t.Fatalf("the task's line of a read that is not usable (last %t) = %q, want it to say %q", last, line, want)

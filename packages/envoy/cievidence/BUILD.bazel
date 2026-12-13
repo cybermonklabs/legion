@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cievidence",
+    srcs = [
+        "conclusion.go",
+        "names.go",
+        "order.go",
+        "record.go",
+        "revision.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cievidence",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "cievidence_test",
+    srcs = [
+        "conclusion_table_test.go",
+        "conclusion_test.go",
+        "names_test.go",
+        "order_test.go",
+        "record_test.go",
+        "revision_test.go",
+    ],
+    data = [
+        # The inventories parse the module's Go files: ciRun of results_ci.go, internal/bus's name
+        # of the CI store, githubapp's aliases and every non-test Go file outside this package.
+        "//packages/envoy:go_tree",  # keep
+    ],
+    embed = [":cievidence"],
+)

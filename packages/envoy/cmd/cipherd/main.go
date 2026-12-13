@@ -382,8 +382,9 @@ func main() {
 
 	// The secret store, opened by its registry entry and logged with how it signs in, so an
 	// operator reads it from the log: the AWS SDK's credential chain, Application Default
-	// Credentials, or the memory secrets file.
-	opened, err := storeBackend.OpenStore(ctx, cfg.Secrets)
+	// Credentials, or the memory secrets file. It is lent the broker's logger, the database every
+	// replica shares, where a store keeps what all of them count together, and the broker's clock.
+	opened, err := storeBackend.OpenStore(ctx, cfg.Secrets, secretstore.OpenEnv{Log: slog.Default(), Database: st.SecretStoreDatabase(), Now: time.Now})
 	fatal(err)
 	if opened.Close != nil {
 		defer opened.Close()
@@ -1220,7 +1221,7 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
+// the fourteen BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
 // access's one, the proxy chain's three and the judge's one, unless the store is a development
 // store and so this is a local run, as the port-0 refusal above does and for the same reason: each
 // points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
@@ -1242,6 +1243,9 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", cfg.AirlockTestGoogleTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", cfg.AirlockTestAnthropicTokenURL != ""},
 		{"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL", cfg.AirlockTestIAMCredentialsURL != ""},
+		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", cfg.AirlockTestKubernetesAddress != ""},
+		{"BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE", cfg.AirlockTestKubernetesTokenFile != ""},
+		{"BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE", cfg.AirlockTestKubernetesCAFile != ""},
 		{"BROKER_AIRLOCK_TEST_DIAL_ALLOW", len(cfg.AirlockTestDialAllow) > 0},
 		{"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE", cfg.AirlockTestUpstreamCAFile != ""},
 		{"BROKER_AIRLOCK_TEST_RESOLVE", len(cfg.AirlockTestResolve) > 0},
@@ -1575,8 +1579,9 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // the profiles file is released as placeholders (the machine reads the airlock's rules from the
 // live policy), and every such release carries the proxy's URL and the authority's roots as they
 // are at that release (ReleaseRoots), since a pod on a pool learns its root from its first
-// intermediate. retry is the one retry policy and
-// process-wide retry budget of the three minters that call an upstream over HTTP (main's is
+// intermediate. retry is the one retry policy and process-wide retry budget of the four minters
+// that retry a call over HTTP: the GitHub App, Google login and google-service-account minters,
+// and the azure-login minter's calls to the cluster's Kubernetes API (main's is
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
 // holds the one pointer, which typeMinters' copies keep. dispatch is the broker's one read of
@@ -1597,13 +1602,15 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount: cfg.ServicesByAccount,
 		ServiceEnrollers:  cfg.ServiceEnrollers,
 		PodOperators:      cfg.PodOperators,
-		// The three types whose minter calls an endpoint of its own carry the local stack's
-		// stand-in endpoints when it named them, and the real ones otherwise: a minter left
-		// zero mints against GitHub, Google and Anthropic themselves.
+		AzureLoginSecret:  cfg.AzureLoginSecret,
+		// Each type whose minter calls an endpoint the local stack stands in for carries that
+		// stand-in when the stack named it, and the real one otherwise: a minter left zero mints
+		// against GitHub, Google and Anthropic themselves, and the azure-login minter reaches the
+		// cluster's API as its pod does (azureKubernetes).
 		Minters: typeMinters(
 			githubApp,
 			secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
-			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret},
+			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
 			// The google-service-account minter takes the deployment's binding of each such
 			// secret to the one account it may mint for (BROKER_SERVICE_ACCOUNT_SECRETS): the
 			// broker holds Token Creator on every bound account, so the binding and not the
@@ -1655,6 +1662,36 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		m.Assignees = dispatch
 	}
 	return m
+}
+
+// azureKubernetes is the cluster API the azure-login minter's TokenRequest mints are made at. In
+// a pod it is the cluster's own: the address in KUBERNETES_SERVICE_HOST and
+// KUBERNETES_SERVICE_PORT, read from the process's environment at each mint, and the token and CA
+// Kubernetes mounts in every pod, which the two file settings, empty outside a local stack, leave
+// in place. A local stack names a stand-in cluster: BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS
+// answers those two names in place of the environment, since its broker keeps
+// KUBERNETES_SERVICE_HOST empty (a broker that reads it set runs in a cluster, and then requires
+// BROKER_AIRLOCK_CLUSTER_RANGES for a profiles file that declares a kind or a dpop block), and
+// BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE and BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE name the
+// stand-in's pod token and CA. A production start refuses all three
+// (refuseAirlockTestSettingsInProduction).
+func azureKubernetes(cfg config.Config) *secrets.KubernetesAPI {
+	api := &secrets.KubernetesAPI{Getenv: os.Getenv, TokenFile: cfg.AirlockTestKubernetesTokenFile, CAFile: cfg.AirlockTestKubernetesCAFile}
+	if cfg.AirlockTestKubernetesAddress == "" {
+		return api
+	}
+	// Load held the address to a host and a port (config.parseAirlockTestKubernetesAddress).
+	host, port, _ := net.SplitHostPort(cfg.AirlockTestKubernetesAddress)
+	api.Getenv = func(name string) string {
+		switch name {
+		case "KUBERNETES_SERVICE_HOST":
+			return host
+		case "KUBERNETES_SERVICE_PORT":
+			return port
+		}
+		return os.Getenv(name)
+	}
+	return api
 }
 
 // projectAccessHTTPClient is the HTTP client the broker reads Dispatch's project access with: Go's
@@ -1908,7 +1945,7 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given
 // no binding at all mints no secret of that type. The google-service-account and
 // anthropic-federation minters are pointers: a method value would otherwise copy the credentials
-// each caches away from the minter every later mint reads. The other two are copied, and each
+// each caches away from the minter every later mint reads. The other three are copied, and each
 // Retry they hold is a pointer, so minters given one Retry still draw from its one budget. The
 // github-installations minter takes no setting and calls no endpoint: it reads the tokens the
 // secret stores, so it is built here.

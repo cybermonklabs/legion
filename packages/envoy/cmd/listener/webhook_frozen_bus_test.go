@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -52,6 +53,7 @@ func connectWebhookBus(t *testing.T, uri string, opts ...bus.ConnectOption) *bus
 	if err != nil {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
 }
@@ -134,11 +136,13 @@ func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts
 	return err
 }
 
-// A check_suite or check_run delivery writes its commit's CI record, and nats.go's KV reads and
-// writes take no context and wait out the JetStream MaxWait (10 s), as long as GitHub's own wait for
-// an answer. On a bus that went silent without closing the connection the delivery must still get
-// the answer a record that failed always got, 503, inside the CI store's 4 s record wait. The
-// negative control is a delivery recorded on the same store before the freeze.
+// A check_suite or check_run delivery writes its commit's CI record. The write's read goes through
+// nats.go's legacy KV handle, which takes no context and waits out the JetStream MaxWait (10 s), as
+// long as GitHub's own wait for an answer; its create or update is sent under the write's context
+// (bus.KeyValue.CreateWithin, UpdateWithin). On a bus that went silent without closing the
+// connection the delivery must still get the answer a record that failed always got, 503, inside
+// the CI store's 4 s record wait. The negative control is a delivery recorded on the same store
+// before the freeze.
 func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	t.Parallel()
 	if wait := cistore.RecordWait; wait <= 0 || wait >= githubRecordWithin {

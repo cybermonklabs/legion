@@ -35,6 +35,7 @@
       "artifact-dry-run.e2e.ts": 1.22,
       "artifacts.e2e.ts": 4.01,
       "ask-answer-area.e2e.ts": 4.47,
+      "ask-back-one-press.e2e.ts": 1.07,
       "ask-blocks-paste.e2e.ts": 3.25,
       "ask-blocks.e2e.ts": 4.88,
       "ask-body-today.e2e.ts": 16.13,
@@ -111,7 +112,7 @@
       "header-only-table.e2e.ts": 5.4,
       "heavy-streamed-turn.e2e.ts": 6.12,
       "held-sends.e2e.ts": 2.66,
-      "inbox-answer-dismisses.e2e.ts": 11.15,
+      "inbox-answer-dismisses.e2e.ts": 13.06,
       "inbox-approval-message.e2e.ts": 2.71,
       "inbox-cli.e2e.ts": 7.75,
       "inbox-compose.e2e.ts": 10.52,
@@ -129,6 +130,7 @@
       "inbox-thread-error.e2e.ts": 4.73,
       "inbox-thread-order.e2e.ts": 30.39,
       "inbox-thread-pane.e2e.ts": 3.06,
+      "inbox-thread-type.e2e.ts": 13.8,
       "inbox-threads.e2e.ts": 6.03,
       "inbox-turn-heads.e2e.ts": 2.71,
       "inbox-view.e2e.ts": 5.85,
@@ -420,7 +422,6 @@
       "keyboard-palette.stub.e2e.ts": 2.42,
       "keyboard.stub.e2e.ts": 2.7,
       "layout-measure.stub.e2e.ts": 0.86,
-      "layout-rule.stub.e2e.ts": 23.26,
       "layout.stub.e2e.ts": 3.36,
       "leaf-marks.stub.e2e.ts": 2.15,
       "machines.stub.e2e.ts": 1.97,
@@ -438,6 +439,9 @@
       "theme.stub.e2e.ts": 6.21,
       "threads-order.stub.e2e.ts": 3.72,
       "unknown-directive.stub.e2e.ts": 3.51
+    },
+    "stub-layout": {
+      "layout-rule.stub.e2e.ts": 23.26
     },
     "stub-phone": {
       "agent-name.stub.e2e.ts": 2.33,
@@ -501,7 +505,8 @@
     "firefox-alone": 1.37,
     "firefox-download-navigation": 6.11,
     "iphone": 3.56,
-    "stub": 2.73,
+    "stub": 2.37,
+    "stub-layout": 10.64,
     "stub-phone": 2.46,
     "webkit": 10.38,
     "webkit-alone": 1.96,
@@ -1064,6 +1069,38 @@
         "the Conversation tab's copy of an ask, and the reply box under an answered ask, send a picked session @phone": 4.18,
         "the open picker owns the arrows and Enter inside an Inbox ask card @phone": 2.84
       },
+      "ask-back-one-press.e2e.ts": {
+        "in the Inbox's reading column at 1280 px a kept answer whose new send Dispatch refuses keeps its pick, and its action answers": 1.58,
+        "in the Inbox's reading column at 1280 px a question with no options keeps Answer, and b and the menu's Ask back send the box at once": 0.7,
+        "in the Inbox's reading column at 1280 px a stopped question back stays held across reload": 35,
+        "in the Inbox's reading column at 1280 px an approval request's Reply asks back in one press": 0.8,
+        "in the Inbox's reading column at 390 px a kept answer whose new send Dispatch refuses keeps its pick, and its action answers": 1.63,
+        "in the Inbox's reading column at 390 px a question with no options keeps Answer, and b and the menu's Ask back send the box at once": 0.62,
+        "in the Inbox's reading column at 390 px a stopped question back stays held across reload": 35,
+        "in the Inbox's reading column at 390 px an approval request's Reply asks back in one press": 0.85,
+        "on the conversation at 1280 px a question with options asks back in one press until an option is picked": 1.1,
+        "on the conversation at 1280 px an approval request asks back in one press until Approve is picked": 1,
+        "on the conversation at 1280 px b over a picked option asks back in one press": 1.07,
+        "on the conversation at 390 px a question with options asks back in one press until an option is picked": 1.2,
+        "on the conversation at 390 px an approval request asks back in one press until Approve is picked": 1.2,
+        "on the conversation at 390 px b over a picked option asks back in one press": 1.05,
+        "on the inbox row at 1280 px a question with options asks back in one press until an option is picked": 1,
+        "on the inbox row at 1280 px an approval request asks back in one press until Approve is picked": 1.1,
+        "on the inbox row at 1280 px b over a picked option asks back in one press": 1.12,
+        "on the inbox row at 390 px a question with options asks back in one press until an option is picked": 1.1,
+        "on the inbox row at 390 px an approval request asks back in one press until Approve is picked": 1.3,
+        "on the inbox row at 390 px b over a picked option asks back in one press": 0.99,
+        "on the margin at 1280 px a question with options asks back in one press until an option is picked": 1.2,
+        "on the margin at 1280 px an approval request asks back in one press until Approve is picked": 1.1,
+        "on the margin at 1280 px b over a picked option asks back in one press": 1.23,
+        "on the margin at 390 px a question with options asks back in one press until an option is picked": 1.5,
+        "on the margin at 390 px an approval request asks back in one press until Approve is picked": 1.2,
+        "on the margin at 390 px b over a picked option asks back in one press": 1.2,
+        "on the reading pane at 1280 px a question with options asks back in one press until an option is picked": 1,
+        "on the reading pane at 1280 px b over a picked option asks back in one press": 1.09,
+        "on the reading pane at 390 px a question with options asks back in one press until an option is picked": 1.3,
+        "on the reading pane at 390 px b over a picked option asks back in one press": 0.92
+      },
       "ask-blocks-paste.e2e.ts": {
         "\"- x\\n- y\\n\" pasted as plain text at the end of text stores \"End.x\\n\\n- y\\n\"": 2.83,
         "\"Alpha\\n\\nBravo\\n\" pasted as plain text at the start of text stores \"Alpha\\n\\nBravoEnd.\\n\"": 2.87,
@@ -1138,7 +1175,7 @@
       "ask-card-menu.e2e.ts": {
         "a question handed on names who handed it on and when, and whose turn it is": 2.59,
         "an approval request's chevron opens Ask back, Hand this question to and Define; r does nothing, n opens New message, and d defines": 3.59,
-        "b keeps the text, Ask back sends it as a comment with either modified Enter, and Escape answers again": 3.47,
+        "b sends the box as a comment at once, and the action's own send takes either modified Enter": 3.47,
         "in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks none": 3.07,
         "inside the answer box the card's keys type text": 2.31,
         "on an issue page 2 picks the card's second option with the card in hand, and sets the priority without it": 3.27,
@@ -1152,7 +1189,7 @@
         "on the thread record the card's one split button holds every action, and its keys act": 6.86,
         "the chevron beside the asking agent's name opens the Reaches list, whose Unfollow and Unsubscribe take a session off": 3.23,
         "the shortcut help lists the card's keys under one heading, and the command bar lists them for the card in hand": 4.63,
-        "with a definition open and the box asking back, Escape closes the definition, then answers again, then goes back to the row": 2.58,
+        "with a definition open, Escape closes the definition, then goes back to the row": 2.58,
         "with the card in hand on the conversation, Enter puts the cursor in the answer box": 2.95,
         "with the card in hand on the dashboard tab, Enter puts the cursor in the answer box": 3.13,
         "with the card in hand on the decision block, Enter puts the cursor in the answer box": 3.71,
@@ -1169,7 +1206,7 @@
         "a reply under an answered ask quotes into its thread's reply box, and a reply in an open ask's thread into the ask's answer box with no Define": 2.81,
         "an agent thread read in the Inbox quotes into its composer": 2.6,
         "in the Inbox the bar over an ask's question and first option offers Quote reply and Define, and both quote each shown block in Markdown": 2.36,
-        "on an issue's page Quote reply opens a compact card's box, follows typed text, leaves Answer as the typed line does, and quotes while an answer is changed": 3.39,
+        "on an issue's page Quote reply opens a compact card's box, follows typed text, leaves Ask back as the typed line does, and quotes while an answer is changed": 3.39,
         "on an issue's page d defines the words of an ask's question selected with the mouse": 3.08,
         "on the Dashboard tab a thread item's comment quotes into its reply box, its message into the composer that replies to it, and an open question into its answer box": 3.74,
         "on the new issue page's opened thread record a comment and a message quote into the box at its foot, and an open question into its answer box": 6.26,
@@ -1788,8 +1825,9 @@
         "an Agents row send refused while the reader is on the Inbox is there on the return": 2.75
       },
       "inbox-answer-dismisses.e2e.ts": {
-        "an answer or a reply takes the thread out of the Inbox until somebody else writes": 11.27,
-        "the focus after an own Send goes to the column's own stop": 11.04
+        "an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at 1280 px": 14.46,
+        "an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at 390 px": 13.67,
+        "the focus after an own Answer goes to the column's own stop, and after an own reply stays on its Send": 11.04
       },
       "inbox-approval-message.e2e.ts": {
         "a reply typed in the approval pane and not sent is not read as a reply to a question that opened again": 3.67,
@@ -1935,6 +1973,10 @@
         "a reply the session takes as its own turn says so and links the live view": 1.94,
         "a thread of six read replies folds the oldest four and ends in its reply box": 2.52,
         "the pane opens an anchored thread's document at its section, quote lit, thread under its block": 2.7
+      },
+      "inbox-thread-type.e2e.ts": {
+        "Mark all read under Question marks the answered question's thread alone, and under Comment and Message marks those two threads and no ask's": 4.6,
+        "each thread row takes the type of the item its thread starts from, in the Type filter, its counts and its bands, in the Inbox and the Dismissed view, and /replies opens Comment and Message": 9.2
       },
       "inbox-threads.e2e.ts": {
         "a long reply shows whole in the reading pane and on a card @phone": 3.99,
@@ -3366,7 +3408,7 @@
         "the Delivery page's facet parameters open the pull requests they name": 11.02,
         "the Delivery page's measures table keeps the height of its rows from before the shared table markup, at 1440": 1.98,
         "the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held @firefox @webkit": 3.77,
-        "the Inbox's Type list draws no count for the thread kinds while the thread read is out or refused @firefox @webkit": 5.87,
+        "the Inbox's Type list draws no count for any type while the thread read is out or refused @firefox @webkit": 5.87,
         "the Inbox's agent narrowing draws the shared chip, as the row's other narrowings do": 2.34,
         "the four parameters this change adds ride in the address and survive a reload, and the drawer writes none": 11.29,
         "the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit": 2.28,
@@ -3749,7 +3791,7 @@
         "offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @firefox @webkit": 73.26,
         "the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails @firefox @webkit": 7.63,
         "the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held @firefox @webkit": 6.81,
-        "the Inbox's Type list draws no count for the thread kinds while the thread read is out or refused @firefox @webkit": 5.3,
+        "the Inbox's Type list draws no count for any type while the thread read is out or refused @firefox @webkit": 5.3,
         "the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit": 3.63,
         "the project List's header filters draw no count while the closed issues they count are out @firefox @webkit": 6.18,
         "with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @firefox @webkit": 12.37,
@@ -3964,11 +4006,11 @@
         "on a phone, tapping a reference follows it and never shows a card @phone @phone-only": 2.71
       },
       "inbox-answer-dismisses.e2e.ts": {
-        "a reply removed by a live read waits for its own response on a phone @phone @phone-only": 2.73
+        "a reply keeps its row and its reading view on a phone while its response is held @phone @phone-only": 2.73
       },
       "inbox-dismiss.e2e.ts": {
         "on a phone a refused Dismiss is visible below the selection bar @phone @phone-only": 2.84,
-        "on a phone a row is marked from its short row, a thread's reply takes it out and another's Dismiss in the reading view its row opens @phone @phone-only": 3.62
+        "on a phone a row is marked from its short row, a thread's reply keeps it and another's Dismiss in the reading view its row opens @phone @phone-only": 3.62
       },
       "inbox-mark-all.e2e.ts": {
         "the drawer's Mark all read clears the same counts and keeps its rows @phone": 7.25
@@ -4390,45 +4432,6 @@
         "the layout measure reports nothing of what the rule allows @pr": 0.29,
         "the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's @pr": 3.03
       },
-      "layout-rule.stub.e2e.ts": {
-        "agent-artifact breaks no layout rule from 360 to 1920 px @pr": 8.07,
-        "agent-live breaks no layout rule from 360 to 1920 px @pr": 12.1,
-        "agent-workspace breaks no layout rule from 360 to 1920 px @pr": 6.81,
-        "agents breaks no layout rule from 360 to 1920 px @pr": 45.08,
-        "answers breaks no layout rule from 360 to 1920 px @pr": 7.87,
-        "broadcast breaks no layout rule from 360 to 1920 px @pr": 7.37,
-        "broadcasts breaks no layout rule from 360 to 1920 px @pr": 8.23,
-        "credentials-machine breaks no layout rule from 360 to 1920 px @pr": 10.16,
-        "delivery breaks no layout rule from 360 to 1920 px @pr": 31.62,
-        "inbox breaks no layout rule from 360 to 1920 px @pr": 47.12,
-        "issue-activity breaks no layout rule from 360 to 1920 px @pr": 42.14,
-        "issue-artifact breaks no layout rule from 360 to 1920 px @pr": 46.57,
-        "issue-artifacts breaks no layout rule from 360 to 1920 px @pr": 43.99,
-        "issue-children breaks no layout rule from 360 to 1920 px @pr": 45.13,
-        "issue-conversation breaks no layout rule from 360 to 1920 px @pr": 44.88,
-        "issue-dashboard breaks no layout rule from 360 to 1920 px @pr": 59.36,
-        "issue-decisions breaks no layout rule from 360 to 1920 px @pr": 41.82,
-        "issue-plan breaks no layout rule from 360 to 1920 px @pr": 47.33,
-        "issue-spec breaks no layout rule from 360 to 1920 px @pr": 48.35,
-        "issue-spec-outline breaks no layout rule from 360 to 1920 px @pr": 12.96,
-        "issue-verification breaks no layout rule from 360 to 1920 px @pr": 50.66,
-        "machine breaks no layout rule from 360 to 1920 px @pr": 7.78,
-        "machines breaks no layout rule from 360 to 1920 px @pr": 8.55,
-        "not-found breaks no layout rule from 360 to 1920 px @pr": 6.1,
-        "person breaks no layout rule from 360 to 1920 px @pr": 8.95,
-        "pipeline breaks no layout rule from 360 to 1920 px @pr": 9.23,
-        "priorities breaks no layout rule from 360 to 1920 px @pr": 8.13,
-        "priorities-backlog breaks no layout rule from 360 to 1920 px @pr": 9.15,
-        "priorities-in-flight breaks no layout rule from 360 to 1920 px @pr": 10.64,
-        "priority breaks no layout rule from 360 to 1920 px @pr": 25.03,
-        "project breaks no layout rule from 360 to 1920 px @pr": 9.3,
-        "project-architecture breaks no layout rule from 360 to 1920 px @pr": 9.14,
-        "project-board breaks no layout rule from 360 to 1920 px @pr": 19.53,
-        "project-document breaks no layout rule from 360 to 1920 px @pr": 9.92,
-        "project-documents breaks no layout rule from 360 to 1920 px @pr": 8.81,
-        "project-issues breaks no layout rule from 360 to 1920 px @pr": 33.04,
-        "settings breaks no layout rule from 360 to 1920 px @pr": 9.77
-      },
       "layout.stub.e2e.ts": {
         "a comment deep link keeps the compact review-panel toggle hit-testable @pr": 3.08,
         "tablet keeps the Conversation readable and exposes the review sheet @pr": 3.64
@@ -4511,6 +4514,47 @@
       },
       "unknown-directive.stub.e2e.ts": {
         "Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark @pr": 3.51
+      }
+    },
+    "stub-layout": {
+      "layout-rule.stub.e2e.ts": {
+        "agent-artifact breaks no layout rule from 360 to 1920 px @pr": 8.07,
+        "agent-live breaks no layout rule from 360 to 1920 px @pr": 12.1,
+        "agent-workspace breaks no layout rule from 360 to 1920 px @pr": 6.81,
+        "agents breaks no layout rule from 360 to 1920 px @pr": 45.08,
+        "answers breaks no layout rule from 360 to 1920 px @pr": 7.87,
+        "broadcast breaks no layout rule from 360 to 1920 px @pr": 7.37,
+        "broadcasts breaks no layout rule from 360 to 1920 px @pr": 8.23,
+        "credentials-machine breaks no layout rule from 360 to 1920 px @pr": 10.16,
+        "delivery breaks no layout rule from 360 to 1920 px @pr": 31.62,
+        "inbox breaks no layout rule from 360 to 1920 px @pr": 47.12,
+        "issue-activity breaks no layout rule from 360 to 1920 px @pr": 42.14,
+        "issue-artifact breaks no layout rule from 360 to 1920 px @pr": 46.57,
+        "issue-artifacts breaks no layout rule from 360 to 1920 px @pr": 43.99,
+        "issue-children breaks no layout rule from 360 to 1920 px @pr": 45.13,
+        "issue-conversation breaks no layout rule from 360 to 1920 px @pr": 44.88,
+        "issue-dashboard breaks no layout rule from 360 to 1920 px @pr": 59.36,
+        "issue-decisions breaks no layout rule from 360 to 1920 px @pr": 41.82,
+        "issue-plan breaks no layout rule from 360 to 1920 px @pr": 47.33,
+        "issue-spec breaks no layout rule from 360 to 1920 px @pr": 48.35,
+        "issue-spec-outline breaks no layout rule from 360 to 1920 px @pr": 12.96,
+        "issue-verification breaks no layout rule from 360 to 1920 px @pr": 50.66,
+        "machine breaks no layout rule from 360 to 1920 px @pr": 7.78,
+        "machines breaks no layout rule from 360 to 1920 px @pr": 8.55,
+        "not-found breaks no layout rule from 360 to 1920 px @pr": 6.1,
+        "person breaks no layout rule from 360 to 1920 px @pr": 8.95,
+        "pipeline breaks no layout rule from 360 to 1920 px @pr": 9.23,
+        "priorities breaks no layout rule from 360 to 1920 px @pr": 8.13,
+        "priorities-backlog breaks no layout rule from 360 to 1920 px @pr": 9.15,
+        "priorities-in-flight breaks no layout rule from 360 to 1920 px @pr": 10.64,
+        "priority breaks no layout rule from 360 to 1920 px @pr": 25.03,
+        "project breaks no layout rule from 360 to 1920 px @pr": 9.3,
+        "project-architecture breaks no layout rule from 360 to 1920 px @pr": 9.14,
+        "project-board breaks no layout rule from 360 to 1920 px @pr": 19.53,
+        "project-document breaks no layout rule from 360 to 1920 px @pr": 9.92,
+        "project-documents breaks no layout rule from 360 to 1920 px @pr": 8.81,
+        "project-issues breaks no layout rule from 360 to 1920 px @pr": 33.04,
+        "settings breaks no layout rule from 360 to 1920 px @pr": 9.77
       }
     },
     "stub-phone": {
@@ -4715,7 +4759,7 @@
         "offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @firefox @webkit": 73.07,
         "the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails @firefox @webkit": 9.94,
         "the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held @firefox @webkit": 9.8,
-        "the Inbox's Type list draws no count for the thread kinds while the thread read is out or refused @firefox @webkit": 11.72,
+        "the Inbox's Type list draws no count for any type while the thread read is out or refused @firefox @webkit": 11.72,
         "the project List's Claimed by filter draws no count of the lapsed claims before the agent list answers @firefox @webkit": 4.99,
         "the project List's header filters draw no count while the closed issues they count are out @firefox @webkit": 7.19,
         "with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @firefox @webkit": 10.24,
@@ -4805,7 +4849,7 @@
     }
   },
   "source": {
-    "command": "bun e2e/tools/shard-weights.ts --main 28; the first project-default-assignee.e2e.ts row carries the weight main's reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes",
+    "command": "bun e2e/tools/shard-weights.ts --main 28; the first project-default-assignee.e2e.ts row carries the weight main's reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes; the layout-rule.stub.e2e.ts rows and file are under stub-layout with the seconds main's reports measured for them under stub, and the stub and stub-layout medians are each read over that project's own rows",
     "read": "2026-12-08T15:26:50.907Z",
     "runs": [
       {

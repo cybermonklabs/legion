@@ -40,8 +40,10 @@ import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type
 import { gatedWrite, uploadIsDocument } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
+import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
+import { withWriteRecipients } from "../dispatch-commands/results";
 import type { ExecFn } from "../dispatch-cwd";
 import {
   type DispatchToolResult,
@@ -218,7 +220,7 @@ function executeAsk(args: Record<string, unknown>, fetchImpl: typeof fetch) {
 }
 
 const architectureComponentsGuidance =
-  'Project LEGION has an architecture model, but this issue is not linked to any of its current components. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Project LEGION has an architecture model, but this issue is not linked to any of its current components. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** A new issue's result as these fixtures' server answers it: the created line, then the
  *  not-made form a server that sends no related-item check result gets. */
@@ -228,7 +230,7 @@ const createdIssueLines = [
 ].join("\n");
 
 const architectureSourceUnavailableGuidance =
-  'Could not check whether project LEGION has an architecture model: architecture source network error. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Could not check whether project LEGION has an architecture model: architecture source network error. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** A project with no architecture source, as the list route answers it: `[]`. */
 function noSources(): Response {
@@ -2038,20 +2040,15 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow("it predates search paging and ignored offset 20");
   });
 
-  // A search Dispatch could not run now answers 503 SEARCH_TIMEOUT (its statement ran past the
-  // bound) or 503 SEARCH_BUSY (every meaning slot was held), and its text tells the caller to try
-  // again. Asking again at once costs the database the same load and finds nothing more, so
-  // `dispatch search` and a GET of a search route through `dispatch api` ask once, keep Dispatch's
-  // code, status and `Retry-After`, and replace its text: go on without the results rather than
-  // try again.
+  // The SEARCH_TIMEOUT fixture uses the current server's no-retry text. The SEARCH_BUSY fixture
+  // uses an older server's retry wording, which the client must strip.
   const notRun = [
     [
       "SEARCH_TIMEOUT",
-      "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+      "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
     ],
     ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
   ] as const;
-  // A search with a kind filter goes to /api/v1/search/results, which the same rewording covers.
   test.each([
     ...notRun.map(
       ([code, refusal]) =>
@@ -2108,6 +2105,7 @@ describe("executeDispatchTool", () => {
         retryAfterMs: 1000,
       });
       expect(messageFor(failure)).toStartWith(`${code}: `);
+      expect(messageFor(failure)).toContain("result is unknown, not empty.");
       expect(messageFor(failure)).not.toMatch(/try again/i);
       expect(messageFor(failure)).toMatch(/do not run this search again/i);
       expect(messageFor(failure)).toMatch(/continue without its results/i);
@@ -3023,12 +3021,11 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
 
-    // The Legion daemon owns the status of an issue it runs: Dispatch refuses a status this
-    // session writes where DISPATCH_LEGION_STATUS_SCOPE is on, and otherwise the daemon undoes
-    // it, so neither answer may send it to issue-update.
+    // The Legion daemon owns the status of an issue it runs and undoes a status this session
+    // writes, so neither answer may send it to issue-update.
     const claimed = await run({ issue: "DSP-1" });
     expect(claimed.text).toContain(
-      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it"
+      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes."
     );
     expect(claimed.text).not.toContain("issue-update");
     expect(claimed.text).toContain(
@@ -3037,7 +3034,7 @@ describe("executeDispatchTool", () => {
 
     const released = await run({ issue: "DSP-1", release: true });
     expect(released.text).toContain(
-      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it"
+      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes."
     );
     expect(released.text).not.toContain("issue-update");
     expect(released.text).not.toContain("now reach you directly");
@@ -4464,7 +4461,7 @@ describe("executeDispatchTool", () => {
       text: [
         'Not created: "Global search across issues and documents" is a near copy of an open issue.',
         "LEGION-12 [triage] Global search across issues and documents → http://dispatch.test/issues/LEGION-12",
-        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://dispatch-first.",
+        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
         "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
       ].join("\n"),
       details: { duplicates: candidates },
@@ -4668,7 +4665,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       [
         createdIssueLines,
-        'Could not check whether project LEGION has an architecture model: NOT_FOUND: not found. Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.',
+        "Could not check whether project LEGION has an architecture model: NOT_FOUND: not found. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.",
       ].join("\n")
     );
     expect(requests).toEqual([
@@ -19915,12 +19912,20 @@ describe("executeDispatchTool", () => {
         ref: `dispatch://DSP-50/comment/${theirComment}`,
       },
     } satisfies Record<string, FixtureNode>;
+    type EdgeIn = {
+      kind: string;
+      direction: string;
+      node: FixtureNode;
+      excerpt: { readonly block_id?: string; readonly text: string };
+      created_at: string;
+      source_seq: null;
+    };
     const edgeIn = (
       kind: string,
       node: FixtureNode,
       excerpt: { readonly block_id?: string; readonly text: string },
       at: string
-    ) => ({ kind, direction: "in", node, excerpt, created_at: at, source_seq: null });
+    ): EdgeIn => ({ kind, direction: "in", node, excerpt, created_at: at, source_seq: null });
 
     // The edges into the issue node, as `GET /api/v1/references?to=dispatch://DSP-42` answers
     // them, each beside its line as the read prints an edge (`edgeLine`): two documents that
@@ -20018,11 +20023,14 @@ describe("executeDispatchTool", () => {
     ];
 
     /** `dispatch read --issue DSP-42` against a Dispatch whose references route gives
-     *  `references`, and whose graph read of the issue node lists `edgesInto` into it and its
-     *  `child_of` to its parent out of it: the paths it requested, and the read from
-     *  `References:` to its end. */
-    async function readIssue(references: () => Response, edgesInto: readonly unknown[] = edgesIn) {
+     *  `references`, and whose graph read of the issue node lists `edgesInto` into it, those of
+     *  the kinds its `kind` names where it names any, as the server keeps them, and its
+     *  `child_of` to its parent out of it: the paths it requested, the `kind` of each graph read
+     *  into the issue node ("" for none: every edge), and the read from `References:` to its
+     *  end. */
+    async function readIssue(references: () => Response, edgesInto: readonly EdgeIn[] = edgesIn) {
       const requests: string[] = [];
+      const graphIn: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
@@ -20093,7 +20101,13 @@ describe("executeDispatchTool", () => {
         }
         if (target.pathname === "/api/v1/references") {
           if (target.searchParams.get("to") === "dispatch://DSP-42") {
-            return response({ node: issueNode, edges: edgesInto });
+            const kinds = target.searchParams.get("kind");
+            graphIn.push(kinds ?? "");
+            const asked = kinds?.split(",");
+            const edges = edgesInto.filter(
+              (edge) => asked === undefined || asked.includes(edge.kind)
+            );
+            return response({ node: issueNode, edges });
           }
           if (target.searchParams.get("from") === "dispatch://DSP-42") {
             return response({
@@ -20125,6 +20139,7 @@ describe("executeDispatchTool", () => {
       });
       return {
         requests,
+        graphIn,
         sections: result.text.slice(result.text.indexOf("\nReferences:\n") + 1),
       };
     }
@@ -20135,7 +20150,9 @@ describe("executeDispatchTool", () => {
     // issue, prints once, under `References:`. `Referenced by:` prints no edge whose source is the
     // issue's own content (its spec's mention, its documents' `attached_to`), and no mention the
     // rows of `linked_from` already name. A one-hop read reaches no 8th hop, so no line says one
-    // was cut, though the answer says `truncated`.
+    // was cut, though the answer says `truncated`. The graph read into the issue node asks for the
+    // two structural kinds alone, the only edges in that it prints beside `linked_from`: every edge
+    // in would have the server read and name each block that mentions the issue, to be dropped.
     test("prints each node the issue links to under References and each node that links to it under Referenced by, each once", async () => {
       const answer: ReferencesAnswer = {
         members: [
@@ -20148,7 +20165,7 @@ describe("executeDispatchTool", () => {
         linked_from: linkedFrom,
       };
 
-      const { sections } = await readIssue(() => response(answer));
+      const { graphIn, sections } = await readIssue(() => response(answer));
 
       expect(sections).toBe(
         [
@@ -20166,6 +20183,7 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
+      expect(graphIn).toEqual(["child_of,blocked_by"]);
     });
 
     // The answer's type lets either list be null, which this build never writes: a null reads as a
@@ -20279,7 +20297,8 @@ describe("executeDispatchTool", () => {
 
     // A Dispatch from before the change answers `members` and `truncated` alone. The read prints
     // what it printed before (spec R3): each member with its depth, the line that says the walk
-    // was cut, and every edge of the graph read into the issue node, its own content's among them.
+    // was cut, and every edge of the graph read into the issue node, its own content's among them,
+    // which it reads whole once the answer shows it needs them.
     test("prints an answer without links as before: members with their depth, the cut walk's line and every edge in", async () => {
       const answer: ReferencesAnswer = {
         members: [
@@ -20289,7 +20308,7 @@ describe("executeDispatchTool", () => {
         truncated: true,
       };
 
-      const { sections } = await readIssue(() => response(answer));
+      const { graphIn, sections } = await readIssue(() => response(answer));
 
       expect(sections).toBe(
         [
@@ -20303,20 +20322,22 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
+      expect(graphIn).toEqual(["child_of,blocked_by", ""]);
     });
 
     // A references read cut at the server's 2 s bound answers 503 REFERENCES_TIMEOUT. The issue
     // read still answers: `References:` names the refusal in one line, and `Referenced by:`
     // prints the graph read's edges into the issue node as before, or says none (spec R2 and R4,
-    // plan D16). The client asks the route once: asking again would load the database again.
-    const refusedCases: [string, readonly unknown[], readonly string[]][] = [
+    // plan D16), read whole once the refusal shows it needs them. The client asks the route
+    // once: asking again would load the database again.
+    const refusedCases: [string, readonly EdgeIn[], readonly string[]][] = [
       ["edges into the issue", edgesIn, edgesInLines],
       ["no edge into the issue", [], ["- none"]],
     ];
     test.each(refusedCases)(
       "after a refused references read prints the refusal and Referenced by from the graph read (%s), asking the route once",
       async (_case, edgesInto, referencedBy) => {
-        const { requests, sections } = await readIssue(
+        const { graphIn, requests, sections } = await readIssue(
           () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
           edgesInto
         );
@@ -20334,6 +20355,7 @@ describe("executeDispatchTool", () => {
         expect(requests.filter((path) => path === "/api/v1/issues/DSP-42/references")).toEqual([
           "/api/v1/issues/DSP-42/references",
         ]);
+        expect(graphIn).toEqual(["child_of,blocked_by", ""]);
       }
     );
   });
@@ -20528,12 +20550,10 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  // The controller's weekly audit counts the week's overrides with `dispatch read --issue <KEY>`
-  // and reads them off the `issue.created` line of its `Events:` block
-  // (`skills/legion-controller/references/weekly-audit.md`, "The week's forced creates"). The
-  // issues the refusal named ride on that event as `forced.past`, so the line has to name them:
-  // without them the count the audit reports cannot be made from the commands it gives, and no
-  // other command of the CLI prints the field.
+  // A count of forced creates can read the overrides from the `issue.created` line of
+  // `dispatch read --issue <KEY>`'s `Events:` block. The issues the refusal named ride on that
+  // event as `forced.past`, so the line has to name them: no other command of the CLI prints
+  // the field.
   test("names the issues a forced create went past on its issue.created line", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -20591,11 +20611,9 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  // A forced create whose near-copy check never answered carries `forced` with an empty `past`,
-  // and the weekly audit reports those apart from the overrides
-  // (`skills/legion-controller/references/weekly-audit.md`, "The week's forced creates"). It is
-  // the only record of such a create, so the line says so in words: printing the plain status
-  // line would make it read as a create nobody forced, and the audit's count cannot be made.
+  // A forced create whose near-copy check never answered carries `forced` with an empty `past`.
+  // It is the only record of such a create, so the line says so in words: printing the plain
+  // status line would make it read as a create nobody forced.
   test("tells a forced create whose near-copy check did not answer from an unforced one", async () => {
     const createdLine = async (forced: { past: string[] } | undefined): Promise<string> => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -20739,6 +20757,20 @@ describe("executeDispatchTool", () => {
               diff_truncated: false,
             },
           },
+          {
+            seq: 10,
+            type: "artifact.removed",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:10:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
+          {
+            seq: 11,
+            type: "artifact.restored",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:11:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -20767,9 +20799,82 @@ describe("executeDispatchTool", () => {
         "- #7 comment.anchor_refreshed · user sami · 2026-09-09T00:07:00Z · Anchor moved after the document edit.",
         `- #8 ask.anchor_refreshed · user sami · 2026-09-09T00:08:00Z · ${reopenQuestion}`,
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
+        "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
+        "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
       ].join("\n"),
       details: { issue: "DSP-42" },
     });
+  });
+
+  test("reads attribution moves on both issues with the full deciding reason and retained events", async () => {
+    // A long trailer must retain the deciding key, not only its prefix.
+    const reason = `the body's trailer "Dispatch: ${"x".repeat(200)} DSP-43"`;
+    const retained = {
+      repo: "acme/widgets",
+      number: 41,
+      url: "https://github.com/acme/widgets/pull/41",
+      from: "DSP-42",
+      to: "DSP-43",
+      source: "title_body",
+    };
+    for (const key of ["DSP-42", "DSP-43"]) {
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === `/api/v1/issues/${key}`) {
+          return response({
+            key,
+            title: "Attribution move",
+            status: "open",
+            route: null,
+            open_asks: [],
+            children: [],
+            last_seq: 3,
+          });
+        }
+        if (target.pathname === `/api/v1/issues/${key}/events`) {
+          return response(
+            [
+              retained,
+              {
+                ...retained,
+                number: 42,
+                url: "https://github.com/acme/widgets/pull/42",
+                reason,
+              },
+            ].map((payload, index) => ({
+              seq: index + 2,
+              type: "issue.pull_request_attribution_changed",
+              actor: { kind: "system", id: "delivery-attribution" },
+              created_at: "2026-09-09T00:02:00Z",
+              payload,
+            }))
+          );
+        }
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref: `dispatch://${key}/log` },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      const prefix =
+        "issue.pull_request_attribution_changed · system delivery-attribution · 2026-09-09T00:02:00Z · Pull request acme/widgets";
+      const movement = "moved from DSP-42 to DSP-43, decided by title_body";
+      expect(result).toEqual({
+        text: [
+          `Key: ${key}`,
+          "Events:",
+          `- #2 ${prefix}#41 ${movement}`,
+          `- #3 ${prefix}#42 ${movement}: ${reason}`,
+        ].join("\n"),
+        details: { issue: key },
+      });
+    }
   });
 
   test("reads each review of a document from a Dispatch log reference, with its version, reviewer and reason", async () => {
@@ -24090,5 +24195,225 @@ describe("positionText", () => {
         ],
       })
     ).toBe("bullet_list[7] › list_item[0] › paragraph[0]");
+  });
+});
+
+describe("write recipients", () => {
+  for (const row of [
+    { name: "absent field from an older server", audience: undefined, line: undefined },
+    {
+      name: "known empty audience",
+      audience: { known: true, items: [], event_ids: [] },
+      line: "Recipients: nobody.",
+    },
+    {
+      name: "unanswered listener",
+      audience: { known: false, items: [], event_ids: [] },
+      line: "Recipients: unknown.",
+    },
+    {
+      name: "unreadable audience is not nobody",
+      audience: { known: true, items: null },
+      line: "Recipients: unknown.",
+    },
+    {
+      name: "concrete people and addressed roles",
+      audience: {
+        known: true,
+        event_ids: [17],
+        items: [
+          { kind: "person", id: "josé@example.test", state: "inbox" },
+          { kind: "session", id: "receiver", state: "subscribed" },
+          { kind: "role", id: "reviewer", session_id: "receiver", state: "routed" },
+        ],
+      },
+      line: "role:reviewer (holder session:receiver, routed)",
+    },
+  ]) {
+    test(row.name, async () => {
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { issue: "DSP-1", body: "A concrete delivery." },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "sender",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: answering({
+          id: "message-recipient",
+          ...(row.audience === undefined ? {} : { write_recipients: row.audience }),
+        }) as typeof fetch,
+      });
+      if (row.line === undefined) expect(result.text).not.toContain("Recipients:");
+      else expect(result.text).toContain(row.line);
+      expect(result.text).not.toContain("notifications.dispatch.");
+      if (row.name === "concrete people and addressed roles") {
+        expect(result.text).toContain("person:josé@example.test (inbox)");
+        expect(result.text.match(/session:receiver/g)).toHaveLength(1);
+      }
+    });
+  }
+
+  test("recorded mention states are not reported as delivered", async () => {
+    const result = await executeDispatchTool({
+      tool: "dispatch_message",
+      args: { issue: "DSP-1", body: "A recorded delivery." },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: answering({
+        id: "message-recipient",
+        write_recipients: {
+          known: true,
+          event_ids: [18],
+          items: [
+            {
+              kind: "role",
+              id: "reviewer",
+              state: "attempted",
+              attempts: [
+                {
+                  target: "role:reviewer",
+                  session_id: "receiver",
+                  state: "pending",
+                  attempt: 1,
+                  delivery: "steer",
+                  kept: false,
+                },
+              ],
+            },
+          ],
+        },
+      }) as typeof fetch,
+    });
+    expect(result.text).toContain("attempt 1: pending, steer");
+    expect(result.text).not.toContain("attempt 1: sent");
+  });
+
+  test("a failed close keeps the closing reason's known recipients", () => {
+    const text = closeAccount(new Error("connection lost"), {
+      id: "closing-reason",
+      ref: "dispatch://DSP-1/message/closing-reason",
+      answer: {
+        write_recipients: {
+          known: true,
+          event_ids: [30],
+          items: [{ kind: "session", id: "receiver-before-close", state: "routed" }],
+        },
+      },
+    });
+    expect(text).toContain("the reason already landed");
+    expect(text).toContain("session:receiver-before-close (routed)");
+    expect(text).toContain("Recipients: unknown");
+  });
+
+  test("an uncertain close never reports nobody from its empty closing reason", () => {
+    const text = closeAccount(new Error("connection lost"), {
+      id: "closing-reason",
+      ref: "dispatch://DSP-1/message/closing-reason",
+      answer: { write_recipients: { known: true, event_ids: [30], items: [] } },
+    });
+    expect(text).toContain("Recipients: unknown.");
+    expect(text).not.toContain("Recipients: nobody.");
+  });
+
+  test("a missing audience of one compound write never means nobody", () => {
+    const result = withWriteRecipients(
+      { text: "Changed the issue.", details: {} },
+      {
+        write_recipients: { known: true, items: [], event_ids: [32] },
+      },
+      { additional: [{}] }
+    );
+    expect(result.text).toContain("Recipients: unknown.");
+    expect(result.text).not.toContain("Recipients: nobody.");
+  });
+
+  test("a compound write keeps receivers of an earlier role holder", () => {
+    const result = withWriteRecipients(
+      { text: "Changed the issue.", details: {} },
+      {
+        write_recipients: {
+          known: true,
+          event_ids: [32],
+          items: [{ kind: "role", id: "reviewer", state: "routed", session_id: "receiver-now" }],
+        },
+      },
+      {
+        additional: [
+          {
+            write_recipients: {
+              known: true,
+              event_ids: [31],
+              items: [
+                { kind: "role", id: "reviewer", state: "routed", session_id: "receiver-before" },
+              ],
+            },
+          },
+        ],
+      }
+    );
+    expect(result.text).toContain("role:reviewer (holder session:receiver-now, routed)");
+    expect(result.text).toContain("session:receiver-before (routed)");
+    expect(result.text.match(/session:receiver-now/g)).toHaveLength(1);
+  });
+
+  test("large Unicode audiences are not truncated", async () => {
+    const items = Array.from({ length: 5000 }, (_, index) => ({
+      kind: "session",
+      id: `séance-雪-${index}`,
+      state: "subscribed",
+    }));
+    const result = await executeDispatchTool({
+      tool: "dispatch_message",
+      args: { issue: "DSP-1", body: "All subscribed sessions." },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: answering({
+        id: "message-recipient",
+        write_recipients: { known: true, items, event_ids: [19] },
+      }) as typeof fetch,
+    });
+    expect(result.text).toContain("session:séance-雪-0 (subscribed)");
+    expect(result.text).toContain("session:séance-雪-4999 (subscribed)");
+    expect(result.text.match(/\(subscribed\)/g)).toHaveLength(5000);
+  });
+
+  test("an audience id that holds a line break starts no line of its own", async () => {
+    const audience = {
+      known: true,
+      event_ids: [20],
+      items: [{ kind: "session", id: "reader\nFORGED_LINE", state: "subscribed" }],
+    };
+    const printed = await executeDispatchTool({
+      tool: "dispatch_message",
+      args: { issue: "DSP-1", body: "A delivery." },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: answering({
+        id: "message-recipient",
+        write_recipients: audience,
+      }) as typeof fetch,
+    });
+    expect(printed.text.split("\n").at(-1)).toBe(
+      "Recipients: session:reader\\nFORGED_LINE (subscribed)."
+    );
+    expect(printed.text.match(/FORGED_LINE/g)).toHaveLength(1);
+    expect(printed.details).toHaveProperty("write_recipients", audience);
+    const raw = withWriteRecipients(
+      { text: JSON.stringify({ write_recipients: audience }), details: {} },
+      { write_recipients: audience },
+      { json: true }
+    );
+    expect(JSON.parse(raw.text)).toHaveProperty("write_recipients", audience);
   });
 });

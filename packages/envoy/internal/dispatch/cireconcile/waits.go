@@ -1,6 +1,10 @@
 package cireconcile
 
-import "time"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+)
 
 // What the pass remembers of a head it reads again on purpose, and when it reads it again beside
 // each of the two listeners it may run beside.
@@ -65,7 +69,9 @@ import "time"
 // so the round's order outlives a round of more than an hour.
 const (
 	// UnrecordedRetry is how long the pass waits, beside a listener that marks records, before it
-	// reads again, the first time, a head whose read left no record that carries it.
+	// reads again, the first time, a head whose read left no record that carries it
+	// (unrecordedBackoff). It bounds how long such a head, one whose every delivery was lost among
+	// them, stays unread after its first read, at the cost of one more read of each head that waits.
 	UnrecordedRetry = 10 * time.Minute
 	// UnrecordedRetryMax is the longest the pass waits, beside a listener that marks records,
 	// between two reads of such a head. Each head that waits, every open fork head among them,
@@ -86,6 +92,11 @@ const (
 	// the bound the server keeps a held head on the marking listener's wait after such a rollback.
 	MarkWindow = time.Hour
 )
+
+// unrecordedBackoff is the schedule of the pass's reads again of a head whose reads left no
+// record that carries it, read by the reads in a row (Ceiling): UnrecordedRetry doubling up to
+// UnrecordedRetryMax.
+var unrecordedBackoff = retry.Backoff{Base: UnrecordedRetry, Cap: UnrecordedRetryMax}
 
 // headKey is one head as the pass remembers it: the row's repository and number, and the commit.
 // A new commit of the pull request is another head, which waits on nothing.
@@ -129,13 +140,9 @@ func (w headWait) dueAt(marks bool) time.Time {
 
 // unrecordedRetryAfter is how long the pass waits after the reads-th read in a row of a head that
 // left no record that carries it: UnrecordedRetry, doubled at each read after the first, up to
-// UnrecordedRetryMax.
+// UnrecordedRetryMax (unrecordedBackoff).
 func unrecordedRetryAfter(reads int) time.Duration {
-	wait := UnrecordedRetry
-	for i := 1; i < reads && wait < UnrecordedRetryMax; i++ {
-		wait *= 2
-	}
-	return min(wait, UnrecordedRetryMax)
+	return unrecordedBackoff.Ceiling(reads)
 }
 
 // besideMarks reports whether the pass runs at now beside a listener that marks records rather

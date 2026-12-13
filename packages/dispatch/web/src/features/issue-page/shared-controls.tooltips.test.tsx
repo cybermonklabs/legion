@@ -6,9 +6,9 @@ import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import * as ts from "typescript";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
@@ -217,6 +217,7 @@ interface Stubs {
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
+  readonly listAgentStates: Mock<typeof api.listAgentStates>;
   readonly listArtifactReviews: Mock<typeof api.listArtifactReviews>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listIssues: Mock<typeof api.listIssues>;
@@ -250,6 +251,7 @@ beforeEach(() => {
     getReferences: spyOn(api, "getReferences"),
     githubRest: spyOn(api, "githubRest"),
     listAgents: spyOn(api, "listAgents"),
+    listAgentStates: spyOn(api, "listAgentStates"),
     listArtifactReviews: spyOn(api, "listArtifactReviews"),
     listIssueAsks: spyOn(api, "listIssueAsks"),
     listIssues: spyOn(api, "listIssues"),
@@ -331,10 +333,12 @@ function answerDefaults(): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
-  stubs.listAgents.mockResolvedValue([
+  const registry = [
     listed(LIVE_SESSION, "Implementer"),
     listed(STALLED_SESSION, "Reviewer", "unresponsive"),
-  ]);
+  ];
+  stubs.listAgents.mockResolvedValue(registry);
+  stubs.listAgentStates.mockImplementation(statesOf(registry));
   stubs.listArtifactReviews.mockResolvedValue(reviews);
   stubs.listIssueAsks.mockResolvedValue([]);
   stubs.listIssues.mockResolvedValue([]);
@@ -827,7 +831,7 @@ const MOUNTS: readonly Mount[] = [
   {
     name: "AgentName and ClaimChip, with no registry read",
     node: () => {
-      stubs.listAgents.mockRejectedValue(new Error("Envoy listener unreachable"));
+      stubs.listAgentStates.mockRejectedValue(new Error("Envoy listener unreachable"));
       return (
         <>
           <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />
@@ -1528,10 +1532,8 @@ function titlesOf(elements: readonly Element[]): string[] {
   });
 }
 
-/** What `main`'s `title`s say again and again: a running and an unresponsive session's state
- *  mark three minutes after its heartbeat (`listed`), what a claim is, and why a route's
- *  vacancy may pass. */
-const RUNNING_READING = "Running · seen 3 minutes ago";
+// Live state rows carry no seen time; unresponsive rows retain their heartbeat.
+const RUNNING_READING = "Running";
 const UNRESPONSIVE_READING =
   "Unresponsive · seen 3 minutes ago · it has missed its heartbeats without ending: it keeps its roles and claims, and messages are stored for it";
 const CLAIM_EXPLAINS =
@@ -1539,12 +1541,7 @@ const CLAIM_EXPLAINS =
 const VACANCY =
   ", so this issue's messages reach nobody at the moment. A session that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.";
 
-/**
- * Every `title` each mount carries on `main`, in document order, as `main`'s files write them
- * (read at the merge-base), and none for a mount whose files set none. The three mounts of
- * `MOUNTS` whose instants move with the clock are read here through their twins at fixed
- * instants.
- */
+// Fix clock-dependent mounts at known instants so tooltip comparisons do not depend on wall time.
 const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
     mountNamed("CopyButton, copied and refused"),
@@ -1590,10 +1587,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
       // session's handles open onto their own line under the ask body.
       "Copy reference dispatch://CORE-1/ask/ask-1",
-      // Answer is the split button's action, carrying its refusal as its `title` outside
-      // `NoTooltips`, followed by its chevron. The session's handles follow it, in the asker's
-      // popover, which is drawn at the end of the page's body.
-      "Pick an option or write an answer.",
+      // The split button's action - Ask back, as no option is picked - carries its refusal of the
+      // empty box as its `title` outside `NoTooltips`, followed by its chevron. The session's
+      // handles follow it, in the asker's popover, which is drawn at the end of the page's body.
+      "Write something first.",
       "More actions",
       "Copy session ID session-live-0001",
       "Copy session title Implementer",
@@ -1608,9 +1605,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-2",
-      // The compact card's box and its split button stand in place: Answer refuses an empty
-      // draft with its reason, followed by the chevron.
-      "Pick an option or write an answer.",
+      // The compact card's box and its split button stand in place: Ask back, as neither Approve
+      // nor Request changes is picked, refuses an empty draft with its reason, followed by the
+      // chevron.
+      "Write something first.",
       "More actions",
     ],
   ],
@@ -1641,7 +1639,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("DefinePopover, a meaning with its links and the asking agent's answer"), []],
   [
     mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
-    [DEFINE_FAILURE, DEFINE_REFUSAL],
+    [],
   ],
   // The priorities' line draws each priority as its chip (`PriorityChip`), which carries the
   // whole title as its `title`, and says so of one inherited from an issue above; while the
@@ -1891,10 +1889,12 @@ function withLongReads(mount: Mount): Mount {
   return {
     ...mount,
     node: () => {
-      stubs.listAgents.mockResolvedValue([
+      const registry = [
         listed(LIVE_SESSION, LONG.liveTitle),
         listed(STALLED_SESSION, LONG.stalledTitle, "unresponsive"),
-      ]);
+      ];
+      stubs.listAgents.mockResolvedValue(registry);
+      stubs.listAgentStates.mockImplementation(statesOf(registry));
       const rows = priorities.priorities;
       if (rows === null) throw new Error("the fixture lists no priorities to lengthen");
       stubs.listPriorities.mockResolvedValue({
@@ -2742,7 +2742,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
       mountNamed("AskCard, an open blocking question with its session's handles open"),
       (view) => [
         scope(view).getByRole("button", { expanded: true, name: /Implementer/ }),
-        scope(view).getByRole("button", { name: "Answer" }),
+        scope(view).getByRole("button", { name: "Ask back" }),
       ],
     ],
     [
@@ -2850,7 +2850,6 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     ]);
   });
 
-  // `AgentName`'s state mark is named by its whole reading, not by its state alone.
   await readDrawn(agentsAtHeartbeat, "inside", (view) => {
     const scope = within(view.container);
     expect(scope.getAllByRole("img").map((mark) => mark.getAttribute("aria-label"))).toEqual([
@@ -3018,8 +3017,10 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     }
   );
 
-  // Define, which `main` does not have, draws why Dispatch gave no meaning for the words, or
-  // refused to define them, under what it says of them, where a `title` holds it today.
+  // Inside `NoTooltips`, Define draws why Dispatch gave no meaning for the words, or refused to
+  // define them, as text under what it says of them. It carries no title outside `NoTooltips`
+  // either (`MAIN_TITLES` above), and `DefinePopover.test.tsx` reads the reason with tooltips on
+  // and off.
   await readDrawn(
     mountNamed("DefinePopover, words Dispatch gave no meaning for, and words it refused to define"),
     "inside",

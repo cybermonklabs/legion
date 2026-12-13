@@ -20,8 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -75,6 +73,16 @@ func roleNamespaceAttr(microVM bool) (*syscall.SysProcAttr, error) {
 // roleInit is `legion launcher role-init`'s body: the namespaces' setup, then the shim as this
 // process's child until it ends. Run anywhere but where the launcher clones it, it refuses before
 // it mounts anything or starts any process (requireLaunched).
+//
+// A setup that fails once the role's namespace is built — preparing recorded review objects in
+// the workspace (roleWorkspace), or starting the shim (runRoleShim) — gets the
+// teardown a shim's exit gets (endRoleProcesses) before roleInit returns its error
+// (endFailedSetup): every process the setup left running, one in a session of its own included, is
+// asked to leave, drained and killed, so nothing of a failed generation outlives role-init's
+// report, and the line that counts them comes before the error, which stays the role's last line.
+// A namespace whose setup fails before that (prepareRoleNamespace) has started no process, and in
+// a gVisor pod may not have the role's own /proc yet, by which the teardown finds the role's
+// processes, so that error is returned as it is.
 func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := requireLaunched("role-init", cfg.MicroVM); err != nil {
 		return err
@@ -113,88 +121,82 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 		return fmt.Errorf("role-init: %w", err)
 	}
 	if err := roleWorkspace(stop, cfg); err != nil {
-		return fmt.Errorf("role-init: %w", err)
+		return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 	}
-	return runRoleShim(stop, cfg, exits)
+	if err := runRoleShim(stop, cfg, exits); err != nil {
+		return endFailedSetup(cfg, err)
+	}
+	return nil
 }
 
-// roleWorkspace readies the workspace the role is told it works in (LEGION_WORKSPACE), in the
-// role's own namespace once it is built, and makes it the directory the shim starts in. A
-// reviewer whose LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation of the
-// issue's workspace on the same volume) makes that clone from the issue's shared clone, or brings
-// the one there to the head the daemon gives it (workspace.ReviewHeadEnv), refusing to start
-// where the clone cannot stand there, with the first compiled git and jj on its PATH, the image's
-// own and never their wrappers (workspace.ProvisionReviewClone). Each of those git and jj
-// commands starts in the role's own unprivileged user namespace, as the role's shim does
-// (enterRoleUserNamespace), where the covers role-init made are locked: the clone's configuration
-// and the reviewer's home are the reviewer's to write, and a command either names runs with no
-// power over the mounts that hide every other role's credentials. This runs as the reviewer's
-// role-init, after the launcher has answered the start, so the wait counts against the
-// registration deadline a launching role is given, which holds the pod's provisioning bound.
-// The provisioning makes its jj home in TMPDIR, which in a pod is on the issue's volume, and the
-// reviewer can be the first role a new pod starts, before any shim has made that directory, so
-// the reviewer's role-init first makes the scratch directories its environment names, as the
-// shim makes them (podsafety.EnsureScratch): the environment is the one role-init hands the shim,
-// and role-init's uid 0 is the uid outside its namespaces that the shim runs as, so the shim's
-// own call finds them made, the role's unprivileged user owns them, and the shim changes nothing.
-// Every other role covers the volume's reviews directory with an empty filesystem of its own, as
-// the roles directory is covered, so no role but the reviewer sees or writes a reviewer's clone. A
-// role told no workspace, the controller, has none to ready.
+// roleWorkspace readies the issue workspace that LEGION_WORKSPACE names and starts each role
+// there, in the role's own namespace once it is built. Before a reviewer with a recorded head
+// starts, its read credential fills any launch commit the shared object store lacks
+// (prepareReviewObjects), each git of that fetch in the role's own unprivileged user namespace, as
+// the role's shim runs (enterRoleUserNamespace), where the covers role-init made are locked. This
+// runs as the reviewer's role-init, after the launcher has answered the start, so the wait counts
+// against the registration deadline a launching role is given, which holds the pod's provisioning
+// bound. The fetch makes its own Git directory under the role's own /tmp (the review reader's
+// staging root), never under TMPDIR, so a reviewer that is the first role a new pod starts needs
+// no scratch directory made before it (podsafety.EnsureScratch, which the shim calls). Every
+// role's namespace covers the volume's reviews directory (coverReviews), where an earlier build
+// kept the reviewer's own clone. A role told no workspace, the controller, has none to ready.
 func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
 	if dir == "" {
 		return nil
 	}
-	issue := workspace.IssueWorkspace(dir)
-	switch {
-	case cfg.Role == string(claim.RoleReviewer) && issue != dir:
-		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
-		if err != nil {
+	if root, err := workspace.ReviewRootOf(dir); err == nil {
+		if err := coverReviews(root); err != nil {
 			return err
 		}
-		request.Log = func(line string) { fmt.Fprintln(os.Stderr, "role-init: the reviewer's own clone: "+line) }
-		tools := map[string]string{}
-		for _, name := range []string{"git", "jj"} {
-			if tools[name] = compiledOnPath(name); tools[name] == "" {
-				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
-			}
-		}
-		if err := podsafety.EnsureScratch(os.Environ()); err != nil {
-			return fmt.Errorf("the reviewer's own clone: %w", err)
-		}
-		run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
-		head, err := workspace.ProvisionReviewClone(ctx, run, request)
-		if err != nil {
-			return fmt.Errorf("the reviewer's own clone: %w", err)
-		}
-		// The pod's roles log is where a production check reads the commit the reviewer starts
-		// on, so the line names the full commit, read in the clone itself after the check. Its
-		// shape is its own: the refusal of a clone on another commit reads "stands on X, not on Y".
-		request.Log(fmt.Sprintf("review clone %s verified at %s, the head under review, read in that clone", request.Dir, head))
-	case cfg.Role != string(claim.RoleReviewer):
-		// A workspace outside a state directory's layout has no reviews directory beside it, and
-		// no reviewer's clone the layout could name.
-		if root, err := workspace.ReviewRootOf(issue); err == nil {
-			if err := coverReviews(root); err != nil {
-				return err
-			}
+	}
+	if cfg.Role == string(claim.RoleReviewer) {
+		if err := prepareReviewObjects(ctx, dir); err != nil {
+			return err
 		}
 	}
 	if err := os.Chdir(dir); err != nil {
-		return fmt.Errorf("start the role in its workspace: %w", err)
+		return fmt.Errorf("start the role in %s: %w", dir, err)
 	}
 	return nil
 }
 
-// roleSetupStarter is only for roleWorkspace: role-init's first reap is in
-// runRoleShim, after workspace setup has waited for every command it started.
+// prepareReviewObjects fills, for a reviewer told a recorded head (workspace.ReviewHeadEnv), the
+// launch commits the shared object store of the workspace dir lacks, through the first compiled
+// git on PATH in the role's own unprivileged user namespace, from the git origin the daemon tells
+// it (workspace.GitBaseURLVariable, GitHub where it tells none), and tells the reviewer that git
+// (workspace.ReviewGitExecEnv). A reviewer told no head prepares nothing.
+func prepareReviewObjects(ctx context.Context, dir string) error {
+	head := os.Getenv(workspace.ReviewHeadEnv)
+	if head == "" {
+		return nil
+	}
+	git := CompiledOnPath("git")
+	if git == "" {
+		return errors.New("review requires a compiled Git executable")
+	}
+	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
+	base := os.Getenv(workspace.ReviewBaseEnv)
+	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
+		return fmt.Errorf("prepare the recorded review commits: %w", err)
+	}
+	// The pod log records the verified launch commits, not the shared checkout's HEAD.
+	fmt.Fprintf(os.Stderr, "role-init: recorded review commits verified in %s: head %s, base %s\n", dir, head, base)
+	return os.Setenv(workspace.ReviewGitExecEnv, git)
+}
+
+// roleSetupStarter is only for roleWorkspace: role-init's first reap comes after workspace setup
+// has waited for every command it started, in runRoleShim, or in the teardown of a setup that
+// failed (endFailedSetup).
 func roleSetupStarter(cmd *exec.Cmd) (func(), error) {
 	return func() {}, cmd.Start()
 }
 
 // coverReviews puts an empty filesystem of the role's own over root, the volume's reviews
-// directory, making root first where no reviewer has yet. A link there is refused rather than
-// followed: the cover would land on what it names and leave root itself uncovered.
+// directory, where an earlier build kept the reviewer's own clone, making root first where no such
+// clone was ever made. A link there is refused rather than followed: the cover would land on what
+// it names and leave root itself uncovered.
 func coverReviews(root string) error {
 	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		return fmt.Errorf("cover %s: it is a link", root)
@@ -208,18 +210,6 @@ func coverReviews(root string) error {
 		return fmt.Errorf("cover %s: %w", root, err)
 	}
 	return nil
-}
-
-// compiledOnPath is the first executable named name on PATH that is a compiled program
-// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers.
-func compiledOnPath(name string) string {
-	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
-	for _, tool := range found {
-		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
-			return tool.Path
-		}
-	}
-	return ""
 }
 
 // prepareRoleNamespace is everything the role's mount namespace holds that the container's does
@@ -725,8 +715,8 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 // the child's parent runs as (0, the init's own, in a contained namespace), and setgroups off. The
 // child holds no capability outside that namespace, so every mount the init made — the covers over
 // the roles directory, the home mounts and the reviews directory — is locked to it: it can neither
-// unmount nor remount one. The role's shim starts in it (runRoleShim), and so do every git and jj
-// of the reviewer's own clone's provisioning (roleWorkspace), every jj of the workspace read
+// unmount nor remount one. The role's shim starts in it (runRoleShim), and so do every git of the
+// reviewer's launch-commit fetch (prepareReviewObjects), every jj of the workspace read
 // (nestedReadStarter), and the git of the sweep's ref pack (PackRefs).
 func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 	return func(attr *syscall.SysProcAttr) {
@@ -746,28 +736,30 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 // leaves come to it all the same, and the role's processes are its descendants by parent chain in
 // the container's /proc (roleDescendants), which no process of the role can leave. A generation
 // ends down one of two paths, and on either of them every process of the role is asked to leave
-// before anything is killed.
+// before anything is killed. The teardown on both paths is endRoleProcesses, which a setup that
+// fails before the shim runs gets too (endFailedSetup).
 //
 // On the launcher's stop (stop's end, held since role-init began) role-init forwards it to every
-// process of the role as SIGTERM, once, and the shim has the launcher's stop grace to end. In a
-// gVisor pod the launcher's SIGKILL of role-init at the end of that grace ends the namespace with
-// it, without asking, and is the only other signal the launcher sends; in a microVM pod the
-// launcher's sweep at the end of the grace kills role-init and every process of the role's user
-// namespace instead (endGeneration).
+// process of the role as SIGTERM, once (terminateRole), and the shim has the launcher's stop grace
+// to end. In a gVisor pod the launcher's SIGKILL of role-init at the end of that grace ends the
+// namespace with it, without asking, and is the only other signal the launcher sends; in a microVM
+// pod the launcher's sweep at the end of the grace kills role-init and every process of the role's
+// user namespace instead (endGeneration).
 //
 // A shim that exits on its own is the other path, and there is no stop and no grace on it: role-
 // init sends that SIGTERM itself once it has reported the shim's status, and waits up to
-// roleNamespaceDrain for the role's processes to go before the SIGKILL below ends them.
+// roleNamespaceDrain for the role's processes to go before the SIGKILL ends them.
 // Without it a git or a jj the role left running would be killed outright and leave its lock in
 // the issue's shared clone, which stops every jj command of every role of the pod.
 //
-// On either path role-init then kills what is left. In a gVisor pod one kill(-1) does it and the
-// kernel ends the PID namespace with its init. A microVM pod's role-init has no namespace to end:
-// it sends SIGKILL to every descendant and reaps, until it has none, and only then returns
-// (killDescendants). Every signal a microVM role-init sends goes through a pidfd opened on its
-// process, sent only once a fresh reading of the process's parent chain, made after the open,
+// On either path role-init then kills what is left, and returns only once nothing of the role is
+// left (endRoleProcesses). Every signal a microVM role-init sends goes through a pidfd opened on
+// its process, sent only once a fresh reading of the process's parent chain, made after the open,
 // still reaches role-init (signalDescendant): a number the kernel handed to another process since
 // the listing is never signalled, and no other role's process or the launcher's ever is.
+//
+// It answers an error only where the shim could not start, and ends no process of the role then:
+// roleInit gives that failure the teardown of a failed setup (endFailedSetup).
 //
 // The shim runs in role-init's own process group, not one of its own. Oh My Pi and every process
 // it starts without a group of its own are in the shim's group, and an orphan they leave (a `cmd
@@ -810,26 +802,9 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("role-init: start the role's shim: %w", err)
 	}
-	// What the role's processes are, by sandbox, decided once here with the three steps that reach
-	// them: the stop's SIGTERM, a pass of the drain after the shim's exit, which reaps as it counts
-	// what is left, and the kill at the end. A gVisor role's are every process of its PID
-	// namespace, whose PID 1 this is: signalGeneration's kill(-1), reapNamespace, and a SIGKILL by
-	// kill(-1), after which the kernel ends the namespace with its init. A microVM role's are this
-	// process's descendants (roleDescendants): signalDescendants, reapDescendants and
-	// killDescendants. The reap at each SIGCHLD below is reapNamespace's in both: it waits on every
-	// pid of /proc with WNOHANG, which reaps this process's own exited children alone, leaves the
-	// shim to its own wait, and reads no process's stat.
-	terminate := func() error { return signalGeneration(cmd.Process.Pid, syscall.SIGTERM) }
-	drain := func() (bool, error) { return reapNamespace() }
-	// The kernel ends a PID namespace with its init, and this kill makes that certain before the
-	// launcher admits the role's next generation.
-	kill := func() { _ = syscall.Kill(-1, syscall.SIGKILL) }
-	if cfg.MicroVM {
-		self := os.Getpid()
-		terminate = func() error { return signalDescendants(self, syscall.SIGTERM) }
-		drain = func() (bool, error) { return reapDescendants(self) }
-		kill = func() { killDescendants(cfg, self) }
-	}
+	// The reap at each SIGCHLD below is reapNamespace's in both sandboxes: it waits on every pid
+	// of /proc with WNOHANG, which reaps this process's own exited children alone, leaves the shim
+	// to its own wait, and reads no process's stat.
 	ended := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(ended) }()
 	stopped := stop.Done()
@@ -847,32 +822,72 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		case <-stopped:
 			// Every process of the role, a detached one included. The stop is forwarded once: the
 			// channel goes to nil so this arm, ready for good once the stop's end is closed, stops
-			// being chosen, and stopArrived is what the drain below reads.
+			// being chosen, and stopArrived is what the teardown below reads.
 			stopped, stopArrived = nil, true
-			if err := terminate(); err != nil {
+			if err := terminateRole(cfg); err != nil {
 				roleLogf(cfg, "role-init: %v", err)
 			}
 		}
 	}
 	reportStatus(cfg, cmd.ProcessState)
-	// The role's processes are asked to leave before the kill below takes them: a git or a jj the
-	// shim left running, killed outright, leaves its lock behind in the issue's shared clone.
-	// Where the launcher's stop arrived its SIGTERM is that signal, sent once and already
-	// answered through the stop grace, so this path is the one where no stop came, and no role of
-	// a container's stop pays this wait twice. A stop that arrives during the wait does not cut
-	// it short: every process it waits for has this init's SIGTERM in hand, and ending the wait
-	// there would send the SIGKILL below to a git a few milliseconds after it was asked to leave,
-	// which is the one thing this wait exists to prevent. It holds the container's stop up by
-	// nothing worth having: roleNamespaceDrain is two seconds, inside the shortest stop grace the
-	// daemon allows, and the wait ends the moment the role has no process left.
-	if !stopArrived {
-		if err := terminate(); err != nil {
+	// The role's processes are asked to leave before the kill takes them: a git or a jj the shim
+	// left running, killed outright, leaves its lock behind in the issue's shared clone. Where the
+	// launcher's stop arrived its SIGTERM is that signal, sent once and already answered through
+	// the stop grace, so the teardown sends no second one and does not drain, and no role of a
+	// container's stop pays this wait twice. A stop that arrives during the drain does not cut it
+	// short: every process it waits for has this init's SIGTERM in hand, and ending the wait there
+	// would send the SIGKILL to a git a few milliseconds after it was asked to leave, which is the
+	// one thing this wait exists to prevent. It holds the container's stop up by nothing worth
+	// having: roleNamespaceDrain is two seconds, inside the shortest stop grace the daemon allows,
+	// and the wait ends the moment the role has no process left. Nothing of the role outlives its
+	// report.
+	endRoleProcesses(cfg, stopArrived)
+	return nil
+}
+
+// terminateRole asks every process of the role to leave with SIGTERM: the first step of the
+// role's teardown (endRoleProcesses), and the launcher's stop as role-init forwards it
+// (runRoleShim). A gVisor role-init is PID 1 of the role's PID namespace (requireLaunched), so
+// signalGeneration's signal is kill(-1), which reaches every process of the namespace but
+// role-init, one in a session of its own included; a microVM role-init sends it to each of its
+// descendants through a pidfd (signalDescendants).
+func terminateRole(cfg RoleInitConfig) error {
+	if cfg.MicroVM {
+		return signalDescendants(os.Getpid(), syscall.SIGTERM)
+	}
+	return signalGeneration(os.Getpid(), syscall.SIGTERM)
+}
+
+// endRoleProcesses is role-init's teardown of the role, the one every end of a generation whose
+// namespace was built takes: a shim that exited, on its own or on the launcher's stop
+// (runRoleShim), and a setup that failed before the shim ran (endFailedSetup). Every process of
+// the role is asked to leave (terminateRole) and given up to roleDrainBound to go, then the kill
+// ends what is left, and it returns once no process of the role is left, a zombie included. Where
+// terminated says the launcher's stop already sent its SIGTERM, which the stop grace answers, it
+// sends no second one and goes straight to the kill.
+//
+// What the role's processes are, by sandbox, decides each step. A gVisor role's are every process
+// of its PID namespace, whose PID 1 this is: a pass of the drain is reapNamespace, and the kill is
+// kill(-1) with SIGKILL and reapNamespace's passes, again every namespaceReapPoll until no process
+// but this one is left, so the role is gone when this returns rather than only when the kernel
+// ends the namespace with its init. A microVM role's are this process's descendants
+// (roleDescendants): a pass of the drain is reapDescendants, and the kill is killDescendants.
+//
+// Each pass of the drain reaps as it counts, so the zombies this init adopts as the role's
+// processes end are not counted as processes that keep the wait running. How the wait ended goes
+// to the role's log: whether the role's processes left on the signal (roleDrainEmptied), or the
+// bound came first and the kill ends what is left (roleDrainBounded), which is where a git or a jj
+// can leave a lock.
+func endRoleProcesses(cfg RoleInitConfig, terminated bool) {
+	self := os.Getpid()
+	drain := func() (bool, error) { return reapNamespace() }
+	if cfg.MicroVM {
+		drain = func() (bool, error) { return reapDescendants(self) }
+	}
+	if !terminated {
+		if err := terminateRole(cfg); err != nil {
 			roleLogf(cfg, "role-init: %v", err)
 		}
-		// Each pass reaps as it counts, so the zombies this init adopts as the role's processes
-		// end are not counted as processes that keep the wait running. How the wait ended goes to
-		// the role's log: whether the role's processes left on the signal, or the bound came first
-		// and the kill below ends what is left, which is where a git or a jj can leave a lock.
 		ticks := time.NewTicker(namespaceReapPoll)
 		began := time.Now()
 		drained := began.Add(roleDrainBound)
@@ -894,9 +909,71 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		}
 		ticks.Stop()
 	}
-	// Nothing of the role outlives its report.
-	kill()
-	return nil
+	if cfg.MicroVM {
+		killDescendants(cfg, self)
+		return
+	}
+	// Each pass kills again, so a process forked before the last kill landed is killed too. A
+	// listing that cannot be read ends the passes, logged, and the kernel ends what is left with
+	// the namespace at role-init's exit.
+	for {
+		_ = syscall.Kill(-1, syscall.SIGKILL)
+		remaining, err := reapNamespace()
+		if err != nil {
+			roleLogf(cfg, "role-init: %v", err)
+			return
+		}
+		if !remaining {
+			return
+		}
+		time.Sleep(namespaceReapPoll)
+	}
+}
+
+// endFailedSetup is the end of a setup that failed once the role's namespace was built (roleInit):
+// it ends every process of the role the setup left running (endRoleProcesses) before it answers
+// err, the failure, so nothing of a failed generation outlives role-init's report. It writes one
+// line first that counts the processes of the role that still ran when the teardown began
+// (runningRoleProcesses): err is what `legion launcher role-init` writes last, and so stays the
+// role's last line, which the daemon's detail of a failed generation quotes.
+func endFailedSetup(cfg RoleInitConfig, err error) error {
+	running, uncounted := runningRoleProcesses(cfg)
+	endRoleProcesses(cfg, false)
+	if uncounted != nil {
+		roleLogf(cfg, "role-init: its setup failed; it ended every process of the role before reporting the failure, but could not count them: %v", uncounted)
+	} else {
+		roleLogf(cfg, "role-init: its setup failed; it ended every process of the role that still ran, %d in all, before reporting the failure", running)
+	}
+	return err
+}
+
+// runningRoleProcesses counts the role's processes that still run, a zombie left out, among those
+// endRoleProcesses reaches: in a gVisor pod every process of the role's PID namespace but this
+// one, and in a microVM pod this process's descendants (roleDescendants).
+func runningRoleProcesses(cfg RoleInitConfig) (int, error) {
+	self, running := os.Getpid(), 0
+	if cfg.MicroVM {
+		listed, err := roleDescendants(self)
+		if err != nil {
+			return 0, err
+		}
+		for _, process := range listed {
+			if process.live {
+				running++
+			}
+		}
+		return running, nil
+	}
+	pids, err := procPIDs("/proc")
+	if err != nil {
+		return 0, fmt.Errorf("list the role's processes: %w", err)
+	}
+	for _, pid := range pids {
+		if state, _, _, ok := statStateParentAndGroup("/proc", pid); ok && pid != self && liveTask("/proc", pid, state) != 0 {
+			running++
+		}
+	}
+	return running, nil
 }
 
 // roleInitDropped are the signals role-init catches and drops while its shim runs (runRoleShim):
@@ -1271,16 +1348,16 @@ func containCovered(cover RoleCover, proc procCover) error {
 // git lock sweep's pack (PackRefs, packrefs.go) — where it sees no directory that any role's
 // namespace covers: every path a role's namespace replaces (containCovered, which holds this
 // namespace's mounts private, covers RoleCover.replaced and stands at `/`), and the volume's
-// reviews directory (reviews, where non-empty, through coverReviews), which every role's
-// namespace but the reviewer's covers apart. A gVisor pod's child is given a procfs of its own PID
-// namespace; a microVM pod's (microVM) keeps the container's /proc, as a microVM role-init does,
-// since the guest kernel refuses it a procfs of its own and the nested user namespace each tool
-// starts in is mapped through /proc. What that tool opens there of the launcher's processes, a
-// role's or its own is what its user namespace lets it open, as for a microVM role
-// (roleNamespaceAttr). Both callers enter this one function so both share one list of covers;
-// /legion is otherwise left as the container mounted it, and each caller starts its tool in the
-// role's own unprivileged user namespace nested in it (enterRoleUserNamespace), where those covers
-// are locked.
+// reviews directory (reviews, where non-empty, through coverReviews), which every role's namespace
+// covers, since the tool needs the workspace or the clone alone. A gVisor pod's child is given a
+// procfs of its own PID namespace; a microVM pod's (microVM) keeps the container's /proc, as a
+// microVM role-init does, since the guest kernel refuses it a procfs of its own and the nested
+// user namespace each tool starts in is mapped through /proc. What that tool opens there of the
+// launcher's processes, a role's or its own is what its user namespace lets it open, as for a
+// microVM role (roleNamespaceAttr). Both callers enter this one function so both share one list
+// of covers; /legion is otherwise left as the container mounted it, and each caller starts its
+// tool in the role's own unprivileged user namespace nested in it (enterRoleUserNamespace), where
+// those covers are locked.
 func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error {
 	proc := procOwn
 	if microVM {

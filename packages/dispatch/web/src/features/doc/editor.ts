@@ -8,6 +8,7 @@ import type {
 } from "@legion/proof-editor";
 
 import type { BlockSchema } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
@@ -28,6 +29,15 @@ export type {
 } from "@legion/proof-editor";
 
 export type EditorHandle = ProofEditorHandle;
+
+declare global {
+  interface Window {
+    /** A browser check sets this before the page loads to reach a loader the page offers no
+     *  control for. The page never sets it. */
+    __dispatchEditorHandles?: WeakMap<Element, EditorHandle>;
+  }
+}
+
 /** The editor as `createEditor` hands it to its host before the build (`onConstructed`); `bind`
  *  stays `createEditor`'s own. */
 export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
@@ -82,6 +92,7 @@ export const createEditor: CreateEditor = async (root, options) => {
   // `createProofEditor`'s two phases, run here so the caller holds the construction between
   // them (`onConstructed`).
   const construction = await constructProofEditor(root, {
+    scrollerLabels: SCROLLER_LABELS,
     ...options,
     beforeBuild: (view) => {
       installTypedBlocks(
@@ -103,7 +114,9 @@ export const createEditor: CreateEditor = async (root, options) => {
     construction.view.dom.setAttribute(name, value);
   }
   options.onConstructed?.(construction);
-  return construction.bind();
+  const handle = await construction.bind();
+  window.__dispatchEditorHandles?.set(construction.view.dom, handle);
+  return handle;
 };
 
 // A standalone Yjs document for an editor with no live connection (a historical version). It is

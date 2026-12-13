@@ -14,7 +14,12 @@ import (
 type MyReplyRow struct {
 	ThreadID string `json:"thread_id"`
 	// Kind is ask | comment | message for a Reply row, or agent for an Agent row.
-	Kind     string                 `json:"kind"`
+	Kind string `json:"kind"`
+	// AskType is the type of the ask an ask's thread starts from, as the Inbox types the ask's
+	// own row: decision for an ask written as a document's ask block (its block and the block's
+	// document both named), else approval for an approval request, else question. Only a row of
+	// kind ask carries it.
+	AskType  string                 `json:"ask_type,omitempty" enum:"question,decision,approval"`
 	Ref      string                 `json:"ref"`
 	Issue    *model.OpenAskIssue    `json:"issue,omitempty"`
 	Document *model.OpenAskDocument `json:"document,omitempty"`
@@ -34,9 +39,14 @@ type MyReplyRow struct {
 	// through the one renderer every body is drawn with, so without the tree beside it the
 	// browser would parse the line itself (web/src/features/inbox/ThreadTitle.tsx). The tree
 	// stands on this row rather than on a read shape of its own because no event payload
-	// carries a reply row: this shape is the replies read's alone.
-	Subject     string      `json:"subject"`
-	SubjectTree DisplayTree `json:"subject_tree,omitempty"`
+	// carries a reply row: this shape is the replies read's alone. SubjectPiece is whether
+	// Subject is read as a piece of the root's text, a U+FEFF it starts with being its first
+	// character, rather than as the whole text it starts (refs.FirstLine): the rule the line was
+	// cut by, carried to the read of SubjectTree, which reads a piece through
+	// pmdoc.PieceMarkdown. No answer carries it.
+	Subject      string      `json:"subject"`
+	SubjectPiece bool        `json:"-"`
+	SubjectTree  DisplayTree `json:"subject_tree,omitempty"`
 	// EditedAt is the time the author of the thread's root post last edited it, absent on a root
 	// never edited. An ask's thread has no such root and never carries it.
 	EditedAt *time.Time `json:"edited_at,omitempty"`

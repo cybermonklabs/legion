@@ -393,7 +393,7 @@ func commitOf(t *testing.T, dir, rev string) string {
 // returns the commit's id.
 func pushRemoteBranch(t *testing.T, remote, branch, file string) string {
 	t.Helper()
-	return pushRemoteCommit(t, remote, branch, file, "pushed from another clone")
+	return pushRemoteCommit(t, remote, branch, file, "pushed from another clone to "+branch)
 }
 
 // pushRemoteCommit is pushRemoteBranch with the commit's message chosen by the caller, and env

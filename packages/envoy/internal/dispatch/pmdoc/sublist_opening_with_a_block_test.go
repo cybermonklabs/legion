@@ -9,16 +9,14 @@ import (
 // sublistBlocks are the blocks an item with words can hold first in its sublist's first item, after
 // that item's empty paragraph: a code block, a footnote definition, a quote, a heading, a rule, a
 // table and a typed block. Each is the lines of the sub-item that holds it as the input writes them
-// (lines), as Go's Render writes them (goLines) and as both Proof writers write them (proofLines),
-// the last two given where they differ from the first; the type of the node it reads as; and the
-// words of the item after it (next, `Q` when unset). The table is left-aligned: the live editor
-// holds a cell it reads from a Y.Doc without an alignment as left-aligned, whatever list it stands
-// in. Both Proof writers write a bullet list whose item opens with a rule with `-` (proofBullet),
-// since their `*` would make the marker line a rule.
+// and Go's Render writes them back (lines), and as both Proof writers write them (proofLines), given
+// where they differ from the first; the type of the node it reads as; and the words of the item
+// after it (next, `Q` when unset). Both Proof writers write a bullet list whose item opens with a
+// rule with `-` (proofBullet), since their `*` would make the marker line a rule.
 var sublistBlocks = []struct {
-	name, node                 string
-	lines, goLines, proofLines []string
-	proofBullet, next          string
+	name, node        string
+	lines, proofLines []string
+	proofBullet, next string
 }{
 	{name: "code block", node: "code_block", lines: []string{"```", "x", "```"}},
 	{name: "footnote definition", node: "footnote_definition", lines: []string{"[^n]: note"}, next: "Q[^n]"},
@@ -27,9 +25,8 @@ var sublistBlocks = []struct {
 	{name: "rule", node: "hr", lines: []string{"***"}, proofBullet: "-"},
 	{
 		name: "table", node: "table",
-		lines:      []string{"| a | b |", "| :- | :- |", "| c | d |"},
-		goLines:    []string{"| a | b |", "| :--- | :--- |", "| c | d |"},
-		proofLines: []string{"| a  | b  |", "| :- | :- |", "| c  | d  |"},
+		lines:      []string{"| a | b |", "| --- | --- |", "| c | d |"},
+		proofLines: []string{"| a | b |", "| - | - |", "| c | d |"},
 	},
 	{name: "callout", node: "callout", lines: []string{`:::callout{#c1 kind="note" title="T"}`, "Body.", ":::"}},
 }
@@ -140,9 +137,9 @@ func holdsSublistOpeningWith(doc *Node, block string, spread bool) bool {
 func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 	t.Parallel()
 	type row struct {
-		name, markdown, block, proof, goWrites string
-		spread                                 bool
-		tree                                   *Node
+		name, markdown, block, proof string
+		spread                       bool
+		tree                         *Node
 	}
 	var rows []row
 	for _, spread := range []bool{false, true} {
@@ -155,10 +152,7 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 				if spread {
 					name += ", spread"
 				}
-				goLines, proofLines, next := block.goLines, block.proofLines, block.next
-				if goLines == nil {
-					goLines = block.lines
-				}
+				proofLines, next := block.proofLines, block.next
 				if proofLines == nil {
 					proofLines = block.lines
 				}
@@ -179,7 +173,6 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 					block:    block.node,
 					spread:   spread,
 					proof:    proof.write(proofLines, next),
-					goWrites: written.write(goLines, next),
 				})
 			}
 		}
@@ -241,7 +234,7 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 			engine                 *Node
 		}{
 			{"the live Proof editor", live[index], row.proof, readings[perRow*index+1]},
-			{"Go's Render", renderings[index], row.goWrites, readings[perRow*index+2]},
+			{"Go's Render", renderings[index], row.markdown, readings[perRow*index+2]},
 			{"the headless Proof writer", headless[index], row.proof, readings[perRow*index+3]},
 		} {
 			t.Run(row.name+"/"+written.writer, func(t *testing.T) {

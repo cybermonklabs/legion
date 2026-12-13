@@ -2,6 +2,7 @@ package docs
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -147,24 +148,25 @@ func (v schemaVerdict) String() string {
 	return "unknown"
 }
 
-// residentRoom is room's resident document and rendering state. It answers nil, nil where no room
-// is resident, and the live document with a nil rendering state where the room's load listed none.
-func (s *Service) residentRoom(room string) (*crdt.Doc, *roomRendering) {
-	live := s.srv.GetDoc(room)
-	if live == nil {
-		return nil, nil
+// residentRendering is room's document and rendering state through the fenced room door
+// (residentRoom). A stale room is absent, as is one that is not resident; a live document whose
+// load listed no rendering state is returned with nil rendering.
+func (s *Service) residentRendering(ctx context.Context, room string) (*crdt.Doc, *roomRendering, error) {
+	live, err := s.residentRoom(ctx, room)
+	if err != nil || live == nil {
+		return nil, nil, err
 	}
-	return live, s.renderingOf(live)
+	return live, s.renderingOf(live), nil
 }
 
 // residentVerdict is the schemaVerdict the room's last commit, or its load, recorded. A room
-// without a resident rendering state has verdictUnknown.
-func (s *Service) residentVerdict(room string) schemaVerdict {
-	_, rendering := s.residentRoom(room)
-	if rendering == nil {
-		return verdictUnknown
+// without a resident rendering state, including a stale room, has verdictUnknown.
+func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdict, error) {
+	_, rendering, err := s.residentRendering(ctx, room)
+	if err != nil || rendering == nil {
+		return verdictUnknown, err
 	}
-	return schemaVerdict(rendering.verdict.Load())
+	return schemaVerdict(rendering.verdict.Load()), nil
 }
 
 // layoutRendering is the markdown, layout and block offsets of one immutable rendering of a
@@ -432,6 +434,8 @@ type commitHooks struct {
 	// beforeResidentBuildPublish runs in residentRead on the build's leader after live.View has
 	// returned (with the snapshot taken) and before it installs its entry.
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
+	// beforeStoredTextCounts runs in storedText after allClassified and before the unstored counts.
+	beforeStoredTextCounts atomic.Pointer[func(room string)]
 }
 
 // note is the room's commit note (crdt.WithCommitNote), which ygo runs under the document's write
@@ -959,6 +963,23 @@ func (r *roomRendering) drain(through uint64) (hasBase bool, before, after drain
 func (r *roomRendering) observe() drainedOutcome {
 	_, got, _ := r.drain(math.MaxUint64)
 	return got
+}
+
+// allClassified reports whether every commit the room has taken is classified: deliver is free and
+// the log holds no commit. ygo logs each commit under the document's lock, before any read of the
+// room can see it, and every drain holds deliver from the log it empties until it has handed each
+// entry it took to the room's classifier (drain, takeEntries), which queues its class
+// (classifyDrained, queueUpdateClass). So a free deliver over an empty log says no commit is
+// between the room and its class. A deliver another holds says nothing of the log - a drain holds
+// it, or the load as it drops the log's base (dropLogBase) - so it answers false. It only tries
+// deliver: it waits for no drain.
+func (r *roomRendering) allClassified() bool {
+	if !r.deliver.TryLock() {
+		return false
+	}
+	unclassified := r.log.Pending()
+	r.deliver.Unlock()
+	return unclassified == 0
 }
 
 // position is the room's commit position (seq), read inside one read of live.

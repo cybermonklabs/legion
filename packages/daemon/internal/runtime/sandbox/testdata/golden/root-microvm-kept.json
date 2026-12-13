@@ -443,6 +443,10 @@
                 {
                   "key": "github-renames",
                   "path": "renames.txt"
+                },
+                {
+                  "key": "prepush-repositories",
+                  "path": "prepush-repositories.txt"
                 }
               ],
               "secretName": "legion-legion-legion-208-architect-boot"
@@ -497,6 +501,10 @@
                 {
                   "key": "github-renames",
                   "path": "renames.txt"
+                },
+                {
+                  "key": "prepush-repositories",
+                  "path": "prepush-repositories.txt"
                 }
               ],
               "secretName": "legion-legion-legion-208-planner-boot"
@@ -551,6 +559,10 @@
                 {
                   "key": "github-renames",
                   "path": "renames.txt"
+                },
+                {
+                  "key": "prepush-repositories",
+                  "path": "prepush-repositories.txt"
                 }
               ],
               "secretName": "legion-legion-legion-208-implementer-boot"
@@ -605,6 +617,10 @@
                 {
                   "key": "github-renames",
                   "path": "renames.txt"
+                },
+                {
+                  "key": "prepush-repositories",
+                  "path": "prepush-repositories.txt"
                 }
               ],
               "secretName": "legion-legion-legion-208-tester-boot"
@@ -659,6 +675,10 @@
                 {
                   "key": "github-renames",
                   "path": "renames.txt"
+                },
+                {
+                  "key": "prepush-repositories",
+                  "path": "prepush-repositories.txt"
                 }
               ],
               "secretName": "legion-legion-legion-208-reviewer-boot"
@@ -713,6 +733,10 @@
                 {
                   "key": "github-renames",
                   "path": "renames.txt"
+                },
+                {
+                  "key": "prepush-repositories",
+                  "path": "prepush-repositories.txt"
                 }
               ],
               "secretName": "legion-legion-legion-208-merger-boot"

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -28,8 +29,8 @@ type builtSQL string
 // back puts in front of a role (record.HookPrompt), the review round cap's prompt to an agent of a
 // task (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
-// (record.MergeQueueRemoval), and each message of a merge forward, the ask to the implementer or,
-// in merging, the merger, and the word to the worker of the phase the issue stays in
+// (record.MergeQueueRemoval), and each merge-forward message: the ask to the task's implementation
+// agent or, in merging, the merger, and the word to the worker of the phase the issue stays in
 // (record.MergeForwardMessage). A start that waits for its pod is excepted (pods.StartWaitsForPodSQL,
 // below). Four reads of GitHub reach no session themselves, but their answers are what write a
 // message, so each holds the pod as its message does: the read that comes before a merge-queue
@@ -76,7 +77,7 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
 // tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
 // waits for, and only its update round or its release lets it start; the view's
-// StartsWaitingForPod lists the roles of such starts (readIdleView). The pod
+// WaitingStarts lists the roles, slots and task branches of such starts (readIdleView). The pod
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
@@ -106,8 +107,8 @@ var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and co
 // its payload writes as `"needsSlot": true`) while no slot of that issue stands. It is record's
 // outboxInOrder rule for such a row, which holds it back until the slot comes, written out here as
 // the store writes every statement of its own; TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot
-// holds the two together. The idle rule leaves such a start out (idleWaitingRow); what it means
-// for a backstop is PodRecords.WaitsForItsSlot's to say.
+// holds the two together. The idle rule leaves such a start out (idleWaitingRow); which such start
+// silences a backstop is the workflow's to judge (its podBackstopDue, over PodRecords.SlotWaitingStarts).
 const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
@@ -634,7 +635,8 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 // outbox gave it: the ids of a release's own rows are the range its mark is read against
 // (IssueReleaseStop), and a resume a cancel queues takes its id from the same sequence, above every
 // row of the release it ends. A pause's stop rows and its notices are queued through it too
-// (queuePauseStopRow, queuePauseNotice).
+// (queuePauseStopRow, queuePauseNotice). Each row is handed to noticelog.Queued, which writes the
+// line `outbox notice queued` of a row of kind notice once the caller's transaction commits.
 //
 // project is the caller's project, its Dispatch key or its claim token's spelling, and a row keyed
 // by an issue of another project is refused (claim.KeyOfProject): only that project's daemon runs
@@ -651,6 +653,7 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 		values ($1, $2, $3, 0, now(), '', '') returning id`, row.Kind, issue, string(row.Payload)).Scan(&id); err != nil {
 		return 0, fmt.Errorf("queue the %s row of %s: %w", row.Kind, issue, err)
 	}
+	noticelog.Queued(ctx, id, row.Kind, issue, row.Payload)
 	return id, nil
 }
 
@@ -1350,18 +1353,30 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role' from outbox
+	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check;
+	// its branch is the task branch its row names, "" for the issue's own.
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
-	roles, err := pgx.CollectRows(waitingForPod, pgx.RowTo[string])
+	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
+		var role, claimed, branch string
+		if err := row.Scan(&role, &claimed, &branch); err != nil {
+			return pods.PodWaitingStart{}, err
+		}
+		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
+		if err != nil {
+			return pods.PodWaitingStart{}, err
+		}
+		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch}, nil
+	})
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
-	for _, role := range roles {
-		if !slices.Contains(view.StartsWaitingForPod, claim.Role(role)) {
-			view.StartsWaitingForPod = append(view.StartsWaitingForPod, claim.Role(role))
+	for _, start := range starts {
+		if !slices.Contains(view.WaitingStarts, start) {
+			view.WaitingStarts = append(view.WaitingStarts, start)
 		}
 	}
 	if err := tx.QueryRow(ctx, `select coalesce((select reason from pod_holds
@@ -1389,8 +1404,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	// admits.
 	var pauseRolesOnly []string
 	if err := tx.QueryRow(ctx, `select
-		exists (select 1 from project_pauses where lower(project) = $1 and ended_at is null),
-		exists (select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2 and ended_at is null),
+		exists (select 1 from project_pauses where project = upper($1) and lower(project) = $1 and ended_at is null),
+		exists (select 1 from project_pause_pod_holds where project = upper($1) and lower(project) = $1 and issue = $2 and ended_at is null),
 		`+unusedPausePod("$1", "$2")+`,
 		case when `+pausePodNeededOnlyByRoles("$1", "$2")+`
 			then `+pausePodRolesNeeded("$1", "$2")+` else '{}'::text[] end`,

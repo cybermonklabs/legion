@@ -37,6 +37,9 @@ export interface SubscribedAgentsProps {
  * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) the session's own id is no
  * tooltip, and a subscription wider than this owner says so in the page's words in place of
  * "via" and its topic, because a disabled Unsubscribe raises no tooltip that could say why.
+ *
+ * Each row's session id keys its Details keeper item (`data-details-property`); see the module
+ * doc of `components/focus-place.ts`.
  */
 export function SubscribedAgents({
   onUnsubscribe,
@@ -44,7 +47,7 @@ export function SubscribedAgents({
   subscribers,
 }: SubscribedAgentsProps): ReactNode {
   const [confirming, setConfirming] = useState<Subscriber | undefined>(undefined);
-  const text = useAgentText();
+  const text = useAgentText(confirming?.session_id, subscribers.length === 0);
   const tooltips = useTooltips();
   const page = usePageWords();
   // The question names the session as its chip above draws it on this surface.
@@ -66,6 +69,7 @@ export function SubscribedAgents({
         {subscribers.map((subscriber) => (
           <li
             className={page === null ? sessionChipClassName : PAGE_SESSION_CHIP}
+            data-details-property={`subscriber:${subscriber.session_id}`}
             key={subscriber.session_id}
           >
             <span title={tooltips ? subscriber.session_id : undefined}>

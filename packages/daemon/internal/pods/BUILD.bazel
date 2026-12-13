@@ -19,6 +19,7 @@ go_test(
         "pods_test.go",
     ],
     embed = [":pods"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/supervise",

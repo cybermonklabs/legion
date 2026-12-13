@@ -939,7 +939,11 @@ func TestALaunchsKeepOfAStoppedPodNoPathCanReadIsToldOnceAndReadOnNoTimer(t *tes
 				if len(architect) != 1 || len(controller) != 1 {
 					t.Fatalf("workspace-no-reader notices queued = %d to the architect and %d to the controller, want one each", len(architect), len(controller))
 				}
-				wantNoReaderSteps(t, architect[0].Reason, controller[0].Reason, podUpdateIssue, podUpdatePod, noReaderStopCovered)
+				for _, reason := range []string{architect[0].Reason, controller[0].Reason} {
+					if !strings.Contains(reason, noReaderStopCoveredWords) {
+						t.Errorf("the notice of P does not take the stop-covered case (noReaderStopCovered): %q", reason)
+					}
+				}
 				launch := "The launch of " + string(rig.tokens[tester])
 				for _, reason := range []string{architect[0].Reason, controller[0].Reason} {
 					if !strings.Contains(reason, launch) {

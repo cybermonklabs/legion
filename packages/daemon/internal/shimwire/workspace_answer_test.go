@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // The one answer to a workspace read, whichever process read (the Legion reviewer's point 9 on R6
@@ -53,5 +54,29 @@ func TestAReadsScopeIsEveryHeadOnlyWhereItReadEveryHead(t *testing.T) {
 		if got := ReadScope(allHeads); got != want {
 			t.Errorf("ReadScope(%t) = %q, want %q", allHeads, got, want)
 		}
+	}
+}
+
+// A refusal's reason as a one-line answer carries it holds at most MaxAnswerErrorBytes, the words
+// that name the bytes cut among them, so an answer cut again — the daemon cuts each refusal a
+// pane's shim answers to the same bound — is that answer, and keeps the shim's own count of the
+// bytes it cut. Each cut starts and ends where a character does, so UTF-8 stays valid at both.
+func TestACutReasonIsCutNoFurther(t *testing.T) {
+	for _, tc := range []struct{ name, reason string }{
+		{"one byte past the bound", strings.Repeat("a", MaxAnswerErrorBytes+1)},
+		{"a jj failure far past the bound", "Command failed (exit 1): jj log\n" + strings.Repeat("jj could not read the working copy. ", 300) + "\nRemove the lock."},
+		{"three-byte characters", strings.Repeat("€", MaxAnswerErrorBytes)},
+		{"four-byte characters", strings.Repeat("𝄞", MaxAnswerErrorBytes)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			once := CutAnswerError(tc.reason)
+			if len(once) > MaxAnswerErrorBytes || !utf8.ValidString(once) {
+				t.Errorf("CutAnswerError of %d bytes is %d bytes (valid UTF-8 %t), want at most %d, the words naming the bytes cut among them, all valid UTF-8",
+					len(tc.reason), len(once), utf8.ValidString(once), MaxAnswerErrorBytes)
+			}
+			if twice := CutAnswerError(once); twice != once {
+				t.Errorf("CutAnswerError of its own %d bytes is %d bytes, want those same bytes", len(once), len(twice))
+			}
+		})
 	}
 }
