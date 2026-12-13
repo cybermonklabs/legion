@@ -364,7 +364,8 @@ type AppendEvent = Extract<ModEvent, { kind: "append" }>
 type AppendType = "user" | "attachment" | "system"
 
 interface IndexedAssistant {
-  readonly id: string
+  /** The response's `message.id`; undefined for a row that names none, or an empty one. */
+  readonly id: string | undefined
   readonly model: string | undefined
   readonly index: number | undefined
   readonly summarized: boolean
@@ -391,7 +392,10 @@ interface NativeRow extends RowRange {
 }
 
 interface ResponseGroup {
-  readonly id: string
+  /** The `message.id` the group's rows name, once one of them names one. */
+  id: string | undefined
+  /** The message's stream id where no live step's identity names it. */
+  readonly nativeStreamId: string
   readonly model: string | undefined
   readonly rows: { readonly row: NativeRow; readonly index: number; readonly summarized: boolean }[]
   shows: boolean
@@ -475,12 +479,29 @@ function nativeAppend(
   }
 }
 
+function responseIdOf(message: JsonObject): string | undefined {
+  const { id } = message
+  return typeof id === "string" && id !== "" ? id : undefined
+}
+
+/** The response a tool call's row is counted under by `activeRows`' batch rule: its `message.id`,
+ *  else the live step the row-identity index ties the row to by its uuid, else the row alone. */
+function responseKey(
+  uuid: string,
+  { id }: IndexedAssistant,
+  identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
+): string {
+  if (id !== undefined) return `id:${id}`
+  const stepId = identityOf(uuid)?.stepId
+  return stepId === undefined ? `row:${uuid}` : `step:${stepId}`
+}
+
 function describeAssistant(data: JsonObject): IndexedAssistant | undefined {
   if (data["isMeta"] === true) return undefined
   const message = data["message"]
   if (!isObject(message) || message["role"] !== "assistant") return undefined
-  const { id, model } = message
-  if (typeof id !== "string" || id === "" || model === "<synthetic>") return undefined
+  const { model } = message
+  if (model === "<synthetic>") return undefined
   let shows = false
   let calls: [string, string | undefined][] | undefined
   for (const block of contentOf(message["content"])) {
@@ -499,7 +520,7 @@ function describeAssistant(data: JsonObject): IndexedAssistant | undefined {
   }
   return {
     ...(calls === undefined ? {} : { calls }),
-    id,
+    id: responseIdOf(message),
     index: typeof data["apiBlockIndex"] === "number" ? data["apiBlockIndex"] : undefined,
     model: typeof model === "string" ? model : undefined,
     shows,
@@ -588,7 +609,10 @@ function describeNativeRow(
   ]
 }
 
-function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
+function activeRows(
+  native: JsonlIndex<NativeRow>,
+  identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
+): NativeRow[] {
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
@@ -608,7 +632,8 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
     if (source === undefined || !visited.has(source)) continue
     const call = native.rows.get(source)?.assistant
     if (call === undefined) continue
-    lastBatchResult.set(call.id, Math.max(lastBatchResult.get(call.id) ?? 0, row.start))
+    const response = responseKey(source, call, identityOf)
+    lastBatchResult.set(response, Math.max(lastBatchResult.get(response) ?? 0, row.start))
   }
   if (lastBatchResult.size === 0) return chain.reverse()
 
@@ -622,7 +647,10 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
     const call = native.rows.get(source)
     if (call === undefined || call.start >= row.start) continue
     const response = call.assistant
-    if (response?.calls === undefined || row.start >= (lastBatchResult.get(response.id) ?? 0)) {
+    if (
+      response?.calls === undefined ||
+      row.start >= (lastBatchResult.get(responseKey(source, response, identityOf)) ?? 0)
+    ) {
       continue
     }
     const { calls } = response
@@ -645,22 +673,40 @@ function transcriptMessages(
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
   options: TranscriptOptions,
 ): NativeMessage[] {
-  const chain = activeRows(native)
-  const groups = new Map<string, ResponseGroup>()
+  const chain = activeRows(native, identityOf)
+  const byId = new Map<string, ResponseGroup>()
+  const byStep = new Map<string, ResponseGroup>()
   const responses = new Map<string, ResponseGroup>()
   const tools = new Map<string, string>()
   for (const row of chain) {
     const assistant = row.assistant
     if (assistant === undefined) continue
     const { calls, id, index, model, shows, summarized } = assistant
-    let group = groups.get(id)
+    const identity = identityOf(row.uuid)
+    const stepId = identity?.stepId
+    // A response's rows share its message.id, and the rows the live view streamed in one step are
+    // one response, which the row-identity index ties to each row by its uuid and keeps across a
+    // restart. So a row joins the group of its message.id, else the group of its step, unless that
+    // group names another message.id. A row that names neither stands alone: two id-less rows of
+    // separate responses never join.
+    const stepGroup = stepId === undefined ? undefined : byStep.get(stepId)
+    let group =
+      id === undefined
+        ? stepGroup
+        : (byId.get(id) ?? (stepGroup?.id === undefined ? stepGroup : undefined))
     if (group === undefined) {
-      group = { id, model, rows: [], shows }
-      groups.set(id, group)
+      // A response that names no message.id keeps a stream id of its first row's, which no native
+      // message.id can take.
+      const nativeStreamId = id === undefined ? `native-row:${row.uuid}` : `native:${id}`
+      group = { id, model, nativeStreamId, rows: [], shows }
       responses.set(row.uuid, group)
     }
+    if (id !== undefined) {
+      group.id ??= id
+      byId.set(id, group)
+    }
+    if (stepId !== undefined && !byStep.has(stepId)) byStep.set(stepId, group)
     group.shows ||= shows
-    const identity = identityOf(row.uuid)
     if (group.identity === undefined && identity?.stepId !== undefined) group.identity = identity
     for (const [call, name] of calls ?? []) {
       if (name !== undefined) tools.set(call, name)
@@ -686,7 +732,7 @@ function transcriptMessages(
       messages.push({
         group,
         role: "assistant",
-        streamId: kept?.stepId ?? `native:${group.id}`,
+        streamId: kept?.stepId ?? group.nativeStreamId,
         timestamp,
       })
     } else if (append !== undefined) {
@@ -741,7 +787,11 @@ async function assistantParts(
   )) {
     const data = await readRow(file, row)
     const message = data["message"]
-    if (!isObject(message) || data["uuid"] !== row.uuid || message["id"] !== group.id) {
+    if (
+      !isObject(message) ||
+      data["uuid"] !== row.uuid ||
+      responseIdOf(message) !== row.assistant?.id
+    ) {
       throw new Error("an indexed response could not be read")
     }
     for (const block of contentOf(message["content"])) {

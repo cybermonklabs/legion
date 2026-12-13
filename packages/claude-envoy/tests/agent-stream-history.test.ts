@@ -9,6 +9,7 @@ import {
   agentStreamControlSubject,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import type { ModEvent } from "../hooks/mod-protocol"
 import { TRANSCRIPT_READ_FAILED } from "../src/claude-transcript"
 import { controlSubscription } from "../src/control-subscription"
 import {
@@ -245,6 +246,219 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
       "the new session's probe after the old cursor request",
     )
     expect(restarted.answered("_INBOX.old-session")).toBeUndefined()
+  } finally {
+    restarted.runner.stop()
+    restarted.mod.close()
+  }
+})
+
+function nativeRow(uuid: string, parentUuid: string | null, at: number, body: object) {
+  return {
+    isSidechain: false,
+    parentUuid,
+    sessionId: SESSION,
+    timestamp: new Date(at).toISOString(),
+    uuid,
+    ...body,
+  }
+}
+
+function userText(uuid: string, parentUuid: string | null, at: number, text: string) {
+  return nativeRow(uuid, parentUuid, at, {
+    message: { content: [{ text, type: "text" }], role: "user" },
+    type: "user",
+  })
+}
+
+function answerRow(
+  uuid: string,
+  parentUuid: string,
+  at: number,
+  index: number,
+  text: string,
+  id?: string,
+) {
+  return nativeRow(uuid, parentUuid, at, {
+    apiBlockIndex: index,
+    message: {
+      content: [{ text, type: "text" }],
+      id,
+      model: "claude-sonnet-5",
+      role: "assistant",
+      type: "message",
+    },
+    type: "assistant",
+  })
+}
+
+function assistantFrames(frames: readonly AgentStreamFrame[]) {
+  return conversationFrames(frames).filter(({ message }) => message.role === "assistant")
+}
+
+// The live view streams an answer from the mod's `turn.step` events, and ties each of the step's
+// transcript rows to it by the row's own uuid, which `session.append` reports on the response
+// door. That tie holds for a row that names no `message.id`, so the row read back from the
+// transcript is the step's message, as it is for a row that names one.
+test.each([
+  ["one row without message.id", [["the streamed id-less answer", undefined]]],
+  [
+    "two rows without message.id",
+    [
+      ["the first id-less block of one step", undefined],
+      ["the second id-less block of one step", undefined],
+    ],
+  ],
+  [
+    "a row with message.id, then a row without one",
+    [
+      ["the block with message.id", "msg_mixed"],
+      ["the block without message.id", undefined],
+    ],
+  ],
+  [
+    "a row without message.id, then a row with one",
+    [
+      ["the block without message.id", undefined],
+      ["the block with message.id", "msg_mixed"],
+    ],
+  ],
+] as const)(
+  "an answer streamed in one step as %s and read back from the transcript shows once in that step's message",
+  async (_, blocks) => {
+    const texts = blocks.map(([text]) => text)
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    const native = join(project, `${SESSION}.jsonl`)
+    const index = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+    const at = Date.parse("2026-01-01T00:00:00.000Z")
+    await mkdir(project, { recursive: true })
+    await writeFile(native, `${JSON.stringify(userText("prior", null, at, "an earlier prompt"))}\n`)
+    let now = at + 1_000
+    const options = { now: () => now, transcript: { configDir, sessionId: SESSION } }
+    const turnId = "idless-turn"
+    const step = { index: 0, kind: "step", model: "claude-sonnet-5", turnId } as const
+    const parts = texts.map((text) => ({ text, type: "text" as const }))
+    const responses = parts.map(
+      (part, block): ModEvent => ({
+        door: "response",
+        kind: "append",
+        message: { content: [part], role: "assistant", type: "assistant" },
+        origin: { kind: "model" },
+        uuid: `answer-${block}`,
+      }),
+    )
+    const live = running(undefined, SESSION, options)
+    let streamed: Extract<AgentStreamFrame, { kind: "message" }> | undefined
+    try {
+      await live.control(SESSION, watchRequest)
+      await live.control(SESSION, replayRequest, "_INBOX.initial")
+      await waitFor(async () => live.answered("_INBOX.initial") !== undefined, "initial replay")
+      live.mod.push(
+        prompt("question", "the question"),
+        { kind: "turn-start", turnId },
+        { ...step, done: false, parts: parts.slice(0, 1) },
+        ...responses,
+        { ...step, done: true, parts },
+        { kind: "turn-complete", stopReason: "answer", turnId },
+      )
+      const rows = [
+        userText("question", "prior", now, "the question"),
+        ...blocks.map(([text, id], block) =>
+          answerRow(
+            `answer-${block}`,
+            block === 0 ? "question" : `answer-${block - 1}`,
+            now + 50 + block,
+            block,
+            text,
+            id,
+          ),
+        ),
+      ]
+      await appendFile(native, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+      await settle()
+      streamed = assistantFrames(live.frames(SESSION)).at(-1)
+      expect(streamed?.message).toMatchObject({ id: `a:${turnId}:0`, parts })
+      await waitFor(async () => {
+        const content = await readFile(index, "utf8").catch(() => "")
+        return content.trim().split("\n").length === rows.length && content.endsWith("\n")
+      }, "the identity annotations of the prompt and the answer's rows to reach disk")
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+
+    now += 1_000
+    const restarted = running(undefined, SESSION, options)
+    try {
+      await restarted.control(SESSION, watchRequest)
+      await restarted.control(SESSION, replayRequest, "_INBOX.restarted")
+      await waitFor(
+        async () => restarted.answered("_INBOX.restarted") !== undefined,
+        "restarted replay",
+      )
+      const replay = conversationFrames(restarted.answered("_INBOX.restarted")?.frames ?? [])
+      expect(replay.map(({ message }) => message.id)).toEqual([
+        "u:prior",
+        "u:question",
+        `a:${turnId}:0`,
+      ])
+      expect(replay.at(-1)?.message).toEqual(streamed?.message)
+    } finally {
+      restarted.runner.stop()
+      restarted.mod.close()
+    }
+  },
+)
+
+// Dispatch reads a Claude Code session's conversation only through these two control requests,
+// whose bodies `Replay` and `History` in packages/envoy/internal/dispatch/agentstream/agentstream.go
+// send; it reads no transcript file of its own.
+test("Dispatch's replay and history requests return answers without message.id from the transcript", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const at = Date.parse("2026-01-01T00:00:00.000Z")
+  await mkdir(project, { recursive: true })
+  const filler = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
+    userText(`filler-${index}`, index === 0 ? "old-answer" : `filler-${index - 1}`, at + 10, "x"),
+  )
+  const rows = [
+    userText("old-question", null, at, "an old question"),
+    answerRow("old-answer", "old-question", at + 1, 0, "an old id-less answer"),
+    ...filler,
+    userText("new-question", filler.at(-1)?.uuid ?? null, at + 20, "a new question"),
+    answerRow("new-answer", "new-question", at + 21, 0, "a new id-less answer"),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const answers = (frames: readonly AgentStreamFrame[]) =>
+    assistantFrames(frames).map(({ message }) => ({ id: message.id, parts: message.parts }))
+  const restarted = running(undefined, SESSION, {
+    now: () => at + 10_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await restarted.control(SESSION, watchRequest)
+    await restarted.control(SESSION, replayRequest, "_INBOX.replay")
+    await waitFor(async () => restarted.answered("_INBOX.replay") !== undefined, "the replay")
+    const replay = restarted.answered("_INBOX.replay")
+    expect(answers(replay?.frames ?? [])).toEqual([
+      { id: "a:native-row:new-answer", parts: [{ text: "a new id-less answer", type: "text" }] },
+    ])
+    if (typeof replay?.earlier !== "string") throw new Error("Expected a cursor to earlier turns")
+
+    await restarted.control(SESSION, historyRequest(replay.earlier), "_INBOX.page")
+    await waitFor(async () => restarted.answered("_INBOX.page") !== undefined, "the earlier page")
+    expect(answers(restarted.answered("_INBOX.page")?.frames ?? [])).toEqual([
+      { id: "a:native-row:old-answer", parts: [{ text: "an old id-less answer", type: "text" }] },
+    ])
+
+    await restarted.control(SESSION, replayRequest, "_INBOX.reload")
+    await waitFor(async () => restarted.answered("_INBOX.reload") !== undefined, "the reload")
+    expect(answers(restarted.answered("_INBOX.reload")?.frames ?? [])).toEqual(
+      answers(replay.frames),
+    )
   } finally {
     restarted.runner.stop()
     restarted.mod.close()

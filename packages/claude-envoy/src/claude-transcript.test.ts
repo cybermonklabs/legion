@@ -10,7 +10,11 @@ import {
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
-import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
+import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_REPLAY_TIMEOUT_MS,
+  type AgentStreamFrame,
+} from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { CLAUDE_THINKING_HIDDEN, createClaudeAgentStream } from "./agent-stream-claude"
@@ -48,13 +52,46 @@ function user(uuid: string, parentUuid: string | null, value: string, extra: obj
   })
 }
 
-function assistant(uuid: string, parentUuid: string, id: string, index: number, block: object) {
+function assistant(
+  uuid: string,
+  parentUuid: string,
+  id: string | undefined,
+  index: number,
+  block: object,
+) {
   return native(uuid, parentUuid, {
     apiBlockIndex: index,
     message: { content: [block], id, model: MODEL, role: "assistant", type: "message" },
-    requestId: `req_${id}`,
+    ...(id === undefined ? {} : { requestId: `req_${id}` }),
     type: "assistant",
   })
+}
+
+/** A view restored from the transcript as a restarted session restores it, watched by a viewer. */
+async function restoredView(configDir: string): Promise<AgentStreamPublisher> {
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({ isPane: false, now: () => AT, publisher })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  publisher.attachHistory(SESSION, source)
+  expect(await publisher.restoreHistory(read, Number.POSITIVE_INFINITY, () => true)).toBe(true)
+  publisher.noteViewer()
+  return publisher
+}
+
+function answersOf(frames: readonly AgentStreamFrame[]) {
+  return frames.flatMap((frame) =>
+    frame.kind === "message" && frame.message.role === "assistant" ? [frame.message] : [],
+  )
 }
 
 test("native response blocks group by message ID, tool results attach, and only the active chain appears", async () => {
@@ -170,6 +207,71 @@ test("native response blocks group by message ID, tool results attach, and only 
     toolCallId: "toolu_1",
     toolName: "Read",
   })
+})
+
+test("an assistant answer without message.id remains visible after reload and in history", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const rows = [
+    user("question", null, "the question"),
+    assistant("answer", "question", undefined, 0, text("the id-less answer")),
+  ]
+  await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const shown = answersOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(shown).toHaveLength(1)
+  expect(shown[0]).toMatchObject({ id: "a:native-row:answer", parts: [text("the id-less answer")] })
+  expect(answersOf((await restoredView(configDir)).replay(SESSION).frames)).toEqual(shown)
+
+  // Enough later turns that the replay's tail no longer holds the answer: only a page reaches it.
+  let parent = "answer"
+  const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => {
+    const row = user(`later-${index}`, parent, `later ${index}`)
+    parent = row.uuid
+    return JSON.stringify(row)
+  })
+  await appendFile(path, `${later.join("\n")}\n`)
+  const reloaded = await restoredView(configDir)
+  const tail = reloaded.replay(SESSION)
+  expect(answersOf(tail.frames)).toEqual([])
+  if (typeof tail.earlier !== "string") throw new Error("Expected a cursor to earlier turns")
+  const page = await reloaded.history(SESSION, tail.earlier)
+  expect(answersOf(page?.frames ?? [])).toEqual(shown)
+})
+
+test.each([
+  ["no", undefined],
+  ["an empty", ""],
+])("two consecutive assistant rows with %s message.id each show once", async (_, id) => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const rows = [
+    user("question", null, "the question"),
+    assistant("first", "question", id, 0, text("the first id-less answer")),
+    assistant("second", "first", id, 0, text("the second id-less answer")),
+    native("synthetic", "second", {
+      message: {
+        content: [text("Claude Code's own answer")],
+        id,
+        model: "<synthetic>",
+        role: "assistant",
+        type: "message",
+      },
+      type: "assistant",
+    }),
+    { ...assistant("meta", "synthetic", id, 0, text("context, not an answer")), isMeta: true },
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const answers = answersOf((await restoredView(configDir)).replay(SESSION).frames)
+  expect(answers.map(({ id, parts }) => ({ id, parts }))).toEqual([
+    { id: "a:native-row:first", parts: [text("the first id-less answer")] },
+    { id: "a:native-row:second", parts: [text("the second id-less answer")] },
+  ])
 })
 
 // Claude Code 2.1.310 writes a batch of parallel tool calls as one call row on another, and each
