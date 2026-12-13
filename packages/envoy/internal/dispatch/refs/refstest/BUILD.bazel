@@ -9,6 +9,7 @@ go_library(
         "main_1c54deae_backlink_count.go",
         "spellings.go",
     ],
+    data = ["//packages/envoy/internal/dispatch/pmdoc:testdata/engine-spelled-versions.json"],  # keep
     embedsrcs = [
         "main-16d6d3e2-backlink-count/ask-many.sql",
         "main-16d6d3e2-backlink-count/ask-one.sql",
@@ -19,7 +20,6 @@ go_library(
         "main-1c54deae-backlink-count/issue-many.sql",
         "main-1c54deae-backlink-count/issue-one.sql",
     ],
-    data = ["//packages/envoy/internal/dispatch/pmdoc:testdata/engine-spelled-versions.json"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/store"],
