@@ -66,27 +66,39 @@ and 2 for usage or configuration errors.
 SIGINT and SIGTERM cancel the run.
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
-the numbered prefix keeps its ids, names and identities.
+the numbered files, whose series closed at `0063_oauth_refresh_tokens_redeemable.up.sql` (recorded once in
+`migrationid`), keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
-Serving boot still applies transactional migrations, but stops at the first pending file marked
-`-- pgmigrate:non-transactional` and leaves that file and every later pending file for `migrate`.
+Serving boot applies transactional migrations and builds the closed numbered set's concurrent
+indexes, `0061` and `0062`, under `MixedMigration()` below.
+It stops at the first pending timestamped file marked `-- pgmigrate:non-transactional` and leaves
+that file and every later pending file for `migrate`.
 It logs the first pending file rather than executing later files ahead of it.
-Run `migrate` before rolling out a release with such files.
-The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
-dedicated connection; it holds no boot key `8330001` across the build.
+Run `migrate` before rolling out a release with timestamped concurrent files.
+That step also builds `0061` and `0062` when the database does not already record them; a fresh
+serving boot builds those two itself before continuing to later transactional files.
+Both runners use `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
+dedicated connection; neither holds boot key `8330001` across a build.
 A failed build records no version; a retry removes its own invalid index before rebuilding it.
 Explicit commands serialize before any version-table write on the canonical advisory registry's
 `MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.
 Each attempt uses nonblocking `TryHold`, then waits on the runner's context-aware clock outside
 PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advisory waiter open.
-The holder keeps the class through every concurrent build and version record, then explicitly
-unlocks before resetting its dedicated connection.
+The holder keeps that class through every concurrent build and version record.
+For each pending closed numbered concurrent file, it acquires `MixedMigration()` second, the
+deployed session-bigint class `mixed-migration`, key `8330002`, by the same idle `TryHold` polling.
+It keeps that key through the file's check, build and version record, then acknowledges its unlock
+before unrelated work.
+Serving boot takes only `MixedMigration()`, only while a closed numbered file is pending, and
+rechecks the recorded state under that key before building.
+Each runner explicitly unlocks before resetting its dedicated connection.
 An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
 The deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
 the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
 The explicit runner initializes pending memberships after every pending migration file commits.
+It uses the same owned runner connection and command deadline, after releasing `MixedMigration()` and before whole-command cleanup.
 Its source projection reads at most two request rows per record and rejects source multiplicity at reconciliation rather than selecting an arbitrary request.
 Seed and backfill transactions change at most 1,000 anchors each.
 Reconciliation reads pages of at most 25,000 rows within one read-only `REPEATABLE READ` snapshot.
@@ -322,9 +334,10 @@ Build mode retains each exact candidate/control source tree, build command, sour
 and executable digest in its private `manifest.json`.
 Run mode verifies those inputs and never builds a missing program.
 The head starts with a fresh serving-boot case before any template, throughput preflight or explicit migrate of this run.
-That case creates an empty owned database, starts the retained head serving binary, and reads its committed schema and exact migration prefix while the first concurrent-index file is still pending.
+That case creates an empty owned database, starts the retained head serving binary, and reads its committed schema and exact migration prefix while the first timestamped concurrent-index file above the canonical numbered closing is still pending.
 Both membership relations and the incomplete current marker must exist.
-The wire history and catalogs must show no concurrent build, membership rows, generation progress or membership trigger installation at boot, including after the source fixture is populated.
+The wire history permits only exact canonical closed-numbered concurrent builds and must show no timestamped concurrent build.
+The catalogs must show no membership secondary indexes, membership rows, generation progress or membership trigger installation at boot, including after the source fixture is populated.
 The case first checks the empty database, then creates the canonical signed request through the serving broker and uses `storetest.ClonePendingRecords` to reach 251 records on its enrollment.
 All 251 stay pending; the expired-only filter and the other approver supply empty answers.
 For every supported filter and both approvers, unmarked and explicit pre-readiness answers must equal the authoritative complete answer, with no `next_after`.

@@ -9,6 +9,7 @@ import {
   commentBodyRequest,
   createApiClient,
   type FetchImplementation,
+  isArtifactDeleted,
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
   isDocumentNewerContent,
@@ -1286,7 +1287,8 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   const api = createApiClient(stub.fetch);
 
   await api.listProjectArtifacts("CORE");
-  await api.listProjectArtifacts("CORE", true);
+  await api.listProjectArtifacts("CORE", { unlinked: true });
+  await api.listProjectArtifacts("CORE", { include_deleted: true });
   await api.uploadArtifact(
     { project: "CORE" },
     { content: "# Design notes\n", name: "Design notes" },
@@ -1305,6 +1307,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts?unlinked=true"],
+    ["GET", "/api/v1/projects/CORE/artifacts?include_deleted=true"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
@@ -1316,10 +1319,33 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/artifacts/artifact-1/blocks"],
     ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],
   ]);
-  expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({
+  expect(JSON.parse(stub.requests[3]?.body as string)).toEqual({
     content: "# Design notes\n",
     name: "Design notes",
   });
+});
+
+// A deleted document's page reads its mark from its owner's list asked with `include_deleted`,
+// since a read of the document by its own address answers `410 ARTIFACT_DELETED`; the delete is
+// a `DELETE` with no key and the restore a `POST` under the press's key.
+test("API client reads an owner's deleted documents and deletes and restores a document", async () => {
+  const stub = stubFetch(() => Response.json({}));
+  const api = createApiClient(stub.fetch);
+
+  await api.listArtifacts("CORE-1");
+  await api.listArtifacts("CORE-1", { include_deleted: true });
+  await api.deleteArtifact("artifact-1", keyed("delete-1"));
+  await api.restoreArtifact("artifact-1", keyed("restore-1"));
+
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v1/issues/CORE-1/artifacts"],
+    ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
+    ["DELETE", "/api/v1/artifacts/artifact-1"],
+    ["POST", "/api/v1/artifacts/artifact-1/restores"],
+  ]);
+  expect(new Headers(stub.requests[2]?.init?.headers).has("Idempotency-Key")).toBe(false);
+  expect(new Headers(stub.requests[3]?.init?.headers).get("Idempotency-Key")).toBe("restore-1");
+  expect(stub.requests[3]?.body).toBeUndefined();
 });
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
   const stub = stubFetch(() => Response.json({}));
@@ -1489,6 +1515,36 @@ test(
   }
 );
 
+// A deleted document answers `410 ARTIFACT_DELETED` until someone restores it, so a reload of its
+// address shows the deleted page at once rather than asking again; a `410` of any other code is
+// no answer about a document, and is retried as any other failure is.
+test("isRetryableQueryError does not retry a deleted document's 410", async () => {
+  const answered = (code: string) =>
+    createApiClient(
+      stubFetch(() =>
+        Response.json(
+          {
+            code,
+            deleted_at: "2026-11-30T10:00:00Z",
+            deleted_by: { id: "alice", kind: "user" },
+            error:
+              "artifact launch-notes (Launch notes) was deleted by user alice at 2026-11-30T10:00:00Z; dispatch artifact-restore brings it back",
+          },
+          { status: 410 }
+        )
+      ).fetch
+    )
+      .getProjectArtifact("CORE", "launch-notes")
+      .catch((error: unknown) => error);
+
+  const deleted = await answered("ARTIFACT_DELETED");
+  expect(isArtifactDeleted(deleted)).toBe(true);
+  expect(isRetryableQueryError(deleted)).toBe(false);
+  const other = await answered("GONE");
+  expect(isArtifactDeleted(other)).toBe(false);
+  expect(isRetryableQueryError(other)).toBe(true);
+});
+
 test("a refusal keeps the server's Retry-After in delta-seconds, and no delay for a date or junk", async () => {
   const refusal = (headers: Record<string, string>) =>
     createApiClient(
@@ -1610,7 +1666,10 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.search("astrolabe");
   await api.createIssue({ project: "CORE", title: "Ship it" }, keyed("write-1"));
   await api.getIssue("CORE-1");
-  await api.getInbox("CORE");
+  await api.getInbox();
+  await api.getAsksWaitingCount();
+  await api.getProjectAsksWaitingCount("CORE");
+  await api.getSessionAskCounts();
   await api.createAsk("CORE-1", { question: "Ship?" }, keyed("write-2"));
   await api.listIssueAsks("CORE-1");
   await api.listIssueAskThreads("CORE-1");
@@ -1648,6 +1707,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listAgentMessages("planner-session");
   await api.listArtifacts("CORE-1");
   await api.listAgents();
+  await api.listAgentStates(["planner-session", "reviewer-session"], ["implementer"]);
   await api.uploadArtifact(
     { issue: "CORE-1" },
     {
@@ -1692,7 +1752,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/search?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
-    ["GET", "/api/v1/inbox?project=CORE"],
+    ["GET", "/api/v1/inbox"],
+    ["GET", "/api/v1/me/asks/waiting-count"],
+    ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
+    ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
@@ -1716,6 +1779,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/agents/planner-session/messages"],
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/agents"],
+    ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],
@@ -1732,6 +1796,35 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/github/rest/repos/acme/dispatch"],
     ["GET", "/api/v1/settings/delivery"],
     ["PUT", "/api/v1/settings/delivery"],
+  ]);
+});
+
+test("listAgentStates names each session and role in a parameter of its own and answers the page's rows", async () => {
+  const row = {
+    capabilities: ["steer"],
+    dir: "/work/legion",
+    host: "devbox",
+    last_seen: null,
+    machine_id: "devbox",
+    roles: ["implementer"],
+    session_id: "planner-session",
+    state: "live" as const,
+    title: "Planner",
+  };
+  const stub = stubFetch((request) =>
+    request.path.includes("role=")
+      ? Response.json({ items: [row], limit: 100, offset: 0, total: 1 })
+      : Response.json({ items: null, limit: 100, offset: 0, total: 0 })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listAgentStates(["planner-session", "gone-session"], ["implementer"])).toEqual([
+    row,
+  ]);
+  expect(await api.listAgentStates(["gone-session"], [])).toEqual([]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/agents/states?id=planner-session&id=gone-session&role=implementer",
+    "/api/v1/agents/states?id=gone-session",
   ]);
 });
 

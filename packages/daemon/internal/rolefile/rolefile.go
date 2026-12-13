@@ -6,7 +6,10 @@
 // comes, a device, a socket, or a regular file of any size. OpenRegular never follows a link and
 // never waits, and refuses anything but a regular file in words naming it; ReadBounded refuses a
 // file larger than its caller's bound rather than read on; RemoveTree and RemoveTreeAt follow no
-// link and wait on nothing anywhere they walk.
+// link and wait on nothing anywhere they walk; and OpenParent opens the directories above a path
+// one at a time, following no link at any element (OpenAncestor), for a caller that then reads,
+// writes or changes the last element under the descriptor it answers, and never through a path a
+// role can swap an element of.
 package rolefile
 
 import (
@@ -132,10 +135,12 @@ var directoryOpen = Openat
 // open succeeds through the link under the pods' gVisor in 2026-11 and under runsc 20260112;
 // runsc 20261109 refuses it), where O_NOFOLLOW alone answers ELOOP under every one.
 func OpenDirectory(dirfd int, name, path string) (int, error) {
-	fd, op, err := openDirectory(dirfd, name)
+	fd, op, err := openDirectory(dirfd, name, 0)
 	switch {
 	case err == nil:
 		return fd, nil
+	case op == "" && errors.Is(err, unix.ELOOP):
+		return -1, fmt.Errorf("%s is a symlink", path)
 	case op == "":
 		return -1, notDirectory(path)
 	case op == "open" && errors.Is(err, unix.ELOOP):
@@ -146,12 +151,97 @@ func OpenDirectory(dirfd int, name, path string) (int, error) {
 	return -1, &fs.PathError{Op: op, Path: path, Err: err}
 }
 
-// openDirectory is OpenDirectory's open and its check, with no path to print: it answers the
-// descriptor, or the call that failed ("open" or "fstat") and its own error, or, for what it opened
-// and found no directory, no call and ENOTDIR. removeAt opens each directory of its walk through it
-// and makes words of a refusal only for the one error RemoveTree answers.
-func openDirectory(dirfd int, name string) (int, string, error) {
-	fd, err := directoryOpen(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+// OpenParent opens the directory above path, one element at a time from the filesystem root — or
+// from where the process stands, for a relative path, which is then its caller's own directory —
+// and answers that descriptor with path's last element, the name its caller acts on under it.
+// Every element is opened as OpenAncestor opens one, so a symlink anywhere above the last element
+// is refused, naming the element it stands at and not the whole path, and the caller's own act
+// reaches nothing but what the walk proved. The answer for a path of one element is
+// unix.AT_FDCWD, which is no descriptor and is not closed (CloseWalked).
+//
+// ancestorFlag is what each directory above the last element is opened with beside the flags
+// OpenAncestor names, and is the caller's because what it needs of those directories differs: a
+// walk that acts on none of them asks for no permission on them (unix.O_PATH on Linux), and one
+// that reads them passes 0.
+func OpenParent(path string, ancestorFlag int) (int, string, error) {
+	cleaned := filepath.Clean(path)
+	dir, name := filepath.Split(cleaned)
+	if name == "" {
+		return -1, "", fmt.Errorf("%s is the filesystem root, and no path a caller acts on", path)
+	}
+	parent, walked := unix.AT_FDCWD, "."
+	if filepath.IsAbs(cleaned) {
+		fd, err := OpenAncestor(unix.AT_FDCWD, "/", "/", ancestorFlag)
+		if err != nil {
+			return -1, "", err
+		}
+		parent, walked = fd, "/"
+	}
+	for element := range strings.SplitSeq(strings.Trim(dir, "/"), "/") {
+		if element == "" {
+			continue
+		}
+		walked = filepath.Join(walked, element)
+		fd, err := OpenAncestor(parent, element, walked, ancestorFlag)
+		CloseWalked(parent)
+		if err != nil {
+			return -1, "", err
+		}
+		parent = fd
+	}
+	return parent, name, nil
+}
+
+// OpenAncestor is a descriptor of the directory name under the directory dirfd (unix.AT_FDCWD for
+// a path), path being name as the errors print it, for a walk that opens the directories above a
+// path and acts on none of them (OpenParent): a symlink at name is never followed, and anything
+// else there that is no directory is refused by what its descriptor is, without a wait on a fifo
+// or a device (O_NONBLOCK, O_NOCTTY). flag is what it asks of the directory beside those: 0 reads
+// it, and unix.O_PATH on Linux names it and opens nothing of it, so the open asks no permission
+// on the directory itself and a walk needs exactly the search permission (x) that resolving a
+// path for a chown or a chmod needed. A deployment whose state directory stands below a directory
+// its user may pass through and not read — a 0711 /home of another owner — is walked under
+// O_PATH and refused under 0.
+//
+// Each refusal is an *fs.PathError naming the element, so that a caller words it in its own
+// terms: unix.ELOOP where a symlink stands at name, whether the open answered it (O_NOFOLLOW
+// alone) or gave back the symlink itself, which an O_PATH open does; unix.ENOTDIR for anything
+// else there that is no directory; unix.ENXIO for a socket, which no flag opens; and the open's
+// own error otherwise, fs.ErrNotExist among them.
+//
+// Measured under the gVisor this tree's pods run (4.19.0-gvisor): an O_PATH open of a directory,
+// of "/", and of one whose mode is 0100 all succeed, an O_PATH descriptor serves as the dirfd of
+// the next openat and answers fstat, and O_PATH with O_NOFOLLOW at a symlink opens the symlink
+// itself — fstat says S_IFLNK and an openat through it answers ENOTDIR — rather than following
+// it. So the kind is read off the descriptor (fstat) under either flag. O_DIRECTORY is asked for
+// under neither, for the reason OpenDirectory gives.
+func OpenAncestor(dirfd int, name, path string, flag int) (int, error) {
+	fd, op, err := openDirectory(dirfd, name, flag)
+	if err == nil {
+		return fd, nil
+	}
+	if op == "" {
+		op = "open"
+	}
+	return -1, &fs.PathError{Op: op, Path: path, Err: err}
+}
+
+// CloseWalked closes a descriptor a walk opened, and leaves unix.AT_FDCWD, which is no descriptor
+// of its own, alone (OpenParent).
+func CloseWalked(fd int) {
+	if fd != unix.AT_FDCWD {
+		_ = unix.Close(fd)
+	}
+}
+
+// openDirectory is the open OpenDirectory, OpenAncestor and removeAt share, with no path to
+// print: it answers the descriptor, or the call that failed ("open" or "fstat") and its own
+// error, or, for what it opened and found no directory, no call and ENOTDIR — or ELOOP for a
+// symlink the open gave back itself, which it does under flag's O_PATH. flag is what the caller
+// asks of the directory beside the flags here (OpenAncestor). removeAt opens each directory of
+// its walk through it and makes words of a refusal only for the one error RemoveTree answers.
+func openDirectory(dirfd int, name string, flag int) (int, string, error) {
+	fd, err := directoryOpen(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC|flag, 0)
 	if err != nil {
 		return -1, "open", err
 	}
@@ -160,11 +250,15 @@ func openDirectory(dirfd int, name string) (int, string, error) {
 		_ = unix.Close(fd)
 		return -1, "fstat", err
 	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+	switch stat.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		return fd, "", nil
+	case unix.S_IFLNK:
 		_ = unix.Close(fd)
-		return -1, "", unix.ENOTDIR
+		return -1, "", unix.ELOOP
 	}
-	return fd, "", nil
+	_ = unix.Close(fd)
+	return -1, "", unix.ENOTDIR
 }
 
 // notDirectory is OpenDirectory's refusal of what is no directory: its words name the path, and
@@ -194,7 +288,9 @@ func (notDirectory) Unwrap() error { return unix.ENOTDIR }
 //   - A path that is not there answers nil, and so does "", as os.RemoveAll answers. A path whose
 //     last element is "." or ".." answers EINVAL, and nothing above path is removed.
 //   - What the walk holds grows with a tree's size and not with the square of its depth: each level
-//     holds its own name, and an entry's whole path is built only for the error RemoveTree answers.
+//     holds its own name and the names of the batch it removes, every directory's names are read
+//     into the one buffer of the whole walk, and an entry's whole path is built only for the error
+//     RemoveTree answers.
 //
 // It is not os.RemoveAll because os.RemoveAll fails both rules where a role writes. When path is
 // no file it can unlink outright, os.RemoveAll opens path's parent with a plain open(2)
@@ -235,7 +331,8 @@ func RemoveTreeAt(dirfd int, dirPath, name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
 		return &fs.PathError{Op: "RemoveTreeAt", Path: filepath.Join(dirPath, name), Err: unix.EINVAL}
 	}
-	if err := removeAt(dirfd, &node{name: dirPath}, name); err != nil {
+	var w walk
+	if err := w.removeAt(dirfd, &node{name: dirPath}, name); err != nil {
 		return &fs.PathError{Op: err.op, Path: err.at.path(), Err: err.err}
 	}
 	return nil
@@ -272,17 +369,70 @@ type walkError struct {
 	err error
 }
 
+// direntBuffer is the size of a walk's buffer, os's own for reading a directory (blockSize in
+// os/dir_unix.go), which is more than a block of any file system Go knows of: a smaller buffer
+// fails on some (golang.org/issue/24015).
+const direntBuffer = 8192
+
+// walk is one removal's walk. Every directory it walks reads its names into buf, the one buffer of
+// the whole walk, made at the first directory it walks. On Linux, reading each directory through an
+// os.File, as os.RemoveAll does, takes a buffer per directory from a pool and holds it while the
+// walk goes down from a directory it has not read to its end, and a -race build drops one return to
+// that pool in four: removing a chain 20,000 deep allocated 40 MB of those buffers under -race
+// (TestRemoveTreeOfADeepTreeHoldsItsMemoryBound). That cost is Linux's alone: on darwin os reads a
+// directory through one DIR stream with no pool, while x/sys's ReadDirent, which this walk calls,
+// reopens the directory at each read and skips the entries it returned before (Getdirentries in
+// x/sys's syscall_darwin.go), reads that grow with the square of a directory's size. Of the callers
+// the macOS `legion` CLI reaches, none removes a large tree: they remove a leak check's scratch copy
+// of a few files. The daemon and the pods' hidden `legion workspace-init` commands (provision, and
+// cache in cmd/legion's workspace_cache.go) remove clones this way, and no documented setup runs any
+// of them on darwin.
+type walk struct {
+	buf []byte
+}
+
+// names reads the next batch of the names of the directory fd: whole reads of its entries into
+// w.buf, until it holds a batch or more, or the directory has no entry left to read (end). It
+// leaves no read part unparsed, since the walk of a directory below overwrites w.buf before this
+// directory's next batch is read.
+func (w *walk) names(fd, batch int) (names []string, end bool, err error) {
+	if w.buf == nil {
+		w.buf = make([]byte, direntBuffer)
+	}
+	for len(names) < batch {
+		n, err := readDirent(fd, w.buf)
+		if err != nil {
+			return nil, false, err
+		}
+		if n <= 0 {
+			return names, true, nil
+		}
+		_, _, names = unix.ParseDirent(w.buf[:n], -1, names)
+	}
+	return names, false, nil
+}
+
+// readDirent is unix.ReadDirent, asked again when a signal interrupted it, as Openat asks.
+func readDirent(fd int, buf []byte) (int, error) {
+	for {
+		n, err := unix.ReadDirent(fd, buf)
+		if !errors.Is(err, unix.EINTR) {
+			return n, err
+		}
+	}
+}
+
 // removeAt removes name under the directory parent, dir being parent's node, as
 // os/removeall_at.go's removeAllFrom does, with openDirectory in place of its openDirAt: name is
 // unlinked outright when it can be, a link or anything else that is no directory among it, and is
 // opened and walked only when that fails and it is a directory. Each pass over the directory reads
-// at most a batch of names, removes them, and opens the directory again, since removing entries
-// can make a read already under way skip some. It answers the first failure it went on past, an
-// entry it could not remove or a directory it could not open, unless the directory's own removal
-// then succeeds (an empty directory it could not open), which answers nil; a failed read of a
-// directory's names ends that walk and is answered at once. The entry's own node is made only once
-// its unlink fails: most entries go at once.
-func removeAt(parent int, dir *node, name string) *walkError {
+// a batch of names or more (walk.names), removes them, and opens the directory again, since
+// removing entries can make a read already under way skip some. It answers the first failure it
+// went on past, an entry it could not remove or a directory it could not open, unless the
+// directory's own removal then succeeds (an empty directory it could not open), which answers nil;
+// a failed read of a directory's names ends that walk and is answered at once. The entry's own
+// node is made only once its unlink fails: most entries go at once.
+func (w *walk) removeAt(parent int, dir *node, name string) *walkError {
 	unlinkErr := Unlinkat(parent, name, 0)
 	if unlinkErr == nil || errors.Is(unlinkErr, unix.ENOENT) {
 		return nil
@@ -296,7 +446,7 @@ func removeAt(parent int, dir *node, name string) *walkError {
 	var walkErr *walkError
 	for {
 		const batch = 1024
-		fd, op, err := openDirectory(parent, at.name)
+		fd, op, err := openDirectory(parent, at.name, 0)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -317,25 +467,20 @@ func removeAt(parent int, dir *node, name string) *walkError {
 			}
 			break
 		}
-		listing := os.NewFile(uintptr(fd), at.name)
-		read := 0
+		end := false
 		for {
-			names, readErr := listing.Readdirnames(batch)
-			if readErr != nil && readErr != io.EOF {
-				_ = listing.Close()
+			names, atEnd, readErr := w.names(fd, batch)
+			if readErr != nil {
+				_ = unix.Close(fd)
 				if errors.Is(readErr, fs.ErrNotExist) {
 					return nil
 				}
-				var named *fs.PathError
-				if errors.As(readErr, &named) {
-					readErr = named.Err
-				}
-				return &walkError{op: "readdirnames", at: at, err: readErr}
+				return &walkError{op: "getdents", at: at, err: readErr}
 			}
-			read = len(names)
+			end = atEnd
 			failed := 0
 			for _, entry := range names {
-				if err := removeAt(fd, at, entry); err != nil {
+				if err := w.removeAt(fd, at, entry); err != nil {
 					failed++
 					if walkErr == nil {
 						walkErr = err
@@ -343,12 +488,12 @@ func removeAt(parent int, dir *node, name string) *walkError {
 				}
 			}
 			// A batch of which any entry went: read afresh. One of which none went: read on past it.
-			if failed != batch {
+			if end || failed != len(names) {
 				break
 			}
 		}
-		_ = listing.Close()
-		if read < batch {
+		_ = unix.Close(fd)
+		if end {
 			break
 		}
 	}

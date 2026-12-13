@@ -24,6 +24,11 @@ body: |-
   when a later page fails. The approval page keeps its 100-decision bound and exact count of
   unshown requests.
 
+  Serving boot retains the canonical closed-numbered concurrent-index exception
+  and stops before timestamped concurrent files. The explicit migration command
+  initializes membership on its same owned connection after every file commits
+  and the shared compatibility key is released, before whole-command cleanup.
+
   Local rig banner readers decode exports without readonly-variable errors when
   the caller keeps a readonly log binding.
 

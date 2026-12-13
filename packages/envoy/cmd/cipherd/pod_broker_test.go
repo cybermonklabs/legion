@@ -198,9 +198,9 @@ func (b podBroker) enrolmentProof(p pod, path string) map[string]string {
 	return map[string]string{"Proof": proofHeader}
 }
 
-// post POSTs body as JSON to path with the auth headers, within the test binary's deadline
-// (testwait.Context), logs the exchange and returns the status and response body. A request that
-// gets no whole answer fails t.
+// post POSTs body as JSON to path with the auth headers, bounded by t's wait (testwait.Context),
+// logs the exchange and returns the status and response body. A request that gets no whole answer
+// fails t.
 func (b podBroker) post(path string, auth map[string]string, body any) (int, []byte) {
 	b.t.Helper()
 	status, answer, err := b.send(testwait.Context(b.t), path, auth, body)

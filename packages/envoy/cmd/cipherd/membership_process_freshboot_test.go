@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/migrationid"
 )
 
 func membershipFreshBootRows() []string {
@@ -83,10 +84,24 @@ func membershipBootMigrations(t *testing.T, module string) []pgmigrate.Migration
 	return migrations
 }
 
+func membershipBootClosing(t *testing.T, migrations []pgmigrate.Migration) int {
+	t.Helper()
+	versions := make(map[int]string, len(migrations))
+	for _, migration := range migrations {
+		versions[migration.Version] = migration.Name
+	}
+	closedAt, err := migrationid.ClosedAt(versions)
+	if err != nil {
+		t.Fatal("UNKNOWN: the retained migration set has no canonical numbered closing: ", err)
+	}
+	return closedAt
+}
+
 func membershipReadBootSchema(t *testing.T, q *membershipHistoryQueries, migrations []pgmigrate.Migration) membershipBootSchema {
 	t.Helper()
 	var b membershipBootSchema
-	first := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.NonTransactional })
+	closedAt := membershipBootClosing(t, migrations)
+	first := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.NonTransactional && m.Version > closedAt })
 	if first < 0 {
 		t.Fatal("UNKNOWN: the retained set has no pending concurrent-index boundary")
 	}
@@ -127,10 +142,20 @@ type membershipBootWork struct {
 
 var membershipBootForbidden = []string{"concurrent_index", "runner_lock", "active_lock", "active_install", "seed_lock", "seed_install", "seed_select", "seed_insert", "seed_checkpoint", "cutover_lock", "tracking_install", "backfill_select", "backfill_update", "backfill_checkpoint", "reconcile_anchors", "reconcile_sources", "reconcile_entries", "ready_commit"}
 
-func membershipReadBootWork(t *testing.T, q *membershipHistoryQueries, b membershipBootSchema, statements []membershipStatement) membershipBootWork {
+func membershipReadBootWork(t *testing.T, q *membershipHistoryQueries, b membershipBootSchema, migrations []pgmigrate.Migration, statements []membershipStatement) membershipBootWork {
 	t.Helper()
+	closedAt := membershipBootClosing(t, migrations)
+	shared := make(map[string]bool)
+	for _, migration := range migrations {
+		if migration.NonTransactional && migration.Version <= closedAt {
+			shared[membershipTextDigest(migration.SQL)] = true
+		}
+	}
 	w := membershipBootWork{Statements: map[string]int{}}
 	for _, stmt := range statements {
+		if stmt.Class == "concurrent_index" && shared[stmt.SHA256] {
+			continue
+		}
 		if slices.Contains(membershipBootForbidden, stmt.Class) {
 			w.Statements[stmt.Class]++
 		}
@@ -409,7 +434,7 @@ func (s *membershipSuite) freshBoot(t *testing.T) {
 	queries := &membershipHistoryQueries{Querier: db}
 	schema := membershipReadBootSchema(t, queries, migrations)
 	s.e.judgeFreshBoot(t, "fresh-boot/schema-before-concurrent", schema.problems(), queries.errors, map[string]any{"schema": schema, "serving_pid": pid})
-	atBoot := membershipReadBootWork(t, queries, schema, proxy.snapshot())
+	atBoot := membershipReadBootWork(t, queries, schema, migrations, proxy.snapshot())
 	// Only this fixture table is needed by the retained stand-in later grant migration.
 	// It is created after the actual serving boot, never by an explicit migrate or template.
 	membershipSQL(t, db, `create table membership_process_roles(role_name name primary key)`)
@@ -429,7 +454,7 @@ func (s *membershipSuite) freshBoot(t *testing.T) {
 	storetest.ClonePendingRecords(t, st, *reply.RecordID, 251)
 	st.Close()
 	s.freshBootUnready(t, db, proxy, "canonical_251", true, &checks)
-	beforeMigrate := membershipReadBootWork(t, queries, schema, proxy.snapshot())
+	beforeMigrate := membershipReadBootWork(t, queries, schema, migrations, proxy.snapshot())
 	s.e.judgeFreshBoot(t, "fresh-boot/no-boot-initialization", append(atBoot.problems(), beforeMigrate.problems()...), queries.errors, map[string]any{"at_boot": atBoot, "before_explicit_migrate": beforeMigrate})
 	s.e.judgeFreshBoot(t, "fresh-boot/complete-answers", checks.Answers, nil, map[string]any{"explicit_calls": checks.Calls, "populations": []int{0, 251}})
 	s.e.judgeFreshBoot(t, "fresh-boot/unready-trace", checks.Trace, checks.QueryErrors, map[string]any{"explicit_calls": checks.Calls, "plan_requirement": "zero executed active-entry scans on each captured selector"})
@@ -688,7 +713,7 @@ func TestMembershipFreshBootWitnessReadsServingPrefix(t *testing.T) {
 		t.Helper()
 		q := &membershipHistoryQueries{Querier: db}
 		b := membershipReadBootSchema(t, q, migrations)
-		w := membershipReadBootWork(t, q, b, proxy.snapshot())
+		w := membershipReadBootWork(t, q, b, migrations, proxy.snapshot())
 		if len(q.errors) != 0 {
 			t.Fatalf("witness query errors=%v", q.errors)
 		}
@@ -710,5 +735,11 @@ func TestMembershipFreshBootWitnessReadsServingPrefix(t *testing.T) {
 	want := []string{"concurrent_index_at_boot", "membership_rows_at_boot", "membership_trigger_at_boot"}
 	if got := membershipFreshBootProblems(w.problems()); !slices.Equal(got, want) {
 		t.Fatalf("boot work problems=%v want=%v", got, want)
+	}
+	probe := membershipConnect(t, proxy.url(t, dsn))
+	membershipSQL(t, probe, `create index concurrently membership_boot_unrelated on credential_requests(created_at)`)
+	_, w = read()
+	if w.Statements["concurrent_index"] != 1 || !slices.Contains(w.problems(), "initialization_statement_at_boot") {
+		t.Fatalf("unrelated concurrent statement passed the boot witness: %+v", w)
 	}
 }

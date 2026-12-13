@@ -73,9 +73,99 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	}
 }
 
-// Boot validates the whole set before applying its transactional prefix; the explicit runner
-// applies pending non-transactional files. Duplicate versions must be refused before either path
-// can mistake the second file for an already-applied migration.
+// The refresh reads before it writes. Waiting for the migration's actual lock request makes the
+// old SHARE-to-ACCESS-EXCLUSIVE upgrade deadlock without relying on the index build's duration.
+func TestMigration0063LetsAnInFlightRefreshFinishBeforeBuilding(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := emptySchemaStore(t, "pool_max_conns=1")
+	s.locking = pgmigrate.Locking{Timeout: testwait.Remaining(t, time.Second).Truncate(time.Millisecond)}
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier, through63 := fstest.MapFS{}, fstest.MapFS{}
+	for _, migration := range migrations {
+		if migration.Version > 63 {
+			continue
+		}
+		data, err := migrationFiles.ReadFile("migrations/" + migration.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := &fstest.MapFile{Data: data}
+		through63["migrations/"+migration.Name] = file
+		if migration.Version < 63 {
+			earlier["migrations/"+migration.Name] = file
+		}
+	}
+	if err := s.migrate(ctx, earlier); err != nil {
+		t.Fatalf("migrate through 0062: %v", err)
+	}
+	if _, err := s.Pool.Exec(ctx, `insert into oauth_refresh_tokens
+		(signature, request_id, request, expires_at)
+		values ('refresh', 'family', '{}', now() + interval '1 day')`); err != nil {
+		t.Fatal(err)
+	}
+	var runnerPID uint32
+	if err := s.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&runnerPID); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
+	refresh, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer refresh.Rollback(context.Background())
+	var active bool
+	if err := refresh.QueryRow(ctx, `select active from oauth_refresh_tokens where signature = 'refresh'`).Scan(&active); err != nil || !active {
+		t.Fatalf("read the live refresh token: active %t, error %v", active, err)
+	}
+	migrationCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var migrationErr error
+	go func() {
+		defer close(done)
+		migrationErr = s.migrate(migrationCtx, through63)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		refresh.Rollback(context.Background())
+		<-done
+	})
+	testwait.Until(t, "0063 to queue behind the refresh's read", func() (bool, bool) {
+		select {
+		case <-done:
+			t.Fatalf("migration finished without waiting for the refresh: %v", migrationErr)
+		default:
+		}
+		var blocked bool
+		if err := refresh.QueryRow(ctx, "select $1::int = any(pg_blocking_pids($2::int))",
+			holder.PgConn().PID(), runnerPID).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
+	if _, err := refresh.Exec(ctx, `update oauth_refresh_tokens set active = false where signature = 'refresh'`); err != nil {
+		t.Fatalf("write after the refresh's read while 0063 waits: %v", err)
+	}
+	if err := refresh.Commit(ctx); err != nil {
+		t.Fatalf("commit the refresh: %v", err)
+	}
+	testwait.Receive(t, "0063 to commit after the refresh", done)
+	if migrationErr != nil {
+		t.Fatalf("0063 beside a refresh: %v", migrationErr)
+	}
+	if err := s.Pool.QueryRow(ctx, `select active from oauth_refresh_tokens where signature = 'refresh'`).Scan(&active); err != nil || active {
+		t.Fatalf("refresh update after migration: active %t, error %v", active, err)
+	}
+}
+
+// A set with two files numbered 2 could apply one and pass over the other as already applied,
+// so the broker refuses it before applying anything.
 func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -119,6 +209,37 @@ func TestMigrateLeavesNonTransactionalAndLaterFilesPending(t *testing.T) {
 	var count int
 	if err := s.Pool.QueryRow(context.Background(), "select count(*) from broker_schema_migrations").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("boot recorded %d migrations (%v), want only the first", count, err)
+	}
+}
+
+// A marked migration that is not a safe concurrent index is refused before an earlier
+// transactional migration is applied, by each runner that would build it: serving boot for a file
+// of the closed numbered set, and explicit migrate for any.
+func TestMigrateRefusesUnsafeNonTransactionalFilesBeforeApplyingAnything(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file string
+		run  func(*Store, fstest.MapFS) error
+	}{
+		"serving boot": {"migrations/0061_index.up.sql", func(s *Store, set fstest.MapFS) error { return s.migrate(context.Background(), set) }},
+		"explicit migrate": {"migrations/20261201000000_index.up.sql", func(s *Store, set fstest.MapFS) error {
+			_, err := s.migrateAll(context.Background(), set)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := emptySchemaStore(t)
+			set := fstest.MapFS{
+				"migrations/0001_first.up.sql": {Data: []byte("create table guard_first (id integer)")},
+				tc.file:                        {Data: []byte("-- pgmigrate:non-transactional\ncreate index if not exists guard_index on guard_first (id)")},
+			}
+			err := tc.run(s, set)
+			if err == nil || !strings.Contains(err.Error(), "migrations refused, none applied") {
+				t.Fatalf("migrate = %v, want refusal before applying anything", err)
+			}
+			if left := existingTables(t, s, "guard_first", "broker_schema_migrations"); len(left) != 0 {
+				t.Fatalf("refused set applied %v", left)
+			}
+		})
 	}
 }
 
@@ -195,7 +316,7 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 //     that ends after the first, as a pg_dump does, lets the boot go on and apply its migration;
 //   - on a table this runner created, the read of every recorded row, in its second transaction,
 //     under ACCESS SHARE, which is not tried again: that transaction applies the pending
-//     transactional prefix. The explicit runner handles pending non-transactional files.
+//     transactional prefix, and each concurrent file builds outside it.
 //
 // A boot that gives up fails with a lock-timeout error (SQLSTATE 55P03) rather than wait for as
 // long as the holder lives, and the error does not read as a refusal of the recorded rows.

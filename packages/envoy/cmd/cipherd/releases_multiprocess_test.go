@@ -2,10 +2,6 @@
 
 package main
 
-//ci:builds packages/envoy ./cmd/cipherd releaseBuilds builds the git-archived BASELINE_SHA broker with GOWORK=off
-//ci:builds packages/envoy ./internal/cipher/store/storetest buildStoretestBootstrap builds each release's actual storetest bootstrap for cross-release lock cases
-//ci:reads packages/envoy/go.mod buildStoretestBootstrap reads each selected module's Go version for its isolated bootstrap module
-
 import (
 	"fmt"
 	"go/version"
@@ -68,12 +64,7 @@ func buildStoretestBootstrap(t *testing.T, build releaseBuild) string {
 	return buildReleaseProbe(t, build, "storetest-bootstrap", "package storetestprobe\nimport (\"testing\"; \"os\"; \"github.com/sjawhar/envoy/internal/cipher/store/storetest\")\nfunc TestStoretestBootstrap(t *testing.T) { if os.Getenv(\"BROKER_TEST_DATABASE_URL\")==\"\" {t.Fatal(\"BROKER_TEST_DATABASE_URL required\")}; _ = storetest.URL(t) }\n")
 }
 
-// budgetSpendProbe is the one test of buildBudgetSpend's executable. It opens
-// BROKER_TEST_DATABASE_URL as the broker does (store.Open), migrates it as the broker's boot does
-// (Store.Migrate), so the release's own migrations make onepassword_requests, and spends one read
-// from the release's own onepassword.NewBudget over the store's database (SecretStoreDatabase),
-// passing once that Spend returns paid. It names no lock: the lock it waits on is the one the
-// release's budget takes.
+// The release's own migrations create the request count, and its budget chooses the lock.
 const budgetSpendProbe = `package budgetprobe
 
 import (
@@ -104,14 +95,12 @@ func TestBudgetSpend(t *testing.T) {
 }
 `
 
-// buildBudgetSpend is the test executable of build's own onepassword budget (budgetSpendProbe).
 func buildBudgetSpend(t *testing.T, build releaseBuild) string {
 	t.Helper()
 	return buildReleaseProbe(t, build, "budget-spend", budgetSpendProbe)
 }
 
-// buildReleaseProbe builds test, the source of one test file, into a test executable against
-// build's own module, so the flow it runs is that release's code and not this test's.
+// Build against this release's module so a probe runs its code, not the driver's.
 func buildReleaseProbe(t *testing.T, build releaseBuild, name, test string) string {
 	t.Helper()
 	dir := cmdtest.TempDir(t, name+"-"+build.Name+"-")

@@ -1,11 +1,5 @@
 package advisory
 
-//ci:reads packages/envoy/internal/cipher/**/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals, including storetest
-//ci:reads packages/envoy/cmd/cipherd/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-//ci:reads packages/envoy/cmd/cipher/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-//ci:reads packages/envoy/cmd/cipher-helper/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-//ci:reads packages/envoy/internal/cipherclient/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-
 import (
 	"context"
 	"encoding/json"
@@ -144,6 +138,7 @@ func TestEachExistingClassKeepsItsKey(t *testing.T) {
 			args []any
 		}{
 			{Migrate(), "$1::bigint", []any{int64(8330001)}},
+			{MixedMigration(), "$1::bigint", []any{int64(8330002)}},
 			{Serving(), "$1::bigint", []any{int64(8330019)}},
 			{LauncherKey(input), "hashtextextended('launcher-key ' || $1, 0)", []any{input}},
 			{PendingNames(enrollment, input), "hashtextextended($1, 0)", []any{string(pending)}},

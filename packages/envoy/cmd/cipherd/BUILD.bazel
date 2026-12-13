@@ -143,6 +143,12 @@ go_test(
         "membership_process_writers_test.go",
         "migrate_disposal_target_test.go",
         "migrate_test.go",
+        "migration_closed_monitor_multiprocess_test.go",
+        "migration_closed_observation_multiprocess_test.go",
+        "migration_closed_orders_multiprocess_test.go",
+        "migration_closed_set_multiprocess_test.go",
+        "migration_closed_trace_multiprocess_test.go",
+        "migration_compatibility_monitor_multiprocess_test.go",
         "migration_disposal_multiprocess_test.go",
         "migration_race_monitor_multiprocess_test.go",
         "migration_runner_multiprocess_test.go",
@@ -233,7 +239,7 @@ go_test(
         # :commands_go_srcs leaves out since Gazelle reads its tag as false.
         "//packages/envoy/cmd/cipher:go_files",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
-        "//packages/envoy/scripts:files",  # keep
+        "//packages/envoy/scripts:all_files",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
@@ -242,9 +248,12 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # The native audit build and the database skip counter's harness compile this package's
+    # tests through go_srcs.
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -315,6 +324,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/migrationid",
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",

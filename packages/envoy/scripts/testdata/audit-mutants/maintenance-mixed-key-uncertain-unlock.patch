@@ -1,0 +1,14 @@
+# check: c-maintenance-prerequisite
+# must fail: migration-runner-backend-disposal
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -294,8 +294,7 @@
+ 		return false, err
+ 	}
+ 	if shared[pending.Version] {
+-		var unlock func(context.Context) error
+-		unlock, err = s.holdMixedMigration(ctx, conn)
++		unlock, err := s.holdMixedMigration(ctx, conn)
+ 		if err != nil {
+ 			return true, err
+ 		}
