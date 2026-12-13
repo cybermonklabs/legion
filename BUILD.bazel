@@ -44,6 +44,10 @@ filegroup(
     srcs = [
         ".bazelrc",
         ".bazelversion",
+        "//.github/scripts:pi_netns_protocol.py",
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_run.py",
+        "//.github/scripts:own-servers-capture.py",
     ],
     visibility = ["//visibility:public"],
 )

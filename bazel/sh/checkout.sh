@@ -56,4 +56,7 @@ for argument in "$@"; do
   done
   arguments+=("$expanded$argument")
 done
+if compgen -G '/run/systemd/system/docker.service.d/90-pi-netns-pi-netns-private-*-net-*-pid-*.conf' >/dev/null; then
+  exec python3 -B "$TEST_SRCDIR/_main/.github/scripts/pi_netns_protocol.py" --exec-test "$program" "${arguments[@]}"
+fi
 exec "$program" "${arguments[@]}"
