@@ -4333,3 +4333,102 @@ test("an answer still out in the early footer stays there through placement, and
     asks.mockRestore();
   }
 });
+
+// happy-dom lays nothing out, so the column is laid out here: its box 300 px tall, the section's
+// heading 1000 px and the decision's card 1250 px down its content, so the base's section
+// placement leaves the card's top in view and its foot cut by the column's.
+test("a decision whose card the section's placement already shows, cut by the column's foot, opens where the base opens it", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 1250 - scrolled, 400, 100);
+    }
+    return real.call(this);
+  });
+  const drawUnderHeading: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+      const heading = globalThis.document.createElement("h2");
+      heading.dataset.blockId = "rollout";
+      heading.textContent = "Rollout";
+      root.prepend(heading);
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawUnderHeading,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector(`[data-inbox-placed="${ask.id}"]`)).not.toBeNull()
+    );
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(1000));
+    await act(async () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 100);
+      await promise;
+    });
+    expect(scroller.scrollTop).toBe(1000);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a retired decision's current text is placed only once its early form's first content has drawn", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(
+    retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)
+  );
+  const frames: FrameRequestCallback[] = [];
+  const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  const asks = mockAskReads([ask]);
+  const { view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  try {
+    const early = await earlyDecision(view.container);
+    await act(async () => {});
+    expect(view.container.querySelector("[data-inbox-retired-context]")).toBeNull();
+    expect(early.isConnected).toBe(true);
+    frame.mockRestore();
+    act(() => {
+      for (const callback of frames.splice(0)) callback(performance.now());
+    });
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(`[data-inbox-retired-context] [data-inbox-placed="${ask.id}"]`)
+      ).not.toBeNull()
+    );
+  } finally {
+    frame.mockRestore();
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});

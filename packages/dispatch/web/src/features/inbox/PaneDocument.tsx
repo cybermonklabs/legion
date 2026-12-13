@@ -147,7 +147,12 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
  * move as the page's own rather than as the reader taking the column over
  * (`features/doc/readers-place.ts`).
  */
-function bringIntoView(content: HTMLElement, selector: string, column: HTMLElement): void {
+function bringIntoView(
+  content: HTMLElement,
+  selector: string,
+  column: HTMLElement,
+  hiddenOnly: boolean
+): void {
   const spans = content.querySelectorAll(selector);
   if (spans.length === 0) {
     return;
@@ -161,6 +166,9 @@ function bringIntoView(content: HTMLElement, selector: string, column: HTMLEleme
     bottom = Math.max(bottom, rect.bottom);
   }
   const box = column.getBoundingClientRect();
+  // A decision's card the base's section placement already shows, whole or cut by the foot,
+  // stays where the base leaves it: only a card wholly out of view is brought in.
+  if (hiddenOnly && top < box.bottom && bottom > box.top) return;
   // In whole pixels, rounded toward the mark, since the column scrolls by whole pixels: a
   // fraction rounded away would leave that fraction of the mark outside the box.
   if (top < box.top) {
@@ -333,6 +341,7 @@ function useDocumentAtBlock({
   blockId,
   early,
   inView,
+  inViewHiddenOnly,
   issueKey,
   item,
 }: {
@@ -342,6 +351,9 @@ function useDocumentAtBlock({
   /** What the column brings into view once its section is placed: the comment's own mark, for a
    *  thread anchored to text, or the decision's card. */
   inView: string | null;
+  /** Whether `inView` is brought in only where the section leaves it wholly out of view, as a
+   *  decision's card is; a comment's mark is brought in whole. */
+  inViewHiddenOnly: boolean;
   issueKey: string | null;
   item: string;
 }): DocumentAtBlock {
@@ -485,7 +497,7 @@ function useDocumentAtBlock({
           // so the reader sees the range the comment is about, or the question to answer. It is
           // placed after the section on every pass, never instead of it.
           if (inView !== null) {
-            bringIntoView(drawn, inView, column);
+            bringIntoView(drawn, inView, column, inViewHiddenOnly);
           }
         }
       }
@@ -518,7 +530,7 @@ function useDocumentAtBlock({
       resizing.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [blockId, inView, item, showsDocument]);
+  }, [blockId, inView, inViewHiddenOnly, item, showsDocument]);
 
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
@@ -818,6 +830,7 @@ function DocumentPaneBody({
         : decision === undefined
           ? null
           : `[data-ask-card="${CSS.escape(item)}"], [data-ask-record="${CSS.escape(item)}"]`,
+    inViewHiddenOnly: thread === undefined,
     issueKey,
     item,
   });
@@ -1056,7 +1069,13 @@ function DocumentPaneBody({
   const body = (
     <>
       {alone()}
-      {retired && earlyForm?.kind === "ready" && decisionFooter !== undefined ? (
+      {/* The context waits, as a live document's build does, for the early form's first content
+          to draw: placing it moves the footer and replaces the question's element with the
+          block's, so the open's result is the early form's paint. */}
+      {retired &&
+      earlyForm?.kind === "ready" &&
+      decisionFooter !== undefined &&
+      drawnItem === item ? (
         <RetiredContext
           artifactId={artifactId}
           blockId={blockId}
