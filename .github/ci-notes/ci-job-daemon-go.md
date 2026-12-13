@@ -44,7 +44,7 @@ Missing programs or extensions fail those tests on GitHub Actions rather than sk
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
 daemon-go ran the plain step, the race-impossible step and the Stage 1 proof. The plain step's
-package list is every package of the module less the race step's five (and the text checks), so
+package list is every package of the module less the race steps' (and the text checks), so
 the two steps share no package and nothing orders them. Each now runs in legs
 ([below](#why-the-daemons-tests-run-in-legs)).
 
@@ -177,3 +177,21 @@ later without a hand edit:
 To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
 based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `test.xml` and
 `test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
+
+## Why cmd/legion and internal/rolefile run under the race detector
+
+Both ran only in the plain legs until a local `go test -race` of each found a defect no CI run
+could: a data race in `legion gh`'s call record, where a visibility read's relay read the call's
+kind while the read was recorded (`packages/daemon/cmd/legion/gh_visibility.go#guardReads`), and
+`TestRemoveTreeOfADeepTreeHoldsItsMemoryBound` allocating 46 MB against its 32 MiB bound, because
+`os`'s directory-buffer pool drops one return in four under the detector
+(`packages/daemon/internal/rolefile/rolefile.go#walk`).
+`TestARequestTheRelayObservesWhileTheReadIsRecordedIsNoDataRace` reproduces the race in every run
+under the detector, and in none without it. The memory bound failed only under the detector at the
+walk before `walk`, and catches a buffer made for every directory with or without it. So both
+packages moved from the plain unit to the race unit
+(`.github/ci/configurations.json#daemon-go/race`), and run once, there, as every race package
+does. Neither package carries a `!race` test, so nothing of either is left to the plain legs.
+
+cmd/legion ran in plain leg 1, which `.github/ci/pull-request-held-back.json` holds for the merge
+group, so a pull request ran none of its tests before the move either.
