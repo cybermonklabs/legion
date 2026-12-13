@@ -1,15 +1,21 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { referenceTargetsQuery } from "../../api/queries";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactWithTrees,
   Ask,
   AskRead,
+  DispatchEvent,
+  DocumentReferenceSummary,
   GraphReferences,
+  IssueReferenceSummary,
   ReferenceQuestions,
   Version,
 } from "../../api/types";
@@ -722,6 +728,350 @@ test("a read made while a text's shortened id is out waits, and goes in one requ
     view.unmount();
     client.clear();
     getReferences.mockRestore();
+    reads.mockRestore();
+  }
+});
+
+/** The delete's mark the names read answers for each deleted document the rows below link. */
+const DELETE_MARK = {
+  deleted_at: "2026-11-13T12:00:00Z",
+  deleted_by: { id: "bob", kind: "user" },
+} as const;
+
+/** A deleted document a page links: its address, the issue it is of (null for a project's own
+ *  document), and its id, slug and name, which its summary lists once it is restored. */
+interface DeletedDocument {
+  readonly address: string;
+  readonly id: string;
+  readonly issue: string | null;
+  readonly name: string;
+  readonly slug: string;
+}
+
+/** A document of CORE-1 and one of CORE-2, which their issues' summaries leave out while they are
+ *  deleted, and one of project CORE, whose summary answers `410 ARTIFACT_DELETED` while it is. */
+const LAUNCH_NOTES: DeletedDocument = {
+  address: "dispatch://CORE-1/artifact/launch-notes",
+  id: "doc-launch",
+  issue: "CORE-1",
+  name: "Launch notes",
+  slug: "launch-notes",
+};
+const DRAFT_PLAN: DeletedDocument = {
+  address: "dispatch://CORE-2/artifact/draft-plan",
+  id: "doc-draft",
+  issue: "CORE-2",
+  name: "Draft plan",
+  slug: "draft-plan",
+};
+const DESIGN_NOTES: DeletedDocument = {
+  address: "dispatch://CORE/artifact/design-notes",
+  id: "doc-design",
+  issue: null,
+  name: "Design notes",
+  slug: "design-notes",
+};
+const DELETED_DOCUMENTS = [LAUNCH_NOTES, DRAFT_PLAN, DESIGN_NOTES];
+
+/** The single read of issue `key`'s summary. */
+function issueSummaryRead(key: string): string {
+  return `/api/v1/issues/${key}/summary`;
+}
+
+/** The single read of the summary of project CORE's document `slug`. */
+function documentSummaryRead(slug: string): string {
+  return `/api/v1/projects/CORE/artifacts/${slug}/summary`;
+}
+
+/** The single read of the names read of one address (`GET /api/v1/reference-targets`). */
+function namesRead(address: string): string {
+  return `/api/v1/reference-targets?${new URLSearchParams({ ref: address })}`;
+}
+
+/** A comment the page links beside its deleted documents. */
+const LEAD_COMMENT = "c-lead";
+const LEAD_READ = `/api/v1/comments/${LEAD_COMMENT}`;
+
+/** What the names read answers for `document`'s address: its name, with the delete's mark until
+ *  it is `restored`. */
+function namesTarget(document: DeletedDocument, restored: boolean) {
+  return {
+    ...(restored ? {} : DELETE_MARK),
+    gone: false,
+    kind: "artifact",
+    name: document.name,
+    ref: document.address,
+  };
+}
+
+/** What the single read `read` answers while the three documents are deleted, or once they are
+ *  `restored`: each issue's summary leaves its document out until then, and lists it after; the
+ *  project document's summary answers `410 ARTIFACT_DELETED` until then, and the document after;
+ *  and the names read answers each document with the delete's mark until then. */
+function deletedDocumentsMember(
+  read: string,
+  restored: boolean
+): { readonly body: unknown; readonly status: number } {
+  for (const key of ["CORE-1", "CORE-2"]) {
+    if (read !== issueSummaryRead(key)) continue;
+    const listed = restored ? DELETED_DOCUMENTS.filter((document) => document.issue === key) : [];
+    const summary: IssueReferenceSummary = {
+      documents: listed.map(({ id, name, slug }) => ({
+        id,
+        kind: "doc",
+        latest_version: 1,
+        name,
+        primary: false,
+        slug,
+      })),
+      key,
+      project: "CORE",
+      status: "in_progress",
+      title: `The work of ${key}`,
+    };
+    return { body: summary, status: 200 };
+  }
+  if (read === documentSummaryRead(DESIGN_NOTES.slug)) {
+    const summary: DocumentReferenceSummary = {
+      id: DESIGN_NOTES.id,
+      kind: "doc",
+      latest_version: 1,
+      name: DESIGN_NOTES.name,
+      project: "CORE",
+      slug: DESIGN_NOTES.slug,
+    };
+    return restored
+      ? { body: summary, status: 200 }
+      : {
+          body: {
+            code: "ARTIFACT_DELETED",
+            error: "artifact design-notes (Design notes) was deleted by user bob",
+          },
+          status: 410,
+        };
+  }
+  const named = DELETED_DOCUMENTS.find((document) => read === namesRead(document.address));
+  if (named !== undefined) {
+    return { body: { targets: [namesTarget(named, restored)] }, status: 200 };
+  }
+  if (read === LEAD_READ) {
+    return {
+      body: { comment: { ...comment, body: "Read these first.", id: LEAD_COMMENT }, replies: [] },
+      status: 200,
+    };
+  }
+  throw new Error(`the page read ${read}, which this row does not answer`);
+}
+
+/** `document`'s restore as the feed carries it, written by another session than the reader's.
+ *  The feed's event union is wider than this row needs. */
+function restoreOf(document: DeletedDocument, seq: number): DispatchEvent {
+  return {
+    actor: { id: "ses-other", kind: "session" },
+    artifact_id: document.id,
+    created_at: "2026-12-12T00:00:00Z",
+    id: seq,
+    issue_key: document.issue,
+    notify: true,
+    payload: { artifact: { id: document.id, name: document.name, slug: document.slug } },
+    project: "CORE",
+    seq,
+    type: "artifact.restored",
+  } as unknown as DispatchEvent;
+}
+
+// A link to a document its summary does not list - one its issue's summary leaves out, or one
+// whose project summary answers `410 ARTIFACT_DELETED` - reads the names read of its address,
+// which answers whether a delete marked it. Each such link holds the page's reads while its
+// summary is out (`useReferenceData`), so the names reads the first request's summaries make wait
+// for the summary a later body's link reads in a request of its own, and all of them go in one
+// request rather than one each. The summaries lead the requests they go in, and no hold keeps them
+// back. A restore of each document, in one batch of the feed, reads the names reads again in one
+// request, and each link then reads as its document.
+test("the names reads of a page's deleted documents go in one request, though their summaries answer in two", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  let restored = false;
+  const leadAnswered = Promise.withResolvers<void>();
+  const lateAnswered = Promise.withResolvers<void>();
+  const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
+    if (paths.includes(issueSummaryRead("CORE-1"))) await leadAnswered.promise;
+    if (paths.includes(issueSummaryRead("CORE-2"))) await lateAnswered.promise;
+    return {
+      items: paths.map((read) => ({ ...deletedDocumentsMember(read, restored), read })),
+      limit: paths.length,
+      offset: 0,
+      total: paths.length,
+    } as never;
+  });
+  // A names read sent alone is answered too, so a page that sends one fails on the requests it
+  // sent rather than on a request that reached the network.
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
+    async (refs) =>
+      ({
+        targets: refs.map((ref) => {
+          const named = DELETED_DOCUMENTS.find((document) => document.address === ref);
+          if (named === undefined) {
+            throw new Error(`the page named ${ref}, which this row does not answer`);
+          }
+          return namesTarget(named, restored);
+        }),
+      }) as never
+  );
+  const tree = (late: boolean) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        <MarginReadTogether gathered>
+          <MarkdownBody
+            markdown={`See ${LAUNCH_NOTES.address}, ${DESIGN_NOTES.address} and dispatch://CORE-1/comment/${LEAD_COMMENT}.`}
+          />
+          {late ? <MarkdownBody markdown={`Then ${DRAFT_PLAN.address}.`} /> : null}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(false));
+  const link = (document: DeletedDocument) =>
+    view.container.querySelector(`a[data-dispatch-ref="${document.address}"]`);
+  const firstSummaries = [issueSummaryRead("CORE-1"), documentSummaryRead(DESIGN_NOTES.slug)];
+  try {
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    const [lead = []] = reads.mock.calls[0] ?? [];
+    expect(lead.slice(0, 2).sort()).toEqual([...firstSummaries].sort());
+    expect(lead.slice(2)).toEqual([LEAD_READ]);
+    view.rerender(tree(true));
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    expect(reads.mock.calls[1]).toEqual([[issueSummaryRead("CORE-2")]]);
+    await act(async () => leadAnswered.resolve());
+    await waitFor(() => {
+      for (const document of [LAUNCH_NOTES, DESIGN_NOTES]) {
+        expect(
+          client.getQueryState(referenceTargetsQuery([document.address]).queryKey)
+        ).toBeDefined();
+      }
+    });
+    await afterLoaderTurn();
+    await act(async () => lateAnswered.resolve());
+    await waitFor(() => {
+      for (const document of DELETED_DOCUMENTS) {
+        expect(link(document)?.textContent).toBe("Deleted by bob");
+        expect(link(document)?.querySelector("[data-post-deleted]")).not.toBeNull();
+      }
+    });
+    expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+      [...firstSummaries, LEAD_READ].sort(),
+      [issueSummaryRead("CORE-2")],
+      DELETED_DOCUMENTS.map((document) => namesRead(document.address)).sort(),
+    ]);
+    expect(getReferenceTargets).not.toHaveBeenCalled();
+
+    // A second after the reads began, so the scheduler's interval holds no refresh back.
+    setSystemTime(new Date(Date.now() + MIN_REFETCH_INTERVAL_MS));
+    restored = true;
+    const sent = reads.mock.calls.length;
+    act(() => {
+      DELETED_DOCUMENTS.forEach((document, index) => {
+        refreshQueries(client, eventRefreshTargets(restoreOf(document, 40 + index), "alice"));
+      });
+    });
+    await waitFor(() => {
+      for (const document of DELETED_DOCUMENTS) {
+        expect(link(document)).toHaveTextContent(document.name);
+      }
+      expect(view.container.querySelector("[data-post-deleted]")).toBeNull();
+    });
+    const refreshes = reads.mock.calls.slice(sent).map(([paths]) => paths);
+    expect(refreshes).toHaveLength(1);
+    expect(refreshes[0]).toEqual(
+      expect.arrayContaining(DELETED_DOCUMENTS.map((document) => namesRead(document.address)))
+    );
+    expect(getReferenceTargets).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    client.clear();
+    setSystemTime();
+    reads.mockRestore();
+    getReferenceTargets.mockRestore();
+  }
+});
+
+/** A link to a document of an issue Dispatch holds no record of, whose summary it answers
+ *  `404 NOT_FOUND`, and one to a project document whose summary it refuses for a busy moment. */
+const UNKNOWN_ISSUE_DOCUMENT = "dispatch://CORE-9/artifact/plan";
+const BUSY_DOCUMENT = "dispatch://CORE/artifact/runbook";
+
+// A summary that fails lists no document a names read could mark, so the link that held the
+// page's reads while it was out lets them go once it has failed: a refusal (a `404`) and a
+// failure the page does not try again (a `503`, on a client that retries nothing) each release
+// the hold, and a read another reference made meanwhile goes then.
+test("a document link whose summary fails holds the page's reads no longer, and a read made meanwhile goes", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const summaries = [issueSummaryRead("CORE-9"), documentSummaryRead("runbook")];
+  const members: { readonly [read: string]: { readonly body: unknown; readonly status: number } } =
+    {
+      [issueSummaryRead("CORE-9")]: {
+        body: { code: "NOT_FOUND", error: "no issue CORE-9" },
+        status: 404,
+      },
+      [documentSummaryRead("runbook")]: { body: BUSY, status: 503 },
+      [LATE_READ]: {
+        body: { comment: { ...comment, body: "A late comment.", id: LATE_COMMENT }, replies: [] },
+        status: 200,
+      },
+    };
+  const summariesAnswered = Promise.withResolvers<void>();
+  const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
+    if (paths.includes(issueSummaryRead("CORE-9"))) await summariesAnswered.promise;
+    return {
+      items: paths.map((read) => {
+        const member = members[read];
+        if (member === undefined) {
+          throw new Error(`the page read ${read}, which this row does not answer`);
+        }
+        return { ...member, read };
+      }),
+      limit: paths.length,
+      offset: 0,
+      total: paths.length,
+    } as never;
+  });
+  const tree = (late: boolean) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        <MarginReadTogether gathered>
+          <MarkdownBody markdown={`See ${UNKNOWN_ISSUE_DOCUMENT} and ${BUSY_DOCUMENT}.`} />
+          {late ? <Record id={LATE_COMMENT} /> : null}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(false));
+  try {
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    view.rerender(tree(true));
+    await waitFor(() =>
+      expect(client.getQueryState(["comment", LATE_COMMENT])?.fetchStatus).toBe("fetching")
+    );
+    await afterLoaderTurn();
+    expect(reads).toHaveBeenCalledTimes(1);
+    await act(async () => summariesAnswered.resolve());
+    await waitFor(() =>
+      expect(view.getByLabelText(LATE_COMMENT).textContent).toBe("A late comment.")
+    );
+    expect(client.getQueryState(["issue-summary", "CORE-9"])?.error).toMatchObject({
+      status: 404,
+    });
+    expect(client.getQueryState(["doc-summary", "CORE", "runbook"])?.error).toMatchObject({
+      status: 503,
+    });
+    expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+      [...summaries].sort(),
+      [LATE_READ],
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
     reads.mockRestore();
   }
 });

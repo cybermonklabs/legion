@@ -1572,9 +1572,9 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 // runs (api.Deps.ReferenceReadGate), the hold endAPIV1 puts on that read sent alone: a read under
 // /api/v1, once its end has passed (apiV1Ended), is answered the same 410 API_V1_ENDED
 // (answerAPIV1Ended) and does not run; any other read runs. It writes that answer alone: no
-// access-log line, since the read of several writes the request's one line and its members write
-// none, and none of the version's Deprecation, Link or Sunset, since a member carries no header
-// but Retry-After.
+// access-log line, since the read of several writes a member's line where one is due
+// (accesslog.Member), and a member answering below 500, as this 410 does, is due none; and none of
+// the version's Deprecation, Link or Sunset, since a member carries no header but Retry-After.
 func (r *router) gateAPIV1Member(read http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if underAPIV1(req.URL.Path) && r.apiV1Ended() {

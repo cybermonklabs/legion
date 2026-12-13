@@ -39,12 +39,15 @@ func compactJSON(t *testing.T, body []byte) string {
 
 // Each member of a read of several records is what the single read it names answers the same
 // reader, status and body, as the dashboard reads it (Dispatch-Trees): an ask, a comment, an issue
-// message, an issue's summary, a project document's summary, a block's graph read and an ask's
-// question map. So are the reads whose single read answers no text of their record: a comment and
-// a message each posted with known text and then deleted, whose reads answer the deleted post
-// with its body cleared, an ask id no ask holds and an issue key no issue holds, each the 404 its
-// single read answers. The known text of the two deleted posts is nowhere in the answer. Both
-// versions of the route answer the same members, and a read named twice is answered twice.
+// message, an issue's summary, a project document's summary, a block's graph read, an ask's
+// question map and the names read of an address. So are the reads whose single read answers no
+// text of their record: a comment and a message each posted with known text and then deleted,
+// whose reads answer the deleted post with its body cleared, as the names read of the comment's
+// address does, a deleted project document, whose summary answers 410 ARTIFACT_DELETED and whose
+// names read answers the delete's mark, an ask id no ask holds and an issue key no issue holds,
+// each the 404 its single read answers. The known text of the two deleted posts is nowhere in the
+// answer. Both versions of the route answer the same members, and a read named twice is answered
+// twice.
 func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -67,6 +70,11 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+deletedComment.ID, nil, "alice")
 	deletedMessage := createIssueMessage(t, handler, other.Key, map[string]any{"body": deletedMessageText}, "alice")
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/messages/"+deletedMessage.ID, nil, "alice")
+	deletedDocument := createProjectDocument(t, handler, "CORE", "Old notes", "# Old notes\n")
+	removedDocument(t, handler, deletedDocument.ID)
+	namesRead := func(address string) string {
+		return "/api/v1/reference-targets?" + url.Values{"ref": {address}}.Encode()
+	}
 
 	reads := []string{
 		"/api/v1/asks/" + ask,
@@ -76,8 +84,12 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		"/api/v1/projects/CORE/artifacts/" + document.Slug + "/summary",
 		"/api/v1/references?" + url.Values{"to": {block}}.Encode(),
 		"/api/v1/references/questions?" + url.Values{"id": {ask}, "kind": {"ask"}}.Encode(),
+		namesRead("dispatch://CORE/artifact/" + document.Slug),
 		"/api/v1/comments/" + deletedComment.ID,
 		"/api/v1/issues/" + other.Key + "/messages/" + deletedMessage.ID,
+		namesRead("dispatch://" + other.Key + "/comment/" + deletedComment.ID),
+		"/api/v1/projects/CORE/artifacts/" + deletedDocument.Slug + "/summary",
+		namesRead("dispatch://CORE/artifact/" + deletedDocument.Slug),
 		"/api/v1/asks/" + uuid.NewString(),
 		"/api/v1/issues/CORE-999999/summary",
 		"/api/v1/comments/" + comment.ID,

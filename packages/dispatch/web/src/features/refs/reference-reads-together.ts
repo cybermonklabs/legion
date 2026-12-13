@@ -47,30 +47,33 @@ import {
  * (`DocumentReferences`), so its ask blocks, link titles and margin cards go in one flush.
  * A later wave is made by an answer: a question map names the ask each `#id` reads, the graph read
  * of a link written with a shortened id names the record it is read under, a block of a comment or a
- * message that its graph read answers is gone reads that post, and a rendered body draws the
+ * message that its graph read answers is gone reads that post, a document's summary that does not
+ * list the document a link names reads that document's names read, and a rendered body draws the
  * links of what those answer only once it has painted them. Each reader that waits on such an
  * answer holds the page's reads while it waits, and releases them in the commit that mounts the
  * reads the answer made (`useHoldReadsTogether`): `useTextReferences` while its question map or a
  * prefix's graph read is out, `useWholeRouteRead` while its graph read is, `useReferenceData`
- * while the graph read of a post's block is, and `MarkdownBody` until it has drawn the links of
- * its current references.
+ * while the graph read of a post's block is and while the summary of a linked document is (its
+ * issue's summary, or a project document's own), and `MarkdownBody` until it has drawn the links
+ * of its current references.
  *
  * Every request is one kind, a read of several records, whatever it holds. A flush packs the reads
- * a reader may hold for that go through the page's reads - a question map, a block's graph read -
- * first, then the records, in the order they came, so the first request carries those reads and
- * is filled with records. Every request of a flush but its last goes at once. The last, full or
- * not, goes once no reader holds, so the reads of every later wave join it and only the page's
- * last request is not full - unless it carries a read a reader holds for, which goes at once with
- * whatever else that request holds: a reader waits on its answer, so holding it would hold the
- * page for ever, and a page whose every read fits one request then sends the reads its answers
- * make in one more. A refresh of a query that already holds data - an event's, the one after a
- * gap in the feed - is no read of a wave: no reader waits on it to draw, so it goes once the page
- * has let its first wave go, whatever holds, in a request of the refreshes alone where the rest of
- * that request is held. It flushes in a microtask at the end of the synchronous turn that asked
- * it, not on a later task, so every refresh one event batch makes (`refreshQueries` in
- * `api/query-refresh.ts`) shares one request, which leaves in the same task as that batch's other
- * refreshes rather than after whatever tasks were queued before it, a render's among them. A page
- * that unmounts sends whatever it still holds, so no query waits on a page that is gone.
+ * a reader may hold for that go through the page's reads - a question map, a block's graph read, a
+ * document's summary - first, then the records, in the order they came, so the first request
+ * carries those reads and is filled with records. Every request of a flush but its last goes at
+ * once. The last, full or not, goes once no reader holds, so the reads of every later wave join it
+ * and only the page's last request is not full - unless it carries a read a reader holds for,
+ * which goes at once with whatever else that request holds: a reader waits on its answer, so
+ * holding it would hold the page for ever, and a page whose every read fits one request then sends
+ * the reads its answers make in one more. A refresh of a query that already holds data - an
+ * event's, the one after a gap in the feed - is no read of a wave: no reader waits on it to draw,
+ * so it goes once the page has let its first wave go, whatever holds, in a request of the
+ * refreshes alone where the rest of that request is held. It flushes in a microtask at the end of
+ * the synchronous turn that asked it, not on a later task, so every refresh one event batch makes
+ * (`refreshQueries` in `api/query-refresh.ts`) shares one request, which leaves in the same task
+ * as that batch's other refreshes rather than after whatever tasks were queued before it, a
+ * render's among them. A page that unmounts sends whatever it still holds, so no query waits on a
+ * page that is gone.
  */
 
 /** What a read of several records answers, as the client reads `GET /api/v1/reference-reads`. */
@@ -93,9 +96,10 @@ interface Waiting {
 
 /** One read waiting to be sent: its path, and how long it is in a request's query string
  *  (`readLength`), measured once as it arrives; whether a reader may hold the page's reads until it
- *  answers (a question map, a block's graph read), which leads the requests and is never held;
- *  whether it refreshes a query that already holds data, which no hold keeps back either; and
- *  every query waiting on it: two queries never share a key, but two keys can name one read. */
+ *  answers (a question map, a block's graph read, a document's summary), which leads the requests
+ *  and is never held; whether it refreshes a query that already holds data, which no hold keeps
+ *  back either; and every query waiting on it: two queries never share a key, but two keys can
+ *  name one read. */
 interface Pending {
   readonly path: string;
   readonly length: number;
