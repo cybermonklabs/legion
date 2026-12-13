@@ -246,8 +246,9 @@ for (const [arrangement, position, expectedCode] of [
   // SLOW(>=2s): cross two editors' option lists in a document that spends the code read bound,
   // then upload its served markdown and read the stored result.
   test(`an unchanged upload keeps a malformed open ask ${position}`, async ({ browser }) => {
-    // A short punctuation-led line costs about ten read units. These two spans spend the
-    // 186,925-unit bound, but each ask's question and options stay below 32,000 UTF-16 units.
+    // A short punctuation-led line costs about ten read units. These two spans spend pmdoc's
+    // read bound (codeLineReadBudget), but each ask's question and options stay below 32,000
+    // UTF-16 units.
     // The corpus seed fixes the code/ask layout, with "Which one?" in the last question
     // paragraph so crossOptionLists puts each option list after it. Only the spending lines grow.
     const seed = fixture(`ask-code-budget-${arrangement}`).markdown;

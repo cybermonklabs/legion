@@ -9,12 +9,14 @@ import (
 // with C=codeLineReadBytes. Long lines therefore spend more of the budget than short ones. Past
 // the limit the safe rule replaces the probe; no clock or cache moves that boundary.
 //
-// Calibration in a 2-CPU gVisor pod at GOMAXPROCS=2 recorded 1,525,847 reads over the generated
-// procedures and long-line documents, then repeated 627 distinct slow inputs 2,000 times each.
-// With C=1 the largest mean per unit was 2.67486375 us, for a three-byte list head taking
-// 10.699455 us per read. floor(0.5 s / 2.67486375 us) is 186,925. These are finite calibration
-// figures, not a timing bound for every input or machine.
-var codeLineReadBudget = 186_925
+// Calibration (TestCodeSpanReadCalibration) read 655 probe inputs of the generated procedures and
+// the long-line spans 2,000 times each on a 2-CPU gVisor builds-linux runner at GOMAXPROCS=2. The
+// largest mean per unit was 3,797.0 ns, for the one-byte head `|` (7,594 ns a read in 2 units), and
+// the largest median per unit 2,065 ns. A short read's mean moves with the machine's pauses, by a
+// quarter between two passes over the same inputs, so B leaves each unit 0.5 s / 93,462 = 5,349.8
+// ns, 1.41 times that largest mean. These are finite calibration figures, not a timing bound for
+// every input or machine.
+var codeLineReadBudget = 93_462
 
 // codeLineReadBytes is C in the read budget's 1+floor(bytes/C) units. C=1 directly bounds both
 // calls and parsed bytes: total units equal reads+bytes, so even one very long line cannot hide
@@ -33,9 +35,10 @@ const codeLineReadBytes = 1
 // a seeded sample of 2,000 more inputs again, 2,000 times for each short run and 3 and 10 times
 // for each 1 MiB span. With Cw=1024 the largest mean per unit was 48.231 us, for a 1,048,094-byte
 // run of `- ` lines of 1 KB with CRLF in a footnote, 49.4 ms in 1,024 units; the largest for a
-// short run was 26.236 us in one unit. floor(0.25 s / 48.231 us) is 5,183. These are finite
-// calibration figures, not a timing bound for every input or machine.
-var codeLineWritingBudget = 5_183
+// short run was 26.236 us in one unit. W leaves each unit 0.25 s / 2,591 = 96.49 us, twice the
+// largest mean per unit, for the same variance between machines as the read budget's. These are
+// finite calibration figures, not a timing bound for every input or machine.
+var codeLineWritingBudget = 2_591
 
 // codeLineWritingBytes is Cw in the writing budget's 1+floor(runBytes/Cw) units: a short run's
 // writing and decision pass cost about what 1 KB of a long run's do.
