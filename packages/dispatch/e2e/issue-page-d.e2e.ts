@@ -193,7 +193,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     ).toBeVisible();
     await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
     await page.goBack();
-    if (!page.url().includes(`/issues/${key}`)) await page.goBack();
+    await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
     await expectOpeningLanded(page);
 
@@ -274,8 +274,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     // The Inbox selects its one entry, so its address may carry `?item=`.
     await expect(page).toHaveURL(/^https?:\/\/[^/]+\/(\?[^/]*)?$/);
     await page.goBack();
-    // Where the Inbox pushed its selection as an entry of its own, the issue is one more back.
-    if (!page.url().includes(`/issues/${key}`)) await page.goBack();
+    await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
     await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
 
