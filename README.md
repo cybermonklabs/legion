@@ -201,3 +201,18 @@ A plain `git diff` writes each `index` line with object ids abbreviated to a len
 Both apply to `main` `49c6a355` and give the same four files: `dispatch-block-reader.ts` `ba5b1fc6…`, `empty_item_guard.go` `d575e04c…`, `question_blocks.go` `7a5931dc…`, `patches/micromark@4.0.2.patch` `06402c01…`.
 
 `census/seeded-8d328ad1/` is the same seeded run at `legion/LINUX-3830.census` `8d328ad1`, the commit for the production run, which adds tabs' unsent edits to the unknown exposure. Its Job made the correction patch with the `--full-index` command in its own shallow clone and got `8d8bdfe0…` (`status.txt`), the bytes of `census/correction.patch`. The counts, bounds and per-reader changes are those of `seeded-bff7cf02`, the unknown exposure lists rooms' unstored updates and tabs' unsent edits, all 53 unit tests and `tsc` pass, and the one-reader control fails on 46 counts.
+
+## The correction at `main` `11a11906`
+
+`main` moved 26 commits past `49c6a355`, among them #8655 (LINUX-3425, `8d26bf9c`), which changes both Markdown writers, adds 8 corpus files and lets a recapture name a row of any source.
+None of the four reader files changed, so `census/correction.patch` applies as it is.
+
+`head-11a11906/job/` is one build Job at `11a11906` that applied `census/correction.patch` (`correction.sha256`): `gen.ts --check` passes before the patch (236 documents, 10170 answers); with it, the generator changes the same 7 of 236 fixtures and none of the 8 new files (`corrected-fixtures.json`), leaves `engine-answers.json` unchanged (`corrected-status.txt`), and `TestParseMatchesMilkdownForFixtures` passes, while `TestEveryAttributeEncodingIsTheBases` fails on exactly the 14 rows (`corrected-go.failures.txt`). The 7 new browser updates are byte for byte the corrected values' (`input_sha256` of `harness/run/attribute-encodings.corrected-recapture.json`).
+
+Each changed row at a commit, against the corrected value recorded at the confined reference `38030052` (`compare.<commit>.txt`, rows in `rows.<commit>.json`), in an export of the commit with `census/correction.patch`'s Go and contracts files applied (`git apply --include='packages/envoy/*'`):
+
+- `11a11906`, with `corrected-fixtures.json` and `main`'s own recapture of the 14 rows by name (`PMDOC_CAPTURE_ROWS`, reason `comparison-only`, into a copy of the capture): 10 rows are equal; the corpus and the `fixtures.json` rows of `generated-indented-code-g22-g1471-round6` and `lists-opening-in-a-container-after-code` differ in `markdown` alone.
+- `8d26bf9c` (#8655), the same recapture of those 2 corpus rows: both differ in `markdown` alone.
+- `497e31d8`, the parent of #8655, whose harness recaptures only in-memory rows, by a full capture (`PMDOC_CAPTURE_ENCODINGS` with no rows): all 7 corpus rows are equal.
+
+So the only change of a corrected row past the corrected value is the Markdown that Go writes for 2 trees, and #8655 makes it: the corrected trees (`full_json`, `token`, `token_block_spans`) are unchanged. For those 4 rows, c-evidence (5) needs LINUX-3425's requirement named.

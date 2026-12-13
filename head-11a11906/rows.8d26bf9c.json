@@ -1,0 +1,31 @@
+{
+  "commit": "8d26bf9c73068d797d594ec9899c0e6901d83fb9",
+  "rows": [
+    {
+      "source": "corpus",
+      "name": "testdata/corpus/generated-indented-code-g22-g1471-round6.md",
+      "input_sha256": "4b9f3347bea5dedd55d5525b22928bfd6d170ce1ec85818894e0d9c55ed2348e",
+      "fields": {
+        "full_json": "sha256:68eca5c0fd4fe81585c824e5761ef2a23f6ad2f56ffcc6049053b706ec3067d6",
+        "markdown": "sha256:19ea5f928753427a01aa86a9393f755b809a18840352464f8d83138bb0abb7ab",
+        "token": "sha256:83b498bfe7456e09b3435bf4977bd5130d059eec5124f6c458b982b16e97c7e9",
+        "token_block_spans": "sha256:58598948082a0d6a5102e9c2b75071e6ea272738f3bd0ae994164968e040972b"
+      },
+      "captured_at": "8d26bf9c73068d797d594ec9899c0e6901d83fb9",
+      "reason": "comparison-only"
+    },
+    {
+      "source": "corpus",
+      "name": "testdata/corpus/lists-opening-in-a-container-after-code.md",
+      "input_sha256": "681fa7115f2456c9dbd1b6c75419d97970245fba9f4b163120609846798ae8c6",
+      "fields": {
+        "full_json": "sha256:364fc96ad0489736249ff5670a4953a3e48804441b3fcf2975549d27586d3085",
+        "markdown": "sha256:4456962873b3caae3af746ac6e257731ac6cc4bf9270b7b1759c5271b32a8fad",
+        "token": "sha256:b7e9291e4a9029e57d979b6e43ea2e6712d95648e03fa7c49638199315554075",
+        "token_block_spans": "sha256:20ce00d670bc132499ab58568c42303a648dc2507a1fbeef580d8bdc40b9c8e6"
+      },
+      "captured_at": "8d26bf9c73068d797d594ec9899c0e6901d83fb9",
+      "reason": "comparison-only"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+corpus	testdata/corpus/empty-items-in-a-quote-after-indented-code.md	equal
+corpus	testdata/corpus/generated-indented-code-g21-g7991-round6.md	equal
+corpus	testdata/corpus/generated-indented-code-g22-g1471-round6.md	markdown
+corpus	testdata/corpus/lists-after-code-after-a-list.md	equal
+corpus	testdata/corpus/lists-after-code-after-a-quote.md	equal
+corpus	testdata/corpus/lists-opening-in-a-container-after-code.md	markdown
+corpus	testdata/corpus/tab-indented-list-markers.md	equal
+fixtures.json	empty-items-in-a-quote-after-indented-code	equal
+fixtures.json	generated-indented-code-g21-g7991-round6	equal
+fixtures.json	generated-indented-code-g22-g1471-round6	markdown
+fixtures.json	lists-after-code-after-a-list	equal
+fixtures.json	lists-after-code-after-a-quote	equal
+fixtures.json	lists-opening-in-a-container-after-code	markdown
+fixtures.json	tab-indented-list-markers	equal

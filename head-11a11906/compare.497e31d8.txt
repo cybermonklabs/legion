@@ -1,0 +1,7 @@
+corpus	testdata/corpus/empty-items-in-a-quote-after-indented-code.md	equal
+corpus	testdata/corpus/generated-indented-code-g21-g7991-round6.md	equal
+corpus	testdata/corpus/generated-indented-code-g22-g1471-round6.md	equal
+corpus	testdata/corpus/lists-after-code-after-a-list.md	equal
+corpus	testdata/corpus/lists-after-code-after-a-quote.md	equal
+corpus	testdata/corpus/lists-opening-in-a-container-after-code.md	equal
+corpus	testdata/corpus/tab-indented-list-markers.md	equal
