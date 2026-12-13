@@ -114,3 +114,40 @@ func TestALinkReadOfAnUnrecordedMergedPullRequestRunsShared(t *testing.T) {
 		t.Fatalf("the link read took %v, want %v: its issue's tree and the tree of the pull request based on #9's branch", got, want)
 	}
 }
+
+// A push to an issue's branch writes each pull request recorded on that branch (workflow's
+// pushedTo), and a pull request on an issue's branch can be another issue's, of another tree (one
+// the other issue links). So the push holds the issue's tree and, read before the take, the trees of
+// the pull requests recorded on the branch (intake.ScopeOf: OptionalHeads beside
+// ForOwnIssueIfRecorded): the push to A's branch, on which B's #2 is recorded, commits on its first
+// attempt holding A's and B's keys, with no fallback. The control is the issue's scope alone: the
+// write of #2 is refused (LGT01, "put pull request acme/widgets#2 of CAPTURE-2") and the push runs
+// again exclusive.
+func TestAPushToAnIssuesBranchHoldsTheTreesOfItsPullRequests(t *testing.T) {
+	// Not parallel: treelock.UseHooks and the default logger are the process's.
+	const a, b = "CAPTURE-1", "CAPTURE-2"
+	pool := isolatedOutboxPool(t)
+	w := guardRuntime(t, pool)
+	for _, tree := range []string{a, b} {
+		seedLiveTree(t, pool, tree)
+		seedTickMirror(t, pool, tree, "in_progress", 1)
+	}
+	seedMergeTreePullRequest(t, pool, b, 2, "main", "open", "")
+	if _, err := pool.Exec(context.Background(), `update pull_requests set branch = $1 where number = 2`, claim.IssueBranch(a)); err != nil {
+		t.Fatalf("put #2 on %s's branch: %v", a, err)
+	}
+	takes := &takeRecord{}
+	useTakeHolds(t, takes.hook)
+	fallbacks := fallbackLines(t)
+	push := intake.Push{Repo: "acme/widgets", Branch: claim.IssueBranch(a), Before: "aaaa" + b, After: "bbbb" + b, Pusher: "someone", Sender: "someone"}
+	if _, err := intake.ApplyFact(markHold(context.Background(), "push"), w.pool, "github", "push-a", push, w.handlers...); err != nil {
+		// The handlers' answer to this fixture is not judged: the test judges the scope.
+		t.Logf("the push: the handlers answered %v (not judged)", err)
+	}
+	if got := fallbacks(); len(got) != 0 {
+		t.Fatalf("the push fell back %v, want it committed on its first, shared attempt", got)
+	}
+	if got, want := takes.of("push"), []string{"trees [" + a + " " + b + "]"}; !slices.Equal(got, want) {
+		t.Fatalf("the push took %v, want %v: its issue's tree and the tree of the pull request on its branch", got, want)
+	}
+}
