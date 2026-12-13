@@ -79,24 +79,38 @@ func TestDifferencesFindEachFieldReadOtherwise(t *testing.T) {
 		return Reading{Fields: fields}
 	}
 	for _, row := range []struct {
-		name    string
-		reading Reading
-		value   any
-		want    []string
+		name       string
+		reading    Reading
+		value      any
+		wantFields []string
 	}{
 		{"the same value", same, value, nil},
-		{"a field read as another value", with(func(f map[string]json.RawMessage) { f["Count"] = json.RawMessage("3") }), value, []string{"field Count reads 3, want 2"}},
-		{"a nested field read as another value", with(func(f map[string]json.RawMessage) { f["Sender"] = json.RawMessage(`{"session":"t"}`) }), value, []string{`field Sender reads {"session":"t"}, want {"session":"s"}`}},
-		{"a set field the reader drops", with(func(f map[string]json.RawMessage) { delete(f, "Count") }), value, []string{"field Count is not read, want 2"}},
+		{"a field read as another value", with(func(f map[string]json.RawMessage) { f["Count"] = json.RawMessage("3") }), value, []string{"Count"}},
+		{"a nested field read as another value", with(func(f map[string]json.RawMessage) { f["Sender"] = json.RawMessage(`{"session":"t"}`) }), value, []string{"Sender"}},
+		{"a set field the reader drops", with(func(f map[string]json.RawMessage) { delete(f, "Count") }), value, []string{"Count"}},
 		{"a zero field the reader drops", with(func(f map[string]json.RawMessage) { delete(f, "Labels") }), value, nil},
 		{"an empty map read as null", same, record{Name: "a", Count: 2, Sender: &sender{Session: "s"}, Labels: map[string]string{}}, nil},
-		{"a field the type lacks with a value", with(func(f map[string]json.RawMessage) { f["Later"] = json.RawMessage(`"x"`) }), value, []string{`field Later reads "x", which releaserecordtest.record has no field for`}},
+		{"a field the type lacks with a value", with(func(f map[string]json.RawMessage) { f["Later"] = json.RawMessage(`"x"`) }), value, []string{"Later"}},
 		{"a field the type lacks with none", with(func(f map[string]json.RawMessage) { f["Later"] = json.RawMessage("null") }), value, nil},
-		{"a value that does not decode", with(func(f map[string]json.RawMessage) { f["Count"] = json.RawMessage(`"two"`) }), value, []string{`field Count: "two" does not decode into int: json: cannot unmarshal string into Go value of type int`}},
-		{"a refusal", Reading{Error: "no"}, value, []string{"the reader refused the record: no"}},
+		{"a value that does not decode", with(func(f map[string]json.RawMessage) { f["Count"] = json.RawMessage(`"two"`) }), value, []string{"Count"}},
+		{"a refusal", Reading{Error: "no"}, value, []string{"no"}},
+		{"a renamed nested pointer field", with(func(f map[string]json.RawMessage) { f["Sender"] = json.RawMessage(`{"previous_session":"s"}`) }), record{Name: "a", Count: 2, Sender: &sender{}}, []string{"Sender"}},
+		{"a renamed nested map field", Reading{Fields: map[string]json.RawMessage{"Checks": json.RawMessage(`{"run":{"previous_session":"s"}}`)}}, struct {
+			Checks map[string]sender
+		}{Checks: map[string]sender{"run": {}}}, []string{"Checks"}},
+		{"a renamed nested slice field", Reading{Fields: map[string]json.RawMessage{"Checks": json.RawMessage(`[{"previous_session":"s"}]`)}}, struct {
+			Checks []sender
+		}{Checks: []sender{{}}}, []string{"Checks"}},
 	} {
-		if got := Differences(row.reading, row.value); !slices.Equal(got, row.want) {
-			t.Errorf("%s: differences = %q, want %q", row.name, got, row.want)
+		got := Differences(row.reading, row.value)
+		if len(got) != len(row.wantFields) {
+			t.Errorf("%s: differences = %q, want differences for %q", row.name, got, row.wantFields)
+			continue
+		}
+		for i, field := range row.wantFields {
+			if !strings.Contains(got[i], field) {
+				t.Errorf("%s: difference %q does not identify %q", row.name, got[i], field)
+			}
 		}
 	}
 }

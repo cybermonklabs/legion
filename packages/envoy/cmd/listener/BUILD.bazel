@@ -177,6 +177,7 @@ go_test(
         "edge_live_test.go",
         "edge_mode_test.go",
         "edge_nats_test.go",
+        "edge_no_project_process_test.go",
         "edge_no_project_test.go",
         "edge_proof_retry_test.go",
         "edge_record_binding_test.go",

@@ -23,7 +23,10 @@ go_binary(
 
 go_test(
     name = "envoy-infra_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "main_test.go",
+        "signals_test.go",
+    ],
     embed = [":envoy-infra_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

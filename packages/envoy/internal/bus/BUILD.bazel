@@ -199,6 +199,7 @@ go_test(
         "reconnect_err_test.go",
         "reconnect_writes_test.go",
         "reconnecting_test.go",
+        "recovery_closed_stop_test.go",
         "recovery_test.go",
         "refusal_subject_choice_test.go",
         "refusal_subject_test.go",

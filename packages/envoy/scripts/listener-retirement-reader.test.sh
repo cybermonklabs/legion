@@ -459,6 +459,8 @@ row_silent_listener() {
   reading
   expect_status 3
   expect_line "UNKNOWN: role: the census lists the listener connection envoy-listener envoy-listener-gggggggggg-run01"
+  expect_line "UNKNOWN: role: the Deployment envoy/envoy-listener wants 1 listener(s) and runs 0"
+  expect_line "UNKNOWN: session: the Deployment envoy/envoy-listener wants 1 listener(s) and runs 0"
   expect_line "ROLE: UNKNOWN: the clean interval restarts at"
   expect_line "SESSION: UNKNOWN: the clean interval restarts at"
   expect_verdicts UNKNOWN UNKNOWN
@@ -946,6 +948,8 @@ PY
     }
     control inventory-from-reporters row_silent_vm lib/listener-retirement-judge.jq \
       '(if $in.declared.vm_hub == "yes" and ([$in.vms[]? | select(.read.ok)] | length) == 0' '(if false'
+    control ignore-controller-shortfall row_silent_listener lib/listener-retirement-judge.jq \
+      'select(.running < .replicas)' 'select(false)'
     control ignore-missed-minute row_missed_minute lib/listener-retirement-judge.jq \
       'if $b.at - $a.at <= minute_bound then empty' 'if true then empty'
     control ignore-missed-startup row_missed_startup lib/listener-retirement-judge.jq \

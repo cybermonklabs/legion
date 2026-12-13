@@ -87,6 +87,14 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 			t.Fatal(err)
 		}
+		var detail string
+		if err := json.Unmarshal(answer["error"], &detail); err != nil {
+			t.Fatal(err)
+		}
+		cause := context.DeadlineExceeded.Error()
+		if !strings.HasPrefix(detail, storedCopyUnreadablePrefix+": ") || strings.Count(detail, cause) != 1 || strings.Contains(detail, errStoredCopyUnread.Error()) {
+			t.Fatalf("the stored-copy answer lost its prefix or read cause, repeated the cause, or exposed the sentinel: %q", detail)
+		}
 		if _, hasEnvelope := answer["event_id"]; hasEnvelope {
 			t.Fatalf("a read that did not answer returned an envelope: %s", body)
 		}

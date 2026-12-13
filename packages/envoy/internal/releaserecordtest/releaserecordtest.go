@@ -422,11 +422,11 @@ func RequireCaseNames[C interface{ caseName() string }](t testing.TB, what strin
 }
 
 // Differences is every way a reading of a record differs from value, the reading build's value of
-// the same record, a struct or a pointer to one: each exported field of value whose reading,
-// decoded into the field's type, is not the value's (a field the reading lacks reads as zero, so a
-// reader that drops a field the writer set differs), each field of the reading value has no field
-// for whose reading is not empty, and a refusal. A null, an empty object and an empty array are the
-// same value, as a nil and an empty map or slice are.
+// the same record, a struct or a pointer to one: each exported field of value whose reading
+// differs, each field of the reading value has no field for whose reading is not empty, and a
+// refusal. Compare the builds' independently encoded values: decoding the reading through value's
+// tags would discard a renamed nested field on both sides. A null, an empty object and an empty
+// array are the same value, as a nil and an empty map or slice are.
 func Differences(reading Reading, value any) []string {
 	if reading.Error != "" {
 		return []string{"the reader refused the record: " + reading.Error}
@@ -441,21 +441,27 @@ func Differences(reading Reading, value any) []string {
 		}
 		known[field.Name] = true
 		raw, read := reading.Fields[field.Name]
-		got := reflect.New(field.Type)
-		if read && string(raw) != "null" {
-			if err := json.Unmarshal(raw, got.Interface()); err != nil {
+		if !read {
+			raw = json.RawMessage("null")
+		}
+		if string(raw) != "null" {
+			if err := json.Unmarshal(raw, reflect.New(field.Type).Interface()); err != nil {
 				differences = append(differences, fmt.Sprintf("field %s: %s does not decode into %s: %v", field.Name, raw, field.Type, err))
 				continue
 			}
 		}
-		same, gotJSON, wantJSON, err := sameValue(got.Elem(), v.Field(i))
+		wantJSON, err := encodeField(v.Field(i))
+		var same bool
+		if err == nil {
+			same, err = sameJSON(raw, wantJSON)
+		}
 		switch {
 		case err != nil:
 			differences = append(differences, fmt.Sprintf("field %s: %v", field.Name, err))
 		case !same && !read:
 			differences = append(differences, fmt.Sprintf("field %s is not read, want %s", field.Name, wantJSON))
 		case !same:
-			differences = append(differences, fmt.Sprintf("field %s reads %s, want %s", field.Name, gotJSON, wantJSON))
+			differences = append(differences, fmt.Sprintf("field %s reads %s, want %s", field.Name, raw, wantJSON))
 		}
 	}
 	for _, name := range sortedKeys(reading.Fields) {
@@ -494,19 +500,6 @@ func DerivedDifferences(reading Reading, want map[string]any) []string {
 		}
 	}
 	return differences
-}
-
-func sameValue(got, want reflect.Value) (bool, string, string, error) {
-	gotJSON, err := encodeField(got)
-	if err != nil {
-		return false, "", "", err
-	}
-	wantJSON, err := encodeField(want)
-	if err != nil {
-		return false, "", "", err
-	}
-	same, err := sameJSON(gotJSON, wantJSON)
-	return same, string(gotJSON), string(wantJSON), err
 }
 
 func sameJSON(a, b []byte) (bool, error) {
