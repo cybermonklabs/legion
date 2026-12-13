@@ -398,6 +398,7 @@ func TestSharedReadSizeCountsNestedSpansAndSyntaxStorage(t *testing.T) {
 		t.Errorf("syntax delta = %d, want at least %d", withSyntax-base, minSyntax)
 	}
 	cache := newSharedReadCache(withSyntax+withSyntax/2, 2)
+	cache.holds = 1
 	key1 := sharedReadKey{source: "one", syntax: true}
 	key2 := sharedReadKey{source: "two", syntax: true}
 	cache.put(key1, nil, result)

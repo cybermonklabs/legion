@@ -1021,6 +1021,9 @@ The person routes send `Dispatch-Trees: 1`, as the web app does.
 Each route's first request is measured alone, as the rows above are.
 Then `N` requests go one after another, and the CPU from quiet before the first to quiet after the last is divided by `N`.
 That reading counts the work a request leaves behind its answer, and the caches the first request filled stay warm.
+Where the stack records Dispatch's metrics port, the drive also reads `envoy_dispatch_markdown_engine_calls` around the first request and after each request of the batch.
+It records the first request's engine calls, each later request's calls, and the batch's mean.
+A build with no engine writes no sample, so its counts are absent rather than 0.
 `-writes=false` skips the document requests above, for a run of the routes alone.
 `ENGINE-LIMITS.md` adds the table "CPU per request by route", and `engine-limits.json` adds `routes`.
 

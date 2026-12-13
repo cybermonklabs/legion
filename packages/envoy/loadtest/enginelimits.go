@@ -156,12 +156,15 @@ type elRun struct {
 	base, token string
 	client      *http.Client
 	pg          *pgx.Conn
-	pid         int
-	ws          string
-	lg          *log.Logger
-	file        elFile
-	project     string
-	marker      int
+	// metrics is the base URL of Dispatch's /metrics (DISPATCH_METRICS_ADDR), "" where the stack
+	// records no port for it.
+	metrics string
+	pid     int
+	ws      string
+	lg      *log.Logger
+	file    elFile
+	project string
+	marker  int
 }
 
 // elAnswer is one request's answer, with the entity tag it carried.
@@ -232,6 +235,9 @@ func runEngineLimits(args []string) error {
 		client: &http.Client{Timeout: 10 * time.Minute},
 		ws:     "ws" + strings.TrimPrefix(base, "http"),
 		lg:     log.New(os.Stderr, "engine-limits: ", log.LstdFlags|log.Lmicroseconds),
+	}
+	if st.Ports.Metrics != 0 {
+		r.metrics = fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Metrics)
 	}
 	r.file.Samples = *samples
 	r.file.Started = time.Now().UTC()

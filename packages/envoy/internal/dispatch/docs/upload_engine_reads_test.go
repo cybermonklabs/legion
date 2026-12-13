@@ -15,6 +15,7 @@ import (
 // references, and once on the version tree store for its display tree. It runs alone, since the
 // engine's count is the process's.
 func TestARepeatedUploadOfItsOwnRenderingReadsTheEngineTwice(t *testing.T) {
+	// Not parallel: it measures the process-wide engine's read count.
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "# Uploads\n")
 	alice := model.Actor{Kind: "user", ID: "alice"}
