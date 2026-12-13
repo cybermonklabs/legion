@@ -20,6 +20,7 @@ harness_test(
     env = {"OPERATOR_MINTERS_TEST_SLOTS": "1"},
     parts = "--parts",
     shard_count = 8,
+    tags = ["x86_64"],
 )
 
 # Files the envoy-infra step targets in //.github/ci/jobs read.
