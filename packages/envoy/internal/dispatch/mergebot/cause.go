@@ -17,10 +17,10 @@ import (
 //
 // This reader does not supply the producer step. CI may have no producer, in which
 // case missing files leave causes unknown. A missing file can also mean that a job
-// failed outside its configuration groups or before the producer could run.
+// failed outside the leg's verdict step or before the producer could run.
 //
-// A file may explain only the targets of the configuration-group step identified
-// by FailedTargetsStep, not other work in the job. The caller passes a file only
+// A file may explain only the targets of the verdict step identified by
+// FailedTargetsStep, not other work in the job. The caller passes a file only
 // when that step is the job's sole failed step. Every other failed job contributes
 // nil, an unexplained failure, whatever artifact it uploaded.
 //
@@ -32,11 +32,12 @@ import (
 // runs again (CauseRunsAgain) rather than landing. A cancelled job in a run where no job failed is
 // an unexplained failure, a nil entry, and the group splits.
 const (
-	FailedTargetsArtifactPrefix = "bazel-failed-"
-	FailedTargetsName           = "failed-targets.json"
-	// FailedTargetsStep identifies the configuration-group step whose failure a
-	// failed-target file may explain.
-	FailedTargetsStep = "Run this entry's configuration groups"
+	FailedTargetsArtifactPrefix   = "bazel-failed-"
+	FailedTargetsName             = "failed-targets.json"
+	ExecutedTargetsArtifactPrefix = "bazel-executed-"
+	ExecutedTargetsName           = "executed-targets.json"
+	// FailedTargetsStep identifies the verdict step a failed-target file may explain.
+	FailedTargetsStep = "Judge this leg"
 	// FailedTargetsVersion is the version of the file's format this reader reads. A change to
 	// what a field means takes a new version, and a file of another version names no cause.
 	FailedTargetsVersion = 1
@@ -77,9 +78,8 @@ const (
 //     at the job's checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
 //     the file each ends at, and each file under a directory among them; the group's run_under
-//     wrapper; and the files of the runner of every group (bazel-shards, the wrapper .bazelrc runs
-//     each test under, setup-bazel and the configurations file), since a change there changes how
-//     the target runs.
+//     wrapper; and each leg runner file in the producer's --also-path list, since changes there
+//     change how the target runs.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`

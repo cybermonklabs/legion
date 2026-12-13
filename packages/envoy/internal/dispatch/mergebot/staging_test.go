@@ -27,7 +27,7 @@ import (
 const stagingRepo = "acme/widgets"
 
 func greenStagingJobs() []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: "ci-ok", Status: "completed", Conclusion: "success"}, {Name: "private-names", Status: "completed", Conclusion: "success"}, {Name: "shard", Status: "completed", Conclusion: "success"}}
+	return []mergebot.RunJob{{Name: mergebot.StagingCIOKCheck, Status: "completed", Conclusion: "success"}, {Name: mergebot.StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
 }
 func redStagingJobs() []mergebot.RunJob {
 	jobs := greenStagingJobs()
@@ -408,7 +408,7 @@ func TestMergeBotStagingGraceUsesDatabaseTime(t *testing.T) {
 func TestMergeBotStagingARunStaysInFlightAcrossTenSteps(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: "ci-ok", Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.StagingCIOKCheck, Status: "in_progress"}}
 	for range 10 {
 		r.step(t)
 	}
