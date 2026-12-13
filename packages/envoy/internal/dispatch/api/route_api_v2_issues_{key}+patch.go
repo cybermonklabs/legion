@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -34,6 +33,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"named twice, "+
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
+			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
+			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
+			"non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 "+
+			"BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
+			"does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait "+
+			"on itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 "+
+			"ISSUE_CLOSED), and so do status-change options (400 STATUS_CHANGE_INPUT). A write of either alone that "+
+			"changes no link appends no event. The answer to a write that carries either holds needs_change "+
+			"{added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when "+
+			"the write changed nothing. The answer to any other write has no needs_change. "+
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening restores those asks subject to the approval form check below. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
@@ -136,13 +145,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"A conflict reports the status the planned writes would leave, with relation parent or child and only visible conflicting issues. "+
 			"An invalid trusted-proxy X-Forwarded-For chain is 400 FORWARDED_FOR_INVALID. Development sign-in can answer 421 HOST_MISMATCH. "+
 			"An unsafe cookie or IAP request without Authorization from another origin or a former address is refused 403. "+
-			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax, parentDepthCap,
-			countInWords(parentLockAttempts, "attempt")),
+			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers,
+			parentDepthCap, countInWords(parentLockAttempts, "attempt")),
 		Handler:  s.patchIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
+			Status: http.StatusOK, Response: issuePatchAnswer{}, Advice: writeAdvice{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: statusChangeAnswer{}}},
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
