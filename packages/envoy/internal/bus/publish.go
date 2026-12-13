@@ -80,8 +80,8 @@ func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error
 // publishBound, as PublishWithin is. A topic the subjects the client holds leave uncaptured
 // (UsesCoreTransport) is sent over core NATS once a read of them again within ctx agrees, and on
 // those subjects wherever that read is not made (PublishTakesJetStream): inside
-// streamSubjectsRereadGap of the last such read, while one is in flight and younger than its own
-// bound (subjectsRereadWait), with no connection or no grant to read the stream, and for a role
+// streamSubjectsRereadGap of the last such read, while one is in flight and younger than
+// subjectsRereadWait, with no connection or no grant to read the stream, and for a role
 // lane, which reads nothing. During a roll a topic only the
 // newer build's subject captures, added since this client last read them, would otherwise go over
 // core NATS from an older build's publish: the stream stores that copy too, but under no

@@ -1,4 +1,5 @@
 import { utf8Bytes } from "./dispatch-text-rules";
+import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   ENVOY_CATCHUP_PREFIX,
   isContextId,
@@ -189,7 +190,33 @@ export type CatchupContextChangeKind = (typeof CATCHUP_CONTEXT_CHANGE_KINDS)[num
 export const CATCHUP_CONTEXT_LOSS_MARKS = ["kept", "stale"] as const;
 export type CatchupContextLossMark = (typeof CATCHUP_CONTEXT_LOSS_MARKS)[number];
 
-/** The protocol version every catch-up record carries; a decoder refuses any other. */
+/** The stream metadata key of one restore: this prefix and the new stream identity.
+ * A snapshot keeps earlier keys, so the restored stream holds its chain beside its current id. */
+export const CATCHUP_RECOVERY_METADATA_PREFIX = "envoy_recovery.";
+
+/** A recovery id is one word of graphic Unicode characters with no Unicode whitespace,
+ * bounded in UTF-8 bytes, as fan-out's existing recovery reader requires. */
+export const CATCHUP_RECOVERY_ID_MAX_BYTES = 256;
+
+/** The largest canonical four-field recovery record: JSON punctuation and names, a recovery id
+ * whose every byte is a quote or backslash (two encoded bytes), two native stream identities,
+ * and the native JSON integer maximum. Unknown fields and whitespace remain compatible on
+ * decode, so this bounds the encoder's declared fields, not input JSON's total bytes. */
+export const CATCHUP_RECOVERY_RECORD_MAX_BYTES =
+  '{"recovery_id":"","previous_stream_id":"","stream_id":"","restored_through":}'.length +
+  2 * CATCHUP_RECOVERY_ID_MAX_BYTES +
+  2 * STREAM_ID_MAX_BYTES +
+  String(JSON_SEQUENCE_MAX).length;
+
+/** The bucket adds a positive decimal epoch and sync_completed; false is the longer boolean.
+ * Epochs use native JSON integers, matching envoy_context_heads_<epoch>'s decimal suffix. */
+export const CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES =
+  CATCHUP_RECOVERY_RECORD_MAX_BYTES +
+  ',"epoch":'.length +
+  String(JSON_SEQUENCE_MAX).length +
+  ',"sync_completed":false'.length;
+
+/** The protocol version every versioned catch-up record carries; a decoder refuses any other. */
 export const CATCHUP_RECORD_PROTOCOL = 1;
 
 /** The version `v` every value of a context's records carries first: a head, a creation record, a

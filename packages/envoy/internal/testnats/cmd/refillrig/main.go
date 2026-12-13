@@ -33,8 +33,26 @@
 // judge_interrupt.go, judge_boot_outage.go and judge_recreate_live.go hold one judge each, boot
 // and outage together because they share their gauge checks.
 //
+// It is also the Go half of scripts/check-session-consumer-list.sh, which runs a real listener
+// against natsd through a proxy that rewrites the stream's consumer list answers, and judges what
+// the listener's session consumer sweep asked, deleted and recorded:
+//
+//   - listproxy relays the listener's NATS connection, passing every byte on unchanged but the
+//     answers to the consumer list, which it reports missing, replaces with the server's stand-in
+//     for a consumer whose peers are all offline, or refuses as a cluster with no meta leader does,
+//     by a rules file it reads again at each request, logging every list request and both answers;
+//   - stale creates session consumers straight on the server, as the listener creates one, for
+//     sessions with no record; snapshot writes the stream's complete consumer list and the
+//     sessions' resume records, read straight from the server; listrules checks a snapshot's
+//     layout and writes a case's rules;
+//   - listjudge prints the case's verdict from the snapshots, the proxy's log and the listener's
+//     log lines.
+//
+// listproxy.go holds the proxy, consumerlist.go stale, snapshot and listrules, and
+// judge_consumer_list.go listjudge.
+//
 // It is a test fixture, not a product, and lives under internal/testnats beside natsd, the server
-// the script runs.
+// both scripts run.
 package main
 
 import (
@@ -48,12 +66,17 @@ func main() {
 		os.Exit(2)
 	}
 	commands := map[string]func([]string) error{
-		"seed":     runSeed,
-		"register": runRegister,
-		"recreate": runRecreate,
-		"poll":     runPoll,
-		"await":    runAwait,
-		"judge":    runJudge,
+		"seed":      runSeed,
+		"register":  runRegister,
+		"recreate":  runRecreate,
+		"poll":      runPoll,
+		"await":     runAwait,
+		"judge":     runJudge,
+		"listproxy": runListProxy,
+		"stale":     runStale,
+		"snapshot":  runSnapshot,
+		"listrules": runListRules,
+		"listjudge": runListJudge,
 	}
 	run, ok := commands[os.Args[1]]
 	if !ok {
@@ -67,5 +90,5 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: refillrig seed|register|recreate|poll|await|judge [flags]; refillrig <command> -h lists a command's flags")
+	fmt.Fprintln(os.Stderr, "usage: refillrig seed|register|recreate|poll|await|judge|listproxy|stale|snapshot|listrules|listjudge [flags]; refillrig <command> -h lists a command's flags")
 }
