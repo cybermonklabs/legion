@@ -11,8 +11,6 @@ import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { usePageWords } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
-import { pageLabelChip } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 
 interface GitHubReference {
   head?: { sha?: string };
@@ -186,7 +184,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         </span>
       </Tooltip>
     ) : (
-      <span className={`inline-block type-body ${pageQuietText}`} {...page.pageChrome}>
+      <span className="inline-block type-body text-text-muted" {...page.pageChrome}>
         <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
           {link.url}
         </span>
@@ -206,7 +204,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       </Tooltip>
     ) : (
       <a
-        className={`inline-block max-w-full type-body underline [overflow-wrap:anywhere] ${pageInkText}`}
+        className="inline-block max-w-full type-body text-text underline [overflow-wrap:anywhere]"
         href={href}
         {...page.authorText}
       >
@@ -235,7 +233,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   return (
     <Tooltip content={tooltips ? linkTitle : undefined}>
       <a
-        className={`inline-flex max-w-full ${page === null ? `items-center gap-2 type-body underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 type-body underline ${pageInkText}`}`}
+        className={`inline-flex max-w-full ${page === null ? `items-center gap-2 type-body underline ${linkText} ${linkHoverText}` : "flex-wrap items-center gap-2 type-body text-text underline"}`}
         href={href}
       >
         {page === null ? (
@@ -268,7 +266,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         {/* Values wrap on the tooltip-free page rather than keeping a chip's width. */}
         {state === undefined ? null : (
           <span
-            className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-1 type-meta ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+            className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-1 type-meta ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : "border-border bg-surface text-text-muted"}`}
             {...page?.authorText}
           >
             {state}
@@ -277,7 +275,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         {/* A failed checks read leaves the loaded reference title and state in place. */}
         {isPullRequest && (checks.isError || checks.data !== undefined) ? (
           <span
-            className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-1 type-meta ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+            className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-1 type-meta ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : "border-border bg-surface text-text-muted"}`}
             {...page?.pageChrome}
           >
             {page === null ? (

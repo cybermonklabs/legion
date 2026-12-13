@@ -14,8 +14,6 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { projectIssuesQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pageLabelChip, pagePaperBg } from "../../theme/classes";
-import { pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
 const maxLabels = 20;
@@ -249,7 +247,7 @@ export function IssueLabels({
             ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 type-meta font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`
             : `inline-flex shrink-0 items-center whitespace-nowrap ${chipClassName}`
           : chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 type-meta font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${pageLabelChip}`
+            ? "inline-flex min-h-11 max-w-full items-center rounded-full border-border bg-surface px-3 py-1 type-meta font-medium text-text-muted [overflow-wrap:anywhere] sm:min-h-7 sm:px-2"
             : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${chipClassName}`
       }
       key={label}
@@ -301,7 +299,7 @@ export function IssueLabels({
           triggerClassName={`min-h-11 shrink-0 rounded-control border px-3 py-1 type-meta font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
             page === null
               ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
-              : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-text-muted`
+              : "border-border bg-surface text-text-muted refused:text-text-muted"
           }`}
         >
           {page === null ? (

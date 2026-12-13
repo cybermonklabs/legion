@@ -26,8 +26,7 @@ import { QueryError } from "../../components/QueryError";
 import { KindBullet } from "../../components/RowMarks";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import { askQuestionProse, pageKindBullet, pageStateText } from "../../theme/classes";
-import { pageInkFill, pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
+import { askQuestionProse } from "../../theme/classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
@@ -63,34 +62,14 @@ import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
 import { useAskRewrite } from "./useAskRewrite";
 
-/**
- * Each colour the body's own elements draw inside `NoTooltips`, the new issue page's, by the
- * role `main`'s colour has: the question is the ink, what a reader acts on the muted grey, what
- * qualifies it the quiet grey, a link the ink, and a question that changed under the reader the
- * page's warning, its waiting orange; Ask back instead is filled with the ink, as the page's one
- * filled control is, and Cancel is its header control's rule and muted words. Who asked and its
- * popover (`AskAsker`) and whose turn the ask is (`AskTurnLine`) draw by the same rule from
- * tables of their own. What the body's other children draw is theirs: the first line
- * (`AskHeader`), the split button, the answer box and the sends that refuse with a reason
- * (`AskAnswerArea`, `MentionField`, `RefusableButton`), the options, the earlier approval, the
- * anchor, Decline to answer and the record in the palette the host hands them
- * (`AskBodyProps.palette`), the unsent answer's box (`UnsentBox`) in its own, and the card's
- * frame is the card's own (`inbox/AskCard.tsx`).
- *
- * They stand in this table, not beside `main`'s classes, because `theme/text-on-background.test.ts`
- * pairs each text class with the nearest enclosing ground of the same file across both branches
- * of a ternary: a page colour written beside `main`'s would pair `main`'s words with the page's
- * paper and the page's words with `main`'s card. Each pair here is one `theme/classes.ts`
- * registers for the page.
- */
-const ON_PAGE = {
-  action: `${pageLineBorder} ${pageMutedText}`,
-  filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-surface-hover refused:text-text-muted`,
-  ink: pageInkText,
-  link: pageInkText,
+const TOOLTIP_FREE = {
+  action: "border-border text-text-muted",
+  filled: "bg-primary text-on-primary refused:cursor-not-allowed refused:bg-surface-hover refused:text-text-muted",
+  ink: "text-text",
+  link: "text-accent",
   prose:
     "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:type-body [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-text-muted",
-  warning: pageStateText.waiting,
+  warning: "text-attention",
 } as const;
 
 /** The names the body's sends know their refusals by, which the answer area is typed over: a
@@ -161,7 +140,7 @@ export interface AskBodyProps {
   /** The palette the body's children and its settled record draw in (`AskPalette`): the
    *  options, the earlier approval, the anchor's link and quote, Decline to answer and its
    *  dialog, and the record. The body's own elements take the page's colours inside
-   *  `NoTooltips` whatever the host hands (`ON_PAGE`), so today's Dashboard, which is drawn
+   *  `NoTooltips` whatever the host hands, so today's Dashboard, which is drawn
    *  there, keeps `main`'s children while the new page's Dashboard and Threads' opened record
    *  (`issue-page/threads/ThreadRecord.tsx`, through `DashboardAskBody`) hand `page` and draw
    *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
@@ -431,13 +410,10 @@ export function AskBody({
   });
   const keyRoot = useAskCardScope(root, menu.actions, inInbox);
 
-  // Inside `NoTooltips` the actions the body draws itself are the page's (`ON_PAGE`): Ask back
-  // instead filled with the ink, and Cancel its header control's rule and muted words. Answer,
-  // Answer with it anyway and Ask back are `RefusableButton`s, whose looks are that component's
-  // on both sides.
+  // Full-value hosts keep the action readable while refusing a press.
   const filledLook = tooltips
     ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
-    : ON_PAGE.filled;
+    : TOOLTIP_FREE.filled;
   /** What Save answer says while it is busy: this body's own send, or an upload the draft is
    *  waiting on, which keeps the label while the picture lands. */
   const answerBusy =
@@ -526,7 +502,7 @@ export function AskBody({
           className={
             tooltips
               ? secondaryButton
-              : `min-h-11 rounded-control border px-3 py-2 type-body font-medium ${ON_PAGE.action}`
+              : `min-h-11 rounded-control border px-3 py-2 type-body font-medium ${TOOLTIP_FREE.action}`
           }
           onPress={() => {
             if (!refusing) cancelChanging();
@@ -803,7 +779,7 @@ export function AskBody({
           onStop={mutation.stop}
           stopping={mutation.late.stopping}
           text={ASK_FORM_WORDS.stopped.answer_late}
-          tone={tooltips ? textSecondaryOnSurface : pageMutedText}
+          tone="text-text-muted"
         />
       )}
       {answerFailure !== null ? (
@@ -851,7 +827,7 @@ export function AskBody({
     );
   // The question's first paragraph, the decision, in the card's question type, and every
   // paragraph after it a step down (`askQuestionProse`), so the decision reads first.
-  const questionClass = `type-prose font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
+  const questionClass = `type-prose font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${TOOLTIP_FREE.ink} ${TOOLTIP_FREE.prose}`}`;
   const rest = (
     <>
       {/* In a decision block the original wording replaces the document's text while the reader
@@ -903,7 +879,7 @@ export function AskBody({
         )}
       </AskHeader>
       {isApproval && documentLink ? (
-        <p className={`mt-1 type-body ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
+        <p className={`mt-1 type-body ${tooltips ? `${linkText} ${linkHoverText}` : TOOLTIP_FREE.link}`}>
           <AskApprovalLink ask={displayedAsk} marks={marks} />
         </p>
       ) : null}
@@ -933,7 +909,7 @@ export function AskBody({
       </div>
       {askChanged ? (
         <p
-          className={`mt-3 type-body font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}
+          className={`mt-3 type-body font-medium ${tooltips ? inlineWarningText : TOOLTIP_FREE.warning}`}
           {...marks?.pageChrome}
         >
           {ASK_FORM_WORDS.changed}
@@ -980,7 +956,7 @@ export function AskBody({
       displayedAsk.block_id === null ||
       displayedAsk.block_artifact === undefined ? null : (
         <p
-          className={`mt-2 type-body ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
+          className={`mt-2 type-body ${tooltips ? `${linkText} ${linkHoverText}` : TOOLTIP_FREE.link}`}
           {...marks?.pageChrome}
         >
           <AskBlockLink ask={displayedAsk} />
@@ -991,7 +967,7 @@ export function AskBody({
       ) : (
         // The question's bullet shares the foundation header's first line.
         <div className="flex gap-x-2">
-          <KindBullet colour={pageKindBullet.question} mark="data-ask-bullet" />
+          <KindBullet colour="bg-text-muted" mark="data-ask-bullet" />
           <div className="min-w-0 flex-1">{rest}</div>
         </div>
       )}

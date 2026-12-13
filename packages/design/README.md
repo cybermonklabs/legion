@@ -61,7 +61,7 @@ The other entries:
 
 | Entries | What they hold |
 | --- | --- |
-| `@legion/design/components/` `DisclosureToggle`, `TruncatedText`, `control-names`, `focus-place`, `held-press`, `narrow-bar`, `reader-acts`, `panel-nesting`, `row-marker`, `surface` | The support code of the controls: the disclosure toggle, truncated text, the control marks (`CONTROL`), the focus hand-off of a press, the hold on a control that cannot be pressed now, reader-owned bar narrowing, delayed focus permissions, nested panels, what counts as a row, and the surface looks. |
+| `@legion/design/components/` `DisclosureToggle`, `TruncatedText`, `control-names`, `focus-place`, `held-press`, `narrow-bar`, `reader-acts`, `panel-nesting`, `row-marker`, `surface` | The support code of the controls: the disclosure toggle, truncated text, the control marks (`CONTROL`), the focus hand-off of a press, the hold on a control that cannot be pressed now, reader-owned bar narrowing, delayed focus permissions, nested panels, what counts as a row, and the tooltip switch. |
 | `@legion/design/shell/` `keymap`, `KeymapProvider`, `ChordIndicator`, `roving`, `ViewportAnchor`, `native-anchoring`, `readers-place`, `readers-scroll`, `hear-presses` | The keyboard registry and its provider, the chord indicator, roving focus and focus-leaving watches, the anchor that keeps the reader's row in place across a commit, shared native-scroll-anchoring holds, and the reader's place and scroll. |
 | `@legion/design/hooks/` `inputMethodKey`, `observe-strip`, `useCopyFeedback`, `useFocusHandOff`, `useFootInset` | The hooks the controls use, including the focus hand-off of a removed element and its reader-leaving watch. |
 | `@legion/design/lib/clipboard` | `copyText`, the clipboard write, and `COPY_FALLBACK_ATTRIBUTE`, the marker of its temporary fallback field. |
@@ -113,7 +113,7 @@ The contrast registry checks all 25 sheet pairs in both schemes.
 Legacy class exports remain available and resolve to these roles; the navigation rail keeps fixed dark sheet swatches in both schemes.
 Shared colour tokens use `@theme static` so scripts and aliases can read them before a class names them.
 Only the fourteen changing sheet roles declare dark overrides; legacy aliases inherit those changes through `var()`.
-Dispatch's feature, chart, presence and issue-page swatches stay in its own palette module.
+Dispatch's feature, chart, presence and fixed-dark icon-rail swatches stay in its own palette module.
 
 Standalone DOM styles read the same four typography styles through public CSS variables:
 
@@ -213,13 +213,13 @@ A scope that no declaration names does not compile.
 The app and the package's own controls share one registry, `appKeymap`, which `KeymapProvider` binds to `window`.
 A unit test builds a registry of its own with `createKeymap`.
 
-## Surface looks
+## Tooltip switch
 
-`SurfaceProvider` (`@legion/design/components/surface`) gives the controls under it the host's looks, a `SurfaceLooks` value.
-`SurfaceLooks` has one member for each of the seven controls that read it: `chip`, `copyButton`, `multiSelect`, `pill`, `refusableButton`, `searchBox` and `splitButton`, each holding class strings.
-Under the provider, those controls draw with the host's class strings, keep full values visible and draw no pointer tooltip (`useTooltips()` is `false`).
-Without a provider, they draw with their own classes and may carry tooltips.
-Dispatch builds its value in `packages/dispatch/web/src/features/issue-page/page-looks.ts`, and `features/issue-page/NoTooltips.tsx` mounts the provider with it.
+`TooltipsProvider` (`@legion/design/components/surface`) accepts `children` and `enabled?: boolean`, which defaults to `true`.
+`useTooltips()` reads that switch and defaults to `true` outside a provider.
+`enabled={false}` suppresses pointer tooltips without changing the controls' sheet palette.
+Controls that expose full values without tooltips retain their wrapping, accessible names and focus behavior.
+Dispatch's `features/issue-page/NoTooltips.tsx` combines this switch with its independent word and author-mark table.
 
 On a tooltip-free surface, `Time` keeps its short visible text and supplies the full value through `aria-description` unless the caller supplies a description or description link.
 An explicit empty description remains empty, and `aria-describedby` retains precedence.

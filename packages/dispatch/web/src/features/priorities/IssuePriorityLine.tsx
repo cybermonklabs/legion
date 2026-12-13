@@ -15,12 +15,9 @@ import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import {
-  pageFailedText,
-  pagePaneBg,
   secondaryButtonGroupDisabledText,
   secondaryButtonGroupHoverBorder,
 } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -232,7 +229,7 @@ export function IssuePriorityLine({
   // of Details (the prototype's `.frow .fv`) and the muted grey elsewhere (its `#hdr-props`); a
   // priority is a link in the ink; what qualifies it is quiet words, a refusal the failed red;
   // the trigger is muted words on the page's pane that turn ink under the pointer.
-  const failed = page === null ? dangerText : pageFailedText;
+  const failed = dangerText;
   // A failed save shows the server's reason, else the page's own line. A write the reader
   // stopped may have been saved, and the line offers no Retry of it: each press here is a new
   // write of the set the line reads, under a key of its own. Each carries the mark of whose
@@ -316,7 +313,7 @@ export function IssuePriorityLine({
       triggerClassName={
         page === null
           ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-control outline-none focus-visible:ring-2 max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${focusVisibleRing}`
-          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 type-body whitespace-nowrap outline-none ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1`
+          : "inline-flex min-h-11 shrink-0 items-center rounded-full bg-surface px-2 py-2 type-body whitespace-nowrap text-text-muted outline-none hover:text-text md:min-h-7 md:py-1"
       }
     >
       {page === null ? (
@@ -387,7 +384,7 @@ export function IssuePriorityLine({
     );
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-2 type-body ${inDetails ? pageInkText : pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 type-body ${inDetails ? "text-text" : "text-text-muted"}`}
       data-testid={inDetails ? undefined : "issue-advances"}
     >
       {advances.length === 0 || inDetails ? null : (
@@ -398,14 +395,14 @@ export function IssuePriorityLine({
       {advances.map((entry) => (
         <span className="flex min-w-0 items-center gap-1" key={entry.id}>
           <Link
-            className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
+            className="dispatch-inline-link min-w-0 text-text underline [overflow-wrap:anywhere]"
             to={priorityPath(entry.id)}
             {...page.authorText}
           >
             {labelOf(entry.id)}
           </Link>
           {entry.inherited ? (
-            <span className={`shrink-0 type-meta ${pageQuietText}`} {...page.pageChrome}>
+            <span className="shrink-0 type-meta text-text-muted" {...page.pageChrome}>
               {page.CONTROL_LABELS.advances_inherited}
             </span>
           ) : null}

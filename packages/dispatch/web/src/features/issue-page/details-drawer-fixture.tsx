@@ -13,12 +13,10 @@ import {
   useRegisterMarginSlot,
 } from "./margin-slot";
 import { PAGE_WORDS } from "./NoTooltips";
-import { PAGE_SURFACE_LOOKS } from "./page-looks";
 
 /** Real page surface data for cases with a document and no properties panel. */
 export const DETAILS_REGISTRATION: MarginRegistration = {
   documentUp: true,
-  looks: PAGE_SURFACE_LOOKS,
   panelHost: () => {},
   words: PAGE_WORDS,
 };

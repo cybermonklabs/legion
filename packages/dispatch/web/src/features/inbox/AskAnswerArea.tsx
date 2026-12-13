@@ -3,7 +3,6 @@ import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { type ComponentProps, type ReactNode, useId, useState } from "react";
 import type { ArtifactOwner } from "../../api/client";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { pageQuietText } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import type { MentionField } from "../conversation/MentionField";
 
@@ -39,7 +38,7 @@ type AskAnswerFieldProps = Required<
  *  `AskCard`'s colours do, so `theme/text-on-background.test.ts` pairs none of `main`'s words
  *  with the page's ground. */
 const ON_PAGE = {
-  reason: pageQuietText,
+  reason: "text-text-muted",
 } as const;
 
 /**

@@ -1,5 +1,4 @@
 import { type IssueStatus, statusText } from "../features/project/board-model";
-import { pageStatusDoneText, pageStatusIdleText, pageStatusProgressText } from "../theme/classes";
 
 /**
  * An issue's status mark: one shape and one colour for each of three groups of status, the
@@ -28,8 +27,8 @@ export const MOVING_STATUSES: ReadonlySet<string> = new Set<IssueStatus>([
 
 /** The status's colour, as the prototype's `.st-*` gives it. */
 export function statusTone(status: string): string {
-  if (status === "done") return pageStatusDoneText;
-  return MOVING_STATUSES.has(status) ? pageStatusProgressText : pageStatusIdleText;
+  if (status === "done") return "text-success";
+  return MOVING_STATUSES.has(status) ? "text-progress" : "text-text-muted";
 }
 
 /** The shapes `statusGlyph` names, one per group of statuses. */

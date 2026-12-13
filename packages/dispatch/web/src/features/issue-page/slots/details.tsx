@@ -12,7 +12,6 @@ import type { IssueField } from "../IssueFieldForms";
 import { IssueMarginPanel } from "../IssueMargin";
 import { DETAILS_ATTRIBUTE, type MarginRegistration, useRegisterMarginSlot } from "../margin-slot";
 import { NoTooltips, PAGE_WORDS } from "../NoTooltips";
-import { PAGE_SURFACE_LOOKS } from "../page-looks";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { usableControl } from "../usable-control";
@@ -135,7 +134,7 @@ export function DetailsSlot({ issue }: SlotProps): ReactNode {
 function DetailsRegistration({ panelHost }: { panelHost: MarginRegistration["panelHost"] }): null {
   const documentUp = useMargin().documentBridge !== undefined;
   const registration = useMemo(
-    () => ({ documentUp, looks: PAGE_SURFACE_LOOKS, panelHost, words: PAGE_WORDS }),
+    () => ({ documentUp, panelHost, words: PAGE_WORDS }),
     [documentUp, panelHost]
   );
   useRegisterMarginSlot(registration);

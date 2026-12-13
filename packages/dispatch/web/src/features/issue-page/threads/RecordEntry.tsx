@@ -2,7 +2,6 @@ import { Button, Row, rowIndentPx } from "@legion/design";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { postDeletion } from "../../refs/post-marks";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
@@ -90,8 +89,8 @@ export function RecordEntry({
       tabIndex={focusRef === undefined ? undefined : -1}
     >
       <Row>
-        <p className={`flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta ${pageQuietText}`}>
-          <span className={`font-medium ${pageMutedText} [overflow-wrap:anywhere]`} {...authorText}>
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta text-text-muted">
+          <span className="font-medium text-text-muted [overflow-wrap:anywhere]" {...authorText}>
             {author}
           </span>
           <Timestamp at={post.created_at} />
@@ -102,7 +101,7 @@ export function RecordEntry({
       ) : (
         (children ?? (
           <QuotableText onQuote={onQuote}>
-            <div className={`type-body ${pageInkText}`}>
+            <div className="type-body text-text">
               <RowText
                 markdown={post.body}
                 source={textSourceOf(kind, post.id, post.issue_key)}

@@ -3,13 +3,8 @@ import { secondaryButtonCompact } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useMemo, useState } from "react";
 import type { ArchitectureTreeComponent } from "../../api/types";
 import { usePageWords } from "../../components/tooltips";
-import { pagePaperBg } from "../../theme/classes";
-import { pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 
-/** The trigger inside `NoTooltips`: `secondaryButtonCompact`'s shape in the new issue page's
- *  colours, as its other compact secondary controls draw it: the header control's rule and
- *  muted words on the paper, quiet words while busy. */
-const PAGE_TRIGGER = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`;
+const PAGE_TRIGGER = "min-h-11 shrink-0 rounded-control border border-border bg-surface px-3 py-1 type-meta font-medium whitespace-nowrap text-text-muted refused:text-text-muted sm:min-h-7 sm:px-2";
 
 export interface ComponentPickerProps {
   /** The trigger's text; defaults to `Components`. */

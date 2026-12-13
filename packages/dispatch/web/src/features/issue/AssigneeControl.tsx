@@ -5,8 +5,6 @@ import { type ReactNode, useState } from "react";
 import { usersQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import { pageAvatar, pageLabelChip, pagePaneBg } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -84,8 +82,8 @@ export function AssigneeControl({
     page === null
       ? `${tone.bg} ${tone.text}`
       : assignee === null
-        ? `${pagePaneBg} ${pageQuietText}`
-        : pageLabelChip;
+        ? "bg-surface text-text-muted"
+        : "border-border bg-surface text-text-muted";
   const label = assignee ?? page?.CONTROL_LABELS.unassigned ?? "Unassigned";
   const mark = assignee === null ? page?.pageChrome : page?.authorText;
   // Inside `NoTooltips` the person is a value, so it keeps `max-w-full` and breaks anywhere, and
@@ -124,7 +122,7 @@ export function AssigneeControl({
           {variant === "header" ? (
             <span
               className={`inline-flex min-w-0 max-w-full items-center gap-2 type-body [overflow-wrap:anywhere] ${
-                assignee === null ? pageQuietText : pageInkText
+                assignee === null ? "text-text-muted" : "text-text"
               }`}
               {...mark}
             >

@@ -10,8 +10,6 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../api/types";
-import { pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
-import { pageSegmentDoneBg } from "../../theme/shell-classes";
 import { checkStanding } from "../issue-page/statement-rules";
 import { tileViews } from "./ProgressTiles";
 import {
@@ -105,11 +103,11 @@ test("the children's bar draws a child in review in the progress colour", () => 
   }).find((tile) => tile.key === "children");
   // backlog, todo, in_progress, needs_review, done: the order of `childrenTile`'s statuses.
   expect(children?.bar).toEqual([
-    { className: pageSegmentBg, count: 1 },
-    { className: pageSegmentBg, count: 1 },
-    { className: pageSegmentProgressBg, count: 1 },
-    { className: pageSegmentProgressBg, count: 1 },
-    { className: pageSegmentDoneBg, count: 3 },
+    { className: "bg-border", count: 1 },
+    { className: "bg-border", count: 1 },
+    { className: "bg-progress", count: 1 },
+    { className: "bg-progress", count: 1 },
+    { className: "bg-success", count: 3 },
   ]);
 });
 

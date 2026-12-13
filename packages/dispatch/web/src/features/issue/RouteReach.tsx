@@ -8,7 +8,6 @@ import {
 } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { IssueDetails } from "../../api/types";
-import { pageStateText, pageWaitingChip } from "../../theme/classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
 
@@ -49,7 +48,7 @@ export function RouteReachUnknownMarker({
       }
     >
       <span
-        className={`${className === undefined ? "" : `${className} `}type-meta ${tooltips ? textMutedOnSurface : pageStateText.waiting}`}
+        className={`${className === undefined ? "" : `${className} `}type-meta ${tooltips ? textMutedOnSurface : "text-attention"}`}
         data-testid={testId}
       >
         Route reach unknown
@@ -118,7 +117,7 @@ export function UnresponsiveRouteMarker({
   return (
     <Tooltip content={tooltips ? explanation : undefined}>
       <span
-        className={`inline-flex min-w-0 max-w-full items-center gap-1 type-meta ${tooltips ? textMutedOnSurface : pageStateText.waiting}`}
+        className={`inline-flex min-w-0 max-w-full items-center gap-1 type-meta ${tooltips ? textMutedOnSurface : "text-attention"}`}
         data-testid="issue-route-unresponsive"
         style={{ flexShrink: showRoute ? 1 : 0 }}
       >
@@ -162,7 +161,7 @@ function UnreachableRoute({
   return (
     <Tooltip content={tooltips ? explanation : undefined}>
       <span
-        className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-1 type-meta font-semibold ${tooltips ? `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}` : pageWaitingChip}`}
+        className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-1 type-meta font-semibold ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
         data-testid={testId}
         style={{ flexShrink: showRoute ? 1 : 0 }}
       >

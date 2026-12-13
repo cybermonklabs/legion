@@ -41,7 +41,7 @@
 - Keymap scopes: the package declares the scopes `global` and `dialog` in the interface `KeymapScopes` (`@legion/design/shell/keymap`), and an app adds its own with a module declaration.
   The app and the controls share one registry, `appKeymap`.
 
-- Surface looks: `SurfaceProvider` (`@legion/design/components/surface`) gives the controls under it the host's class strings, a `SurfaceLooks` value.
+- Tooltip switch: `TooltipsProvider` (`@legion/design/components/surface`) sets whether controls below it may show pointer tooltips through `useTooltips()`, independently of their sheet palette.
 
 - CSS and font: an app imports `@legion/design/css/theme.css` after Tailwind, or the six files one at a time, as Dispatch does.
   `css/base.css` activates `"Dispatch Inter"` on `:root` for every consuming app.

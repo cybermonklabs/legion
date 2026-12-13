@@ -8,7 +8,6 @@ import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
-import { pageComposer, pageFailedText } from "../../../theme/classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
@@ -164,7 +163,7 @@ export function MessageBox({
   };
   return (
     <form
-      className={pageComposer.box}
+      className="group flex min-w-0 flex-col gap-1 rounded-card border border-border-strong bg-bg p-3 shadow-[var(--shadow-popup)] focus-within:border-accent"
       onSubmit={(event) => {
         event.preventDefault();
         send();
@@ -196,7 +195,7 @@ export function MessageBox({
           rows={1}
           value={body}
         />
-        <div className={pageComposer.controls}>
+        <div className="flex flex-none flex-wrap items-center gap-1">
           <Button
             disabled={empty || sending || address === undefined}
             type="submit"
@@ -208,12 +207,12 @@ export function MessageBox({
         </div>
       </div>
       {takesNoMessage ? (
-        <p className={`type-body ${pageFailedText}`} {...pageChrome}>
+        <p className="type-body text-danger" {...pageChrome}>
           {ANSWER_LINES.threads_no_delivery}
         </p>
       ) : null}
       {write.isError && !sending ? (
-        <p className={`flex flex-wrap items-center gap-2 type-body ${pageFailedText}`} role="alert">
+        <p className="flex flex-wrap items-center gap-2 type-body text-danger" role="alert">
           {write.error instanceof ApiError ? (
             <span {...authorText}>{write.error.message}</span>
           ) : (

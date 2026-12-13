@@ -30,20 +30,17 @@ const offenders = componentFiles.flatMap((file) =>
   findOffenders(file, scanFile(file, readFileSync(file, "utf8")))
 );
 
-test("reads a page token through the swatch pair PAGE_COLORS says it renders", () => {
-  // `pageInkFill` is `bg-page-ink text-page-paper`: each token is a name of `PAGE_COLORS`, whose
-  // light swatch is the prototype's own and whose dark swatch is a Tailwind shade.
-  expect(shellClassesFeature.pageInkFill).toBe("bg-page-ink text-page-paper");
+test("reads a sheet role through the swatch pair declared by THEME_COLORS", () => {
   const expected = {
-    bg: { dark: "slate-100", light: "page-ink" },
-    text: { dark: "slate-950", light: "page-paper" },
+    bg: { dark: "sheet-primary", light: "sheet-primary" },
+    text: { dark: "white", light: "white" },
   };
-  expect(classifyComposite(shellClassesFeature.pageInkFill)).toEqual(expected);
-  expect(bgComposites.get("pageInkFill")).toEqual(expected.bg);
-  expect(textComposites.get("pageInkFill")).toEqual(expected.text);
+  expect(classifyComposite(shellClasses.primaryButtonBg)).toEqual(expected);
+  expect(bgComposites.get("primaryButtonBg")).toEqual(expected.bg);
+  expect(textComposites.get("primaryButtonBg")).toEqual(expected.text);
 });
 
-test("refuses a bg-/text- colour utility that names no token of THEME_COLORS or PAGE_COLORS", () => {
+test("refuses a bg-/text- colour utility that names no declared colour token", () => {
   // A Tailwind shade, at rest and under a variant, is a colour no swatch pair of the tables says;
   // so is a token of `styles.css` that neither table holds (`root-ink` is a rule's own).
   expect(() => classifyComposite("bg-slate-50 text-ink-primary")).toThrow(
@@ -57,7 +54,7 @@ test("refuses a bg-/text- colour utility that names no token of THEME_COLORS or 
   // colour, and no error.
   expect(
     classifyComposite(
-      "bg-details-scrim text-transparent bg-backdrop/40 hover:bg-surface-muted text-sm bg-[linear-gradient(transparent,var(--color-page-paper)_8px)]"
+      "bg-details-scrim text-transparent bg-backdrop/40 hover:bg-surface-muted text-sm bg-[linear-gradient(transparent,var(--color-bg)_8px)]"
     )
   ).toEqual({});
 });
@@ -72,14 +69,8 @@ describe("every text-on-background composition with a statically resolvable back
 });
 
 test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
-  // `kbdHint` interpolates two theme roles, which `THEME_COLORS` reads; `pageHeaderControl` writes
-  // page tokens, which `PAGE_COLORS` reads, and interpolates a focus ring, which is no resting
-  // colour.
   expect(shellClasses.kbdHint).toBe("bg-surface-muted text-ink-muted-strong");
-  expect(classesFeature.pageHeaderControl).toContain(
-    "border-page-line bg-page-paper text-page-muted"
-  );
-  expect(classesFeature.pageHeaderControl).toEndWith(shellClasses.focusVisibleRing);
+  expect(classes.primaryButton).toContain(shellClasses.primaryButtonBg);
   expect(bgComposites.get("kbdHint")).toEqual({
     dark: "sheet-surface-hover-dark",
     light: "sheet-surface-hover-light",
@@ -88,20 +79,17 @@ test("a template-literal export of the theme's modules of classes is classified 
     dark: "sheet-text-muted-dark",
     light: "sheet-text-muted-light",
   });
-  expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });
-  expect(textComposites.get("pageHeaderControl")).toEqual({
-    dark: "slate-300",
-    light: "page-muted",
-  });
+  expect(bgComposites.get("primaryButton")).toEqual({ dark: "sheet-primary", light: "sheet-primary" });
+  expect(textComposites.get("primaryButton")).toEqual({ dark: "white", light: "white" });
 
-  // Shared muted aliases have the same registered pair. The page and constant-dark rail do not.
+  // Shared muted aliases have the same registered pair; primary fill and the fixed-dark rail do not.
   const file = "controls.tsx";
   const findings = scanFile(
     file,
     [
       "<>",
       "  <kbd className={kbdHint}><span className={textMutedOnSurface} /></kbd>",
-      "  <button className={pageHeaderControl}><span className={textMutedOnSurface} /></button>",
+      "  <button className={primaryButton}><span className={textMutedOnSurface} /></button>",
       "  <div className={surfaceMutedBg}><span className={textMutedOnSurface} /></div>",
       "  <div className={railBg}><span className={textMutedOnSurface} /></div>",
       "</>",
@@ -113,12 +101,12 @@ test("a template-literal export of the theme's modules of classes is classified 
     textIdentifier: "kbdHint",
   });
   expect(findings).toContainEqual({
-    bgIdentifiers: ["pageHeaderControl"],
+    bgIdentifiers: ["primaryButton"],
     line: 3,
-    textIdentifier: "pageHeaderControl",
+    textIdentifier: "primaryButton",
   });
   expect(findOffenders(file, findings)).toEqual([
-    { bgIdentifier: "pageHeaderControl", file, line: 3, textIdentifier: "textMutedOnSurface" },
+    { bgIdentifier: "primaryButton", file, line: 3, textIdentifier: "textMutedOnSurface" },
     { bgIdentifier: "railBg", file, line: 5, textIdentifier: "textMutedOnSurface" },
   ]);
 });
@@ -165,10 +153,10 @@ describe("the one-colour-per-property scan", () => {
 
   test("refuses two utilities written inline for one property, naming both", () => {
     const scan = scanOf(
-      'export function PlantedPair() { return <div className="border-page-line border-page-hair" />; }'
+      'export function PlantedPair() { return <div className="border-border border-border-strong" />; }'
     );
     expect(scan.elements.map(describeElement)).toEqual([
-      "features/fixture/Planted.tsx:3: border-color under no variant: border-page-line gives border-page-line, border-page-hair gives border-page-hair",
+      "features/fixture/Planted.tsx:3: border-color under no variant: border-border gives border-border, border-border-strong gives border-border-strong",
     ]);
   });
 });

@@ -18,7 +18,6 @@ import {
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
@@ -542,13 +541,13 @@ export function ThreadList({
         />
       ))}
       {view.olderBuild ? (
-        <p className={`type-body ${pageMutedText}`} role="status" {...pageChrome}>
+        <p className="type-body text-text-muted" role="status" {...pageChrome}>
           {ANSWER_LINES.threads_older_build}
         </p>
       ) : null}
       {view.rows === undefined || marks === undefined ? null : view.rows.length === 0 ? (
         view.failed.length === 0 ? (
-          <p className={`type-body ${pageMutedText}`} {...pageChrome}>
+          <p className="type-body text-text-muted" {...pageChrome}>
             {EMPTY_LINES[choice]}
           </p>
         ) : null

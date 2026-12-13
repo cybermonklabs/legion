@@ -8,7 +8,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../../api/client";
 import type { Definition } from "../../api/types";
-import { pagePaperBg } from "../../theme/classes";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover, selectedWordsIn, selectedWordsOf } from "./DefinePopover";
@@ -441,7 +440,7 @@ test("a supplied modal container changes Define's DOM placement but preserves it
     expect(await within(container).findByText("A timed claim.")).toBeTruthy();
     const popup = within(container).getByRole("dialog", { name: "What “lease” means" });
     expect(view.container.contains(popup)).toBe(false);
-    expect(popup.classList.contains(pagePaperBg)).toBe(true);
+    expect(popup).toHaveClass("bg-surface");
   } finally {
     view.unmount();
     container.remove();

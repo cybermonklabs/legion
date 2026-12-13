@@ -4,13 +4,6 @@ import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
 import { MOVING_STATUSES } from "../../components/status-glyph";
-import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
-import {
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  pageSegmentDoneBg,
-} from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { citesPost } from "../refs/post-citation";
@@ -61,7 +54,7 @@ export function tileViews({
   const passed = passedTile(results);
   const children = childrenTile(issue);
   const questions = questionsTile(asks, viewer);
-  const plain = (count: number): readonly BarPart[] => [{ className: pageSegmentDoneBg, count }];
+  const plain = (count: number): readonly BarPart[] => [{ className: "bg-success", count }];
   return [
     {
       bar: plain(met.counted.length),
@@ -86,10 +79,10 @@ export function tileViews({
       bar: children.statuses.map(({ count, status }) => ({
         className:
           status === "done"
-            ? pageSegmentDoneBg
+            ? "bg-success"
             : MOVING_STATUSES.has(status)
-              ? pageSegmentProgressBg
-              : pageSegmentBg,
+              ? "bg-progress"
+              : "bg-border",
         count,
       })),
       count: children.counted.length,
@@ -125,7 +118,7 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
       aria-valuemax={tile.whole}
       aria-valuemin={0}
       aria-valuenow={tile.count}
-      className={`flex h-1.5 w-full overflow-hidden rounded-full ${pageSegmentBg}`}
+      className="flex h-1.5 w-full overflow-hidden rounded-full bg-border"
       role="meter"
     >
       {tile.whole === 0
@@ -172,9 +165,9 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
               {href === undefined ? (
                 words
               ) : (
-                <Link className={`max-w-full gap-x-1 underline ${pageInkText}`} to={href}>
+                <Link className="max-w-full gap-x-1 text-text underline" to={href}>
                   {entry.before === undefined ? null : (
-                    <span className={pageMutedText} {...authorText}>
+                    <span className="text-text-muted" {...authorText}>
                       {entry.before}{" "}
                     </span>
                   )}
@@ -201,7 +194,7 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
   const listId = useId();
   const name = DASHBOARD_WORDS.tiles[tile.key];
   return (
-    <div className={`rounded-card border p-3 ${pageHairBorder}`}>
+    <div className="rounded-card border border-border p-3">
       <Button
         aria-controls={open ? listId : undefined}
         aria-expanded={open}
@@ -210,14 +203,14 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
         type="button"
         variant="ghost"
       >
-        <span className={`type-meta font-medium ${pageMutedText}`} {...pageChrome}>
+        <span className="type-meta font-medium text-text-muted" {...pageChrome}>
           {name}
         </span>
         <span className="flex items-baseline gap-1">
-          <span className={`type-title font-semibold tabular-nums ${pageInkText}`} {...authorText}>
+          <span className="type-title font-semibold tabular-nums text-text" {...authorText}>
             {tile.count}
           </span>
-          <span className={`type-meta tabular-nums ${pageQuietText}`} {...pageChrome}>
+          <span className="type-meta tabular-nums text-text-muted" {...pageChrome}>
             {" / "}
             <span {...authorText}>{tile.whole}</span>
           </span>
@@ -244,7 +237,7 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
       <h2
-        className={`type-meta font-semibold tracking-wide uppercase ${pageQuietText}`}
+        className="type-meta font-semibold tracking-wide text-text-muted uppercase"
         {...pageChrome}
       >
         {DASHBOARD_WORDS.parts.progress}

@@ -24,8 +24,6 @@ import type {
   AskResolution,
   AskWithTrees,
 } from "../../api/types";
-import { pageHairBorder, pagePaneBg, pagePaperBg, pageStateText } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
@@ -63,14 +61,14 @@ const TONES = {
     warning: inlineWarningText,
   },
   page: {
-    answered: `${pageHairBorder} ${pagePaneBg} ${pageInkText}`,
-    answeredInk: pageInkText,
-    answeredQuiet: pageQuietText,
-    ink: pageInkText,
-    link: pageInkText,
-    quiet: pageQuietText,
-    resolved: `${pageHairBorder} ${pagePaperBg}`,
-    warning: pageStateText.waiting,
+    answered: "border-border bg-surface text-text",
+    answeredInk: "text-text",
+    answeredQuiet: "text-text-muted",
+    ink: "text-text",
+    link: "text-accent",
+    quiet: "text-text-muted",
+    resolved: "border-border bg-bg",
+    warning: "text-attention",
   },
 } as const;
 

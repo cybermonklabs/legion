@@ -5,8 +5,6 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { issueCollaboratorsQuery } from "../../../api/queries";
 import type { Message, MessageDeliveryMode } from "../../../api/types";
-import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
-import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { plainDelivery } from "../../conversation/delivery";
 import { useAgents } from "../../conversation/useAgents";
 import { useAgentText } from "../../refs/AgentName";
@@ -83,7 +81,7 @@ export function NewThread({
     <div className="flex min-w-0 flex-col gap-3" data-new-thread="">
       <div className="flex min-w-0 flex-col gap-2">
         <span
-          className={`type-body font-medium ${pageInkText}`}
+          className="type-body font-medium text-text"
           id={`${listId}-name`}
           {...pageChrome}
         >
@@ -114,7 +112,7 @@ export function NewThread({
             .map(({ option }) => (
               <ListOption
                 aria-selected={option.target === chosen}
-                className={`flex min-w-0 flex-col items-start rounded-control px-2 py-1 text-left ${focusVisibleRing} ${option.target === chosen ? pageFocusedRow : pageRowHoverBg}`}
+                className={`flex min-w-0 flex-col items-start rounded-control px-2 py-1 text-left ${focusVisibleRing} ${option.target === chosen ? "bg-surface-hover ring-1 ring-border-strong" : "hover:bg-surface-hover"}`}
                 data-thread-party={option.target}
                 key={option.target}
                 onClick={(event) => {
@@ -129,13 +127,13 @@ export function NewThread({
                 tabIndex={0}
               >
                 <span
-                  className={`min-w-0 type-body font-medium [overflow-wrap:anywhere] ${pageInkText}`}
+                  className="min-w-0 type-body font-medium text-text [overflow-wrap:anywhere]"
                   {...authorText}
                 >
                   {option.title}
                 </span>
                 <span
-                  className={`min-w-0 type-meta [overflow-wrap:anywhere] ${pageMutedText}`}
+                  className="min-w-0 type-meta text-text-muted [overflow-wrap:anywhere]"
                   {...authorText}
                 >
                   <DetailAndSeen detail={option.detail} seen={option.lastSeen} />

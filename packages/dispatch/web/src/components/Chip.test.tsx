@@ -1,21 +1,12 @@
 import { expect, test } from "bun:test";
 import { Chip } from "@legion/design/components/Chip";
-import { forcedColorsPressedOutline } from "@legion/design/theme/classes";
-import { dangerText, focusVisibleRing } from "@legion/design/theme/shell-classes";
+import { dangerText } from "@legion/design/theme/shell-classes";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { pageComposer, pageComposerControl } from "../theme/classes";
 
 /** The class tokens of `className`. */
 const tokens = (className: string): string[] => className.split(/\s+/).filter(Boolean);
-
-/** The page's colours among the class tokens of `className`, sorted: its borders, fills and words
- *  of the page's palette. */
-const pageColours = (className: string): string[] =>
-  tokens(className)
-    .filter((token) => /^(?:border|bg|text)-page-/.test(token))
-    .sort();
 
 test("a chip presses, says whether it is selected, and names itself to a check", async () => {
   const user = userEvent.setup();
@@ -112,20 +103,10 @@ test("a chip whose words wrap draws no ellipsis and no title, and a warning chip
   }
 });
 
-// The issue page composer's kinds: inside `NoTooltips` the shape its host picks draws the
-// composer's own classes, outlined in the kind's colour at rest and filled while pressed. Its
-// glyph and its word stay two items of the button's row, which its `gap-1` spaces apart.
-test("inside NoTooltips the composer's kind shape draws the composer's classes for its kind", () => {
+test("inside NoTooltips the composer's kind remains an ordinary selected chip", () => {
   const kind = (selected: boolean) => (
     <NoTooltips>
-      <Chip
-        hooks={{ "data-composer-kind": "ask" }}
-        onClick={() => {}}
-        pageShape={{
-          composerColours: { off: pageComposer.chipOff.ask, on: pageComposer.chipOn.ask },
-        }}
-        selected={selected}
-      >
+      <Chip hooks={{ "data-composer-kind": "ask" }} onClick={() => {}} selected={selected}>
         <span aria-hidden="true">?</span>
         <span>Question</span>
       </Chip>
@@ -136,179 +117,107 @@ test("inside NoTooltips the composer's kind shape draws the composer's classes f
     const chip = screen.getByRole("button", { name: "Question", pressed: false });
     expect(chip).toHaveAttribute("data-composer-kind", "ask");
     expect(chip).toHaveAttribute("data-control", "chip");
-    expect([...chip.children].map((child) => child.textContent)).toEqual(["?", "Question"]);
-    expect(tokens(chip.className).sort()).toEqual(
-      tokens(`${pageComposer.chip} ${pageComposerControl} ${pageComposer.chipOff.ask}`).sort()
-    );
+    expect(chip.textContent).toBe("?Question");
+    expect(chip.querySelector("[aria-hidden]")?.textContent).toBe("?");
     view.rerender(kind(true));
-    const pressed = screen.getByRole("button", { name: "Question", pressed: true });
-    expect(tokens(pressed.className).sort()).toEqual(
-      tokens(`${pageComposer.chip} ${pageComposerControl} ${pageComposer.chipOn.ask}`).sort()
-    );
+    expect(screen.getByRole("button", { name: "Question", pressed: true })).toBe(chip);
+    expect(chip.querySelector("[title]")).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-// The margin composer's Urgency row inside `NoTooltips`: a pressed urgency is filled in that
-// urgency's colour on the page, as an ask card's accent is (`inbox/AskCard.tsx`), so the reader
-// tells Blocking from Low by its colour, and either from a pressed chip that names no urgency,
-// which is filled with the page's ink.
 test.each([
-  ["Blocking", "the failed red", "blocking", "border-page-failed bg-page-failed text-page-paper"],
-  [
-    "High",
-    "the waiting orange",
-    "high",
-    "border-page-waiting-text bg-page-waiting-text text-page-paper",
-  ],
-  ["Medium", "the questions' blue", "med", "border-page-question bg-page-question text-page-paper"],
-  ["Low", "the hairline grey", "low", "border-page-hair bg-page-hair text-page-muted"],
-] as const)(
-  "inside NoTooltips a pressed %s urgency is filled in %s, not in the ink of a pressed chip with no urgency",
-  (label, _colour, tone, fill) => {
-    const view = render(
-      <NoTooltips>
-        <Chip onClick={() => {}} selected tone={tone}>
-          {label}
-        </Chip>
-        <Chip onClick={() => {}} selected>
-          Mine
-        </Chip>
-      </NoTooltips>
-    );
-    try {
-      const urgency = screen.getByRole("button", { name: label, pressed: true });
-      const plain = screen.getByRole("button", { name: "Mine", pressed: true });
-      expect(pageColours(urgency.className)).toEqual(tokens(fill).sort());
-      expect(pageColours(plain.className)).toEqual([
-        "bg-page-ink",
-        "border-page-ink",
-        "text-page-paper",
-      ]);
-    } finally {
-      view.unmount();
-    }
+  ["Blocking", "blocking"],
+  ["High", "high"],
+  ["Medium", "med"],
+  ["Low", "low"],
+] as const)("inside NoTooltips a pressed %s urgency keeps its state and label", (label, tone) => {
+  const view = render(
+    <NoTooltips>
+      <Chip onClick={() => {}} selected tone={tone}>{label}</Chip>
+      <Chip onClick={() => {}} selected>Mine</Chip>
+    </NoTooltips>
+  );
+  try {
+    expect(screen.getByRole("button", { name: label, pressed: true })).toHaveTextContent(label);
+    expect(screen.getByRole("button", { name: "Mine", pressed: true })).toHaveTextContent("Mine");
+  } finally {
+    view.unmount();
   }
-);
+});
 
-/** The page's pill's shape, type, focus ring and forced-colours outline, which its colours join. */
-const PAGE_PILL_SHAPE = [
-  "max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold",
-  focusVisibleRing,
-  forcedColorsPressedOutline,
-].join(" ");
-
-// Threads, Verification and the Plan switch inside `NoTooltips`: their host picks the page's
-// pill, which draws the prototype's chip whole - its shape, type, focus ring and forced-colours
-// outline - in the page's hairline, paper and muted words at rest and in its ink while pressed,
-// its words wrapping rather than cut.
-test("inside NoTooltips the page's pill draws its own shape and colours, at rest and pressed", () => {
+test("inside NoTooltips a wrapping chip keeps its words whole at rest and pressed", () => {
   const pill = (selected: boolean) => (
     <NoTooltips>
-      <Chip onClick={() => {}} pageShape="pill" selected={selected}>
-        All
-      </Chip>
+      <Chip onClick={() => {}} selected={selected} wraps>All</Chip>
     </NoTooltips>
   );
   const view = render(pill(false));
   try {
     const resting = screen.getByRole("button", { name: "All", pressed: false });
-    expect(tokens(resting.className).sort()).toEqual(
-      tokens(`${PAGE_PILL_SHAPE} border-page-hair bg-page-paper text-page-muted`).sort()
-    );
     expect(resting.querySelector(".truncate")).toBeNull();
+    expect(resting.querySelector("[title]")).toBeNull();
+    expect(resting).not.toHaveClass("whitespace-nowrap");
     view.rerender(pill(true));
-    const pressed = screen.getByRole("button", { name: "All", pressed: true });
-    expect(tokens(pressed.className).sort()).toEqual(
-      tokens(`${PAGE_PILL_SHAPE} bg-page-ink text-page-paper border-page-ink`).sort()
-    );
+    expect(screen.getByRole("button", { name: "All", pressed: true })).toBe(resting);
+    expect(resting.querySelector(".truncate")).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-// The page's pill given an urgency inside `NoTooltips`: pressed, it keeps the pill's shape and is
-// filled in that urgency's colour on the page, as `Chip`'s own shape is, not in the ink of a
-// pressed pill with no urgency.
-test("inside NoTooltips a pressed page's pill with a Blocking tone keeps its shape and is filled in the failed red, not in the ink", () => {
+test("inside NoTooltips a pressed wrapping Blocking chip keeps its label and selected state", () => {
   const view = render(
     <NoTooltips>
-      <Chip onClick={() => {}} pageShape="pill" selected tone="blocking">
-        Blocking
-      </Chip>
+      <Chip onClick={() => {}} selected tone="blocking" wraps>Blocking</Chip>
     </NoTooltips>
   );
   try {
     const pressed = screen.getByRole("button", { name: "Blocking", pressed: true });
-    expect(tokens(pressed.className).sort()).toEqual(
-      tokens(`${PAGE_PILL_SHAPE} border-page-failed bg-page-failed text-page-paper`).sort()
-    );
+    expect(pressed.querySelector(".truncate")).toBeNull();
+    expect(pressed.querySelector("[title]")).toBeNull();
+    expect(pressed).not.toHaveClass("whitespace-nowrap");
   } finally {
     view.unmount();
   }
 });
 
-// The page's pill that warns, unselected and given no tone, inside `NoTooltips`: it keeps the
-// pill's shape and its resting hairline and paper, and draws its words in the page's failed red,
-// the colours `Chip`'s own shape takes there when it warns (`pageChipColours.warning`).
-test("inside NoTooltips an unselected page's pill that warns keeps its shape and resting border and fill, its words in the failed red, as Chip's own shape does", () => {
+test("inside NoTooltips an unselected warning keeps the warning ink on wrapping and ordinary chips", () => {
   const view = render(
     <NoTooltips>
-      <Chip onClick={() => {}} pageShape="pill" selected={false} warns>
-        Planner
-      </Chip>
-      <Chip onClick={() => {}} selected={false} warns>
-        Reviewer
-      </Chip>
+      <Chip onClick={() => {}} selected={false} warns wraps>Planner</Chip>
+      <Chip onClick={() => {}} selected={false} warns>Reviewer</Chip>
     </NoTooltips>
   );
   try {
-    const pill = screen.getByRole("button", { name: "Planner", pressed: false });
-    expect(tokens(pill.className).sort()).toEqual(
-      tokens(`${PAGE_PILL_SHAPE} border-page-hair bg-page-paper text-page-failed`).sort()
-    );
-    const own = screen.getByRole("button", { name: "Reviewer", pressed: false });
-    expect(pageColours(own.className), "Chip's own shape's colours where it warns").toEqual(
-      pageColours(pill.className)
-    );
+    for (const name of ["Planner", "Reviewer"]) {
+      expect(screen.getByRole("button", { name, pressed: false })).toHaveClass(dangerText);
+    }
+    expect(screen.getByRole("button", { name: "Planner" }).querySelector(".truncate")).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-// The margin composer's Urgency row, and every chip whose host names no page shape: inside
-// `NoTooltips` it keeps `Chip`'s own shape and the size its host gives it, as outside, so the
-// row keeps its 44 px touch target, and a compact chip its 32 px from 768 px up. Only its
-// colours are the page's, with no hover colour, and its words end in an ellipsis with no title.
-test("inside NoTooltips a chip whose host names no shape keeps Chip's own shape and the size it is given", () => {
-  const ownShape =
-    "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap";
-  const sizes = [
+test("inside NoTooltips a chip keeps its size and palette without exposing a title", () => {
+  for (const [size, room] of [
     ["comfortable", "min-h-11 px-3 py-2"],
     ["compact", "min-h-11 px-2 py-1 md:min-h-8"],
-  ] as const;
-  for (const [size, room] of sizes) {
-    const chip = (
-      <Chip onClick={() => {}} size={size} title="Mine">
-        Mine
-      </Chip>
-    );
+  ] as const) {
+    const chip = <Chip onClick={() => {}} size={size} title="Mine">Mine</Chip>;
     const outside = render(chip);
+    let classes: string[];
     try {
-      const button = screen.getByRole("button", { name: "Mine" });
-      expect(tokens(button.className)).toEqual(
-        expect.arrayContaining(tokens(`${ownShape} ${room}`))
-      );
+      classes = tokens(screen.getByRole("button", { name: "Mine" }).className);
+      expect(classes).toEqual(expect.arrayContaining(tokens(room)));
     } finally {
       outside.unmount();
     }
     const inside = render(<NoTooltips>{chip}</NoTooltips>);
     try {
       const button = screen.getByRole("button", { name: "Mine" });
-      expect(tokens(button.className).sort(), size).toEqual(
-        tokens(`${ownShape} ${room} border-page-hair bg-page-paper text-page-muted`).sort()
-      );
+      expect(tokens(button.className)).toEqual(classes);
       expect(button.querySelector(".truncate")).not.toBeNull();
       expect(button.querySelector("[title]")).toBeNull();
     } finally {

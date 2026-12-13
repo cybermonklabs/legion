@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
 import type { LegionIssueResponse } from "../../api/types";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { legionRuns } from "./phase-track";
@@ -19,7 +18,7 @@ export function Agents({ legion }: { legion: LegionIssueResponse | undefined }):
   return (
     <section aria-label={DASHBOARD_WORDS.parts.agents} className="space-y-2">
       <h2
-        className={`type-meta font-semibold tracking-wide uppercase ${pageQuietText}`}
+        className="type-meta font-semibold tracking-wide text-text-muted uppercase"
         {...pageChrome}
       >
         {DASHBOARD_WORDS.parts.agents}
@@ -28,10 +27,10 @@ export function Agents({ legion }: { legion: LegionIssueResponse | undefined }):
         {lines.map((line, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: nothing holds a state to one line per role
           <li key={`${line.role}-${index}`} {...pageChrome}>
-            <span className={`font-medium ${pageInkText}`} {...authorText}>
+            <span className="font-medium text-text" {...authorText}>
               {line.role}
             </span>{" "}
-            <span className={pageMutedText}>{line.words}</span>
+            <span className="text-text-muted">{line.words}</span>
           </li>
         ))}
       </ul>

@@ -8,8 +8,6 @@ import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/qu
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
-import { pageHeaderControl, pageLabelChip } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { DueDateControl, DueDateFailureContext } from "../issue/DueDateControl";
@@ -458,7 +456,7 @@ export function IssueMarginPanel({
   const componentChips = componentChipIds(issue.components).length;
   const worksAt = issuePriority(issue);
   const none = (
-    <span className={pageQuietText} {...pageChrome}>
+    <span className="text-text-muted" {...pageChrome}>
       {CONTROL_LABELS.none}
     </span>
   );
@@ -512,7 +510,7 @@ export function IssueMarginPanel({
         <Row glyph="labels" label={PROPERTY_LABELS.labels} row="labels">
           {labels.length === 0 ? none : null}
           <IssueLabels
-            chipClassName={`rounded-control border px-2 type-meta font-medium ${pageLabelChip}`}
+            chipClassName="rounded-control border border-border bg-surface px-2 type-meta font-medium text-text-muted"
             disabled={isClosed}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
@@ -547,7 +545,7 @@ export function IssueMarginPanel({
         <Row glyph="parent" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
           {isClosed || editingField === "parent" ? null : (
             <Button
-              className={pageHeaderControl}
+              className="min-h-6 min-w-6 rounded-control border border-border bg-surface px-2 type-meta text-text-muted"
               onClick={() => onEditingField("parent")}
               ref={parentControl}
               type="button"
@@ -562,7 +560,7 @@ export function IssueMarginPanel({
             none
           ) : (
             <Link
-              className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
+              className={`dispatch-inline-link ${ROW_LINK} text-text`}
               to={buildIssuePath({ key: issue.parent, kind: "issue" })}
               {...authorText}
             >
@@ -646,7 +644,7 @@ export function IssueMarginPanel({
             />
           ) : blocking.isPending ? null : blocks.length === 0 ? (
             <span
-              className={`outline-none ${pageQuietText}`}
+              className="text-text-muted outline-none"
               ref={blocksNone}
               tabIndex={-1}
               {...pageChrome}
@@ -873,7 +871,7 @@ export function IssueMarginPanel({
               the list has been read. */}
           {issue.referenced_by_count === 0 ? (
             <span
-              className={`inline-flex min-h-11 items-center type-body md:min-h-0 ${pageQuietText}`}
+              className="inline-flex min-h-11 items-center type-body text-text-muted md:min-h-0"
             >
               {referencedByControlName(0)}
             </span>
@@ -881,7 +879,7 @@ export function IssueMarginPanel({
             <Button
               aria-controls={referencesPanelId}
               aria-expanded={referencesOpen}
-              className={`inline-flex min-h-11 items-center px-0 text-left type-body font-medium underline underline-offset-2 md:min-h-0 ${pageInkText}`}
+              className="inline-flex min-h-11 items-center px-0 text-left type-body font-medium text-text underline underline-offset-2 md:min-h-0"
               onClick={() => setReferencesOpen((open) => !open)}
               ref={referencesControl}
               type="button"

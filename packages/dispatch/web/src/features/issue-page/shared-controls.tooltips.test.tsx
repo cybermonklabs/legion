@@ -1,8 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
-import { isRawColorUtility } from "@legion/design/checks/raw-color-pattern";
 import { Chip } from "@legion/design/components/Chip";
 import { CopyButton } from "@legion/design/components/CopyButton";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
@@ -10,8 +7,6 @@ import { LabelPill, Pill, StatusPill } from "@legion/design/components/Pill";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { SearchBox } from "@legion/design/components/SearchBox";
 import { subsetRanges } from "@legion/design/fonts/subset-script";
-import * as classes from "@legion/design/theme/classes";
-import * as shellClasses from "@legion/design/theme/shell-classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -26,7 +21,6 @@ import { type RenderResult, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import * as ts from "typescript";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -34,10 +28,6 @@ import { ApiError, api } from "../../api/client";
 import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { withoutEllipsis } from "../../components/tooltips";
-import * as classesFeature from "../../theme/classes";
-import { PAGE_COLORS, pageStateText, pageWaitingChip } from "../../theme/classes";
-import * as shellClassesFeature from "../../theme/shell-classes";
-import { pageInkText } from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
@@ -74,17 +64,14 @@ import {
   architecture,
   CLAIMED_AT,
   classOf,
-  colourOf,
   definePopover,
   definitionOf,
   doc,
   draw,
-  FOCUS_VARIANTS,
   GONE_SESSION,
   HandOnPickerOpen,
   holdsItsLine,
   idlePriorityWrite,
-  isDashboardColour,
   LIVE_SESSION,
   listed,
   minutesFromNow,
@@ -99,7 +86,6 @@ import {
   type Surface,
   settleReads,
   specRequest,
-  splitToken,
   threadOf,
   tokens,
   type UncarriedApproval,
@@ -107,22 +93,6 @@ import {
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
 
-const classesAll = { ...classes, ...classesFeature };
-const shellClassesAll = { ...shellClasses, ...shellClassesFeature };
-
-/** Every export of the theme's two modules of classes, by name: a class string a file names is
- *  in `classes.ts`, or in `shell-classes.ts` for the shell and the strings it shares. */
-const theme: Readonly<Record<string, unknown>> = { ...classesAll, ...shellClassesAll };
-
-/**
- * The shared controls on the new issue page's surface: inside `NoTooltips` each shared control
- * sets no `title`, draws what a `title` held, says the page's words with their marks, draws every
- * colour in the page's palette, and lets every value it draws wrap; outside it, each draws what
- * `main` draws. Each case mounts the controls through `draw` (`shared-controls-fixture.tsx`),
- * from fixtures that the controls' own test files on `main` build the same way. One case reads
- * source rather than a drawing: every page colour pair of an `ON_PAGE` table is registered in
- * `CONTRAST_CHECKS`.
- */
 
 // ---------------------------------------------------------------------------------------------
 // Drawing a control on either side of `NoTooltips`
@@ -2357,401 +2327,6 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
 }
 
 // ---------------------------------------------------------------------------------------------
-// The page colour pairs of the `ON_PAGE` tables
-// ---------------------------------------------------------------------------------------------
-
-/**
- * The files whose `ON_PAGE` table holds the page's colours for their elements inside
- * `NoTooltips`. `theme/text-on-background.test.ts` cannot pair those: it reads a class only where
- * it names an export of `classes.ts` or `shell-classes.ts`, and `ON_PAGE.detail` names none. The
- * case reads each file's source, as that test does, rather than a list of pairs the file exports:
- * which element draws an entry, and on which ground, is a fact of the file's markup, and a list
- * beside it could say other than the markup draws.
- */
-const ON_PAGE_FILES = [
-  "@legion/design/components/MultiSelect",
-  "components/PeoplePicker.tsx",
-  "@legion/design/components/SplitButton",
-  "features/ask-body/AskAsker.tsx",
-  "features/ask-body/AskBody.tsx",
-  "features/ask-body/AskHeader.tsx",
-  "features/ask-body/AskTurnLine.tsx",
-  "features/conversation/MentionField.tsx",
-  "features/doc/ApprovalChip.tsx",
-  "features/inbox/AskAnswerArea.tsx",
-  "features/inbox/AskThread.tsx",
-  "features/inbox/DefinePopover.tsx",
-  "features/inbox/RewriteBadge.tsx",
-  "features/issue-page/IssueFieldForms.tsx",
-  "features/issue/RepoControl.tsx",
-] as const;
-
-/** The page's two grounds, the paper and the pane, on which an element of these files is drawn
- *  where no element of its own file draws a ground under it: a control is laid on one of them
- *  (`classes.ts` registers each of the page's inks on both). */
-const PAGE_GROUNDS = ["page-paper", "page-pane"] as const;
-
-/** A source file, parsed, with each `const` of it by its name: a name declared in two of its
- *  functions keeps both. */
-interface ParsedSource {
-  readonly declarations: ReadonlyMap<string, readonly ts.Expression[]>;
-  readonly path: string;
-  readonly source: ts.SourceFile;
-}
-
-function parsedSource(path: string): ParsedSource {
-  const source = ts.createSourceFile(
-    path,
-    readFileSync(
-      path.startsWith("@legion/design/")
-        ? Bun.resolveSync(path, import.meta.dir)
-        : join(import.meta.dir, "..", "..", path),
-      "utf8"
-    ),
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX
-  );
-  const declarations = new Map<string, ts.Expression[]>();
-  const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      declarations.set(node.name.text, [
-        ...(declarations.get(node.name.text) ?? []),
-        node.initializer,
-      ]);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  if (
-    path === "@legion/design/components/MultiSelect" ||
-    path === "@legion/design/components/SplitButton"
-  ) {
-    // The host now owns the same table; the shared control still owns every markup read.
-    visit(
-      ts.createSourceFile(
-        "page-looks.ts",
-        readFileSync(join(import.meta.dir, "page-looks.ts"), "utf8"),
-        ts.ScriptTarget.Latest,
-        true
-      )
-    );
-    if (path === "@legion/design/components/SplitButton") {
-      const splitButton = declarations.get("SPLIT_BUTTON_ON_PAGE");
-      if (splitButton !== undefined) declarations.set("ON_PAGE", splitButton);
-    }
-  }
-  return { declarations, path, source };
-}
-
-/** `node` with what changes only its type taken off: brackets, `as`, `satisfies` and `!`. */
-function bare(node: ts.Expression): ts.Expression {
-  return ts.isParenthesizedExpression(node) ||
-    ts.isAsExpression(node) ||
-    ts.isSatisfiesExpression(node) ||
-    ts.isNonNullExpression(node)
-    ? bare(node.expression)
-    : node;
-}
-
-/** What a function of the file returns: an arrow's body, or each `return` of its block. */
-function returnedBy(node: ts.Expression): ts.Expression[] {
-  const fn = bare(node);
-  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return [];
-  if (!ts.isBlock(fn.body)) return [fn.body];
-  const returned: ts.Expression[] = [];
-  const visit = (child: ts.Node) => {
-    if (ts.isReturnStatement(child) && child.expression !== undefined)
-      returned.push(child.expression);
-    else if (!ts.isFunctionLike(child)) ts.forEachChild(child, visit);
-  };
-  ts.forEachChild(fn.body, visit);
-  return returned;
-}
-
-/** Each entry of the table `name` names: a table of the file (`ON_PAGE`, `PAGE_URGENCY_ACCENT`),
- *  else an object `classes.ts` or `shell-classes.ts` exports (`pageStateText`), each entry as its
- *  class strings. */
-function tableEntries(
-  name: string,
-  file: ParsedSource,
-  depth: number
-): ReadonlyMap<string, readonly string[]> {
-  const entries = new Map<string, readonly string[]>();
-  for (const declared of file.declarations.get(name) ?? []) {
-    const table = bare(declared);
-    if (!ts.isObjectLiteralExpression(table)) continue;
-    for (const property of table.properties) {
-      if (ts.isPropertyAssignment(property) && !ts.isComputedPropertyName(property.name)) {
-        entries.set(property.name.text, classStrings(property.initializer, file, depth + 1));
-      }
-    }
-  }
-  const exported: unknown = theme[name];
-  if (entries.size === 0 && typeof exported === "object" && exported !== null) {
-    for (const [key, value] of Object.entries(exported)) {
-      if (typeof value === "string") entries.set(key, [value]);
-    }
-  }
-  return entries;
-}
-
-/**
- * Every class string `node` can make at run time, read from its file's source: a ternary, `??`
- * and `||` one for each side, a template one for each combination of its parts, a name what the
- * file's `const` of that name makes or the string `classes.ts` or `shell-classes.ts` exports
- * under it, `table.key` that entry, `table[key]` each entry, and a call of the file's own function
- * what it returns. Anything else - a prop, a hook's answer, another module's function - makes the
- * empty string, which names no colour: only an element's page colours are read, and those are
- * written in these forms.
- */
-function classStrings(node: ts.Expression, file: ParsedSource, depth = 0): string[] {
-  if (depth > 24) return [""];
-  const made = (expression: ts.Expression) => classStrings(expression, file, depth + 1);
-  const expression = bare(node);
-  if (ts.isStringLiteral(expression) || ts.isNoSubstitutionTemplateLiteral(expression)) {
-    return [expression.text];
-  }
-  if (ts.isConditionalExpression(expression)) {
-    return [...new Set([...made(expression.whenTrue), ...made(expression.whenFalse)])];
-  }
-  if (
-    ts.isBinaryExpression(expression) &&
-    (expression.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
-      expression.operatorToken.kind === ts.SyntaxKind.BarBarToken)
-  ) {
-    return [...new Set([...made(expression.left), ...made(expression.right)])];
-  }
-  if (ts.isTemplateExpression(expression)) {
-    let strings = [expression.head.text];
-    for (const span of expression.templateSpans) {
-      const parts = made(span.expression);
-      strings = [
-        ...new Set(
-          strings.flatMap((before) => parts.map((part) => `${before}${part}${span.literal.text}`))
-        ),
-      ];
-    }
-    return strings;
-  }
-  if (ts.isIdentifier(expression)) {
-    const declared = file.declarations.get(expression.text);
-    if (declared !== undefined) return [...new Set(declared.flatMap(made))];
-    const exported: unknown = theme[expression.text];
-    return typeof exported === "string" ? [exported] : [""];
-  }
-  if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression)) {
-    return [
-      ...(tableEntries(expression.expression.text, file, depth).get(expression.name.text) ?? [""]),
-    ];
-  }
-  if (ts.isElementAccessExpression(expression) && ts.isIdentifier(expression.expression)) {
-    const entries = [...tableEntries(expression.expression.text, file, depth).values()];
-    return entries.length === 0 ? [""] : [...new Set(entries.flat())];
-  }
-  if (ts.isCallExpression(expression) && ts.isIdentifier(expression.expression)) {
-    const returned = (file.declarations.get(expression.expression.text) ?? []).flatMap(returnedBy);
-    return returned.length === 0 ? [""] : [...new Set(returned.flatMap(made))];
-  }
-  return [""];
-}
-
-/** The `ON_PAGE` entries an expression reads, through the file's own `const`s. */
-function onPageEntries(node: ts.Node, file: ParsedSource, seen = new Set<ts.Node>()): string[] {
-  if (seen.has(node)) return [];
-  seen.add(node);
-  if (
-    ts.isPropertyAccessExpression(node) &&
-    ts.isIdentifier(node.expression) &&
-    node.expression.text === "ON_PAGE"
-  ) {
-    return [node.name.text];
-  }
-  const read: string[] = [];
-  if (ts.isIdentifier(node)) {
-    for (const declared of file.declarations.get(node.text) ?? []) {
-      read.push(...onPageEntries(declared, file, seen));
-    }
-  }
-  ts.forEachChild(node, (child) => {
-    read.push(...onPageEntries(child, file, seen));
-  });
-  return [...new Set(read)];
-}
-
-/** The page colours one class string draws, each by its state: `""` at rest, else its variants
- *  (`hover`, `refused`, `placeholder`). */
-interface PageLook {
-  readonly bg: ReadonlyMap<string, string>;
-  readonly text: ReadonlyMap<string, string>;
-}
-
-/** The page colours of `className`, or `undefined` for `main`'s look, a string with a colour of
- *  `main`'s: a raw colour, or a token of the dashboard's palette (`isDashboardColour`), which is
- *  never drawn inside `NoTooltips` (the colour case holds that). The focus rule `main` keeps
- *  inside `NoTooltips` is no ground and no text. */
-function pageLook(className: string): PageLook | undefined {
-  const bg = new Map<string, string>();
-  const text = new Map<string, string>();
-  for (const token of tokens(className)) {
-    const { utility, variants } = splitToken(token);
-    if (variants.some((variant) => FOCUS_VARIANTS.includes(variant))) continue;
-    const named = colourOf(utility);
-    if (isRawColorUtility(utility) || (named !== undefined && isDashboardColour(named))) {
-      return undefined;
-    }
-    const colour = /^(bg|text)-(.+)$/.exec(utility);
-    if (colour?.[2] === undefined || !Object.hasOwn(PAGE_COLORS, colour[2])) continue;
-    (colour[1] === "bg" ? bg : text).set(variants.join(":"), colour[2]);
-  }
-  return { bg, text };
-}
-
-/** One page colour pair an element draws. */
-interface DrawnPair {
-  readonly entries: readonly string[];
-  readonly ground: string;
-  readonly line: number;
-  readonly state: string;
-  readonly text: string;
-}
-
-/** Whether an attribute is a class an element is drawn with: its own `className`, or the class
- *  a component it mounts draws one of its parts with (the shared text field's `fieldClassName`
- *  and `labelClassName`), which is drawn where the component is. */
-const CLASS_ATTRIBUTE = /^(?:className|[a-z][A-Za-z]*ClassName)$/;
-
-/** The expression an attribute's value is: what its braces hold, or its string. */
-function attributeExpression(attribute: ts.JsxAttribute): ts.Expression | undefined {
-  const value = attribute.initializer;
-  return value === undefined
-    ? undefined
-    : ts.isJsxExpression(value)
-      ? value.expression
-      : ts.isStringLiteral(value)
-        ? value
-        : undefined;
-}
-
-/** The class an attribute draws an element with: a class attribute's value (`CLASS_ATTRIBUTE`),
- *  or the `className` of a shared trigger's `appearance` of its own (`PanelTriggerAppearance`'s
- *  `class`), which the trigger draws its button with where the component is drawn. */
-function classExpression(attribute: ts.JsxAttributeLike): ts.Expression | undefined {
-  if (!ts.isJsxAttribute(attribute)) return undefined;
-  const name = attribute.name.getText();
-  const value = attributeExpression(attribute);
-  if (CLASS_ATTRIBUTE.test(name)) return value;
-  if (name !== "appearance" || value === undefined) return undefined;
-  const look = bare(value);
-  if (!ts.isObjectLiteralExpression(look)) return undefined;
-  const className = look.properties.find(
-    (property) => ts.isPropertyAssignment(property) && property.name.getText() === "className"
-  );
-  return className !== undefined && ts.isPropertyAssignment(className)
-    ? className.initializer
-    : undefined;
-}
-
-/** Each page colour pair the elements of `file` that read an `ON_PAGE` entry draw, in each state
- *  of theirs and of the elements around them: the text an element's class gives it, else the
- *  nearest around it; on the ground its class gives it, else each ground of the nearest element
- *  around it that draws one in every look it can take, with the grounds of the looks on the way
- *  that draw one; else the page's grounds. A component's class of one of its parts
- *  (`classExpression`) is read as an element of its own where the component is drawn; only its
- *  `className` is around what the component holds. */
-function onPagePairs(file: ParsedSource): DrawnPair[] {
-  const pairs: DrawnPair[] = [];
-  const visit = (node: ts.Node, around: readonly (readonly PageLook[])[]) => {
-    const attributes = ts.isJsxElement(node)
-      ? node.openingElement.attributes.properties
-      : ts.isJsxSelfClosingElement(node)
-        ? node.attributes.properties
-        : [];
-    let held: readonly PageLook[] | undefined;
-    for (const attribute of attributes) {
-      const expression = classExpression(attribute);
-      if (expression === undefined) continue;
-      const looks = classStrings(expression, file).flatMap((className) => {
-        const look = pageLook(className);
-        return look === undefined ? [] : [look];
-      });
-      if (ts.isJsxAttribute(attribute) && attribute.name.getText() === "className") held = looks;
-      const entries = onPageEntries(expression, file);
-      if (entries.length === 0) continue;
-      const line = file.source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
-      const states = new Set(
-        [...looks, ...around.flat()].flatMap((look) => ["", ...look.bg.keys(), ...look.text.keys()])
-      );
-      for (const look of looks) {
-        for (const state of states) {
-          const own = look.text.get(state) ?? look.text.get("");
-          const texts = own === undefined ? textAround(around, state) : [own];
-          for (const text of texts) {
-            for (const ground of groundsOf(look, around, state)) {
-              pairs.push({ entries, ground, line, state, text });
-            }
-          }
-        }
-      }
-    }
-    ts.forEachChild(node, (child) => visit(child, held === undefined ? around : [held, ...around]));
-  };
-  visit(file.source, []);
-  return pairs;
-}
-
-/** The text colours the nearest element around draws in `state`, which an element of no text
- *  colour of its own takes. */
-function textAround(around: readonly (readonly PageLook[])[], state: string): string[] {
-  for (const looks of around) {
-    const texts = looks.flatMap((look) => {
-      const text = look.text.get(state) ?? look.text.get("");
-      return text === undefined ? [] : [text];
-    });
-    if (texts.length > 0) return [...new Set(texts)];
-  }
-  return [];
-}
-
-/** The grounds an element of `look` is drawn on in `state`: its own, else those of the elements
- *  around it out to the first that draws a ground in every look it can take, else the page's. */
-function groundsOf(
-  look: PageLook,
-  around: readonly (readonly PageLook[])[],
-  state: string
-): string[] {
-  const own = look.bg.get(state) ?? look.bg.get("");
-  if (own !== undefined) return [own];
-  const grounds = new Set<string>();
-  for (const looks of around) {
-    let through = looks.length === 0;
-    for (const outer of looks) {
-      const ground = outer.bg.get(state) ?? outer.bg.get("");
-      if (ground === undefined) through = true;
-      else grounds.add(ground);
-    }
-    if (!through) return [...grounds];
-  }
-  return [...grounds, ...PAGE_GROUNDS];
-}
-
-/** Whether `CONTRAST_CHECKS` holds `text` on `ground` as words, at 4.5:1: a check of the same
- *  swatches at 3:1 is a shape's (a row's twisty), which no word may lean on. */
-function registeredAsText(text: string, ground: string): boolean {
-  const colours: Readonly<Partial<Record<string, classes.ColorPair>>> = PAGE_COLORS;
-  const foreground = colours[text];
-  const background = colours[ground];
-  return classes.CONTRAST_CHECKS.some(
-    (check) =>
-      check.minRatio === 4.5 &&
-      check.foreground.light.name === foreground?.light.name &&
-      check.foreground.dark.name === foreground?.dark.name &&
-      check.background.light.name === background?.light.name &&
-      check.background.dark.name === background?.dark.name
-  );
-}
-
-// ---------------------------------------------------------------------------------------------
 // The cases
 // ---------------------------------------------------------------------------------------------
 
@@ -3126,10 +2701,7 @@ test("inside NoTooltips the repository's clear control is described by what its 
     await user.type(scope.getByRole("combobox", { name: "Repository of CORE-2" }), "nope{Enter}");
     const refusal = scope.getByRole("alert");
     expect(refusal.textContent).toBe("Write the repository as owner/name.");
-    expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(classesFeature.pageFailedText)));
-    expect(
-      classOf(refusal).filter((token) => tokens(shellClasses.dangerText).includes(token))
-    ).toEqual([]);
+    expect(refusal).toHaveClass("text-danger");
     expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
   } finally {
     undraw(view);
@@ -3550,9 +3122,7 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
   }
 });
 
-// Inside `NoTooltips` every colour a shared control draws is one of the page's colours in
-// `PAGE_COLORS`, the focus indicator and a system colour under forced colours excepted.
-test("inside NoTooltips every colour is one of the page's colours", async () => {
+test("inside NoTooltips mounted controls use declared colour roles without raw colours", async () => {
   const offenders: string[] = [];
   const colourless: string[] = [];
   for (const mount of INSIDE_READS) {
@@ -3567,24 +3137,14 @@ test("inside NoTooltips every colour is one of the page's colours", async () => 
   expect(colourless).toEqual([]);
 });
 
-// The walk above reads a token of the dashboard's palette by its own name, as it reads a
-// palette shade: a planted `text-ink-muted`, `text-shadow-ink-muted` or `bg-surface`
-// (`THEME_COLORS` roles), `fill-chart-empty` (a Dispatch `FEATURE_COLORS` role), or
-// `bg-details-scrim` (a Dispatch `FEATURE_TINTS` tint) on a shared control is no page colour,
-// beside a page colour that passes and the focus indicator, which is skipped.
-test("a dashboard token on an element is no page colour", () => {
+test("the colour reader accepts sheet roles and refuses an unknown fixed-rail token", () => {
   const planted = document.createElement("span");
-  planted.className =
-    "text-page-ink text-ink-muted text-shadow-ink-muted bg-surface bg-details-scrim fill-chart-empty focus-visible:ring-focus";
+  planted.className = "text-text bg-bg";
+  expect(offPageColours("the planted span", [planted])).toEqual({ colours: 2, offenders: [] });
+  planted.className = "text-icon-rail-unknown";
   expect(offPageColours("the planted span", [planted])).toEqual({
-    colours: 6,
-    offenders: [
-      "the planted span: <span> text-ink-muted: no page colour",
-      "the planted span: <span> text-shadow-ink-muted: no page colour",
-      "the planted span: <span> bg-surface: no page colour",
-      "the planted span: <span> bg-details-scrim: no page colour",
-      "the planted span: <span> fill-chart-empty: no page colour",
-    ],
+    colours: 1,
+    offenders: ["the planted span: <span> text-icon-rail-unknown: unknown colour token"],
   });
 });
 
@@ -3643,12 +3203,7 @@ test("inside NoTooltips no shared control draws a character the page's typeface 
   expect(read).toBeGreaterThan(0);
 });
 
-// The components line's picker takes its trigger's class from `ComponentPicker`, which hands it
-// to `MultiSelect`. Inside `NoTooltips` that trigger, "+" or "Set components", draws in the page's
-// colours in `PAGE_COLORS` and keeps none of `secondaryButtonCompact`'s; outside, its class is
-// `main`'s `secondaryButtonCompact`. Inside, the trigger that draws "Set components" is named by
-// those words; outside, each keeps `main`'s name.
-test("inside NoTooltips the components picker's trigger draws in the page's colours", async () => {
+test("the components picker keeps its visible and accessible trigger words on both surfaces", async () => {
   const triggers = (view: RenderResult, surface: Surface) =>
     [
       "Edit components of CORE-1",
@@ -3656,10 +3211,6 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
         ? `${CONTROL_LABELS.components_set} ${CONTROL_LABELS.control_name_of} CORE-2`
         : "Edit components of CORE-2",
     ].map((name) => within(view.container).getByRole("button", { name }));
-  const mainsColours = tokens(secondaryButtonCompact).filter(
-    (token) => colourOf(splitToken(token).utility) !== undefined
-  );
-
   await readDrawn(componentsWithPicker, "inside", (view) => {
     const drawn = triggers(view, "inside");
     expect(drawn.map((trigger) => trigger.textContent)).toEqual([
@@ -3669,9 +3220,6 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
     const read = offPageColours(componentsWithPicker.name, drawn);
     expect(read.offenders).toEqual([]);
     expect(read.colours).toBeGreaterThan(0);
-    for (const trigger of drawn) {
-      expect(classOf(trigger).filter((token) => mainsColours.includes(token))).toEqual([]);
-    }
   });
 
   await readDrawn(componentsWithPicker, "outside", (view) => {
@@ -3688,7 +3236,6 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
 test("inside NoTooltips AgentName's link draws in the page's ink with its underline", async () => {
   // `main`'s `LINK_CLASS`, as `main`'s `SessionName.tsx` builds it.
   const mainLink = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
-  const mainsBlue = tokens(`${linkText} ${linkHoverText}`);
   // In document order: the link, the inline link, the control's live link, the holder's link.
   const links: Mount = {
     name: "AgentName, as a link, inline and a control, and the claim chip's holder",
@@ -3715,8 +3262,8 @@ test("inside NoTooltips AgentName's link draws in the page's ink with its underl
     const drawn = [...view.container.querySelectorAll("a")];
     expect(drawn).toHaveLength(4);
     for (const link of drawn) {
-      expect(classOf(link)).toEqual(expect.arrayContaining([...tokens(pageInkText), "underline"]));
-      expect(classOf(link).filter((token) => mainsBlue.includes(token))).toEqual([]);
+      expect(link).toHaveClass("underline");
+      expect(link).toHaveAccessibleName();
     }
   });
 
@@ -3859,9 +3406,7 @@ test("inside NoTooltips ApprovalSteps' version link draws in the page's colours"
   );
   await readDrawn({ name: "ApprovalSteps", node }, "inside", (view) => {
     const link = within(view.container).getByRole("link", { name: "spec.md, version 1" });
-    const drawn = classOf(link);
-    expect(drawn).toEqual(expect.arrayContaining([...tokens(pageInkText), "underline"]));
-    expect(drawn.filter((token) => tokens(linkText).includes(token))).toEqual([]);
+    expect(link).toHaveClass("underline");
   });
 
   await readDrawn({ name: "ApprovalSteps", node }, "outside", (view) => {
@@ -3882,20 +3427,14 @@ test("inside NoTooltips RouteReach's markers draw in the page's colours", async 
       unresponsive: scope.getByTestId("issue-route-unresponsive"),
     };
   };
-  const mainsTokens = tokens(
-    `${calloutWarningBg} ${calloutWarningBorder} ${calloutWarningText} ${textMutedOnSurface}`
-  );
 
   await readDrawn({ name: "RouteReach", node: routeMarkers }, "inside", (view) => {
     const drawn = markers(view);
     for (const chip of [drawn.nobody, drawn.notRunning]) {
-      expect(classOf(chip)).toEqual(expect.arrayContaining(tokens(pageWaitingChip)));
+      expect(chip).toHaveClass(calloutWarningBorder, calloutWarningBg, calloutWarningText);
     }
     for (const words of [drawn.unknown, drawn.unresponsive]) {
-      expect(classOf(words)).toEqual(expect.arrayContaining(tokens(pageStateText.waiting)));
-    }
-    for (const marker of Object.values(drawn)) {
-      expect(classOf(marker).filter((token) => mainsTokens.includes(token))).toEqual([]);
+      expect(words).toHaveClass("text-attention");
     }
   });
 
@@ -3941,36 +3480,3 @@ test("inside NoTooltips every value a shared control draws can wrap", async () =
   expect(read).toBeGreaterThan(EVERY_MOUNT.length);
 });
 
-// Each page colour pair an element of an `ON_PAGE` table draws - its text on its ground, at rest,
-// under the pointer, refused, and as a field's placeholder - is one `classes.ts` registers in
-// `CONTRAST_CHECKS` as words, so `palette.test.ts` measures it.
-test("every page colour pair of the ON_PAGE tables is registered in CONTRAST_CHECKS", () => {
-  const unregistered: string[] = [];
-  const unread: string[] = [];
-  const empty: string[] = [];
-  for (const path of ON_PAGE_FILES) {
-    const file = parsedSource(path);
-    const pairs = onPagePairs(file);
-    const table = tableEntries("ON_PAGE", file, 0);
-    // A file whose table or whose reads of it the walk does not find under the name `ON_PAGE`
-    // yields no pair to check, and would pass with nothing read.
-    if (table.size === 0) empty.push(`${path}: no ON_PAGE table`);
-    if (pairs.length === 0) empty.push(`${path}: no element reads an ON_PAGE entry`);
-    for (const { entries, ground, line, state, text } of pairs) {
-      if (registeredAsText(text, ground)) continue;
-      unregistered.push(
-        `${path}:${line} ${entries.map((entry) => `ON_PAGE.${entry}`).join(", ")}: ${text} text on ${ground}${state === "" ? "" : ` (${state})`}`
-      );
-    }
-    // Each entry that draws a text colour is read by an element the walk found, so no pair of
-    // the table goes unread.
-    const drawn = new Set(pairs.flatMap((pair) => pair.entries));
-    for (const [entry, strings] of table) {
-      const draws = strings.some((className) => (pageLook(className)?.text.size ?? 0) > 0);
-      if (draws && !drawn.has(entry)) unread.push(`${path}: ON_PAGE.${entry}`);
-    }
-  }
-  expect(empty).toEqual([]);
-  expect(unread).toEqual([]);
-  expect([...new Set(unregistered)]).toEqual([]);
-});

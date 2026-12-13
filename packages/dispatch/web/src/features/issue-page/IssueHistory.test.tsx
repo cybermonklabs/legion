@@ -55,7 +55,6 @@ import type {
   MessageRead,
   StepRecord,
 } from "../../api/types";
-import { pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -629,7 +628,7 @@ test("every day is drawn open, and its line is no control", async () => {
     for (const name of ["draft.md", "plan.md"]) {
       const link = screen.getByRole("link", { name });
       expect(link.getAttribute("href")).toBe(`/issues/${KEY}/artifacts/plan-md`);
-      expect(link, `${name}'s link is not in the page's ink`).toHaveClass(pageInkText);
+      expect(link).toHaveClass("text-text");
       for (const token of linkText.split(" ")) {
         expect(link, `${name}'s link is in the application's link blue`).not.toHaveClass(token);
       }

@@ -2,7 +2,6 @@ import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts";
 import { realClock } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
-import { dangerText } from "@legion/design/theme/shell-classes";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -13,7 +12,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { ClaimHolderLiveness, Issue, IssueClaim, IssueDetails } from "../../api/types";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { runningAgent } from "../credentials/agent-fixture";
 import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
@@ -195,9 +193,7 @@ test("a release that fails says so and offers a retry", async () => {
   }
 });
 
-// The failure is said by Details' own line (`details-error.tsx`): in the page's colour for
-// what failed, not the app's danger colour, with the page's Retry beside it.
-test("a failed release is said in the page's colours, with Retry", async () => {
+test("a failed release keeps its alert and Retry", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgents").mockResolvedValue([
     runningAgent({ session_id: "session-one", title: "Implementer" }),
@@ -210,14 +206,9 @@ test("a failed release is said in the page's colours, with Retry", async () => {
     );
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(RELEASE_FAILED);
-    expect(alert, "the failure is not in the page's colour for what failed").toHaveClass(
-      pageFailedText
-    );
-    for (const token of dangerText.split(" ")) {
-      expect(alert, "the failure is in the app's danger colour").not.toHaveClass(token);
-    }
+    expect(alert).toHaveClass("text-danger");
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    expect(retry, "Retry is not drawn as the page's control").toHaveClass(pageHeaderControl);
+    expect(retry).toBeEnabled();
     await view.user.click(retry);
     await waitFor(() => expect(release).toHaveBeenCalledTimes(2));
   } finally {

@@ -8,7 +8,6 @@ import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
-import { pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { issueAddress } from "../issue-address";
@@ -180,7 +179,7 @@ export function ThreadsView({
             thread={thread}
           />
         ) : lookup.kind === "missing" ? (
-          <p className={`type-body ${pageMutedText}`} {...pageChrome}>
+          <p className="type-body text-text-muted" {...pageChrome}>
             {ANSWER_LINES.threads_not_found}
           </p>
         ) : lookup.kind === "failed" ? (
@@ -200,7 +199,7 @@ export function ThreadsView({
           }}
         />
       ) : (
-        <p className={`type-body ${pageMutedText}`} {...pageChrome}>
+        <p className="type-body text-text-muted" {...pageChrome}>
           {EMPTY_STATE_LINES.threads_none_open}
         </p>
       )}

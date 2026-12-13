@@ -15,7 +15,7 @@ import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { askUrgencyAccent } from "../../theme/classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
@@ -355,7 +355,7 @@ export function AskCard({
         className={
           inBlock
             ? "relative mt-3"
-            : `relative rounded-card border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${pageHairBorder} ${pagePaperBg} ${PAGE_URGENCY_ACCENT[urgency]}`}`
+            : `relative rounded-card border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `border-border bg-surface ${PAGE_URGENCY_ACCENT[urgency]}`}`
         }
         // The one handle on a card as a whole, carrying the question the card draws: a page-level
         // key that must not fire while the reader is answering an ask (the issue page's priority

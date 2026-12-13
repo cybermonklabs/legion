@@ -10,7 +10,7 @@ import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./Menu";
 import { FOCUS_RING_CLASS } from "./recipes";
-import { useSurface } from "./surface";
+import { useTooltips } from "./surface";
 
 /** One of the other actions a split button's menu lists: what it is called, the key that runs it
  *  with its host in hand, and why it cannot run now, which the item's tooltip says (inside
@@ -92,8 +92,7 @@ export function SplitButton({
    *  two read as one run. */
   wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
-  const ON_PAGE = useSurface()?.splitButton ?? null;
-  const tooltips = ON_PAGE === null;
+  const tooltips = useTooltips();
   const reasonId = useId();
   const ownActionReasonId = useId();
   const groupRef = useRef<HTMLDivElement>(null);
@@ -127,29 +126,11 @@ export function SplitButton({
   const isRefused = actionRefusal !== null;
   const cannotPress = isBusy || isRefused || actionHeld;
   const actionReasonId = isRefused ? (actionRefusalShownBy ?? ownActionReasonId) : undefined;
-  const frameLook = tooltips
-    ? cannotPress
-      ? splitButtonRefusedFrame
-      : splitButtonLiveFrame
-    : cannotPress
-      ? ON_PAGE.frame
-      : ON_PAGE.liveFrame;
-  const ruleLook = tooltips
-    ? cannotPress
-      ? splitButtonRuleRefused
-      : splitButtonRule
-    : cannotPress
-      ? ON_PAGE.ruleRefused
-      : ON_PAGE.rule;
-  // On the page the host supplies each half's look; otherwise `Button`'s variants draw them.
-  const actionLook = tooltips ? "" : cannotPress ? ON_PAGE.refusedAction : ON_PAGE.live;
-  const chevronLook = tooltips
-    ? cannotPress
-      ? "text-text hover:bg-surface-hover"
-      : "bg-primary text-on-primary"
-    : cannotPress
-      ? ON_PAGE.refusedLive
-      : ON_PAGE.live;
+  const frameLook = cannotPress ? splitButtonRefusedFrame : splitButtonLiveFrame;
+  const ruleLook = cannotPress ? splitButtonRuleRefused : splitButtonRule;
+  const chevronLook = cannotPress
+    ? "text-text hover:bg-surface-hover"
+    : "bg-primary text-on-primary";
   return (
     <div
       className={`relative inline-flex shrink-0 rounded-control border ${frameLook}`}
@@ -161,7 +142,7 @@ export function SplitButton({
         {...actionMark}
         aria-describedby={actionReasonId}
         aria-disabled={cannotPress ? true : undefined}
-        className={`${HALF} rounded-e-none px-4 font-semibold ${actionLook}`}
+        className={`${HALF} rounded-e-none px-4 font-semibold`}
         data-ask-action=""
         onClick={(event) => {
           close();
@@ -180,7 +161,7 @@ export function SplitButton({
         }}
         title={tooltips ? (actionRefusal ?? undefined) : undefined}
         type="submit"
-        variant={tooltips && !cannotPress ? "primary" : "ghost"}
+        variant={!cannotPress ? "primary" : "ghost"}
       >
         {actionBusy ?? action}
       </Button>
@@ -226,7 +207,7 @@ export function SplitButton({
           align="start"
           anchor={groupRef}
           aria-label="More actions"
-          className={`w-60 ${tooltips ? "" : ON_PAGE.menu}`}
+          className="w-60"
           data-anchored-panel=""
           onKeyDown={menuKeys}
           side="bottom"
@@ -237,7 +218,7 @@ export function SplitButton({
                 {index === 0 ? null : (
                   <div
                     aria-hidden="true"
-                    className={`mx-1 h-px ${tooltips ? "bg-border" : ON_PAGE.menuRule}`}
+                    className="mx-1 h-px bg-border"
                   />
                 )}
                 {group.map((item) => {
@@ -252,7 +233,7 @@ export function SplitButton({
                       // item's shortcut, so the item's name is its label alone.
                       aria-keyshortcuts={item.hotkey}
                       aria-label={item.label}
-                      className={`group justify-between text-left aria-disabled:text-text-muted ${tooltips ? "" : ON_PAGE.item}`}
+                      className="group justify-between text-left aria-disabled:text-text-muted"
                       closeOnClick={false}
                       data-ask-menu-item={item.id}
                       key={item.id}
@@ -264,7 +245,7 @@ export function SplitButton({
                     >
                       <span {...wordsMark}>{item.label}</span>
                       <kbd
-                        className={`min-w-5 rounded-control px-1 text-center font-mono type-meta font-medium group-aria-disabled:opacity-50 ${tooltips ? "bg-surface-hover text-text-muted" : ON_PAGE.key}`}
+                        className="min-w-5 rounded-control bg-surface-hover px-1 text-center font-mono type-meta font-medium text-text-muted group-aria-disabled:opacity-50"
                       >
                         {item.hotkey}
                       </kbd>

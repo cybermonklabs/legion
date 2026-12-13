@@ -28,22 +28,6 @@ import {
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
-import {
-  pageDecisionText,
-  pageFocusedRow,
-  pageHairBg,
-  pageHairBorder,
-  pageKindBullet,
-  pagePaperBg,
-  pageStateText,
-  pageWordsText,
-} from "../../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -736,7 +720,7 @@ export function SpecFilterBody({
       ))}
       <Legend />
       <div
-        className={`sticky top-[var(--issue-identity-height,calc(var(--space-1)*0))] z-popup ${SPEC_COLUMNS} border-b pt-2 pb-2 max-[901px]:hidden ${pageLineBorder} ${pagePaperBg}`}
+        className={`sticky top-[var(--issue-identity-height,calc(var(--space-1)*0))] z-popup ${SPEC_COLUMNS} border-b border-border bg-bg pt-2 pb-2 max-[901px]:hidden`}
         data-spec-head=""
       >
         <span className={CAP} {...pageChrome}>
@@ -929,7 +913,7 @@ export function SpecFilterBody({
       {statementsHeld && statements.length === 0 ? (
         // What the page says where the filter's query matched nothing under the issue, in the
         // words the outline says it in (`IssueTree.tsx`).
-        <p className={`py-1 type-body ${pageMutedText}`} data-spec-empty="" {...pageChrome}>
+        <p className="py-1 type-body text-text-muted" data-spec-empty="" {...pageChrome}>
           {emptyLine}
         </p>
       ) : null}
@@ -1060,10 +1044,10 @@ function bareKey(event: KeyboardEvent): string | undefined {
 /** The colour each mark is drawn in, which repeats what its shape and the legend's word say
  *  (R6): met in the passed green, not met and no check in the failed red, unknown quiet. */
 const MARK_TONES: Readonly<Record<SpecMark, string>> = {
-  met: pageStateText.passed,
-  no_check: pageStateText.failed,
-  not_met: pageStateText.failed,
-  unknown: pageStateText.quiet,
+  met: "text-success",
+  no_check: "text-danger",
+  not_met: "text-danger",
+  unknown: "text-text-muted",
 };
 
 /** The four marks in the order the legend draws them. */
@@ -1092,7 +1076,7 @@ function Legend(): ReactNode {
   return (
     <div className={SPEC_COLUMNS}>
       <p
-        className={`col-start-2 mb-1 flex flex-wrap gap-4 type-meta max-[901px]:col-start-auto ${pageQuietText}`}
+        className="col-start-2 mb-1 flex flex-wrap gap-4 type-meta text-text-muted max-[901px]:col-start-auto"
         data-spec-legend=""
       >
         {MARK_ORDER.map((mark) => (
@@ -1203,7 +1187,7 @@ function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
         data-spec-group-heading=""
         role="presentation"
       >
-        <p className={`min-w-0 type-meta [overflow-wrap:anywhere] ${pageQuietText}`}>
+        <p className="min-w-0 type-meta text-text-muted [overflow-wrap:anywhere]">
           {dotted([
             { key: "kind", part: <span {...pageChrome}>{NODE_TYPE_NAMES[parent.type]}</span> },
             { drawn: parent.by !== undefined, key: "author", part: <Author actor={parent.by} /> },
@@ -1211,7 +1195,7 @@ function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
           ])}
         </p>
         <p
-          className={`min-w-0 type-prose font-semibold break-words ${pageInkText}`}
+          className="min-w-0 type-prose font-semibold break-words text-text"
           // A parent with no words is named by its kind's word, which is the page's own, never by
           // its id; any words the parent's author wrote are theirs, whatever they say.
           {...(parent.line === "" ? pageChrome : authorText)}
@@ -1269,15 +1253,15 @@ function DecisionCell({
   // for the cell itself alone. The cell's scrollers keep their Tab stop, named, while it does
   // (`RowText`'s `focused`), so a reader on the keyboard can scroll one.
   const [holdsFocus, setHoldsFocus] = useState(false);
-  const rule = decision === undefined ? pageHairBorder : "border-merged";
-  const cap = decision === undefined ? pageHairBg : pageKindBullet.decision;
+  const rule = decision === undefined ? "border-border" : "border-merged";
+  const cap = decision === undefined ? "bg-border" : "bg-text-muted";
   return (
     <Row
       {...TREE_ITEM}
       aria-level={1}
       className={`relative self-stretch rounded-control border-r-2 pt-1 pr-4 pb-2 pl-1 type-meta max-[901px]:my-2 max-[901px]:rounded-none max-[901px]:border-r-0 max-[901px]:border-l-2 max-[901px]:py-1 max-[901px]:pr-0 max-[901px]:pl-2 ${
         decision?.said === "agent" ? "border-dashed" : ""
-      } ${rule} ${pageMutedText}`}
+      } ${rule} text-text-muted`}
       data-decision-id={decision?.id}
       // The node the cell is drawn as, which Details draws while the cell has the focus: for a
       // person's decision, drawn by their answer, the node that holds it.
@@ -1326,12 +1310,12 @@ function DecisionCell({
           ) : null
         ) : (
           <>
-            <p className={`font-semibold ${pageDecisionText}`} data-spec-said="" {...pageChrome}>
+            <p className="font-semibold text-merged" data-spec-said="" {...pageChrome}>
               {SAID_WORDS[decision.said]}
             </p>
             {decision.words === undefined ? (
               <p
-                className={`min-w-0 type-prose [overflow-wrap:anywhere] ${pageInkText}`}
+                className="min-w-0 type-prose text-text [overflow-wrap:anywhere]"
                 data-spec-quote=""
               >
                 <Quote decision={decision} />
@@ -1341,7 +1325,7 @@ function DecisionCell({
               // drawn whole with no limit of lines (R5) in the words' box the page styles a
               // node's drawn words by (`styles.css`).
               <div className="flex min-w-0 flex-col [overflow-wrap:anywhere]" data-spec-quote="">
-                <div className={`type-prose ${pageInkText}`} data-node-words="">
+                <div className="type-prose text-text" data-node-words="">
                   <RowText
                     focused={holdsFocus}
                     markdown={decision.words.markdown}
@@ -1353,14 +1337,14 @@ function DecisionCell({
             )}
             {focused && decision.whole !== undefined ? (
               <p
-                className={`min-w-0 type-prose whitespace-pre-wrap [overflow-wrap:anywhere] ${pageInkText}`}
+                className="min-w-0 type-prose whitespace-pre-wrap text-text [overflow-wrap:anywhere]"
                 data-spec-whole-answer=""
                 {...authorText}
               >
                 {decision.whole}
               </p>
             ) : null}
-            <p className={`min-w-0 [overflow-wrap:anywhere] ${pageQuietText}`} data-spec-source="">
+            <p className="min-w-0 text-text-muted [overflow-wrap:anywhere]" data-spec-source="">
               {dotted([
                 {
                   key: "question",
@@ -1428,7 +1412,7 @@ function WholeOf({ decision }: { decision: SpecDecision }): ReactNode {
   if (route === undefined) return null;
   return (
     <Link
-      className={`${INLINE_LINK} self-start text-left font-semibold ${pageInkText}`}
+      className={`${INLINE_LINK} self-start text-left font-semibold text-text`}
       data-spec-whole=""
       tabIndex={-1}
       to={buildReferencePath(route)}
@@ -1502,7 +1486,7 @@ function Statement({
   // (`NodeRow.tsx`).
   const trail = edges ? (
     <span
-      className={`ml-2 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline type-meta ${pageQuietText}`}
+      className="ml-2 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline type-meta text-text-muted"
       data-node-trail=""
     >
       <NodeEdges node={edged} />
@@ -1514,9 +1498,7 @@ function Statement({
       aria-level={1}
       className={`grid min-w-0 ${
         toChecks === undefined ? STATEMENT_COLUMNS.plain : STATEMENT_COLUMNS.counted
-      } items-start gap-x-2 rounded-control py-1 pr-2 outline-none max-[761px]:gap-x-2 ${
-        focused ? pageFocusedRow : ""
-      }`}
+      } items-start gap-x-2 rounded-control py-1 pr-2 outline-none max-[761px]:gap-x-2`}
       data-editable={editable ? "" : undefined}
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
@@ -1534,19 +1516,18 @@ function Statement({
       onFocus={(event) => onFocus(event.currentTarget)}
       onPointerDown={press}
       ref={row}
+      selected={focused}
       tabIndex={tabStop ? 0 : -1}
     >
       <span className="flex h-6 w-(--size-slot) items-center justify-center max-[761px]:w-(--size-mark)">
         <i
           aria-hidden="true"
-          className={`block size-2 rounded-full ${
-            context ? pageKindBullet.context : pageKindBullet.statement
-          }`}
+          className={`block size-2 rounded-full ${context ? "bg-border" : "bg-text-muted"}`}
         />
       </span>
       <div className="flex min-w-0 flex-col">
         <div
-          className={`type-prose ${context ? pageQuietText : pageWordsText}`}
+          className={`type-prose ${context ? "text-text-muted" : "text-text"}`}
           data-node-words=""
           ref={words}
         >
@@ -1606,7 +1587,7 @@ const STATEMENT_COLUMNS = {
 function CheckCount({ count, to }: { count: number; to: string }): ReactNode {
   return (
     <Link
-      className={`${INLINE_LINK} type-meta whitespace-nowrap ${pageQuietText}`}
+      className={`${INLINE_LINK} type-meta whitespace-nowrap text-text-muted`}
       data-spec-checks={count}
       tabIndex={-1}
       to={to}
@@ -1653,9 +1634,7 @@ function OtherRow({
       <Row
         {...TREE_ITEM}
         aria-level={1}
-        className={`col-start-2 min-w-0 rounded-control py-1 pr-2 pl-(--size-indent) outline-none max-[901px]:col-start-auto max-[901px]:pl-0 ${
-          focused ? pageFocusedRow : ""
-        }`}
+        className="col-start-2 min-w-0 rounded-control py-1 pr-2 pl-(--size-indent) outline-none max-[901px]:col-start-auto max-[901px]:pl-0"
         data-editable={editable ? "" : undefined}
         data-node-id={node.id}
         data-node-row=""
@@ -1666,15 +1645,16 @@ function OtherRow({
         onFocus={(event) => onFocus(event.currentTarget)}
         onPointerDown={press}
         ref={row}
+        selected={focused}
         tabIndex={tabStop ? 0 : -1}
       >
-        <p className={`type-meta ${pageQuietText}`} {...pageChrome}>
+        <p className="type-meta text-text-muted" {...pageChrome}>
           {NODE_TYPE_NAMES[node.type]}
         </p>
         {editing !== undefined ? (
           <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
         ) : (
-          <div className={`type-prose ${pageWordsText}`} data-node-words="" ref={words}>
+          <div className="type-prose text-text" data-node-words="" ref={words}>
             <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
           </div>
         )}
@@ -1690,7 +1670,7 @@ function OtherRow({
 function RowReport({ line }: { line: string | undefined }): ReactNode {
   if (line === undefined) return null;
   return (
-    <p className={`type-meta ${pageMutedText}`} data-row-report="" role="status" {...pageChrome}>
+    <p className="type-meta text-text-muted" data-row-report="" role="status" {...pageChrome}>
       {line}
     </p>
   );
@@ -1721,7 +1701,7 @@ function Because({
   const after = decision?.by !== undefined || decision?.at !== undefined || changed;
   return (
     <p
-      className={`mb-1 min-w-0 type-meta [overflow-wrap:anywhere] ${pageQuietText}`}
+      className="mb-1 min-w-0 type-meta text-text-muted [overflow-wrap:anywhere]"
       data-spec-because=""
     >
       {decision === undefined ? null : (

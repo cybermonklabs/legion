@@ -4,7 +4,7 @@ import { bgTransparent } from "../theme/classes";
 import { borderTransparent } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
 import { FieldControl } from "./Field";
-import { useSurface } from "./surface";
+import { useTooltips } from "./surface";
 
 export interface SearchBoxProps {
   /** The caller's layout alone — a width, or how it shares its row. The fill, the border and the
@@ -62,8 +62,7 @@ export const SEARCH_HINT_ROOM = "pr-8";
  * (`FieldControl`, `recipes.ts`'s field look), which carries the focus ring as well as the
  * border, because a page whose shortcut lands the reader here must show them where they are.
  * While `useTooltips()` permits it, the title shows the whole query and the cap, on separate
- * lines when both are present. Under `SurfaceProvider`, the box adds the supplied field colours
- * and sets no title.
+ * lines when both are present.
  */
 export function SearchBox({
   className,
@@ -82,10 +81,8 @@ export function SearchBox({
   size = "comfortable",
   value,
 }: SearchBoxProps): ReactNode {
-  const surface = useSurface();
-  const tooltips = surface === null;
-  const colours = tooltips ? "" : surface.searchBox.field;
-  const own = `block min-w-0 text-ellipsis ${controlPadding[size]} ${colours}`;
+  const tooltips = useTooltips();
+  const own = `block min-w-0 text-ellipsis ${controlPadding[size]}`;
   // The combobox's own attributes, which only a box driving a list may carry: a plain search
   // box has no rows to claim, and `aria-expanded` on one is an attribute its role refuses.
   const drives =

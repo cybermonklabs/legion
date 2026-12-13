@@ -29,13 +29,6 @@ import type {
   MessageRead,
   SearchResult,
 } from "../../api/types";
-import {
-  pageFailedText,
-  pagePathRing,
-  pagePathRingFolded,
-  pagePointRing,
-} from "../../theme/classes";
-import { pageMutedText } from "../../theme/shell-classes";
 import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
@@ -2326,12 +2319,7 @@ test("the target line names an agent's state mark in the page's words, in each s
   });
 });
 
-/** What `element` and everything inside it draw in a colour of the dashboard's palette, which
- *  nothing inside the issue page is drawn in, since the page has a palette of its own: each raw
- *  colour utility and each colour `colourOf` reads that `PAGE_COLORS` does not name, the
- *  dashboard's `THEME_COLORS` and `FEATURE_COLORS` roles and its `THEME_TINTS` and
- *  `FEATURE_TINTS` tints among them (`offPageColours`), the application's one focus indicator
- *  skipped. */
+/** Invalid colour utilities on the composer's status lines. */
 function dashboardColours(element: Element): string[] {
   return offPageColours("the composer", [element, ...element.querySelectorAll("*")]).offenders;
 }
@@ -2369,7 +2357,7 @@ test("the box draws an upload's lines and a late send's in the page's colours", 
       selector: '[role="status"]',
     });
     expect(dashboardColours(uploading)).toEqual([]);
-    expect(uploading).toHaveClass(pageMutedText);
+    expect(uploading).toHaveClass("text-text-muted");
 
     // Refused: the page's own sentence in the page's red, never Dispatch's words, with a Retry
     // whose press leaves the caret in the field.
@@ -2384,7 +2372,7 @@ test("the box draws an upload's lines and a late send's in the page's colours", 
     ).closest('[role="alert"]');
     if (refused === null) throw new Error("the box drew the upload's refusal as no alert");
     expect(dashboardColours(refused)).toEqual([]);
-    expect(refused).toHaveClass(pageFailedText);
+    expect(refused).toHaveClass("text-danger");
     await user.click(within(refused as HTMLElement).getByRole("button", { name: "Retry" }));
     expect(writeField()).toHaveFocus();
 
@@ -2392,7 +2380,7 @@ test("the box draws an upload's lines and a late send's in the page's colours", 
     const unanswered = await within(composerBox()).findByTestId("landed-without-answer");
     expect(unanswered.textContent).toBe(ANSWER_LINES.uploaded_unanswered);
     expect(dashboardColours(unanswered)).toEqual([]);
-    expect(unanswered).toHaveClass(pageMutedText);
+    expect(unanswered).toHaveClass("text-text-muted");
 
     // A send past its deadline: still being tried, in the page's muted grey, beside a Stop
     // trying drawn in the page's look.
@@ -2400,12 +2388,12 @@ test("the box draws an upload's lines and a late send's in the page's colours", 
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await jump(SEND_DEADLINE_MS);
     const late = within(composerBox()).getByText(COMPOSER_ANSWER_WORDS.late);
-    expect(late).toHaveClass(pageMutedText);
+    expect(late).toHaveClass("text-text-muted");
     const lateLine = late.parentElement;
     if (lateLine === null) throw new Error("the box drew the late line alone");
     expect(dashboardColours(lateLine)).toEqual([]);
     expect(within(lateLine).getByRole("button", { name: "Stop trying" })).toHaveClass(
-      pageMutedText
+      "text-text-muted"
     );
 
     await act(async () => answer.resolve(commentRecord("comment-9", ALICE, "Agreed")));
@@ -2591,29 +2579,29 @@ test("the rows above a folded-away point carry the path's ring, and its own row 
   renderPage({}, branchOutline());
   // The page opens with bob's comment folded, the newest act two levels under it.
   expect(drawnPoint()).toEqual(pathThrough("comment-1"));
-  expect(dotOf("comment-1")).toHaveClass(pagePathRingFolded);
+  expect(dotOf("comment-1")).toHaveClass("outline-1", "outline-offset-8", "outline-border-strong");
 
   // Bob's comment unfolded and his reply still folded: both are on the path, each ringed as its
   // bullet is drawn.
   await user.click(within(rowOf("comment-1")).getByRole("button", { name: CONTROL_LABELS.unfold }));
   await waitFor(() => expect(drawnPoint()).toEqual(pathThrough("comment-1", "comment-1a")));
-  expect(dotOf("comment-1")).toHaveClass(pagePathRing);
-  expect(dotOf("comment-1a")).toHaveClass(pagePathRingFolded);
+  expect(dotOf("comment-1")).toHaveClass("outline-1", "outline-offset-2", "outline-border-strong");
+  expect(dotOf("comment-1a")).toHaveClass("outline-1", "outline-offset-8", "outline-border-strong");
 
   const toggle = (name: string) =>
     user.click(within(rowOf("comment-1a")).getByRole("button", { name }));
   await toggle(CONTROL_LABELS.unfold);
   await waitFor(() => expect(drawnPoint()).toEqual(pointOn("comment-1b")));
-  expect(dotOf("comment-1b")).toHaveClass(pagePointRing);
-  expect(dotOf("comment-1")).not.toHaveClass("outline-page-bullet");
+  expect(dotOf("comment-1b")).toHaveClass("outline-2", "outline-offset-2", "outline-accent");
+  expect(dotOf("comment-1")).not.toHaveClass("outline-1");
 
   await toggle(CONTROL_LABELS.fold);
   await waitFor(() => expect(drawnPoint()).toEqual(pathThrough("comment-1", "comment-1a")));
-  expect(dotOf("comment-1")).toHaveClass(pagePathRing);
-  expect(dotOf("comment-1a")).toHaveClass(pagePathRingFolded);
+  expect(dotOf("comment-1")).toHaveClass("outline-1", "outline-offset-2", "outline-border-strong");
+  expect(dotOf("comment-1a")).toHaveClass("outline-1", "outline-offset-8", "outline-border-strong");
   await toggle(CONTROL_LABELS.unfold);
   await waitFor(() => expect(drawnPoint()).toEqual(pointOn("comment-1b")));
-  expect(dotOf("comment-1b")).toHaveClass(pagePointRing);
+  expect(dotOf("comment-1b")).toHaveClass("outline-2", "outline-offset-2", "outline-accent");
 });
 
 /** Every string `value` holds, however deeply, in the order it holds them. */

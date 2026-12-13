@@ -3,11 +3,10 @@ import { QueryClient } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
-import * as themeFeature from "../../theme/classes";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
-import { offPageColours, splitToken, tokens } from "../issue-page/shared-controls-fixture";
+import { offPageColours, splitToken } from "../issue-page/shared-controls-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { buildIssuePath } from "../refs/page-routes";
 import handoffsBody from "./fixtures/handoffs.json";
@@ -236,7 +235,7 @@ test("P3: every colour of a link is a composite of the palette, and no class or 
       const name = link.textContent ?? "";
       // The hover's fill is read with the colours at rest.
       expect({
-        hover: tokens(themeFeature.pageRowHoverBg).every((token) => link.classList.contains(token)),
+        hover: link.classList.contains("hover:bg-surface-hover"),
         name,
       }).toEqual({ hover: true, name });
       const read = offPageColours(name, [link, ...link.querySelectorAll("*")]);

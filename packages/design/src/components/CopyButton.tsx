@@ -5,7 +5,7 @@ import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import { focusOnDocument, watchFocusLeaving } from "../shell/roving";
 import { Button } from "./Button";
 import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
-import { useSurface } from "./surface";
+import { useTooltips } from "./surface";
 
 /** Copies `value` to the clipboard and confirms inline for 1.5 s ("Copied") or reports the
  *  failure until the next attempt. With `children` the button shows that label before the
@@ -45,13 +45,9 @@ export function CopyButton({
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
-  const surface = useSurface();
-  const tooltips = surface === null;
-  // SurfaceProvider supplies the control's resting, copied and failed colours.
-  // Without one, the button takes the ghost variant's own ink.
-  const look = tooltips ? "" : surface.copyButton.look;
+  const tooltips = useTooltips();
   const { copy, reset, status } = useCopyFeedback();
-  // Under SurfaceProvider the clipboard write is the button's own write. Until `status`
+  // Without tooltips the clipboard write is the button's own write. Until `status`
   // leaves `idle` the copy is out: the button carries `aria-disabled` (never `disabled`, which
   // would drop the focus to the page's body in a browser) and a press of it does nothing. The
   // press follows the focus meanwhile (`followFocus`). `copyText`'s fallback, which runs where
@@ -75,7 +71,7 @@ export function CopyButton({
   }, [status]);
   useEffect(() => () => trail.current?.stop(), []);
   const name = label ?? (typeof value === "string" ? `Copy ${what} ${value}` : `Copy ${what}`);
-  // Under SurfaceProvider the button can draw a value, as can a failed-copy message.
+  // Without tooltips the button can draw a value, as can a failed-copy message.
   // Each breaks anywhere, and a button that draws one narrows to
   // its line rather than keep its width. A button that draws only its icon holds no value and
   // keeps its size (`copyIconBoxClassName`).
@@ -90,14 +86,7 @@ export function CopyButton({
   // says it on the screen.
   const failureHost = typeof status === "object" && failureIn ? failureIn : null;
   const marked = copiedMark && status === "copied";
-  const tone =
-    status === "copied"
-      ? tooltips
-        ? "text-success"
-        : surface.copyButton.copied
-      : tooltips
-        ? "text-danger"
-        : surface.copyButton.failed;
+  const tone = status === "copied" ? "text-success" : "text-danger";
   const statusNote =
     status === "idle" ? null : (
       <span
@@ -129,7 +118,7 @@ export function CopyButton({
       <Button
         aria-disabled={copyOut || undefined}
         aria-label={name}
-        className={`${box} ${look} ${className ?? ""}`}
+        className={`${box} ${className ?? ""}`}
         onClick={(event) => {
           if (!tooltips && trail.current !== null) return;
           const text = typeof value === "string" ? value : value(event);

@@ -4,8 +4,7 @@ import { type ReactNode, useId, useState } from "react";
 import type { IssuePriority } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import { pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { priorityBadge } from "../../theme/classes";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -118,8 +117,8 @@ export function PriorityEditor({
     page === null
       ? `${tone.bg} ${tone.text}`
       : priority === null
-        ? `${pagePaneBg} ${pageQuietText}`
-        : pageLabelChip;
+        ? "bg-surface text-text-muted"
+        : "border-border bg-surface text-text-muted";
   const label = priority === null ? (page?.PROPERTY_LABELS.priority ?? "Priority") : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
   // The list's value is the issue's own priority, so an inherited one needs words of its own.
@@ -170,7 +169,7 @@ export function PriorityEditor({
           {variant === "header" ? (
             <span
               className={`inline-flex min-w-0 max-w-full items-center gap-1 type-body font-semibold [overflow-wrap:anywhere] ${
-                priority === null ? pageQuietText : pageInkText
+                priority === null ? "text-text-muted" : "text-text"
               }`}
               {...mark}
             >

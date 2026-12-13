@@ -2514,7 +2514,7 @@ const FEATURES = "packages/dispatch/web/src/features";
  * so the list cannot outlive the code it speaks for.
  */
 // Includes the page's class strings for a question's later paragraphs and Define's prose
-// (`ON_PAGE.prose`), Dispatch's own reason a rewrite failed, Define's name of the block a
+// (`TOOLTIP_FREE.prose`), Dispatch's own reason a rewrite failed, Define's name of the block a
 // citation names, and the two pieces Quote reply's Markdown of a selection is joined from
 // (`selectionMarkdown`), which a box takes as its value.
 const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string }[] = [
@@ -2726,13 +2726,13 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   },
   {
     file: `${FEATURES}/ask-body/AskBody.tsx`,
-    holds: "the new page's class string for a question's later paragraphs, never a text",
-    written: "ON_PAGE.prose",
+    holds: "the sheet class string for a question's later paragraphs, never a text",
+    written: "TOOLTIP_FREE.prose",
   },
   {
     file: `${FEATURES}/inbox/DefinePopover.tsx`,
-    holds: "the new page's class string for Define's meaning and answer, never a text",
-    written: "ON_PAGE.prose",
+    holds: "the sheet class string for Define's meaning and answer, never a text",
+    written: "TOOLTIP_FREE.prose",
   },
   {
     file: `${FEATURES}/inbox/DefinePopover.tsx`,

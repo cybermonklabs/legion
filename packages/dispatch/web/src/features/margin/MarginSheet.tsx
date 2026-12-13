@@ -2,7 +2,7 @@ import { Button } from "@legion/design/components/Button";
 import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { Tab, TabList, TabPanel, Tabs } from "@legion/design/components/FoundationTabs";
 import { OverlayModalProvider } from "@legion/design/components/overlay-layer";
-import { SurfaceProvider } from "@legion/design/components/surface";
+import { TooltipsProvider } from "@legion/design/components/surface";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { dragHandleBg, textPrimaryOnSurface } from "@legion/design/theme/classes";
@@ -693,7 +693,7 @@ export function SheetBody({
   }
   return registration === undefined ? null : (
     <div hidden={hidden}>
-      <SurfaceProvider looks={registration.looks}>
+      <TooltipsProvider enabled={false}>
         <PageWordsProvider words={registration.words}>
           <div
             className={drawsPanel ? "flex min-w-0 flex-col gap-3" : "contents"}
@@ -707,7 +707,7 @@ export function SheetBody({
             </div>
           </div>
         </PageWordsProvider>
-      </SurfaceProvider>
+      </TooltipsProvider>
     </div>
   );
 }

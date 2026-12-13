@@ -1,15 +1,12 @@
 import { useHeldThroughAnswer } from "@legion/design/components/held-press";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { badgeLow, badgePrimary } from "@legion/design/theme/classes";
-import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 import { usersQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import { pageLabelChip, pagePaneBg } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import {
   type AskHandOnWrite,
@@ -197,8 +194,8 @@ function HandOnControl({
     page === null
       ? `${tone.bg} ${tone.text}`
       : waitingOn === ""
-        ? `${pagePaneBg} ${pageQuietText}`
-        : pageLabelChip;
+        ? "bg-surface text-text-muted"
+        : "border-border bg-surface text-text-muted";
   // Who the ask waits on, in the badge. Where a host hands `marks` it is one inline item, as the
   // words were one text, so the flex badge keeps the space before the login.
   const askedOf =
@@ -216,7 +213,7 @@ function HandOnControl({
   // (`badgeSelectPageTrigger`).
   return (
     <div
-      className={`mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 type-meta ${page === null ? textMutedOnSurface : pageQuietText}`}
+      className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 type-meta text-text-muted"
     >
       {/* The wrapper is the tap target with the focus ring, and the badge inside it is the
           list's trigger. */}

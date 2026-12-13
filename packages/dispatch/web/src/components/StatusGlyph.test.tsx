@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
 import { issueStatuses, statusText } from "../features/project/board-model";
-import { pageStatusDoneText, pageStatusIdleText, pageStatusProgressText } from "../theme/classes";
 import { StatusGlyph } from "./StatusGlyph";
 import { statusGlyph, statusGlyphElement, statusTone } from "./status-glyph";
 
@@ -22,15 +21,15 @@ const GROUPS: readonly [
   shapes: (string | null)[][],
   tone: string,
 ][] = [
-  ["done", "✓", TICK, pageStatusDoneText],
-  ["in_progress", "◐", HALF, pageStatusProgressText],
-  ["testing", "◐", HALF, pageStatusProgressText],
-  ["needs_review", "◐", HALF, pageStatusProgressText],
-  ["triage", "○", RING, pageStatusIdleText],
-  ["backlog", "○", RING, pageStatusIdleText],
-  ["icebox", "○", RING, pageStatusIdleText],
-  ["todo", "○", RING, pageStatusIdleText],
-  ["retro", "○", RING, pageStatusIdleText],
+  ["done", "✓", TICK, "text-success"],
+  ["in_progress", "◐", HALF, "text-progress"],
+  ["testing", "◐", HALF, "text-progress"],
+  ["needs_review", "◐", HALF, "text-progress"],
+  ["triage", "○", RING, "text-text-muted"],
+  ["backlog", "○", RING, "text-text-muted"],
+  ["icebox", "○", RING, "text-text-muted"],
+  ["todo", "○", RING, "text-text-muted"],
+  ["retro", "○", RING, "text-text-muted"],
 ];
 
 /** What a drawn mark shows a reader and assistive technology. */
@@ -48,7 +47,7 @@ function markOf(svg: Element | null | undefined) {
     sized: svg?.classList.contains("size-[1em]"),
     tag: svg?.tagName.toLowerCase(),
     text: svg?.textContent,
-    tone: [pageStatusDoneText, pageStatusIdleText, pageStatusProgressText].filter((tone) =>
+    tone: ["text-success", "text-text-muted", "text-progress"].filter((tone) =>
       svg?.classList.contains(tone)
     ),
   };
@@ -102,7 +101,7 @@ test("a status Dispatch does not know draws the empty ring, named by the status 
       name: "blocked",
       role: "img",
       shapes: RING,
-      tone: [pageStatusIdleText],
+      tone: ["text-text-muted"],
     });
   } finally {
     view.unmount();

@@ -7,7 +7,7 @@
 
 /** The box both forms stand in: a 44 px tap target, 32 px from `md`, its content in one row
  *  centred on the box's height. Whether the box keeps its width is each form's own: the icon-only
- *  one always does. Under `SurfaceProvider`, a value wraps and its box narrows to the line.
+ *  one always does. Without tooltips, a value wraps and its box narrows to the line.
  *  `css/controls.css` names the drawn height `--copy-box`, which an app can use to align
  *  neighbouring content. A change to the height here changes that value too. */
 export const copyBoxClassName = "inline-flex min-h-11 items-center rounded-lg md:min-h-8";

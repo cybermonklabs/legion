@@ -11,7 +11,7 @@ An app's own guide holds its product rules: Dispatch's are `packages/dispatch/AG
 
 - The package imports no product code: no `@legion/contracts`, `@legion/proof-editor`, `@legion/dispatch-e2e`, `@legion/cipher-client` or `@legion/envoy-client`, no relative path into `dispatch`, `envoy`, `cipher`, `cipher-client` or `envoy-client`, and no editor stack.
   The override for `packages/design/**` in `biome.json` refuses each of these imports.
-  An app gives the package its own values through `configureDesign` (`config.ts`), the keymap's `KeymapScopes` and the surface looks (`components/surface.tsx`).
+  An app gives the package its own values through `configureDesign` (`config.ts`), the keymap's `KeymapScopes` and the tooltip switch (`components/surface.tsx`).
 
 - The tests are in `tests/`, beside a source-only `src/`.
   A test helper that an app's tests import too is in `testing/`.

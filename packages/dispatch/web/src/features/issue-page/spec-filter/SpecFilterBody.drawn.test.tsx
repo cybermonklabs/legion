@@ -38,7 +38,6 @@ import type {
   IssueDetails,
 } from "../../../api/types";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
-import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
@@ -1766,7 +1765,7 @@ test("a cell or a link inside a statement takes the focus, its look and Details 
       }),
     ]
   );
-  const looksFocused = (id: string) => rowOf(view, id).className.includes(pageFocusedRow);
+  const looksFocused = (id: string) => rowOf(view, id).hasAttribute("data-selected");
   try {
     act(() => rowOf(view, "spec#b-r1").focus());
     expect(looksFocused("spec#b-r1")).toBe(true);
@@ -2093,7 +2092,7 @@ test("a press on a link inside a statement leaves every statement as drawn until
   const { read, view } = drawBody(
     issueTree([statement("r1"), statement("r2", { text: linked, tree: displayTree(linked) })])
   );
-  const looksFocused = (id: string) => rowOf(view, id).className.includes(pageFocusedRow);
+  const looksFocused = (id: string) => rowOf(view, id).hasAttribute("data-selected");
   try {
     act(() => rowOf(view, "spec#b-r1").focus());
     expect(looksFocused("spec#b-r1")).toBe(true);
@@ -2377,7 +2376,7 @@ test("a press on a decision's cell or away from it changes what the body draws o
     ]
   );
   const whole = () => view.container.querySelector("[data-spec-whole-answer]")?.textContent;
-  const looksFocused = () => rowOf(view, "spec#b-r1").className.includes(pageFocusedRow);
+  const looksFocused = () => rowOf(view, "spec#b-r1").hasAttribute("data-selected");
   try {
     act(() => rowOf(view, "spec#b-r1").focus());
     const cell = view.container.querySelector<HTMLElement>("[data-spec-cell]");
@@ -2504,7 +2503,7 @@ test("a drag over an unfocused statement's words gives it the focus and moves no
       { offset: 8, target: words },
       { keys: "[/MouseLeft]", target: words },
     ]);
-    await waitFor(() => expect(tall.className).toContain(pageFocusedRow));
+    await waitFor(() => expect(tall).toHaveAttribute("data-selected"));
     expect(tall).toHaveFocus();
     expect(window.getSelection()?.toString()).toBe("The page");
     page.resize(tall);
@@ -2708,7 +2707,7 @@ test("a placing after the press counts as where the held statement stands", asyn
     const bullet = pressed.querySelector<HTMLElement>(":scope > span");
     if (bullet === null) throw new Error("the statement draws no bullet");
     await user.click(bullet);
-    await waitFor(() => expect(pressed.className).toContain(pageFocusedRow));
+    await waitFor(() => expect(pressed).toHaveAttribute("data-selected"));
     expect(top).toBe(39);
     page.resize(document.body);
     expect(page.scrolledBy(), "the hold scrolled the page back over the placing").toEqual([-24]);

@@ -17,8 +17,6 @@ import { projectArchitectureSourcesQuery } from "../../api/queries";
 import type { IssueComponents, IssueDetails } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pageFailedText, pageLabelChip, pageWaitingChip } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
@@ -163,7 +161,7 @@ export function IssueComponentsLine({
   // component is the page's label chip, a retired one its waiting chip, the one warning here;
   // what qualifies the set is quiet words, the issue it is inherited from a link in the ink, and
   // a refused save the failed red.
-  const quiet = page === null ? textMutedOnSurface : pageQuietText;
+  const quiet = textMutedOnSurface;
   const write = useIssueComponents(issue);
   const refusal = write.stopped ? null : write.error;
   useDetailsRefusal(refusal);
@@ -172,7 +170,7 @@ export function IssueComponentsLine({
       <span className={`${part} type-meta ${quiet}`} {...page?.pageChrome}>
         {page?.CONTROL_LABELS.components_inherited_from ?? "inherited from"}{" "}
         <Link
-          className={`dispatch-inline-link underline ${page === null ? `${linkText} ${linkHoverText}` : `${pageInkText} ${value}`}`}
+          className={`dispatch-inline-link underline ${page === null ? `${linkText} ${linkHoverText}` : `text-text ${value}`}`}
           to={buildIssuePath({ key: components.inherited_from, kind: "issue" })}
           {...page?.authorText}
         >
@@ -194,7 +192,7 @@ export function IssueComponentsLine({
   const chips = [
     ...(components.ids ?? []).map((id) => (
       <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
+        className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : "border-border bg-surface text-text-muted"}`}
         data-component-chip={limit === undefined ? undefined : ""}
         hidden={drawnChips?.has(id) === false}
         key={id}
@@ -209,7 +207,7 @@ export function IssueComponentsLine({
         content={tooltips ? `${id} is no longer in the project's architecture model` : undefined}
       >
         <span
-          className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
+          className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : "border-attention bg-attention-tint text-attention"}`}
           data-component-chip={limit === undefined ? undefined : ""}
           hidden={drawnChips?.has(id) === false}
           {...page?.pageChrome}
@@ -230,7 +228,7 @@ export function IssueComponentsLine({
   ];
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-2 type-body ${page === null ? textSecondaryOnSurface : inDetails ? pageInkText : pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 type-body ${page === null ? textSecondaryOnSurface : inDetails ? "text-text" : "text-text-muted"}`}
       data-testid="issue-components"
     >
       {page === null || inDetails ? null : (
@@ -331,7 +329,7 @@ export function IssueComponentsLine({
       )}
       {write.error === null ? null : (
         <span
-          className={`${value} type-meta ${page === null ? dangerText : pageFailedText}`}
+          className={`${value} type-meta ${dangerText}`}
           role="alert"
           {...page?.authorText}
         >

@@ -22,7 +22,6 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { newestAttempt } from "../agents/exchange-delivery";
 import type { AskPalette } from "../ask-body/ask-text";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -130,15 +129,15 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
   return (
     <li className="space-y-1" data-thread-entry={entry.id}>
       <Row>
-        <p className={`type-meta ${pageQuietText}`} {...pageChrome}>
-          <span className={`font-medium ${pageMutedText}`} {...authorText}>
+        <p className="type-meta text-text-muted" {...pageChrome}>
+          <span className="font-medium text-text-muted" {...authorText}>
             {text.author(entry.author)}
           </span>
           {" · "}
           <Timestamp at={entry.created_at} />
         </p>
       </Row>
-      <div className={`type-body ${pageInkText}`}>
+      <div className="type-body text-text">
         <RowText markdown={entry.body} source={source} tabStops tree={entry.tree} />
       </div>
     </li>
@@ -156,7 +155,7 @@ function ThreadLink({ to }: { to: string }): ReactNode {
     const record = buildIssuePath({ key: own[1] ?? "", kind: "threads", record: own[2] ?? "" });
     return (
       <Link
-        className={`type-meta font-medium underline ${pageMutedText}`}
+        className="type-meta font-medium text-text-muted underline"
         to={record}
         {...pageChrome}
       >
@@ -165,7 +164,7 @@ function ThreadLink({ to }: { to: string }): ReactNode {
     );
   }
   return (
-    <Link className={`type-meta font-medium underline ${pageMutedText}`} to={to} {...pageChrome}>
+    <Link className="type-meta font-medium text-text-muted underline" to={to} {...pageChrome}>
       {DASHBOARD_WORDS.thread_link}
     </Link>
   );

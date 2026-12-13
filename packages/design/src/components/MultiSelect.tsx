@@ -19,7 +19,7 @@ import { focusLost } from "./focus-place";
 import { heldPress } from "./held-press";
 import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
 import { type PanelDismissal, scrollToShow, shownSpan } from "./panel-geometry";
-import { useSurface } from "./surface";
+import { useTooltips } from "./surface";
 import { TruncatedText } from "./TruncatedText";
 
 function fold(value: string | undefined): string {
@@ -159,11 +159,7 @@ interface SharedProps {
   readonly searchInputRef?: Ref<HTMLInputElement>;
   /** Visible hint when the search label does not describe the format of a typed value. */
   readonly searchPlaceholder?: string;
-  /** How much room the trigger takes (`controlPadding`): the page's size, which the page passes.
-   *  The default trigger without `SurfaceProvider` takes the comfortable size. A
-   *  `triggerClassName` draws a host's own look, and the size passed with it is added to it, so a
-   *  host's trigger is sized as the page's other controls are; one passed without a size keeps
-   *  the room it writes itself. */
+  /** The trigger's control size; a custom trigger without one keeps its own room. */
   readonly size?: ControlSize;
   /** A multi-select trigger's accessible name in place of its text; a single pick's trigger's
    *  name starts with it in place of `label`, before what the trigger shows. */
@@ -280,13 +276,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     props.mode !== "single" ? props.selected : props.value === undefined ? [] : [props.value];
   const id = useId();
   const panelId = `${id}-panel`;
-  const ON_PAGE = useSurface()?.multiSelect;
-  const tooltips = ON_PAGE === undefined;
+  const tooltips = useTooltips();
   const trigger =
     triggerClassName === undefined
-      ? tooltips
-        ? `rounded-control border border-border bg-surface-hover type-body font-semibold text-text-muted ${controlPadding[size ?? "comfortable"]}`
-        : ON_PAGE.trigger
+      ? `rounded-control border border-border bg-surface-hover type-body font-semibold text-text-muted ${controlPadding[size ?? "comfortable"]}`
       : size === undefined
         ? triggerClassName
         : `${controlPadding[size]} ${triggerClassName}`;
@@ -722,13 +715,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // the selected card's border in place of the resting one, never both on one element.
   const rowShapeClassName =
     "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left type-body last:border-b-0";
-  const rowBaseClassName = `${rowShapeClassName} ${tooltips ? "border-border" : ON_PAGE.rowBorder}`;
+  const rowBaseClassName = `${rowShapeClassName} border-border`;
   const rowClassName = (active: boolean) =>
-    tooltips
-      ? `${rowShapeClassName} text-text hover:bg-surface-hover ${
-          active ? "bg-surface-hover border-accent" : "border-border"
-        }`
-      : `${rowBaseClassName} ${ON_PAGE.rowText} ${ON_PAGE.rowHover} ${active ? ON_PAGE.rowActive : ""}`;
+    `${rowShapeClassName} text-text hover:bg-surface-hover ${
+      active ? "bg-surface-hover border-accent" : "border-border"
+    }`;
   // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,
   // ticked where its value is picked, and then its words.
   const rowWords = (picked: boolean, words: string) => (
@@ -738,7 +729,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         className={
           single
             ? "w-4 shrink-0 text-center"
-            : `grid size-4 shrink-0 place-items-center rounded-control border type-meta leading-none ${tooltips ? "border-border-strong" : ON_PAGE.checkbox}`
+            : "grid size-4 shrink-0 place-items-center rounded-control border border-border-strong type-meta leading-none"
         }
       >
         {picked ? "✓" : ""}
@@ -795,22 +786,26 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           return;
         }
         let closing: ListClosing;
-        switch (details.reason) {
-          case "escape-key":
-            closing = "escape";
-            break;
-          case "trigger-press":
-            closing = "trigger";
-            break;
-          case "outside-press":
-            closing = "press";
-            break;
-          case "imperative-action":
-          case "focus-out":
-            closing = "tab";
-            break;
-          default:
-            closing = "gone";
+        if (details.panelDismissal !== undefined) {
+          closing = details.panelDismissal;
+        } else {
+          switch (details.reason) {
+            case "escape-key":
+              closing = "escape";
+              break;
+            case "trigger-press":
+              closing = "trigger";
+              break;
+            case "outside-press":
+              closing = "press";
+              break;
+            case "imperative-action":
+            case "focus-out":
+              closing = "tab";
+              break;
+            default:
+              closing = "gone";
+          }
         }
         lastClosingRef.current = closing;
         onOpenChange(false, closing);
@@ -874,7 +869,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         <PopoverPopup
           anchor={triggerRef}
           align="start"
-          className={`max-h-[min(18rem,var(--available-height))] w-64 max-w-[calc(100vw-var(--space-4))] overflow-auto rounded-card p-0 ${tooltips ? "border-border bg-surface text-text" : ON_PAGE.panel}`}
+          className="max-h-[min(18rem,var(--available-height))] w-64 max-w-[calc(100vw-var(--space-4))] overflow-auto rounded-card border-border bg-surface p-0 text-text"
+          heightCapRem={18}
           closeOnTabExit
           closeOnOutsidePointerDown
           data-anchored-panel=""
@@ -886,7 +882,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           style={{ overflowAnchor: single ? undefined : "none" }}
         >
           <div
-            className={`sticky top-0 border-b border-border p-2 ${tooltips ? "bg-surface" : ON_PAGE.panel}`}
+            className="sticky top-0 border-b border-border bg-surface p-2"
             ref={attachHead}
           >
             <FieldControl
@@ -898,7 +894,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               aria-invalid={searchInvalid || undefined}
               aria-label={searchLabel}
               {...marks?.search}
-              className={`block min-h-11 ${tooltips ? "" : ON_PAGE.search}`}
+              className="block min-h-11"
               disabled={disabled}
               onChange={(event) => {
                 // A word typed moves the reader on from the option the list opened on, which is
@@ -931,7 +927,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               <Button
                 aria-disabled="true"
                 aria-selected={isPicked(visibleDisabledOption.value)}
-                className={`${rowBaseClassName} ${tooltips ? "text-text-muted" : ON_PAGE.empty}`}
+                className={`${rowBaseClassName} text-text-muted`}
                 onMouseDown={(event) => event.preventDefault()}
                 role="option"
                 type="button"
@@ -963,7 +959,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   {rowWords(isSelected, label)}
                   {detail === undefined ? null : (
                     <span
-                      className={`shrink-0 type-meta tabular-nums ${tooltips ? "text-text-muted" : ON_PAGE.detail}`}
+                      className="shrink-0 type-meta tabular-nums text-text-muted"
                     >
                       {detail}
                     </span>
@@ -972,7 +968,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               );
             })}
             {showsEmpty ? (
-              <p className={`px-3 py-2 type-body ${tooltips ? "text-text-muted" : ON_PAGE.empty}`}>
+              <p className="px-3 py-2 type-body text-text-muted">
                 {emptyMessage}
               </p>
             ) : null}
@@ -997,7 +993,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           </div>
           {error === null ? null : (
             <p
-              className={`border-t px-3 py-2 type-body ${tooltips ? "border-border text-danger" : ON_PAGE.failure}`}
+              className="border-t border-border px-3 py-2 type-body text-danger"
               id={errorId}
               role="alert"
             >
@@ -1006,11 +1002,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           )}
           {props.mode === "single" || !drawsFoot ? null : (
             <div
-              className={`sticky bottom-0 border-t border-border p-2 ${tooltips ? "bg-surface" : ON_PAGE.panel}`}
+              className="sticky bottom-0 border-t border-border bg-surface p-2"
               ref={footRef}
             >
               <Button
-                className={`min-h-11 w-full rounded-control px-3 py-2 type-body font-medium ${tooltips ? "bg-surface-hover text-text" : ON_PAGE.clear}`}
+                className="min-h-11 w-full rounded-control bg-surface-hover px-3 py-2 type-body font-medium text-text"
                 disabled={disabled}
                 {...heldPress(selected.length === 0, () => {
                   // Clear keeps active the option it finds active, which it shows whole once the

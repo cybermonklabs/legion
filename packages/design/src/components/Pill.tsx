@@ -5,9 +5,9 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
-import { type SurfaceLooks, useSurface } from "./surface";
+import { useTooltips } from "./surface";
 
-export type PillTone = keyof SurfaceLooks["pill"]["tones"];
+export type PillTone = "label" | "selected-label" | "status";
 
 const pillTones: Record<PillTone, string> = {
   label: `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`,
@@ -22,29 +22,15 @@ const pillTones: Record<PillTone, string> = {
 export const pillShapeClassName =
   "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap";
 
-/** The pill's full class string, for a host that must stay one interactive element (a parent
- *  link with a border) while looking identical - a border on a wrapper around a `Pill` would
- *  outline a bigger shape than the fill. A host's supplied `looks` draws the tone in that
- *  surface's colours, in the shape that wraps; without them the pill uses its neutral tones.
- *  `wraps` draws that shape in either set of colours and defaults to true for supplied looks.
- *
- *  The `wraps` branch below draws a value that must be read whole (a label or a claim's holder):
- *  it keeps `max-w-full`, wraps and breaks anywhere, and neither keeps its width nor holds its
- *  line. `pillShapeClassName` is the non-wrapping shape. Every pill under `SurfaceProvider` uses
- *  the wrapping branch, as does every claim (`ClaimChip`), whose age moves under its holder
- *  where the two do not fit on one line. On one line its corners have the full radius.
- *  On more than one (`wrapped`, `usePillWrapped`), its corners are 8 px (`rounded-lg`):
- *  the full radius of a multi-line box draws an oval that leaves the end lines outside its fill. */
 export function pillClassName(
   tone: PillTone,
-  looks: SurfaceLooks["pill"] | null = null,
-  wraps = looks !== null,
+  wraps = false,
   wrapped = false
 ): string {
   const shape = wraps
     ? `inline-flex min-w-0 max-w-full flex-wrap items-center ${wrapped ? "rounded-lg" : "rounded-full"} px-2 py-1 text-xs font-medium [overflow-wrap:anywhere]`
     : pillShapeClassName;
-  return `${shape} ${looks === null ? pillTones[tone] : looks.tones[tone]}`;
+  return `${shape} ${pillTones[tone]}`;
 }
 
 /**
@@ -97,11 +83,11 @@ export function Pill({
   className?: string;
   tone?: PillTone;
 }): ReactNode {
-  const surface = useSurface();
-  const { ref, wrapped } = usePillWrapped(surface !== null);
+  const wraps = !useTooltips();
+  const { ref, wrapped } = usePillWrapped(wraps);
   return (
     <span
-      className={`${pillClassName(tone, surface?.pill ?? null, surface !== null, wrapped)} ${className ?? ""}`}
+      className={`${pillClassName(tone, wraps, wrapped)} ${className ?? ""}`}
       ref={ref}
     >
       {children}
@@ -120,13 +106,11 @@ export function LabelPill({
 }
 
 export function StatusPill({ children }: { children: ReactNode }): ReactNode {
-  const surface = useSurface();
   return (
     <Pill className="gap-1.5 font-semibold tracking-wide uppercase" tone="status">
-      {/* The surface supplies the dot's neutral colour; the adjacent word names the state. */}
       <span
         aria-hidden="true"
-        className={`size-1.5 rounded-full ${surface === null ? statusPillDot : surface.pill.statusDot}`}
+        className={`size-1.5 rounded-full ${statusPillDot}`}
       />
       {children}
     </Pill>

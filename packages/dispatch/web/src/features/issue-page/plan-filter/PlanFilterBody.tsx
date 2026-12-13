@@ -21,13 +21,6 @@ import {
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { artifactBlocksQuery } from "../../../api/queries";
-import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
 import {
   type KnownReferences,
   namesBlockByLine,
@@ -298,7 +291,7 @@ export function PlanFilterBody({
           <Chip
             hooks={{ "data-plan-view": "chart" }}
             onClick={() => show(false)}
-            pageShape="pill"
+            wraps
             selected={!steps}
           >
             <span {...pageChrome}>{PLAN_WORDS.chart}</span>
@@ -306,7 +299,7 @@ export function PlanFilterBody({
           <Chip
             hooks={{ "data-plan-view": "steps" }}
             onClick={() => show(true)}
-            pageShape="pill"
+            wraps
             selected={steps}
           >
             <span {...pageChrome}>{PLAN_WORDS.steps}</span>
@@ -399,7 +392,7 @@ function cycleIds(tasks: readonly TreeNode[]): string {
 function CycleLine({ cycle, inChart = false }: { cycle: PlanCycle; inChart?: boolean }): ReactNode {
   return (
     <Row
-      className={`mb-2 flex min-w-0 flex-wrap items-baseline gap-x-2 type-body ${pageMutedText}`}
+      className="mb-2 flex min-w-0 flex-wrap items-baseline gap-x-2 type-body text-text-muted"
       data-plan-cycle=""
     >
       <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
@@ -469,7 +462,7 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
     </span>
   ) : (
     <Link
-      className={`dispatch-inline-link min-w-0 break-words underline decoration-border underline-offset-2 ${pageMutedText}`}
+      className="dispatch-inline-link min-w-0 break-words type-body text-text-muted underline decoration-border underline-offset-2"
       {...(inChart ? { tabIndex: -1 } : {})}
       to={href}
       {...line.marks}
@@ -485,7 +478,7 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
 const CHART_COLUMNS = "grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]";
 
 /** A column heading, in the prototype's `.cap`. */
-const CAP = `type-meta font-semibold ${pageQuietText}`;
+const CAP = "type-meta font-semibold text-text-muted";
 
 /** The focused row keeps a visible interaction mark as well as the sheet's hover fill.
  *  A narrow card also keeps the sheet focus ring. */
@@ -845,7 +838,7 @@ function PlanChart({
 
   return (
     <div
-      className={`relative min-w-0 rounded-card border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
+      className="relative min-w-0 rounded-card border border-border bg-bg pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0"
       data-plan-chart=""
       ref={chart}
     >
@@ -950,7 +943,7 @@ function CycleRow({
     <Row
       {...TREE_ITEM}
       aria-level={1}
-      className={`border-t px-4 pt-2 outline-none max-[761px]:border-0 max-[761px]:px-0 ${pageLineBorder} ${
+      className={`border-t border-border px-4 pt-2 outline-none max-[761px]:border-0 max-[761px]:px-0 ${
         focused ? FOCUSED : ""
       }`}
       data-node-id={task.id}
@@ -1101,7 +1094,7 @@ function BarRow({
     <Row
       {...TREE_ITEM}
       aria-level={1}
-      className={`${CHART_COLUMNS} min-h-14 items-center border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-2 max-[761px]:gap-y-1 max-[761px]:rounded-card max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-text-muted max-[761px]:px-3 max-[761px]:py-2 ${pageLineBorder} ${
+      className={`${CHART_COLUMNS} min-h-14 items-center border-t border-border outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-2 max-[761px]:gap-y-1 max-[761px]:rounded-card max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-text-muted max-[761px]:px-3 max-[761px]:py-2 ${
         focused ? FOCUSED : ""
       }`}
       data-node-id={task.id}
@@ -1116,7 +1109,7 @@ function BarRow({
     >
       <div className="min-w-0 px-4 py-2 max-[761px]:contents">
         <p
-          className={`type-prose break-words ${pageInkText} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full`}
+          className="type-prose break-words text-text max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full"
           data-node-words=""
           {...line.marks}
         >
@@ -1124,7 +1117,7 @@ function BarRow({
           {line.words}
         </p>
         <p
-          className={`mt-px flex min-w-0 flex-wrap gap-x-2 type-meta ${pageQuietText} max-[761px]:contents`}
+          className="mt-px flex min-w-0 flex-wrap gap-x-2 type-meta text-text-muted max-[761px]:contents"
           data-plan-facts=""
         >
           <span data-plan-no-size="" {...pageChrome}>
@@ -1163,7 +1156,7 @@ function BarRow({
           const href = one.route === undefined ? undefined : referenceHref(one.route);
           // The box draws its border and padding once. Its link stretches over that whole box,
           // so pressing an edge follows the statement rather than focusing the containing row.
-          const look = `min-w-0 rounded-control border px-2 type-meta font-semibold text-text [overflow-wrap:anywhere] ${pageHairBorder}`;
+          const look = "min-w-0 rounded-control border border-border px-2 type-meta font-semibold text-text [overflow-wrap:anywhere]";
           return href === undefined ? (
             <span className={look} data-plan-serve="" key={one.key} {...authorText}>
               {one.line}

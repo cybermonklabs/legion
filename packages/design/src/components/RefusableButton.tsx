@@ -1,6 +1,6 @@
 import { type MouseEventHandler, type ReactNode, useId } from "react";
 import { Button, type ButtonVariant } from "./Button";
-import { useSurface } from "./surface";
+import { useTooltips } from "./surface";
 
 /** The `Button` variant each look draws: the sheet's own recipes (`recipes.ts`), refused or not,
  *  since `Button` paints `aria-disabled` and `disabled` alike. */
@@ -72,12 +72,11 @@ export function RefusableButton({
    *  `packages/dispatch/web/src/features/ask-body/ask-text.tsx`). */
   readonly wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
-  const surface = useSurface();
-  const tooltips = surface === null;
+  const tooltips = useTooltips();
   const ownReasonId = useId();
   const reasonId = refusal === null ? undefined : (refusalShownBy ?? ownReasonId);
   const description = [reasonId, describedBy].filter((id) => id !== undefined).join(" ");
-  const hostLook = lookClassName ?? (surface === null ? "" : surface.refusableButton[look]);
+  const hostLook = lookClassName ?? "";
   return (
     <>
       <Button

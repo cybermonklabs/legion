@@ -427,9 +427,8 @@ const ROW_REFERENCE = "data-row-reference";
  *  puts back where the reference is read as ambiguous since (`linkRowReferences`). */
 const ROW_WRITTEN = "data-row-written";
 
-/** A link the page draws in its words' own ink: underlined in the bullets' grey, as `styles.css`
- *  draws a link in a node's drawn words. */
-export const ROW_LINK = "underline decoration-page-bullet underline-offset-[3px]";
+/** Inline references retain their underline independently of their inherited text colour. */
+export const ROW_LINK = "underline decoration-border-strong underline-offset-[3px]";
 
 /** Writes `element`'s words, and for an issue its status mark before its key, on one line, with
  *  its key, its status's words and its title as its accessible name, as a link to an issue reads
