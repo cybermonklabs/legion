@@ -3165,6 +3165,28 @@ tells nothing: that completion decides the issue.
   no fact, and none of an event not yet applied. A recreated consumer's delivery of its last
   applied message reads 1 and stands outside the rate, although JetStream did hand the fact over
   twice.
+- **`intake: an issue fact at or below its unrecorded issue's applied sequence left the issue as it
+  was`** (an info line with `event_id`, `issue`, `seq`, `applied`, `subject`, `stream_seq` and
+  `delivery_seq`, or `replay` in place of `delivery_seq`). An issue event, or Dispatch's view
+  prepared in its place, of an issue the daemon records nothing of reached intake at or below the
+  sequence of the newest issue event or view of it the daemon had applied: `seq` is its sequence in
+  the issue's log and `applied` that newest one's (`dispatch_issues.applied_seq`). An event at
+  `applied` or below, and a view below it or with no sequence, would set the issue back to what
+  Dispatch said before. So intake gave an event to every handler marked outdated. The copy of
+  Dispatch's issues refused the older reading by its own sequence checks; the workflow still
+  retired the status set-backs the event supersedes and took its cue for the steps that wait on
+  the issue; admission still observed it for the rank (at most one more rank read) and applied
+  the preparation's fresh re-reads of queued roots' chains. Neither recorded a child or a root,
+  queued a handover or woke anybody. A view reached no handler. The message was acknowledged or,
+  on a replay, the give-up closed as applied. Two sources are common. The daemon's own status
+  write of an unrecorded issue, such as the controller's `set_status` to backlog or icebox,
+  applies Dispatch's answer as a view at the write's sequence, and the write's own event then
+  comes back through the consumer at that same sequence: one line per such write.
+  And a JetStream redelivery, or the replay of a give-up, of an event whose first handling failed,
+  delivered once the issue's next event had applied. The line asks nothing of an operator. An
+  answer, comment, ask, claim or result of the issue is no issue event and never writes it. An
+  issue the daemon records writes it neither: its record's own sequence fences an older event in
+  each handler.
 - **`webhook App missing on <repo>: <reason>`** in `legion state` (its entry in
   `repositories.withoutWebhookApp` in `--json`). Dispatch's GitHub App, the Envoy App whose
   webhook carries GitHub's events, is not known to be installed on a repository a live record
