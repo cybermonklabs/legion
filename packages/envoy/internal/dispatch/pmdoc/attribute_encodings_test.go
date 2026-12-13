@@ -190,13 +190,18 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 				}
 			}
 			got := make(map[string]string)
+			writtenTrees := make(map[string]*Node)
+			record := func(prefix string, tree *Node) {
+				recordAttributeTree(t, got, prefix, tree)
+				writtenTrees[prefix] = tree
+			}
 			switch input.Source {
 			case "corpus":
 				tree, err := parseAttributeMarkdown(string(data), "b")
 				if err != nil {
 					got["refusal"] = err.Error()
 				} else {
-					recordAttributeTree(t, got, "", tree)
+					record("", tree)
 				}
 			case "corpus-display":
 				for _, mode := range []struct {
@@ -205,7 +210,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 				}{{"latest", DisplayLatest}, {"version", DisplayVersion}, {"body", DisplayBody}} {
 					tree := ReadForDisplay(string(data), mode.mode)
 					got[mode.name+".display_json"] = attributeJSON(t, tree.toDisplayJSON())
-					recordAttributeTree(t, got, mode.name+".", tree)
+					record(mode.name+".", tree)
 				}
 			case "fixtures.json", "browser-attributes.json":
 				doc := crdt.New(crdt.WithClientID(2)) // Browser updates are written by client 1.
@@ -213,7 +218,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 					t.Fatal(err)
 				}
 				tree := readAttributeTree(t, doc)
-				recordAttributeTree(t, got, "", tree)
+				record("", tree)
 				recordAttributeEdits(t, got, doc, tree)
 			case "in-memory-ygo":
 				idx := slices.IndexFunc(built, func(row builtAttributeInput) bool { return row.name == input.Name })
@@ -222,7 +227,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 				}
 				seenBuilt[input.Name] = true
 				row, tree := built[idx], trees[input.Name]
-				recordAttributeTree(t, got, "", tree)
+				record("", tree)
 				if row.compareTo != "" {
 					other := trees[row.compareTo]
 					got["equal_to:"+row.compareTo] = fmt.Sprint(tree.Equal(other))
@@ -268,6 +273,18 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 					t.Errorf("%s: missing field %s", input.Name, field)
 					continue
 				}
+				// The retired writer's bytes stay as evidence: they are main's own writing, which some
+				// rows' trees only hold in part (an absent level or rowspan the reader defaults, a column
+				// width Markdown has no syntax for). Any other writing must read back as the tree.
+				if prefix, markdown := strings.CutSuffix(field, "markdown"); markdown {
+					if attributeRecordedBytes(input.Fields[field], actual) {
+						continue
+					}
+					if err := attributeMarkdownReadback(actual, writtenTrees[prefix], input.Source, prefix); err != nil {
+						t.Errorf("%s: field %s: %v", input.Name, field, err)
+					}
+					continue
+				}
 				want := input.Fields[field]
 				if digest, hashed := strings.CutPrefix(want, "sha256:"); hashed {
 					if head := attributeEncodingSHA256([]byte(actual)); head != digest {
@@ -306,6 +323,75 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		if err := os.WriteFile(path, output.Bytes(), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func attributeRecordedBytes(want, actual string) bool {
+	if digest, hashed := strings.CutPrefix(want, "sha256:"); hashed {
+		return attributeEncodingSHA256([]byte(actual)) == digest
+	}
+	return actual == want
+}
+
+func attributeMarkdownReadback(markdown string, tree *Node, source, prefix string) error {
+	var back *Node
+	var err error
+	if source == "corpus-display" {
+		var mode DisplayMode
+		switch prefix {
+		case "latest.":
+			mode = DisplayLatest
+		case "version.":
+			mode = DisplayVersion
+		case "body.":
+			mode = DisplayBody
+		default:
+			return fmt.Errorf("unknown display mode %q", prefix)
+		}
+		back = ReadForDisplay(markdown, mode)
+	} else {
+		back, err = parseAttributeMarkdown(markdown, "b")
+		if err != nil {
+			return fmt.Errorf("read written markdown: %w", err)
+		}
+	}
+	if difference := readDifference(asWritten(tree), back, skip{}); difference != "" {
+		return fmt.Errorf("written markdown changes the recorded tree: %s", difference)
+	}
+	return nil
+}
+
+func TestAttributeMarkdownReadbackKeepsWrittenAttributes(t *testing.T) {
+	t.Parallel()
+	tree, err := parseAttributeMarkdown(":::callout{#note kind=\"note\" title=\"kept\"}\nText.\n:::\n", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, _, _, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped := strings.Replace(markdown, ` title="kept"`, "", 1)
+	if dropped == markdown {
+		t.Fatal("the writer did not write the title used by the control")
+	}
+	for _, policy := range []struct{ source, prefix string }{
+		{"corpus", ""},
+		{"fixtures.json", ""},
+		{"browser-attributes.json", ""},
+		{"in-memory-ygo", ""},
+		{"corpus-display", "latest."},
+		{"corpus-display", "version."},
+		{"corpus-display", "body."},
+	} {
+		t.Run(policy.source+"/"+policy.prefix, func(t *testing.T) {
+			if err := attributeMarkdownReadback(markdown, tree, policy.source, policy.prefix); err != nil {
+				t.Fatalf("the written title did not read back: %v", err)
+			}
+			if err := attributeMarkdownReadback(dropped, tree, policy.source, policy.prefix); err == nil || !strings.Contains(err.Error(), "title") {
+				t.Fatalf("a writer dropping the title = %v, want a title difference", err)
+			}
+		})
 	}
 }
 

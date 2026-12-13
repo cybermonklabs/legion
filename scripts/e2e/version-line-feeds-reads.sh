@@ -176,9 +176,14 @@ unset DATABASE_URL DISPATCH_TEST_DATABASE_URL
 export GOMAXPROCS=6 GOGC=60 GOFLAGS=-p=4
 FAILED=0
 vlf_step() {
-  local name=$1; shift
+  local name=$1
   local rc=0
-  "$@" > "$OUT/$name.log" 2>&1 || rc=$?
+  case $name in
+    install) bun install --cwd "$work/src" --frozen-lockfile ;;
+    engine) bash "$work/src/packages/envoy/scripts/markdown-engine.sh" "$work/src" ;;
+    build) go -C "$work/src/packages/envoy" build -o "$work/dispatch-e2e" ./cmd/dispatch ;;
+    route) python3 - "$OUT/exports.sh" "$OUT/answers.json" ;;
+  esac > "$OUT/$name.log" 2>&1 || rc=$?
   printf '%s=%s\n' "$name" "$rc" | tee -a "$OUT/statuses"
   if [ "$rc" -ne 0 ]; then FAILED=1; fi
 }
@@ -193,11 +198,11 @@ LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$OUT/pg.log" LEGION_TEST_PG_D
 db="dispatch_tcr_$(date +%s)"
 createdb -h 127.0.0.1 -p "$port" -U legion_vlf "$db"
 export DATABASE_URL="$pg_url/$db?sslmode=disable"
-vlf_step install bun install --cwd "$work/src" --frozen-lockfile
+vlf_step install
 if [ -f "$work/src/packages/envoy/scripts/markdown-engine.sh" ]; then
-  vlf_step engine bash "$work/src/packages/envoy/scripts/markdown-engine.sh" "$work/src"
+  vlf_step engine
 fi
-vlf_step build go -C "$work/src/packages/envoy" build -o "$work/dispatch-e2e" ./cmd/dispatch
+vlf_step build
 [ "$FAILED" = 0 ] || fail "setup: a step failed; see $OUT/statuses"
 cd "$work/src/packages/dispatch"
 export DISPATCH_E2E_SERVER_BIN="$work/dispatch-e2e" DISPATCH_E2E_REAL_BROKER=0
@@ -211,7 +216,7 @@ done
 grep -q 'DISPATCH_E2E_REUSE_SERVERS=1' "$OUT/exports.sh" ||
   fail "harness: harness-up.ts exited, or printed no exports within 600 s; see $OUT/harness.log"
 grep -v 'DATABASE_URL' "$OUT/exports.sh" > "$OUT/ports.txt" || true
-vlf_step route python3 - "$OUT/exports.sh" "$OUT/answers.json" <<'PYTHON_PROBE_END'
+vlf_step route <<'PYTHON_PROBE_END'
 """The probe of scripts/e2e/version-line-feeds-reads.sh, against a running Dispatch with a private
 database. The driver feeds it to python3 on standard input, with two arguments: the harness's
 exports file, whose shell-quoted DISPATCH_E2E_PORT and DATABASE_URL it reads as data, and the path
