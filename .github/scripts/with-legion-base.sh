@@ -20,8 +20,14 @@
 # .git/shallow.lock, so the fetch holds a lock in the git directory, the one
 # .github/scripts/dispatch-boundary.sh holds for the fetch of its mode script.
 #
-# Exits 2 when LEGION_BASE_SHA is unset or empty, or names no commit even after the fetch;
-# otherwise it is the command.
+# A run with no base carries the no-base fact CI_COMPARISON_KIND=none in place of LEGION_BASE_SHA
+# (edited-migrations-base.sh writes it outside Actions alone, and ci-leg.sh exports it): then this
+# script sets no NAME and runs the command as it is, and a checker that reads the fact
+# (check-daemon-api-contract.sh among #8626's readers) runs its head-only rules. The fact beside a
+# LEGION_BASE_SHA, or a CI_COMPARISON_KIND of another value, is refused: a run has its base or none.
+#
+# Exits 2 when LEGION_BASE_SHA is unset or empty without the no-base fact, when both are set, or
+# when it names no commit even after the fetch; otherwise it is the command.
 #
 # Run in the checkout: LEGION_BASE_SHA=<commit> .github/scripts/with-legion-base.sh <NAME> <command>...
 set -euo pipefail
@@ -37,6 +43,14 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$script_dir/../.."
 
 base=${LEGION_BASE_SHA:-}
+if [ -n "${CI_COMPARISON_KIND+set}" ]; then
+  if [ "$CI_COMPARISON_KIND" != none ] || [ -n "$base" ]; then
+    echo "::error::CI_COMPARISON_KIND is '$CI_COMPARISON_KIND' and LEGION_BASE_SHA is '$base': a run with no base carries CI_COMPARISON_KIND=none and no LEGION_BASE_SHA, and a run with a base carries no CI_COMPARISON_KIND" >&2
+    exit 2
+  fi
+  echo "with-legion-base.sh: no base (CI_COMPARISON_KIND=none), so $name is not set" >&2
+  exec "$@"
+fi
 if [ -z "$base" ]; then
   echo "::error::LEGION_BASE_SHA is not set, so this check has no base to compare the change with: the targets job writes the base to base.txt and the leg passes it to the tests that declare env_inherit = [\"LEGION_BASE_SHA\"]; outside CI, run bazel test with --test_env=LEGION_BASE_SHA=<commit>" >&2
   exit 2

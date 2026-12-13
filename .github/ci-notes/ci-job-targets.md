@@ -122,6 +122,9 @@ A group must check all entries from main through its head because the queue can 
 The priority check and pr-title's payload reader use that same range through .github/scripts/merge-group-entries.sh.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
+`.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
+A run with a base carries no `CI_COMPARISON_KIND`.
+`.github/scripts/with-legion-base.sh` runs its checker with the fact and no base variable, so the daemon API contract target, which inherits the fact, runs its head-only rules.
 Supporting checkers run their head-only rules, report that they compared no base and do not fetch one.
 They refuse any other value, or that fact together with an explicit base.
 
