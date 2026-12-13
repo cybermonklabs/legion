@@ -3,7 +3,7 @@ on:
   push:
     branches: [scratch/capture]
 env:
-  HEAD_SHA: 26cab20463a60574fb2be314c7703d1d0321a671
+  HEAD_SHA: c90cbd4b5c37196b33011631c391f2077e4e2d08
   ARCHIVES: //packages/envoy:smoke_image_archive //packages/envoy/infra/host/heldportwrapper:heldport_image_archive
   CANARY: //tools/runtimeids:runtimeids_lib
 jobs:
@@ -23,11 +23,27 @@ jobs:
           fetch-depth: 1
           ref: ${{ env.HEAD_SHA }}
           path: head
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: head/tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - uses: ./.github/actions/setup-bazel
         with:
           restore-cache: 'false'
       - uses: ./.github/actions/setup-bun
+      - name: Check the merged module metadata lock
+        working-directory: head
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/capture"
+          go version | tee "$RUNNER_TEMP/capture/go-version.txt"
+          TMPDIR="$RUNNER_TEMP" go run ./tools/proxyreplay/cmd/proxy-info-lock "$PWD/packages/daemon/docker/go-proxy-info.lock"
+          git diff --binary -- packages/daemon/docker/go-proxy-info.lock > "$RUNNER_TEMP/capture/go-proxy-info.patch"
+          git diff --exit-code -- packages/daemon/docker/go-proxy-info.lock
       - name: Query host_test's archive edges under the default and pulumilive configurations
+        if: ${{ !cancelled() }}
         working-directory: head
         run: |
           set -euo pipefail
