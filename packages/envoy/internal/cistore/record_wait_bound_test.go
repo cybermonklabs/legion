@@ -10,6 +10,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -23,14 +24,15 @@ import (
 // The ten read and request sites besides update arm RecordWait on the store's clock. Each call
 // stays pending a nanosecond before four seconds and takes its timeout path at four seconds.
 // The proxy holds the site's request in flight. Bus-owned request limits use a separate fake
-// which never advances, and ReadRequests reports the test's deadline to its legacy watch, so
-// those subordinate limits cannot end the held call before its store-clock bound is inspected.
+// which never advances, ReadRequests reports the test's deadline to its legacy watch, and the
+// store's jetstream requests whose context reports no deadline wait a default no test reaches
+// (newBoundRig), so those subordinate limits cannot end the held call before its store-clock
+// bound is inspected.
 // A missing bound or a real-clock bound at the site arms nothing on the store fake; a different
 // duration arms a different deadline. These fail the armed-duration assertion while the request
 // is held. That assertion sees only the timer the site arms: where the site passes its bound to a
-// callee and the callee drops it, or replaces it with a deadline of its own, the row catches that
-// only at its completion wait, which takes nothing but the end of the site's bound on the store's
-// clock (errStoreBound).
+// callee and the callee drops it, nothing ends the held call, and the row catches that only at its
+// completion wait.
 func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
@@ -223,10 +225,25 @@ func newBoundRig(t *testing.T) *boundRig {
 	}
 	fake := clocktest.New(start)
 	logs := &logtest.Buffer{}
-	writer, err := OpenWriter(conn, js, logging.NewWithWriter("writer", logs), newVerifyWatch(t), WithWriterClock(storeBoundClock{fake}))
+	writer, err := OpenWriter(conn, js, logging.NewWithWriter("writer", logs), newVerifyWatch(t), WithWriterClock(fake))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
+	// A fake's deadline context reports no deadline, and neither does a context stripped of its
+	// bound, so the jetstream package bounds a request under either by its default timeout, five
+	// seconds on the wall clock. That timeout would end a held call whose callee dropped its bound
+	// with context.DeadlineExceeded, as the site's bound does. So the store's handle is the one
+	// OpenWriter opens, with its jetstream context made again with a default no test reaches.
+	streams, err := jetstream.New(conn, jetstream.WithDefaultTimeout(time.Duration(1<<63-1)))
+	if err != nil {
+		t.Fatalf("jetstream with a parked default timeout: %v", err)
+	}
+	watch, err := streams.KeyValue(testnats.Context(t), bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("open the bucket's jetstream handle: %v", err)
+	}
+	handle := bus.NewKeyValue(writer.store.kv().Legacy(), watch, streams)
+	writer.store.kv = func() bus.KeyValue { return handle }
 	// Connect finishes its initial subject read; flush the writer's setup before a subtest
 	// freezes the proxy or takes the outbound message count.
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -235,42 +252,8 @@ func newBoundRig(t *testing.T) *boundRig {
 	return &boundRig{t: t, fake: fake, start: start, proxy: proxy, conn: conn, writer: writer, logs: logs, listener: listener}
 }
 
-// store is the writer's store, whose clock is the rig's fake (storeBoundClock).
+// store is the writer's store, whose clock is the rig's fake.
 func (r *boundRig) store() *Store { return r.writer.store }
-
-// storeBoundClock is the rig's store clock. A context its WithTimeout gives ends at its deadline
-// with errStoreBound rather than context.DeadlineExceeded, so a row tells the end of its site's
-// bound from the end of any other deadline: one a callee armed on the wall clock, or the jetstream
-// handle's default timeout that a callee which dropped its bound runs into.
-type storeBoundClock struct{ *clocktest.Fake }
-
-func (c storeBoundClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	bound, cancel := c.Fake.WithTimeoutCause(ctx, d, errStoreBound)
-	return storeBound{bound}, cancel
-}
-
-// storeBound answers errStoreBound as its Err once the fake ended it at its deadline. A context
-// derived from it takes its parent's Err, so a call that answers its context's error answers it too.
-type storeBound struct{ context.Context }
-
-func (ctx storeBound) Err() error {
-	err := ctx.Context.Err()
-	if err != nil && context.Cause(ctx.Context) == errStoreBound {
-		return errStoreBound
-	}
-	return err
-}
-
-// errStoreBound is context.DeadlineExceeded to errors.Is, which is how the code on these paths
-// reads a context's end, and a timeout as that error is.
-var errStoreBound error = storeBoundEnded{}
-
-type storeBoundEnded struct{}
-
-func (storeBoundEnded) Error() string        { return "context deadline exceeded at the store's bound" }
-func (storeBoundEnded) Is(target error) bool { return target == context.DeadlineExceeded }
-func (storeBoundEnded) Timeout() bool        { return true }
-func (storeBoundEnded) Temporary() bool      { return true }
 
 // put writes h's record, finished and ready to settle, with edit applied, through the listener's
 // connection, and returns the record and the revision it was written at.
@@ -316,8 +299,7 @@ func (r *boundRig) withhold(subject, contains string) func() {
 // bound runs call, the site's call, and once inFlight has returned, its request held in flight, reads
 // what is armed on the store's clock: the call's bound alone, RecordWait past where the fake
 // stands. It moves the fake to a nanosecond short of that bound, where the call must still wait,
-// and then onto it, where the call must end with that bound's end, errStoreBound: an end any
-// other deadline gave it fails the row.
+// and then onto it, where the call must end with its bound's error.
 func (r *boundRig) bound(site string, inFlight func(), call func() error) {
 	t := r.t
 	t.Helper()
@@ -338,8 +320,8 @@ func (r *boundRig) bound(site string, inFlight func(), call func() error) {
 		t.Fatalf("%s's bound is %v past its start a nanosecond before its RecordWait, want it still pending at %v", site, armed, want)
 	}
 	r.fake.Advance(time.Nanosecond)
-	if err := testwait.Receive(t, site+" to end at its RecordWait", done); err == nil || !strings.Contains(err.Error(), errStoreBound.Error()) {
-		t.Fatalf("%s at its RecordWait answered %v, want the end of its bound on the store's clock, %v", site, err, errStoreBound)
+	if err := testwait.Receive(t, site+" to end at its RecordWait", done); err == nil || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+		t.Fatalf("%s at its RecordWait answered %v, want its bound's %v", site, err, context.DeadlineExceeded)
 	}
 }
 
