@@ -665,25 +665,25 @@ async function applyWithoutInteraction(
   expected: ConversationStage["authoritative"],
   since: number,
   title?: string
-): Promise<ConversationObservation> {
+): Promise<ConversationObservation & { contentAt: number }> {
   let applied: ConversationObservation | undefined;
   let observed: ConversationObservation[] = [];
   let failures: string[] = [];
+  const matches = (observation: ConversationObservation) =>
+    observation.at >= since &&
+    (title === undefined || observation.title === title) &&
+    conversationStageDifferences(
+      { key, authoritative: expected, drawn: observation.drawn },
+      "alice",
+      aliases[thread.id] ?? thread.id
+    ).length === 0;
   try {
     await expect
       .poll(
         async () => {
           observed = await conversationObservations(page);
           applied = observed.find(
-            (observation) =>
-              observation.frame === true &&
-              observation.at >= since &&
-              (title === undefined || observation.title === title) &&
-              conversationStageDifferences(
-                { key, authoritative: expected, drawn: observation.drawn },
-                "alice",
-                aliases[thread.id] ?? thread.id
-              ).length === 0
+            (observation) => observation.frame === true && matches(observation)
           );
           if (applied !== undefined) return [];
           const last = observed.at(-1);
@@ -733,8 +733,10 @@ async function applyWithoutInteraction(
     await info.attach(name, { path, contentType: "application/json" });
     throw error;
   }
-  if (applied === undefined) throw new Error("the selected update has no observed application");
-  return applied;
+  const content = observed.find(matches);
+  if (applied === undefined || content === undefined)
+    throw new Error("the selected update has no observed application");
+  return { ...applied, contentAt: content.at };
 }
 
 async function writeUnrelated(writer: BrowserContext, body: string): Promise<string> {
@@ -885,6 +887,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         if (frame === tab.mainFrame()) reloads += 1;
       });
     const updates: RelativeConversationUpdate[] = [];
+    let renameVisibleAt: number | null = null;
     for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
       let selectedKeys: string[] = [];
       let controlKeys: string[] = [];
@@ -899,6 +902,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         await expect
           .poll(() => frozenRegistryTitle(context, THREAD_SESSION.session_id))
           .toBe(title);
+        renameVisibleAt = Date.now();
       } else {
         selectedEvents.hold();
         controlEvents.hold();
@@ -996,8 +1000,12 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       updates.push({
         kind,
         reader: "alice",
-        selected: { startedAt, appliedAt: selected.at },
-        control: { startedAt, appliedAt: appliedControl.at },
+        selected: { startedAt, contentAt: selected.contentAt, appliedAt: selected.at },
+        control: {
+          startedAt,
+          contentAt: appliedControl.contentAt,
+          appliedAt: appliedControl.at,
+        },
         selectedContent: expected,
         controlContent: baseControl,
         selectedEvents: selectedKeys,
@@ -1073,6 +1081,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
           marks: normalizedJson(selectedPayload, seed.aliases),
           controlReads: normalizedJson(controlScope, seed.aliases),
           reloads,
+          renameVisibleAt,
         },
       },
     ]);

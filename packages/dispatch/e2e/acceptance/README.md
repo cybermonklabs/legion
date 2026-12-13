@@ -556,6 +556,13 @@ expected result, last observation and observation history.
 Registry renames read the selected session's `AgentName` link inside its
 `data-agent-name` wrapper on both builds. Navigation links to the same live view do not
 name the session; a stale or missing name still fails the rename check.
+The conversation read records include browser-clock `timing.startedAt`, `sentAt`,
+`responseAt` and `finishedAt`, plus the answering process. Unavailable network phases
+are null. `scope.registryRequests` and `evidence.controlReads.registryRequests` record
+each page's registry requests and the selected session's title in each answer. Compare
+those requests with the update's common start, `contentAt` (first matching DOM state)
+and `appliedAt` (first matching frame) to separate poll wait, network and drawing time.
+These are diagnostic records; they do not change the strict relative comparison.
 
 The stale-response rows fetch and buffer the real old answer before changing state, then
 fulfill it after the newer selected result. The old list must contain the selected root,

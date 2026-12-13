@@ -25,6 +25,7 @@ import type {
 } from "./acceptance/inbox-thread-parity-compare";
 import {
   aliasConversationDrawn,
+  browserRequestTiming,
   CONVERSATION_TEXT_BLOCKS,
   conversationNameSelector,
   conversationStageDifferences,
@@ -835,6 +836,7 @@ export function watchConversationReads(
   finish: (members: string[], windows: string[][]) => Promise<ConversationReadScope>;
 } {
   const requests: ConversationRequest[] = [];
+  const registryRequests: ConversationRequest[] = [];
   const pending: Promise<void>[] = [];
   const normalize = (value: string) => {
     let result = value;
@@ -843,32 +845,50 @@ export function watchConversationReads(
   };
   const capture = (request: Request) => {
     const url = new URL(request.url());
-    if (
-      request.method() !== "GET" ||
-      !/^\/api\/v[12]\/(agents\/[^/]+\/messages|messages\/[^/]+)$/.test(url.pathname)
-    )
-      return;
+    if (request.method() !== "GET") return;
+    const registry = url.pathname === "/api/v1/agents" || url.pathname === "/api/v1/agents/states";
+    const conversation = /^\/api\/v[12]\/(agents\/[^/]+\/messages|messages\/[^/]+)$/.test(
+      url.pathname
+    );
+    if (!registry && !conversation) return;
     const read: ConversationRequest = {
       method: request.method(),
       path: normalize(`${url.pathname}${url.search}`),
       status: 0,
       roots: [],
       members: [],
+      timing: browserRequestTiming(request.timing()),
+      upstream: null,
     };
-    requests.push(read);
+    (registry ? registryRequests : requests).push(read);
     pending.push(
       request
         .response()
         .then(async (response) => {
           if (response === null) return;
           read.status = response.status();
+          const attribution = response.headers()[responseAttributionHeader.toLowerCase()];
+          if (attribution !== undefined)
+            read.upstream = text(field(JSON.parse(attribution), "process"));
           const value: unknown = await response.json();
-          const membership = conversationMembership(value);
-          read.roots = membership.roots.map((id) => aliases[id] ?? id);
-          read.members = membership.members.map((id) => aliases[id] ?? id);
+          if (registry) {
+            const rows = Array.isArray(value) ? value : field(value, "items");
+            const selected = Array.isArray(rows)
+              ? rows.find((row) => field(row, "session_id") === THREAD_SESSION.session_id)
+              : undefined;
+            read.registryTitle = text(field(selected, "title"));
+          } else {
+            const membership = conversationMembership(value);
+            read.roots = membership.roots.map((id) => aliases[id] ?? id);
+            read.members = membership.members.map((id) => aliases[id] ?? id);
+          }
+          await response.finished();
         })
         .catch(() => {
           read.status = 0;
+        })
+        .finally(() => {
+          read.timing = browserRequestTiming(request.timing());
         })
     );
   };
@@ -883,6 +903,7 @@ export function watchConversationReads(
         members,
         windows,
         requests,
+        registryRequests,
       };
     },
   };

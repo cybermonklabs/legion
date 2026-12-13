@@ -71,12 +71,40 @@ export interface SelectedAgentCorrection {
   root: string;
   stages: ConversationStage[];
 }
+export interface BrowserRequestTiming {
+  startedAt: number | null;
+  sentAt: number | null;
+  responseAt: number | null;
+  finishedAt: number | null;
+}
+
+export function browserRequestTiming(timing: {
+  startTime: number;
+  requestStart: number;
+  responseStart: number;
+  responseEnd: number;
+}): BrowserRequestTiming {
+  const startedAt =
+    Number.isFinite(timing.startTime) && timing.startTime >= 0 ? timing.startTime : null;
+  const at = (offset: number) =>
+    startedAt !== null && Number.isFinite(offset) && offset >= 0 ? startedAt + offset : null;
+  return {
+    startedAt,
+    sentAt: at(timing.requestStart),
+    responseAt: at(timing.responseStart),
+    finishedAt: at(timing.responseEnd),
+  };
+}
+
 export interface ConversationRequest {
   method: string;
   path: string;
   status: number;
   roots: string[];
   members: string[];
+  timing?: BrowserRequestTiming;
+  upstream?: string | null;
+  registryTitle?: string | null;
 }
 export interface ConversationReadScope {
   session: string;
@@ -84,6 +112,7 @@ export interface ConversationReadScope {
   members: string[];
   windows: string[][];
   requests: ConversationRequest[];
+  registryRequests?: ConversationRequest[];
 }
 export interface ConversationInteraction {
   draft: string | null;
@@ -120,8 +149,8 @@ export interface StaleConversationResponse {
 export interface RelativeConversationUpdate {
   kind: "refresh" | "withdrawal" | "registry-rename";
   reader: string;
-  selected: { startedAt: number; appliedAt: number };
-  control: { startedAt: number; appliedAt: number };
+  selected: { startedAt: number; contentAt?: number; appliedAt: number };
+  control: { startedAt: number; contentAt?: number; appliedAt: number };
   selectedContent: ConversationStage["authoritative"];
   controlContent: ConversationStage["authoritative"];
   selectedEvents: string[];

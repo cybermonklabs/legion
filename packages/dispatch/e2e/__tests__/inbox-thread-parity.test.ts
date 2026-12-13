@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
+import * as parityCompare from "../acceptance/inbox-thread-parity-compare";
 import {
   aliasConversationDrawn,
   type ConversationStage,
@@ -991,4 +992,46 @@ describe("canonical conversation body text", () => {
       ).toBe(true);
     });
   }
+});
+
+describe("browser request timing evidence", () => {
+  test("records network phases on the browser's absolute clock without rounding", () => {
+    expect(
+      parityCompare.browserRequestTiming?.({
+        startTime: 1_000,
+        requestStart: 2.5,
+        responseStart: 10.25,
+        responseEnd: 12.75,
+      })
+    ).toEqual({
+      startedAt: 1_000,
+      sentAt: 1_002.5,
+      responseAt: 1_010.25,
+      finishedAt: 1_012.75,
+    });
+  });
+
+  test("does not invent a finish for an in-flight or unavailable network phase", () => {
+    expect(
+      parityCompare.browserRequestTiming?.({
+        startTime: 1_000,
+        requestStart: 2,
+        responseStart: -1,
+        responseEnd: -1,
+      })
+    ).toEqual({
+      startedAt: 1_000,
+      sentAt: 1_002,
+      responseAt: null,
+      finishedAt: null,
+    });
+    expect(
+      parityCompare.browserRequestTiming?.({
+        startTime: -1,
+        requestStart: -1,
+        responseStart: -1,
+        responseEnd: -1,
+      })
+    ).toEqual({ startedAt: null, sentAt: null, responseAt: null, finishedAt: null });
+  });
 });
