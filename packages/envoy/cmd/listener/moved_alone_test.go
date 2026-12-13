@@ -31,6 +31,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -170,6 +171,9 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open JetStream as the hub's own user: %v", err)
 			}
+			if err := bustest.Provision(admin, 1); err != nil {
+				t.Fatalf("provision the hub with the listener's copied buckets: %v", err)
+			}
 			deployed := mainsStream()
 			if _, err := js.AddStream(&deployed); err != nil {
 				t.Fatalf("create the stream as main's start created it: %v", err)
@@ -186,7 +190,7 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 			}
 
 			began := time.Now()
-			listener := startListenerProcess(t, binary, hub.url, privateRigMachine, hub.env...)
+			listener := startListenerProcessAsIs(t, binary, hub.url, privateRigMachine, hub.env...)
 			t.Cleanup(func() {
 				if t.Failed() {
 					t.Logf("the listener's output:\n%s", listener.Output.String())

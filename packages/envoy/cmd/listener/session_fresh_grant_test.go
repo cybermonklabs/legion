@@ -28,6 +28,13 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the fixture: %v", err)
+	}
+	if _, err := bus.CreateCopiedBucket(t.Context(), admin, js, bus.SessionBucket, 1); err != nil {
+		t.Fatalf("create the session registry bucket: %v", err)
+	}
 	if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
