@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,7 +32,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	database := storetest.Open(t)
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}, mergebot.GroupSizes{"acme/widgets": 4}, database.Pool, nil, api.Deps{Store: database}, nil)
-	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, repos, bot, delivery.NewAttributor(refs.Renames{}), nil)
+	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, repos, bot, delivery.NewAttributor(), nil)
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil || evaluator.WantsJudgement == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations, lease-held passes and mode policy")
 	}
@@ -138,7 +137,7 @@ func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			attributor := delivery.NewAttributor(refs.Renames{}).WithMergeWindow(repos).WithMergeableReadSince(since)
+			attributor := delivery.NewAttributor().WithMergeWindow(repos).WithMergeableReadSince(since)
 			before, err := attributor.LoadWindowSnapshot(t.Context(), database.Pool, mergewindowtest.Repo, h.Clock.Now())
 			if err != nil || len(before.PullRequests) != 1 {
 				t.Fatalf("before refresh: snapshot=%+v error=%v", before, err)

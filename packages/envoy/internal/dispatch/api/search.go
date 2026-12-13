@@ -353,7 +353,9 @@ func searchWrittenFilter(written string, window searchWindow) string {
 // build a long lock), so an arm reading it tests every document's
 // latest version in turn. The rows are the same ones - 20261101182454's trigger holds
 // document_search at each document's latest version with markdown - and the join to artifacts
-// decides the arm's project, kind and issue.
+// decides the arm's project, kind and issue; an anti-join on artifact_deletions leaves out a
+// document its delete marked, whose document_search row stays, so its restore finds it again with
+// no new index.
 //
 // The text carries no newline of its own at either end: searchKeywordLegs joins it to its
 // neighbours with the union the arms are separated by, and a caller running the arm by itself
@@ -374,7 +376,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ` + projects.ofReadable("p.key") +
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq and ` + projects.ofReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
 }
 
@@ -382,7 +384,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 // 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation flag: the raw rank grows
 // with every further matching lexeme a text holds, and dividing it by itself plus one maps it
 // onto [0, 1), so a long document no longer scores above a short issue merely by holding more of
-// the query's lexemes, and the one score every kind is now ranked on (searchFusedSQL) can weigh a
+// the query's lexemes, and the one score every kind is ranked on at a cut (searchFusedSQL) can weigh a
 // rank against a cosine similarity. The related-item check's own rank already passes it
 // (relatedCoordinationRank).
 func searchKeywordRank(searchColumn string) string {
@@ -398,7 +400,7 @@ func searchKeywordRank(searchColumn string) string {
 // leg (relatedOtherProjectsSQL) all select it.
 const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end`
 
-// searchFusedSQL is the one score every match of both versions' search routes is ranked by, which
+// searchFusedSQL is the one score every match of a search at a cut is ranked by, which
 // searchAsOfQuery and searchAsOfMeaningQuery each pass their body as its "fused" CTE: one scored list
 // across every kind, rather than five lists of their own merged by the position a row holds in
 // its kind. Each leg contributes its own score - the keyword leg's length-normalised ts_rank_cd
@@ -414,7 +416,8 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // issue the query names by key leads the page by searchOwnKeyLead, read from the own column the
 // issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
 // order such issues among themselves by their key, which for one number is their project's order
-// (searchPageAndTailSQL).
+// (searchPageAndTailSQL). A search of the present ranks by no such sum: it fuses its BM25 lists
+// and its meaning list by the reciprocal of each hit's place in each (searchBM25FusedSQL).
 //
 // The keyword-only body has one list, so its 'meaning' arm never fires there; the one text is
 // passed to both bodies rather than kept as two near-identical copies, as the keyword legs
@@ -679,9 +682,10 @@ const searchViewer = `(select q.viewer from q)`
 // read that project now (access.ProjectClause over searchViewer), and no row of no project: it is
 // the test of an arm whose rows each belong to a project - an issue, a document of a project, a
 // message on an issue. Candidate arms bind it, searchOwnedReadable or searchLabelReadable before
-// their limit, and the BM25 read binds its own viewer's form of the first two in every scan and
-// in the count (searchBM25OwnerFilter), so unreadable rows take no place in a limit, count or
-// rank. Each is written in the form searchPlanNeutral gives it.
+// their limit. A search of the present binds its own viewer's form of the first two
+// (searchBM25OwnerFilter) in two places: in every scan of its BM25 read, and in its page
+// statement's count (searchBM25Filters in searchBM25Totals). So unreadable rows take no place in
+// a limit, count or rank. Each is written in the form searchPlanNeutral gives it.
 func searchReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(project, searchViewer))
 }
@@ -1438,7 +1442,9 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // takes a small project's windows through embeddings_kind_project (800 of 800 rows, 13.7 ms)
 // and the unscoped form takes every project's through embeddings_cosine (INFRA-988, migration
 // 20261109120000's header holds the four measured plans). The shapes bind the same base
-// parameters; in the unscoped one $2 is read by the keyword legs alone.
+// parameters. In the unscoped one, at a cut, $2 is read by the keyword legs alone; at the
+// present it is read by the named-key issue arm and by the count (searchBM25Filters in
+// searchBM25Totals), which reads it even where no named-key issue arm runs.
 //
 // kinds unions searchKeywordLegs - the same five-arm keyword text searchQueryBody's own kinds CTE
 // uses verbatim, each arm already carrying 'keyword' as list - with the five meaning_* CTEs
@@ -1545,7 +1551,9 @@ func (scope meaningProjectScope) joined() bool {
 // owner below its limit, and the owner's again above it: a candidate CTE cuts to its own limit by
 // distance before anything downstream filters it, so a node the acting person may not see, or
 // one of a project they may not read, would otherwise take a place in that cut and hide a node
-// they may.
+// they may. The document arm leaves out a document its delete marked the same way, inside its
+// limit: its windows stay embedded, so its restore finds it again with nothing written to the
+// index.
 //
 // The document arm probes document_search by its key once for each candidate artifact (the
 // lateral join), because a plain join let the planner read all of document_search and probe
@@ -1583,6 +1591,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
    where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and ` + searchJoinedReadable("p.key") + `
      and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
@@ -1888,8 +1897,7 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 // pages is cached (measured on the load corpus after a restart that emptied shared buffers). Cold
 // is the normal case where the table is far larger than its buffers - production's embeddings are
 // 99.6 GB against 17 GB of shared buffers - so the budgets hold a statement to about 300 cold
-// vector reads, a few hundred milliseconds, beside its hidden rows; a search that matches nothing
-// and runs again for its rarest words (runSearch) spends the budget again. On production's shape
+// vector reads, a few hundred milliseconds, beside its hidden rows. On production's shape
 // (documents 29.7 windows on average, comments 1.9) that gives the term to about the first eight
 // keyword documents and the first 26 comments.
 // TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment budget,
@@ -2629,10 +2637,14 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // keystroke is the cost it exists to avoid.
 //
 // The query as typed is what it runs, however many words that query holds: one statement. A search
-// of the present ranks its keyword half by BM25, so any word of the query may match, and a query
-// that matches nothing holds no word any item holds. A search at a cut runs its own statements
-// (search_as_of.go), which AND the query's words and rank each kind by ts_rank_cd, and a query that
-// matched nothing at the cut answers no results. The page answered is then stamped with the
+// of the present ranks its keyword half by BM25, so any word of a query of plain words may match.
+// A query whose words some item holds can still match nothing: its conditions (a phrase, an
+// excluded word, an OR), the search's narrowing (project, status, author, kind, the updated
+// time) and the reader's visibility each leave out items, and they may leave out every item that
+// holds a word. A search at a cut runs its own statements (search_as_of.go), whose keyword legs
+// match what the query's websearch_to_tsquery matches, whose meaning legs test none of the query's
+// words, and which rank every kind on one fused score (searchFusedSQL). The page answered is then
+// stamped with the
 // edit times and the delete marks of its comments and messages (stampSearchPostMarks), one read by
 // id of the page's own posts.
 //
