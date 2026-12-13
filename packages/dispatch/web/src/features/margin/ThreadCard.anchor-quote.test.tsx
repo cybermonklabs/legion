@@ -21,6 +21,7 @@ for (const [nodeType, quote] of [
       const thread: Thread = {
         anchor: comment.anchor,
         key: comment.id,
+        lastReplyAt: undefined,
         replies: [],
         resolved: false,
         root: { comment, kind: "comment" },

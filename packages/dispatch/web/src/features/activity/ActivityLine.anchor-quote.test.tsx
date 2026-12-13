@@ -13,19 +13,16 @@ for (const [nodeType, quote] of [
   ["literal-text", READING_MATH_LINE],
 ] as const) {
   test(`anchor-quote: the activity line shows the ${nodeType} quote as characters`, () => {
-    const event: DispatchEvent = {
+    const event = {
       actor: { id: "alice", kind: "user" },
       created_at: "2026-11-19T11:30:00Z",
       id: 1,
       issue_key: "CORE-1",
       notify: false,
-      payload: {
-        ...anchoredComment(quote),
-        artifact_name: "spec.md",
-      },
+      payload: { ...anchoredComment(quote), artifact_name: "spec.md" },
       seq: 1,
       type: "comment.created",
-    };
+    } as DispatchEvent;
     const description = activityDescription(event);
     const view = render(
       <MemoryRouter>

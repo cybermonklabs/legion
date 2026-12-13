@@ -1254,7 +1254,7 @@ test("artifacts-reference-name: a deleted comment's row draws the deleted line a
     const line = link.querySelector("[data-post-deleted]");
     expect(line?.textContent).toMatch(/^Deleted by alice · /);
     expect(line?.querySelector("time")).toHaveAttribute("datetime", deletedAt);
-    expect(link.textContent).toBe(line?.textContent ?? null);
+    expect(link.textContent).toBe(line?.textContent ?? "");
     for (const shown of [
       "Compare",
       ...READING_MATH_SOURCES["inline-formula"],

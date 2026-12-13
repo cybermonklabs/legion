@@ -40,6 +40,7 @@ for (const [nodeType, tree, expected] of [
     const view = renderWithQueries(
       <MemoryRouter>
         <DecisionCard
+          authorLine={false}
           change={{ change: () => {}, error: null, pending: false, quote }}
           decision={decision}
           heading={{ node: decision.heading, words: decision.heading }}

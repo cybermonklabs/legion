@@ -10,7 +10,13 @@ import {
   READING_MATH_TREE,
 } from "../../__tests__/reading-math";
 import { api } from "../../api/client";
-import type { Artifact, CommentRead, DisplayTree, IssueReferenceSummary } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactText,
+  CommentRead,
+  DisplayTree,
+  IssueReferenceSummary,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   agentArtifactQuery,
@@ -97,12 +103,13 @@ test("reference-card-words: authored issue, spec and document names keep inline 
       slug: "math-notes",
     });
     queryClient.setQueryData(agentArtifactQuery("session-1", "math-notes").queryKey, artifact);
-    queryClient.setQueryData(artifactTextQuery("artifact-math", undefined).queryKey, {
+    const emptyText: ArtifactText = {
       markdown: "",
       token: "sha256:empty-document",
       unsettled: true,
       version: null,
-    });
+    };
+    queryClient.setQueryData(artifactTextQuery("artifact-math", undefined).queryKey, emptyText);
     const view = renderCard(queryClient, body);
     try {
       const card = await within(view.container).findByRole("link");

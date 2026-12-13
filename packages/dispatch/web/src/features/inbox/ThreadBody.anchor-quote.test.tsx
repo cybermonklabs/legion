@@ -20,7 +20,7 @@ for (const [nodeType, quote] of [
   test(`anchor-quote: the inbox thread shows the ${nodeType} quote as characters`, async () => {
     const root = anchoredComment(quote);
     const thread: MyReplyThreadRow = {
-      anchor: root.anchor,
+      anchor: root.anchor ?? undefined,
       issue: { key: details.key, title: details.title },
       kind: "comment",
       priority_from: null,

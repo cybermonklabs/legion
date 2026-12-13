@@ -443,10 +443,13 @@ async function readSurface(page: Page, surface: string, scope: Locator): Promise
   return readings;
 }
 
-/** Holds one reading to the rule: the formula draws only inside its own boxes. */
+/** Holds one reading to the rule: the formula draws only inside its own boxes. `escapeFloor` is
+ *  how far, in pixels, the formula must paint past its boxes with no clip for the readings to
+ *  prove that the clip stops an escape. */
 function expectInsideItsBoxes(
   reading: Reading,
-  formula = FORMULAS.find(({ source }) => source === reading.source)
+  formula = FORMULAS.find(({ source }) => source === reading.source),
+  escapeFloor = 20
 ): void {
   if (formula === undefined) throw new Error(`no formula ${reading.source}`);
   const label = `${reading.surface} ${reading.kind} ${reading.source}`;
@@ -474,7 +477,7 @@ function expectInsideItsBoxes(
     expect(
       reading.unclippedOutside.furthest,
       `${label}: draws inside its boxes even with no clip`
-    ).toBeGreaterThan(20);
+    ).toBeGreaterThan(escapeFloor);
   }
 }
 
@@ -604,7 +607,9 @@ test("a compact display equation tag draws only inside its inline boxes beside t
     });
     expect(reading.painted).toBeGreaterThan(0);
     expect(reading.cut).toBeGreaterThan(0);
-    expectInsideItsBoxes(reading, formula);
+    // A tag's negative kern escapes only past the formula's own start, 12 px at a card's size,
+    // where a 500 em rule escapes the page; anti-aliasing reaches at most one pixel.
+    expectInsideItsBoxes(reading, formula, 4);
   } finally {
     await alice.close();
   }

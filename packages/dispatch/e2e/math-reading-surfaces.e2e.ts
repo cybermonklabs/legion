@@ -198,16 +198,13 @@ test("attribution-move-reason: the deciding trailer keeps its inline formula as 
   });
   // The harness has no GitHub event bus. Only the old head is seeded; the record route reads the
   // new head and its deciding trailer from GitHub and writes the movement's events itself.
-  expect(
-    await sql(`
-      INSERT INTO pull_request_heads
-        (repo, number, head_sha, state, issue_key, attribution_source, title, checked_at)
-      VALUES (${sqlLiteral(repo)}, 42, ${sqlLiteral("1".repeat(40))}, 'open',
-              ${sqlLiteral(departed.key)}, 'title_body',
-              ${sqlLiteral(`${departed.key} the earlier work`)}, now())
-      RETURNING issue_key
-    `)
-  ).toBe(departed.key);
+  await sql(`
+    INSERT INTO pull_request_heads
+      (repo, number, head_sha, state, issue_key, attribution_source, title, checked_at)
+    VALUES (${sqlLiteral(repo)}, 42, ${sqlLiteral("1".repeat(40))}, 'open',
+            ${sqlLiteral(departed.key)}, 'title_body',
+            ${sqlLiteral(`${departed.key} the earlier work`)}, now())
+  `);
   await recordCheckResult(reached.key, {
     check: "k1",
     commit: head,

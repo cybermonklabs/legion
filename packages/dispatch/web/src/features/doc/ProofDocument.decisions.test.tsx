@@ -24,7 +24,7 @@ import {
 } from "../../__tests__/reading-math";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { Artifact, Ask, IssueAskRow } from "../../api/types";
+import type { Artifact, Ask, AskWithTrees, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -596,7 +596,11 @@ test("document-open-decision: the link and title hold all four formula sources a
     [READING_MATH_TREE, READING_MATH_WORDS],
     [READING_MATH_TEXT_TREE, READING_MATH_TEXT_WORDS],
   ] as const) {
-    const decision: Ask = { ...blockAsk, question: READING_MATH_TEXT, question_tree: tree };
+    const decision: AskWithTrees = {
+      ...blockAsk,
+      question: READING_MATH_TEXT,
+      question_tree: tree,
+    };
     const queryClient = createQueryClient();
     queryClient.setQueryData(["asks", "CORE-1"], [decision]);
     issueAskRows = [{ ...decision, last_reply: null }];

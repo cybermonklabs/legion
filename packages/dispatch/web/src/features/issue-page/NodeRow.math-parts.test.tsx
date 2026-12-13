@@ -6,6 +6,7 @@ import { cleanup, type RenderResult, render, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { anchoredComment } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   READING_MATH_TEXT,
@@ -217,6 +218,7 @@ async function sendTheRecordAsAChange(tree: ReadingMathTree): Promise<() => Elem
   let stored: CommentWithTrees | undefined;
   const create = answerIssueComments().mockImplementation(async (_key, input) => {
     stored = {
+      ...anchoredComment(input.anchor?.quote ?? ""),
       anchor: {
         artifact_id: input.anchor?.artifact ?? "",
         block_id: null,
@@ -229,9 +231,9 @@ async function sendTheRecordAsAChange(tree: ReadingMathTree): Promise<() => Elem
       body: input.body ?? "",
       body_tree: tree,
       created_at: "2026-11-16T09:00:00Z",
-      edited_at: null,
       id: "change-first",
-    } as CommentWithTrees;
+      issue_key: KEY,
+    };
     return stored;
   });
   restores.push(
