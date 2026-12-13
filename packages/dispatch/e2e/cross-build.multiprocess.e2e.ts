@@ -77,6 +77,7 @@ import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
 import { navigateInApp } from "./sends";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test, type WebSocket } from "./test";
 import { pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
@@ -1949,7 +1950,9 @@ test("a previous tab saves a table document from either writer", async ({ browse
         });
       const before = await state();
       const initialTree = await readTree();
-      const editable = await editor.isEditable();
+      const editable = await settledValue("the previous editor's editability", () =>
+        editor.isEditable()
+      );
       let versionWritten = false;
       if (editable) {
         await editor.focus();
