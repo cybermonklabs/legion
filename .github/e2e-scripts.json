@@ -245,6 +245,18 @@
       "jj": true
     },
     {
+      "script": "composed-workflows.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "jj": true,
+      "dispatch_only": true,
+      "evidence_variable": "COMPOSED_WORKFLOWS_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The reader proof builds real Dispatch and daemon code, drives the real CLI and uses local Git, NATS and isolated PostgreSQL databases with pgvector. It needs Go, Bun after bun install, git, jj, jq, tar, awk, python3 and the runner's libpq. The default runs readers only and needs no pg_dump. Later unavailable cases fail. The previous producer is fetched into scratch if this checkout lacks it. Manual writer captures also need pg_dump. Its dispatch_only route intentionally requires workflow_dispatch on the exact branch head instead of a synthetic merge. Label and nightly runs exclude it. No model, OMP process, live session database, cluster or external GitHub service is used."
+    },
+    {
       "script": "owner-steps-client.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -542,6 +554,17 @@
       "jj": true
     },
     {
+      "script": "plan-roles.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "PLAN_ROLES_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/plan-roles.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself, and it reaches no outside service; a run takes two to five minutes",
+      "jj": true
+    },
+    {
       "script": "sub-architect.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -597,6 +620,31 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "gateway-class-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "GATEWAY_CLASS_EVIDENCE_DIR",
+      "timeout_minutes": 90,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, kubectl, curl, jq, zstd, diff and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/gateway-class-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its own kind cluster with Agent Sandbox v1.0.3 and gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), starts a Postgres and NATS servers of its own on the kind network from this repository's ci package, builds four static drivers (the checkout's and three negative controls' from scratch copies), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>); it needs no secret. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes that image for the branch's head, and `gh workflow run e2e.yaml --ref <branch> -f script=gateway-class-kind` checks that head out, while the e2e label's merge commit and the nightly's main have no image built for them.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "sandbox-patch-answers-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, kubectl, curl and jq, all on a GitHub-hosted ubuntu-24.04 runner, as SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR=<dir> bash scripts/e2e/sandbox-patch-answers-kind.sh; it installs kind v0.33.0 by sha256 and makes its own kind cluster on the node image .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), with Agent Sandbox v1.0.3 and no gVisor, since its one Sandbox stays Suspended and no pod runs; it builds nothing, needs no secret and no image of the checkout's own commit. A kind create and the Agent Sandbox install take about five minutes, and the captures a few more. It is dispatch_only: it captures the API server's answers that packages/daemon/internal/runtime/sandbox/testdata/patch-answers/ commits, and a person runs it, `gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=sandbox-patch-answers-kind`, when those answers must be refreshed; the label and the nightly would gain nothing from it, since no check reads its answers but those committed copies",
+      "jj": false,
+      "dispatch_only": true
     },
     {
       "script": "shared-review-kind.sh",
@@ -683,6 +731,10 @@
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
     },
     {
+      "script": "next-change-reasons.sh",
+      "needs": "an isolated external Job, never an issue pod: NEXT_CHANGE_REASONS_EXTERNAL=1, loopback PostgreSQL 18 with pgvector and database creation rights, separate real NATS client and monitoring endpoints, Go, Bun with this checkout's node_modules, git, jj >= 0.38, compiled gh, tmux, python3, curl, psql and awk; a supplied normal daemon binary or a released-image container sharing an absolute fixture directory and loopback networking"
+    },
+    {
       "script": "trees-in-flight-judge.sh",
       "needs": "the JSON array that gcloud logging read --format=json prints for the daemon's per-minute tree lines, on its standard input, with its --revision, --from and --to, and jq"
     },
@@ -696,7 +748,7 @@
     },
     {
       "script": "approved-version-news.sh",
-      "needs": "the pinned Oh My Pi every pane of its part two runs (LEGION_OMP_PATH, an executable, which .github/actions/install-omp installs on a GitHub-hosted runner), the model gateway ANTHROPIC_BASE_URL names and a key for it: its key file (APPROVED_VERSION_NEWS_MODEL_KEY_FILE, by default /var/run/model-gateway-key/key), or, where that file holds no key, the pod's own Google identity token for the audience APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE names (the audience the cluster model gateway takes a pod's identity token for), which curl mints from the GKE metadata server in a pod the gateway takes it from, such as a Job of the cluster's builds namespace that carries the deployment's gateway label (<deployment domain>/model-gateway=true), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, tar, awk, python3 and bun with this repository's node_modules, for part two's base arm and for part one's negative control (`--control`) the parent of the pinned `news_change` commit in HEAD's history (or, for the control alone, the commit `--base-commit` names), which a shallow CI checkout may not carry, and the wall clock of both parts: part one about two minutes, and the twelve runs of real sessions that part two's driver plans for a full run, each bounded at eight minutes; APPROVED_VERSION_NEWS_STEP, APPROVED_VERSION_NEWS_ARM and APPROVED_VERSION_NEWS_RUNS pick a partial run, a measurement whose last line reads MEASURED, never PASS"
+      "needs": "the pinned Oh My Pi every pane of its part two runs (LEGION_OMP_PATH, an executable, which .github/actions/install-omp installs on a GitHub-hosted runner), the model gateway ANTHROPIC_BASE_URL names and a key for it: its key file (APPROVED_VERSION_NEWS_MODEL_KEY_FILE, by default /var/run/model-gateway-key/key), or, where that file holds no key, the pod's own Google identity token for the audience APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE names (the audience the cluster model gateway takes a pod's identity token for), which curl mints from the GKE metadata server in a pod the gateway takes it from, such as a Job of the cluster's builds namespace that carries the deployment's gateway label (<deployment domain>/model-gateway=true), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, tar, awk, python3 and bun with this repository's node_modules, for part two's base arm and for part one's negative control (`--control`) the parent of the pinned `news_change` commit in HEAD's history (or, for the control alone, the commit `--base-commit` names), which a shallow CI checkout may not carry, with no fallback if that history is missing; the driver holds each launched prompt to open with its own arm's role text, not to production prompt words, and observed base outcomes determine whether the control bites; and the wall clock of both parts: part one about two minutes, and the twelve runs of real sessions that part two's driver plans for a full run, each bounded at eight minutes; APPROVED_VERSION_NEWS_STEP, APPROVED_VERSION_NEWS_ARM and APPROVED_VERSION_NEWS_RUNS pick a partial run, a measurement whose last line reads MEASURED, never PASS"
     },
     {
       "script": "burstable-kind.sh",
@@ -751,6 +803,10 @@
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the release before the five narrowing members, legion-envoy-v29.47.1, which no job can pick for it. It is the live proof that a search carrying one of those members reaches an older build as 404 no route rather than as unnarrowed rows, through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
     },
     {
+      "script": "whole-text-input-production.sh",
+      "needs": "the full production commit SHA chosen by the tester, an absolute writable TMPDIR, and DISPATCH_E2E_PG_BIN naming a local Postgres installation with pgvector; a non-root user, bash, git, the commit's pinned bun, bunx, node, go supporting packages/envoy/go.mod, psql, python3, openssl, flock and standard coreutils; the commit's Playwright Chromium already downloaded and its system libraries installed, plus network access for the shallow public fetch, frozen Bun dependencies and uncached Go modules. It runs the existing browser suite locally and reads no production state"
+    },
+    {
       "script": "version-line-feeds-reads.sh",
       "needs": "a full checkout of this repository that holds the commit it builds, which it takes with `git archive` from --commit (a CI checkout is shallow and carries none but its own head, and which commit to build is the caller's choice), and a Linux host with git, tar, go, bun, python3, psql, createdb, pg_isready and flock, the PostgreSQL server packages and extensions the checkout's packages/daemon/docker/legion-testpg starts its cluster with (pgvector and pg_textsearch; a Legion worker image of the checkout's release holds them), and network access for `bun install` and Go's module downloads"
     },
@@ -800,7 +856,7 @@
     },
     {
       "script": "merger-queued-conflict.sh",
-      "needs": "the pinned Oh My Pi every merger pane runs (LEGION_OMP_PATH, an executable, which .github/actions/install-omp installs on a GitHub-hosted runner), the model gateway ANTHROPIC_BASE_URL names and a key for it in the file MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names (by default /var/run/model-gateway-key/key, where a Legion role pod mounts the gateway's key; a Job of the cluster's builds namespace, which holds no key, writes the pod's own Google identity token for the gateway's audience into that file and mints it again before the token in it ends), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, tar, awk, python3, jq and bun with this repository's node_modules, a clone whose history holds the commit 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 and its first parent 372cd0be293af95ee147ef4533df6d842b5b2cd7, the fixed base of the base arm's prompts, which a shallow CI checkout lacks, and the wall clock of the eighteen runs of real sessions the driver plans for a full run, each bounded at twenty minutes; MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and MERGER_QUEUED_CONFLICT_RUNS pick a partial run, a measurement whose last line reads MEASURED, never PASS"
+      "needs": "the pinned Oh My Pi every merger pane runs (LEGION_OMP_PATH, an executable, which .github/actions/install-omp installs on a GitHub-hosted runner), the model gateway ANTHROPIC_BASE_URL names and a key for it in the file MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names (by default /var/run/model-gateway-key/key, where a Legion role pod mounts the gateway's key; a Job of the cluster's builds namespace, which holds no key, writes the pod's own Google identity token for the gateway's audience into that file and mints it again before the token in it ends), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, tar, awk, python3, jq and bun with this repository's node_modules, a clone whose history holds the commit 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 and its first parent 372cd0be293af95ee147ef4533df6d842b5b2cd7, the fixed base of the base arm's prompts and an immutable historical fixture that git archive reads, which a shallow CI checkout lacks, with no fallback if either is missing; the driver checks nonempty launched prompts against independent complete composer-ordered arm inputs, not production prompt words, notes arm inputs of the same bytes and continues, and uses observed base verdicts to decide whether the control bites; and the wall clock of the eighteen runs of real sessions the driver plans for a full run, each bounded at twenty minutes; MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and MERGER_QUEUED_CONFLICT_RUNS pick a partial run, a measurement whose last line reads MEASURED, never PASS"
     },
     {
       "script": "pack-memory-job.sh",

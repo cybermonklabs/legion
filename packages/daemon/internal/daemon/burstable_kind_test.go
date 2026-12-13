@@ -189,8 +189,8 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	}
 	opts.Conns, opts.StreamURL, opts.Store = listener, listener.Addr(), firstLaunchStore{}
 	opts.Tokens = publicCloneTokens{}
-	opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, nil)
+	opts.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		app, err := opts.RoleApps.Of(ctx, issue, role)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
@@ -447,8 +447,20 @@ func (firstLaunchStore) IssuesClaims(context.Context, string, []string) ([]super
 func (firstLaunchStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
+func (firstLaunchStore) LongClaimIssues(context.Context, string, int) ([]string, error) {
+	return nil, nil
+}
 func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
+}
+func (firstLaunchStore) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
+}
+func (firstLaunchStore) GatewayClasses(context.Context, string) (map[string]runtime.GatewayClass, error) {
+	return nil, nil
+}
+func (firstLaunchStore) RaiseGatewayClass(context.Context, string, string, int64, bool) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
 }
 
 // publicCloneTokens is the provisioning token for a public repository, which GitHub never asks

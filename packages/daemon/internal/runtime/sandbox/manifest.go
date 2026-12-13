@@ -37,14 +37,10 @@ import (
 const initContainer = "workspace-init"
 
 const (
-	provisionVolume = "provision"
-	stateVolume     = "state"
-	tempVolume      = "tmp"
-	configVolume    = "config"
-	providersVolume = "providers"
-	// ghVolume is the prefix of each launcher role's gh volume, which only that role sees at
-	// GHConfigDir.
-	ghVolume                    = "gh"
+	provisionVolume             = "provision"
+	tempVolume                  = "tmp"
+	configVolume                = "config"
+	providersVolume             = "providers"
 	roleHomesVolume             = "role-homes"
 	roleProbeVolume             = "role-probe"
 	testPGVolume                = "testpg"
@@ -53,7 +49,6 @@ const (
 )
 
 const (
-	agentSecretsKeyVolume      = "agent-secrets-key"
 	agentSecretsTokenVolume    = "agent-secrets-token"
 	agentSecretsExchangeVolume = "agent-secrets-exchange"
 )
@@ -241,7 +236,7 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 		names = append(names, agentSecretsExchangeVolume)
 	}
 	for _, role := range roles {
-		for _, prefix := range slotVolumePrefixes {
+		for _, prefix := range claim.SlotVolumePrefixes {
 			names = append(names, roleVolume(prefix, role))
 		}
 	}
@@ -249,12 +244,10 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	return names
 }
 
-var slotVolumePrefixes = []string{"launcher", "private", stateVolume, ghVolume, agentSecretsKeyVolume}
-
 // Boot checks cannot know future plans' numbered agents, so operator volumes matching
 // `<prefix>-<agent>` could collide with a slot volume when a pod is built.
 func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) {
-	for _, prefix := range slotVolumePrefixes {
+	for _, prefix := range claim.SlotVolumePrefixes {
 		agent, ok := strings.CutPrefix(name, prefix+"-")
 		if !ok {
 			continue
@@ -334,6 +327,20 @@ type launch struct {
 	omp ompInputs
 	// Nil when this launch builds the pod itself.
 	kept *keptPod
+	// gatewayMark is the gateway-class mark and fencing counter the launch decided for its pod
+	// template: the create of its Sandbox's from a read of its target (readGatewayMark), and its
+	// own template's by decideMark's rule over a read of the Sandbox (writeLaunchTemplate),
+	// rendered by podTemplate on the template's metadata alone.
+	gatewayMark gatewayMark
+}
+
+// gatewayMark is the gateway-class label and fencing counter rendered on a pod template
+// (podTemplate): high adds labelGatewayClass=gatewayClassHigh, and seq is the decimal value of
+// gatewayClassSeqAnnotation (0 for an issue key with no record, 1 or more for a recorded issue, and
+// the running daemon's boot id for the project controller's pod).
+type gatewayMark struct {
+	high bool
+	seq  int64
 }
 
 // keptPod is what a live pod a launch keeps was built with, for the one role that launch starts in
@@ -478,11 +485,15 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 // For a kept pod, files is the whole PI_CONFIG_FILES including operator entries; for a new pod, it
 // is the role and variant overlays appended after the operator's. carried names the arms whose
 // every file is present, used in spend attributes so model calls record which arms actually ran.
+// A role the plan of the launch's issue defines takes none of the settings the deployment keys by
+// its name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays role_config_files
+// names for a deployment role of that name, whether the launch keeps a pod (keptOverlays) or builds
+// one.
 func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
 	if l.kept != nil {
 		return l.kept.told, l.kept.carried
 	}
-	return withVariantOverlays(r.roleConfigFiles[l.spec.Role], runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
+	return withVariantOverlays(l.spec.OwnConfigFiles(r.roleConfigFiles), runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
 }
 
 // Variant overlays follow own because later entries outrank earlier ones.
@@ -842,6 +853,11 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // here alone too, and no launch that keeps a pod writes it. A microVM pod's labels carry
 // labelSandbox on the template alone, so the Sandbox and its Secrets carry exactly the labels a
 // gVisor pod's do.
+//
+// Every issue pod and controller pod also carries gatewayClassSeqAnnotation with the fencing
+// counter the launch read (launch.gatewayMark), and labelGatewayClass=gatewayClassHigh when
+// high, on the pod template alone: never through podKind.labels, which also reach the Sandbox, its
+// Secrets and the controller's volume claim template.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -873,14 +889,18 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		kubeletLiteral(&spec.Containers[i])
 	}
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true",
-		podShapeAnnotation:     r.podShapes[l.shapeKey()],
-		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation:    "true",
+		podShapeAnnotation:        r.podShapes[l.shapeKey()],
+		contractAnnotation:        strconv.Itoa(r.contracts.Daemon),
+		gatewayClassSeqAnnotation: strconv.FormatInt(l.gatewayMark.seq, 10),
 	}
 	if l.kind.asksExtendedRunTime(r) {
 		annotations[safeToEvictAnnotation] = "false"
 	}
 	labels := r.labels(l)
+	if l.gatewayMark.high {
+		labels[labelGatewayClass] = gatewayClassHigh
+	}
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
@@ -946,12 +966,12 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	}
 	for _, role := range l.roles {
 		roleVolumes = append(roleVolumes,
-			corev1.Volume{Name: roleVolume("launcher", role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
 				DefaultMode: new(int32(0o440)),
 			}}},
-			corev1.Volume{Name: roleVolume("private", role), VolumeSource: memory},
-			corev1.Volume{Name: roleVolume(stateVolume, role), VolumeSource: memory},
+			corev1.Volume{Name: roleVolume(claim.SlotVolumePrivate, role), VolumeSource: memory},
+			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 		if len(ghItems) > 0 {
@@ -961,7 +981,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 				DefaultMode: new(int32(0o440)),
 			}}
 		}
-		roleVolumes = append(roleVolumes, corev1.Volume{Name: roleVolume(ghVolume, role), VolumeSource: gh})
+		roleVolumes = append(roleVolumes, corev1.Volume{Name: roleVolume(claim.SlotVolumeGH, role), VolumeSource: gh})
 	}
 	_, disk := l.kind.disk(r, l)
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
@@ -985,7 +1005,7 @@ func (r *Runtime) agentSecretsVolumes(roles []claim.Role) []corev1.Volume {
 		Sources:     []corev1.VolumeProjection{{ServiceAccountToken: brokerTokenProjection(broker)}},
 	}}}}
 	for _, role := range roles {
-		volumes = append(volumes, corev1.Volume{Name: roleVolume(agentSecretsKeyVolume, role), VolumeSource: corev1.VolumeSource{
+		volumes = append(volumes, corev1.Volume{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), VolumeSource: corev1.VolumeSource{
 			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},
 		}})
 	}
@@ -1065,7 +1085,7 @@ func agentSecretsMounts(broker *AgentSecrets, role claim.Role) []corev1.VolumeMo
 	}
 	return append([]corev1.VolumeMount{
 		{Name: agentSecretsTokenVolume, MountPath: AgentSecretsTokenDir, ReadOnly: true},
-		{Name: roleVolume(agentSecretsKeyVolume, role), MountPath: AgentSecretsKeyDir},
+		{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), MountPath: AgentSecretsKeyDir},
 	}, exchangeTokenMounts(broker)...)
 }
 

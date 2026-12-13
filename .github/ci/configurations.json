@@ -222,6 +222,7 @@
             "//packages/envoy/scripts:forced_order_daemon_test",
             "//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",
             "//scripts:stage1_skeleton_test",
+            "-//packages/daemon/cmd/legion:legion_test",
             "-//packages/daemon/internal/admit:admit_operation_race_test",
             "-//packages/daemon/internal/daemon:all",
             "-//packages/daemon/internal/intake:all",
@@ -283,6 +284,7 @@
             "//packages/daemon/internal/admit:admit_operation_race_test",
             "//packages/daemon/internal/intake:intake_test",
             "//packages/daemon/internal/launcher:launcher_test",
+            "//packages/daemon/internal/rolefile:rolefile_test",
             "//packages/daemon/internal/sessionproxy:sessionproxy_test",
             "//packages/daemon/internal/shimwire:shimwire_test"
           ]
@@ -299,7 +301,7 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-race-legs",
-        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
+        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }, { "leg": 4 }],
         "deadline_minutes": 75,
         "runner": "ubuntu-24.04"
       },
@@ -307,6 +309,7 @@
         {
           "from": "daemon-go/race-daemon",
           "patterns": [
+            "//packages/daemon/cmd/legion:legion_test",
             "//packages/daemon/internal/daemon:daemon_group1_test",
             "//packages/daemon/internal/daemon:daemon_group2_test",
             "//packages/daemon/internal/daemon:daemon_test"
@@ -786,7 +789,8 @@
         "--config=twobuild",
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
-        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD"
+        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
       ],
       "tag": "twobuild",
       "executor": {
@@ -1279,6 +1283,8 @@
             "//packages/envoy/scripts/approve:bun_test",
             "//packages/envoy/scripts:all",
             "-//packages/envoy/scripts:callout_check_stack_test",
+            "-//packages/envoy/scripts:count_filters",
+            "-//packages/envoy/scripts:count_filters_typecheck",
             "-//packages/envoy/scripts:database_skips_test",
             "-//packages/envoy/scripts:dispatch_first_rollout_build",
             "-//packages/envoy/scripts:dispatch_previous_build",
@@ -1575,6 +1581,8 @@
             "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_retired_document_read",
             "//packages/envoy-client:bun_test_result_role",
+            "//packages/envoy/scripts:count_filters_typecheck",
+            "//packages/envoy/scripts:count_filters",
             "//.github/ci/jobs:envoy-session-stall_steps"
           ]
         }
