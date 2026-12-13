@@ -286,7 +286,7 @@ for (const kind of ["comment", "message"] as const) {
       kind === "comment"
         ? { comment: { id: "root" }, replies: [] }
         : { message: { id: "root" }, replies: [] }
-    ) as CommentRead | MessageRead;
+    ) as unknown as CommentRead | MessageRead;
     const stub = scriptedFetch([
       () => Response.json(answer),
       () =>
