@@ -89,8 +89,8 @@ export interface MarkdownEngine extends MarkdownDisplay {
    * deepest the parser nests them (`directive-container.ts`), so none of them throws. A
    * CommonMark raw-HTML span or block (a bare tag-shaped substring outside a code span or fence,
    * e.g. `<img src=x>`) parses as an `html` node holding its literal characters, a block of HTML
-   * inside a paragraph of its own, under either raw-HTML policy; a mark span of a kind this
-   * schema does not carry has no node, so the parser still throws for one. The policies differ
+   * inside a paragraph of its own, under either raw-HTML policy, and so does a mark span of a kind
+   * this schema does not carry, as the document service reads it. The policies differ
    * in the HTML comment alone: under `rawHtml: "refuse"`, the default a document takes, it is
    * kept as its author wrote it, and under `"text"`, which every body renderer passes, it draws
    * as nothing, as GitHub draws it. HTML-like text inside a code span or fence parses

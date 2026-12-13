@@ -436,19 +436,18 @@ test("a long body is parsed whole in the worker, so formatting past any visible 
 });
 
 test("a body the engine cannot parse shows its literal text, led, and never as HTML", async () => {
-  // A span of a mark kind this schema has no parser for is a body the parse still throws on
-  // (`markdown-engine.test.ts`); raw HTML is no longer one, since the engine draws a block of
-  // HTML as a paragraph holding its text. This is a text Dispatch does not store - the only kind
-  // the browser still parses - so it carries no tree and no mark: the marks a search hit shows
-  // now ride in the snippet's own tree, and a body with no tree has none. That is the deliberate
-  // change; what this row holds still is the fallback itself.
-  const source = '<span data-dispatch="bogus">alert(1)</span> astrolabe <mark>x</mark>';
+  // The worker's no-document reply (`markdown-parse.worker.ts`) is a parse refusal, not pending
+  // work. This text has no stored reading or search-hit marks, so the fallback must show every
+  // character literally, including tag-shaped text, and never draw any of them as HTML.
+  const worker = installFakeParseWorker();
+  const source = `${"word ".repeat(400)}<span data-dispatch="bogus">alert(1)</span> astrolabe <mark>x</mark>`;
   const { preview, rerender, view } = renderPreview({
     lead: "Replying to Planner — ",
     lines: 2,
     markdown: source,
   });
   try {
+    await act(() => worker.refuse(0));
     await waitFor(() => expect(preview()).toHaveAttribute("data-markdown-fallback", "true"));
     expect(preview().textContent).toBe(`Replying to Planner — ${source}`);
     expect(preview().querySelector("span[data-dispatch]")).toBeNull();
@@ -461,6 +460,7 @@ test("a body the engine cannot parse shows its literal text, led, and never as H
     expect(preview().getAttribute("data-markdown-fallback")).toBeNull();
     expect(preview().textContent).toBe("fixed astrolabe");
   } finally {
+    restoreParseWorker();
     view.unmount();
   }
 });

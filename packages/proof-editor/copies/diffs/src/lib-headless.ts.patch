@@ -88,8 +88,8 @@
 +   * `options` are the document service's per-read options (./engine-read-options.ts): one
 +   * textblock's inline Markdown, and a stored version's bare typed-block openers.
 +   *
-+   * Throws for a source the schema has no node for: a mark span of a kind this schema does not
-+   * carry. Outside read-only mode, with a `blockSchema`, it also
++   * A record-mark span of a kind this schema does not carry reads as raw HTML
++   * (./unknown-mark-spans.ts). Outside read-only mode, with a `blockSchema`, it
 +   * throws for the parser's directive refusals (an unknown typed block, a refused attribute, a
 +   * paragraph line that opens like a directive), as the pmdoc fixture generators need to match
 +   * the document service, and draws a typed block whose content breaks its content rule as its
@@ -112,8 +112,8 @@
 +   * into no document. Code that needs a fact of the syntax (a source range, a block's start, a
 +   * code, link or picture range, a list item's span) reads it here, with the facts the parse
 +   * records in a node's `data` beside mdast's own (`SyntaxFacts`, ./syntax-facts.ts). It throws
-+   * for the directive refusals `parseMarkdown` throws for, and not for a mark span the schema has
-+   * no node for, which only the build of a document refuses. `typedBlocks: "none"` reads with no
++   * for the directive refusals `parseMarkdown` throws for; it builds no document, so a refusal of
++   * the build alone does not reach it. `typedBlocks: "none"` reads with no
 +   * typed-block step, as the writer's own probes read: every container directive stays a
 +   * directive with every attribute its opening line writes, none is drawn as text or refused, and
 +   * the block schema decides nothing of the read.

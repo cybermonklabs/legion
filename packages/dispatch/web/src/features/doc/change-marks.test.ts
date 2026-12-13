@@ -228,12 +228,12 @@ test("a baseline whose answer carried no reading is parsed into the same marks",
 });
 
 test("a baseline the engine refuses marks nothing", () => {
-  // A mark span of a kind this schema does not carry: the parser throws and the engine answers
-  // nothing for it (`markdown-engine.ts`), so neither the server's reading of it nor this page's
-  // own parse of its text draws anything.
-  const refused = 'see <span data-dispatch="bogus">this</span> now';
+  const refused: ChangeBaseline = {
+    markdown: "A baseline from a schema this reader does not know.",
+    tree: { type: "aNodeThisSchemaDoesNotHold" },
+  };
 
-  expect(changeMarksAgainst(baselineOf(refused), render("# Plan\n\nThe only block.\n"))).toEqual({
+  expect(changeMarksAgainst(refused, render("# Plan\n\nThe only block.\n"))).toEqual({
     text: [],
     widgets: [],
   });

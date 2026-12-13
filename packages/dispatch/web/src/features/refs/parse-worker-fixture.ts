@@ -123,6 +123,10 @@ export interface InstalledParseWorker {
   /** Fires `error` on the worker holding the `index`th body, as a worker that crashed mid-parse
    *  does, and answers nothing for it. */
   crash(index: number): Promise<void>;
+  /** Answers the `index`th body as the worker answers a body its parser throws on: its id with no
+   *  document (`markdown-parse.worker.ts`), delivered on a later task. Resolves once the answer has
+   *  been delivered. */
+  refuse(index: number): Promise<void>;
   /** Resolves on the post that brings the bodies the engine has sent to `count`, however long the
    *  engine takes to load and send them: it waits for the post itself, not for a number of tasks,
    *  so a lazy load that a slow or loaded machine, or the cold-load lane, holds back still ends in
@@ -280,6 +284,12 @@ export function installFakeParseWorker({
       const { worker } = await sent(index);
       await tick();
       worker.emit("error", new Event("error"));
+    },
+    async refuse(index) {
+      const { request, worker } = await sent(index);
+      const reply: ParseReply = { id: request.id };
+      await tick();
+      worker.emit("message", { data: reply });
     },
     waitForRequests,
   };

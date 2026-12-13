@@ -282,3 +282,74 @@ test(`an ask nested ${askDepth} asks deep opens no more marks than the asks and 
     expect(opened, said).toBeLessThanOrEqual(askDepth + marks);
   }
 });
+
+/** Each block of `doc` with each of its inline nodes: a text's characters or an html node's value,
+ *  and the type, id and author of each mark it carries. */
+function inlineNodes(doc: ProseMirrorNode): unknown[] {
+  const blocks: unknown[] = [];
+  doc.forEach((block) => {
+    const nodes: unknown[] = [];
+    block.forEach((node) => {
+      nodes.push([
+        node.type.name,
+        node.isText ? node.text : node.attrs.value,
+        node.marks.map((mark) => [mark.type.name, mark.attrs.id, mark.attrs.by]),
+      ]);
+    });
+    blocks.push([block.type.name, nodes]);
+  });
+  return blocks;
+}
+
+// A span whose data-proof or data-dispatch names no mark this schema carries is raw HTML, inline
+// or in a block of its own, rather than a node no parser takes. Every known kind stays its mark.
+test("a record-mark span of an unknown kind stays HTML and known kinds stay marks", async () => {
+  const { parseMarkdown } = await createHeadlessProof({ blockId: null });
+  for (const [attribute, kind] of [
+    ["data-dispatch", "bogus"],
+    ["data-dispatch", "ASK"],
+    ["data-proof", "bogus"],
+    ["data-proof", "COMMENT"],
+  ]) {
+    const opening = `<span ${attribute}="${kind}" data-id="b1" data-by="ai:x">`;
+    expect(inlineNodes(parseMarkdown(`see ${opening}this</span> now\n`))).toEqual([
+      [
+        "paragraph",
+        [
+          ["text", "see ", []],
+          ["html", opening, []],
+          ["text", "this", []],
+          ["html", "</span>", []],
+          ["text", " now", []],
+        ],
+      ],
+    ]);
+    expect(inlineNodes(parseMarkdown(`${opening}\n\nAfter\n`))).toEqual([
+      ["paragraph", [["html", opening, []]]],
+      ["paragraph", [["text", "After", []]]],
+    ]);
+    expect(inlineNodes(parseMarkdown(`${opening}\nthis\n</span>\n`))).toEqual([
+      ["paragraph", [["html", `${opening}\nthis\n</span>`, []]]],
+    ]);
+  }
+  for (const [attribute, kind, type] of [
+    ["data-dispatch", "ask", "dispatchAsk"],
+    ["data-proof", "suggestion", "proofSuggestion"],
+    ["data-proof", "comment", "proofComment"],
+    ["data-proof", "flagged", "proofFlagged"],
+    ["data-proof", "approved", "proofApproved"],
+    ["data-proof", "authored", "proofAuthored"],
+  ]) {
+    const opening = `<span ${attribute}="${kind}" data-id="a1" data-by="user:a">`;
+    expect(inlineNodes(parseMarkdown(`see ${opening}this</span> now\n`))).toEqual([
+      [
+        "paragraph",
+        [
+          ["text", "see ", []],
+          ["text", "this", [[type, "a1", "user:a"]]],
+          ["text", " now", []],
+        ],
+      ],
+    ]);
+  }
+});

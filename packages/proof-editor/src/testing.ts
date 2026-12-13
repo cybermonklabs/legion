@@ -36,3 +36,4 @@ export {
   typeParagraph,
   varBytes,
 } from "../tests/pending-fixture";
+export { refusalsWhileTextRefused } from "../tests/refused-parser";
