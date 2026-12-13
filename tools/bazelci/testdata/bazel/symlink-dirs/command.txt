@@ -1,6 +1,7 @@
 # Two tests whose data are dir-a and dir-b, both symlinks to the directory backing, that fail after
-# only backing/value.txt changed; with Bazel 8.9.0, in a workspace that failedinputs_test.go writes
-# again (symlinkDirsWorkspace): MODULE.bazel, .bazelrc (build --symlink_prefix=/), defs.bzl
+# only backing/value.txt changed; with Bazel 8.9.0. TestFailedInputsResolvesADirectoryForEachTarget
+# in failedinputs_test.go rebuilds the two symlinks and backing file. The captured workspace held
+# MODULE.bazel, .bazelrc (build --symlink_prefix=/), defs.bzl
 # (audit_test, a test rule whose script checks that the file its read attribute names reads good),
 # BUILD.bazel (exports dir-a and dir-b; audit_test a_test, data dir-a, read dir-a/value.txt; audit_test
 # b_test, data dir-b, read dir-b/value.txt) and backing/value.txt. The capture directory is written

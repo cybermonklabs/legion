@@ -1,7 +1,8 @@
 # A test whose data is a symlink, alias.txt -> backing/value.txt, that fails after only
-# backing/value.txt changed; with Bazel 8.9.0, in a workspace that failedinputs_test.go writes again
-# (symlinkWorkspace): MODULE.bazel, .bazelrc (build --symlink_prefix=/), defs.bzl (audit_test, a
-# test rule whose script checks that alias.txt reads good), BUILD.bazel (audit_test symlink_test,
+# backing/value.txt changed; with Bazel 8.9.0. TestFailedInputsResolvesSymlinkedInputs in
+# failedinputs_test.go rebuilds the symlink and backing-file cases. The captured workspace held
+# MODULE.bazel, .bazelrc (build --symlink_prefix=/), defs.bzl (audit_test, a test rule whose script
+# checks that alias.txt reads good), BUILD.bazel (audit_test symlink_test,
 # data alias.txt) and backing/value.txt. The capture directory is written /capture, and the host
 # and user fields of the build events are capture-host and capture-user.
 # 1. With backing/value.txt holding good, the test passes:
