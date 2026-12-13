@@ -507,6 +507,7 @@ bun run build:contracts && bun run build:web &&
 ```
 
 Each row writes and attaches `parity.json` under its own Playwright output directory.
+Generated fixture IDs, including the document owner, use stable aliases in these snapshots.
 Keep the complete output directory from each build. The comparison reads either one JSON
 file or all `parity.json` files recursively under a directory:
 

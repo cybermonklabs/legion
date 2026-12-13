@@ -59,7 +59,7 @@ export async function seedThreadParity(
   baseURL: string
 ): Promise<ParitySeed> {
   const press = await seedInboxOpenPress(context, baseURL, "small");
-  const aliases: Record<string, string> = {};
+  const aliases: Record<string, string> = { [press.documentId]: "owner/document" };
   const threads = {} as Record<PressKind, ParityThread>;
   for (const [index, kind] of PRESS_KINDS.entries()) {
     const row = press.rows[kind][0].row;
