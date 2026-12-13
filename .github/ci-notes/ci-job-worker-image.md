@@ -10,8 +10,8 @@ A value's own arithmetic stays beside the value.
 
 The job calls worker-image.yaml, which builds packages/daemon/docker/worker.Dockerfile.
 The Dockerfile's last step runs `legion probe-image` on the image it built, so a build that ends is a probed image.
-Its `if:` is `(github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule') && needs.changes.outputs.worker_image == 'true'`.
-It runs on the first attempt of a selected merge group and on every selected daily full-run attempt on `main`.
+Its `if:` is `(github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && needs.changes.outputs.worker_image == 'true'`.
+It runs on the first attempt of a selected merge group, on every selected daily full-run attempt on `main`, and on the owner's merge train: a `force-march/` dispatch that `sjawhar` or `sjawhar-agent[bot]` starts, and each re-run of it that one of them starts.
 It needs `changes` alone, and no job but `ci-ok` needs it, so the build runs beside the suites and adds nothing to a group's wait but its own time.
 The `worker_image` output reports the configured population for `//packages/daemon:worker_image` and `//.github/ci/jobs:worker-image_steps`; merge groups and schedules request the full eligible population.
 The daily run selects every eligible configured unit, so it also runs the steps "Set up Bazel" and "Build the image target with Bazel".

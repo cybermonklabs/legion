@@ -11,8 +11,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
   `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
   Merge groups, scheduled runs, a dispatch of `main` and the owner's merge train request the full eligible configured population.
-  The train is a dispatch of `ci.yaml` on a `force-march/` branch started or re-run by `sjawhar` or `sjawhar-agent[bot]`.
-  The ref and triggering actor comparisons ignore case.
+  The train is a `force-march/` dispatch of `ci.yaml` that `sjawhar` or `sjawhar-agent[bot]` starts, together with each re-run of it that one of them starts.
+  The ref and actor comparisons ignore case.
   The train needs no `job` and runs as a merge-group run whatever its inputs: it compares with the `main` commit beneath its branch whatever `migration-base` it names, and ignores its job, release-comparison, deep-model and round-trip inputs.
   Labels do not override placement.
   Specialized two-build and deep-model dispatches retain their explicit scope.
@@ -21,7 +21,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Use the job id from `ci.yaml`.
   The run starts that job and its prerequisites, with no unrelated jobs.
   A `force-march/` dispatch that any other account starts is a manual run like any other branch's, and so is a re-run of it.
-  A re-run of the owner's train that any other account starts is refused.
+  A re-run of the owner's train that any other account starts is refused, whether it re-runs the whole run, its failed jobs or one job: its `ci-ok` fails and names the refusal, and no work job starts.
   For the full browser lane, use `-f job=dispatch-browser`.
   A branch dispatch of `dispatch-browser-nightly.yaml` runs `re-record` but skips the full browser lane.
 

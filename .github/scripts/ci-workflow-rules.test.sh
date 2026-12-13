@@ -102,14 +102,14 @@ jobs:
           job-status: ${{ job.status }}
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && needs.changes.outputs.pr_title == 'true' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (needs.changes.outputs.train != 'true' || github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && needs.changes.outputs.pr_title == 'true' || startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check the pull request's text
         run: echo text
   private-names:
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]') && 'private-names (dispatch)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]') && 'private-names (dispatch)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')
     runs-on: ubuntu-24.04
     steps:
       - name: Check the tree's names
@@ -538,7 +538,7 @@ check "and asks it for the report step no exempt job carries" \
   "$(contains "$out" "job ci-ok's last step is not \`uses: ./.github/actions/ci-ok-report\`")"
 
 echo "case: the private-names job, a required check posted on a merge group alone"
-train_dispatch="github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')"
+train_dispatch="startsWith(github.ref, 'refs/heads/force-march/') && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')"
 names_name="    name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || $train_dispatch && 'private-names (dispatch)' || 'private-names (not run)' }}"
 names_if_text="(github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || $train_dispatch"
 names_if="    if: $names_if_text"

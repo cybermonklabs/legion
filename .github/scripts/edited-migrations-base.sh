@@ -32,9 +32,9 @@
 #     failed, and this is what makes that safe. Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
 #   * the owner's merge train, a workflow_dispatch on a force-march/ branch that sjawhar or
-#     sjawhar-agent[bot] started or re-ran: the merge base of HEAD with main, whatever
-#     migration-base it names. ci.yaml runs the train as a merge-group run, which compares with
-#     the main commit beneath its branch.
+#     sjawhar-agent[bot] started, in an attempt one of them started: the merge base of HEAD
+#     with main, whatever migration-base it names. ci.yaml runs the train as a merge-group run,
+#     which compares with the main commit beneath its branch.
 #   * any other workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
@@ -58,8 +58,10 @@
 #                      the HEAD of the repository it fetched at the group's head before
 #                      merge-group-entries.sh runs this script there.
 #   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
+#   GITHUB_ACTOR       workflow_dispatch only: the account that started the run's first attempt.
 #   GITHUB_TRIGGERING_ACTOR  workflow_dispatch only: the account that started this attempt, as
-#                      Actions sets it; with GITHUB_REF it tells the owner's merge train.
+#                      Actions sets it; with GITHUB_REF and GITHUB_ACTOR it tells the owner's
+#                      merge train.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
 # Stdout holds the base's sha and nothing else. Every message goes to stderr: the line that names
@@ -136,9 +138,9 @@ else
   why="$run names no migration-base, and a branch lands onto main"
   remedy="; name one with -f migration-base=<commit>"
 fi
-actor=${GITHUB_TRIGGERING_ACTOR:-}
+owner() { [[ ${1,,} == sjawhar || ${1,,} == 'sjawhar-agent[bot]' ]]; }
 if [ "$event" = workflow_dispatch ] && [[ ${ref,,} == refs/heads/force-march/* ]] &&
-  [[ ${actor,,} == sjawhar || ${actor,,} == 'sjawhar-agent[bot]' ]]; then
+  owner "${GITHUB_ACTOR:-}" && owner "${GITHUB_TRIGGERING_ACTOR:-}"; then
   [ -z "${MIGRATION_BASE:-}" ] || echo "edited-migrations base: $run is the owner's merge train, which ignores migration-base $MIGRATION_BASE" >&2
   MIGRATION_BASE=
   why="$run is the owner's merge train, which lands onto main as a merge group does"

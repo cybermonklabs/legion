@@ -248,6 +248,7 @@ from workflow_paths import (
     DockerfileUnreadable,
     Filter,
     TRAIN_DISPATCH,
+    TRAIN_RERUN_GUARD,
     UniqueKeyLoader,
     bind_mounts,
     copy_operands,
@@ -1191,7 +1192,8 @@ def gate_outputs(
     events, or one `github.event_name != '<event>'`, which excludes that event, and which,
     ||-joined with such neutral terms, excludes none of them, or the conjunct
     `needs.<job>.outputs.pull_request == 'true'` (PULL_REQUEST_TERM), which admits `pull_request`
-    alone; or it is refused, quoting
+    alone; or the conjunct TRAIN_RERUN_GUARD, which holds on every PATH_EVENT and is dropped;
+    or it is refused, quoting
     the term. The `if:` skips a draft when one of those neutral conjuncts holds the draft term;
     in the filters clause the draft term only widens. gating_filters admits that skip only
     under triggers that list `ready_for_review`; the comment above NEUTRAL says why. `modes`
@@ -1210,6 +1212,9 @@ def gate_outputs(
     # neither a filter this job is gated on nor a term to refuse.
     kept = []
     for part in conjuncts:
+        # The train re-run guard is true on every PATH_EVENT, where changes never says train.
+        if " ".join(part.split()).lower() == TRAIN_RERUN_GUARD.lower():
+            continue
         entry = excused_terms.get(" ".join(part.split()))
         if entry is None:
             kept.append(part)
@@ -1226,7 +1231,8 @@ def gate_outputs(
         if part in clauses:
             continue
         terms = [unwrap(term).strip() for term in split_top(part, "||")]
-        # A train disjunct is false on every PATH_EVENT. Remove only that exact term;
+        # A train disjunct is false on every PATH_EVENT: only a dispatch gives ci.yaml, or a
+        # workflow only ci.yaml calls, a force-march/ branch ref. Remove only that exact term;
         # a ref/actor restriction in any other form still follows the refusal path below.
         terms = [term for term in terms if " ".join(term.split()).lower() != TRAIN_DISPATCH.lower()]
         if not terms:

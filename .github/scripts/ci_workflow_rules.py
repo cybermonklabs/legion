@@ -37,7 +37,7 @@ from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolve
                                   interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, TRAIN_DISPATCH,
-                            UniqueKeyLoader, events, merge_group_check_name, one_line)
+                            TRAIN_RERUN_GUARD, UniqueKeyLoader, events, merge_group_check_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
@@ -2527,8 +2527,9 @@ def dispatch_name(job_id: str, limited: str) -> str:
             "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}")
 
 
-# pr-title preserves non-draft non-dispatch events and trains; other dispatches require selection.
-PR_TITLE_IF = ("${{ !cancelled() && !github.event.pull_request.draft && "
+# pr-title preserves non-draft non-dispatch events and trains; other dispatches require selection,
+# and another account's re-run of a train, whose changes outputs still say train, starts nothing.
+PR_TITLE_IF = (f"${{{{ !cancelled() && !github.event.pull_request.draft && ({TRAIN_RERUN_GUARD}) && "
                "(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' "
                f"&& needs.changes.outputs.pr_title == 'true' || {TRAIN_DISPATCH}) }}}}")
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one

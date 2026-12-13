@@ -5,7 +5,8 @@
 # Its input is ci.yaml as JSON (`yq -o=json`, or a loaded document dumped as JSON); its output one
 # object:
 #   selected_by        each job, but those CI_OK_EXEMPT names, whose `if:` tests exactly one output
-#                      of `changes` for 'true', apart from pull_request, mapped to that output:
+#                      of `changes` for 'true', apart from pull_request and the train of
+#                      train_rerun_term, mapped to that output:
 #                      ci-ok.sh holds the job to success when the output is 'true' (ci-ok.jq);
 #   pull_request_only  those of them whose `if:` also holds `needs.changes.outputs.pull_request ==
 #                      'true'`: selected on an actual pull_request event, or on schedule when
@@ -50,15 +51,25 @@ def pull_request_schedule_term:
 # The term identifying merge-group work, also required on the daily schedule.
 def merge_group_term: "github\\.event_name\\s*==\\s*'merge_group'";
 
+# The term that skips a job on another account's re-run of the owner's merge train, whose changes
+# outputs are kept from its first attempt. It names the changes output train, which selects no job:
+# every attempt an owner starts passes it, and on any other attempt the ci-ok job refuses the run
+# before its verdict, so ci-ok never judges a job by it.
+def train_rerun_term:
+  "\\(\\s*needs\\.changes\\.outputs\\.train\\s*!=\\s*'true'\\s*\\|\\|\\s*github\\.triggering_actor\\s*==\\s*'sjawhar'"
+  + "\\s*\\|\\|\\s*github\\.triggering_actor\\s*==\\s*'sjawhar-agent\\[bot\\]'\\s*\\)";
+
+def condition: (.if // "") | tostring | gsub(train_rerun_term; "");
+
 def tested_outputs:
-  ((.if // "") | tostring)
+  condition
   | ([match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
      - [match(pull_request_term; "g") | "pull_request"])
   | unique;
 
 # The outputs the `if:` tests for NOT 'true', in any case of 'true'.
 def not_true_outputs:
-  ((.if // "") | tostring)
+  condition
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)\\s*!=\\s*'[Tt][Rr][Uu][Ee]'"; "g") | .captures[0].string];
 
 exempt as $exempt
