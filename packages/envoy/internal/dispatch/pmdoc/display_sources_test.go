@@ -78,27 +78,35 @@ func TestReadForDisplayWithSourcesNamesTheBytesOfEachServedCharacter(t *testing.
 			assertDisplaySourceBlocks(t, markdown, doc, sources, row.blocks)
 		})
 	}
-	for _, row := range []struct {
-		name   string
-		blocks []displaySourceBlockCase
-	}{
-		{"byte_order_mark", []displaySourceBlockCase{paragraph("body", "body", nil)}},
-		{"byte_order_mark_front_matter", []displaySourceBlockCase{
-			{kind: "frontmatter", markdown: "---\r\ntitle: A\r\n---", frontmatter: "---\ntitle: A\n---"},
-			paragraph("body", "body", nil),
-		}},
-		{"byte_order_mark_CRLF_NUL_and_lone_CR", []displaySourceBlockCase{paragraph("a\r\nb\x00c\rd", "a b�c d", map[int]string{1: "\r\n", 3: "\x00", 5: "\r"})}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var parts []string
-			for _, block := range row.blocks {
-				parts = append(parts, block.markdown)
-			}
-			markdown := "\ufeff" + strings.Join(parts, "\n\n")
-			doc, sources := ReadForDisplayWithSources(markdown, DisplayLatest)
-			assertDisplaySourceBlocks(t, markdown, doc, sources, row.blocks)
-		})
-	}
+	t.Run("leading_byte_order_mark", func(t *testing.T) {
+		for _, row := range []struct {
+			name   string
+			blocks []displaySourceBlockCase
+		}{
+			{"CRLF_NUL_and_lone_CR", []displaySourceBlockCase{paragraph("a\r\nb\x00c\rd", "a b�c d", map[int]string{1: "\r\n", 3: "\x00", 5: "\r"})}},
+			{"front_matter", []displaySourceBlockCase{
+				{kind: "frontmatter", markdown: "---\r\ntitle: A\r\n---", frontmatter: "---\ntitle: A\n---"},
+				paragraph("body", "body", nil),
+			}},
+			{"second_mark", []displaySourceBlockCase{paragraph("\ufeffa", "\ufeffa", nil)}},
+			{"interior_mark", []displaySourceBlockCase{paragraph("a\ufeffb", "a\ufeffb", nil)}},
+			{"block_by_block", []displaySourceBlockCase{
+				textblock("heading", "# A heading", "A heading", nil),
+				paragraph(refusedFence, refusedFence, nil),
+				paragraph("*emphasis* after", "emphasis after", nil),
+			}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				var parts []string
+				for _, block := range row.blocks {
+					parts = append(parts, block.markdown)
+				}
+				markdown := "\ufeff" + strings.Join(parts, "\n\n")
+				doc, sources := ReadForDisplayWithSources(markdown, DisplayLatest)
+				assertDisplaySourceBlocks(t, markdown, doc, sources, row.blocks)
+			})
+		}
+	})
 	t.Run("literal_document_keeps_no_sources", func(t *testing.T) {
 		first := strings.Repeat(")_", MaxDocumentElements)
 		const second = "# Still literal"

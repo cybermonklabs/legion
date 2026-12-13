@@ -163,10 +163,10 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 // read of a tree's sources (ReadForDisplayWithSources) go through it too, in the mode of the tree
 // its reader is shown, so each reads the trees ReadForDisplay draws.
 func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor, sources *displaySourceReader) *Node {
-	unmarked, _ := text.WithoutLeadingMark(markdown)
+	unmarked, mark := text.WithoutLeadingMark(markdown)
 	normalized := nulAsReplacement(LineFeeds(unmarked))
 	if normalized != markdown {
-		sources.normalize(markdown)
+		sources.normalize(markdown, mark)
 	}
 	return displayDocument(normalized, mode, visit, sources)
 }

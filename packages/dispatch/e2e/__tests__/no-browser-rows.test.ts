@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { type Listing, nonDefaultProjectNames, rowsOfListing } from "../configurations";
+import { type Listing, outOfDefaultProjectNames, rowsOfListing } from "../configurations";
 import {
   type Exemption,
   exemptions,
@@ -26,9 +26,8 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // build B of its own, which this one does; and only DISPATCH_E2E_SIGNIN=oidc with
 // DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers sign people in through the dev
 // OIDC issuer alone (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40).
-// The fourth names every project that carries `default: false` (`nonDefaultProjectNames`,
-// e2e/configurations.ts). A listing that names no project holds none of their rows, so only
-// this listing adds their rows to the union below.
+// The fourth names the out-of-default projects (`outOfDefaultProjectNames`), since a listing
+// that names no project holds none of their clock, view-switch, bus or large-document cost rows.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN and
 // DISPATCH_E2E_WEB_DIST_B and never the ambient ones, so this file reads the same suite wherever it
@@ -56,7 +55,12 @@ const signInListing = retained(
   })
 );
 const outOfDefaultListing = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(nonDefaultProjectNames))
+  listing(
+    import.meta.url,
+    "e2e/playwright.config.ts",
+    {},
+    projectArguments(outOfDefaultProjectNames)
+  )
 );
 
 const scannedFiles = specFiles(e2eDirectory);
@@ -148,6 +152,10 @@ test(
     expect(multiprocessFiles.length).toBeGreaterThan(0);
     expect(signInFiles.length).toBeGreaterThan(0);
     expect(outOfDefaultFiles.length).toBeGreaterThan(0);
+    for (const file of ["large-document-cost.e2e.ts", "issue-page-view-ack.e2e.ts"]) {
+      expect(outOfDefaultFiles).toContain(file);
+      expect(plainFiles).not.toContain(file);
+    }
 
     const listed = [
       ...new Set([...plainFiles, ...multiprocessFiles, ...signInFiles, ...outOfDefaultFiles]),

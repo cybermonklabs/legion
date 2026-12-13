@@ -294,9 +294,15 @@ export function marginCard(page: Page, id: string): Locator {
 }
 
 /** The outline control of the block `source` stands in: its drag handle, or the button `name`. */
-export async function blockControl(page: Page, source: Locator, name?: string) {
-  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop.
-  await source.click();
+export async function blockControl(
+  page: Page,
+  source: Locator,
+  name?: string,
+  { click = true }: { click?: boolean } = {}
+) {
+  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop,
+  // where a row may leave the click out and keep the caret where it was.
+  if (click) await source.click();
   await source.hover();
   const controls = page.locator(".proof-outline-controls:visible");
   const id = await settledValue("source block ID", () =>

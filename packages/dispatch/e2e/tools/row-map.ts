@@ -21,8 +21,10 @@
  *    `e2e/stub/moved-row-notes.ts`. The `@stack stub` text in its file says why it may be stubbed.
  *  - **A row that stayed** carries its file's `@stack real` text, which says what server
  *    behaviour its rows need.
- *  - **A row that left the pull-request lane** is a row with no `@pr` tag. It runs on the full
- *    lane, which the merge queue and the nightly run, so it still gates `main`.
+ *  - **A row that left the pull-request lane** is a row with no `@pr` tag. Except for the
+ *    manual-only view-switch timing rows and the separately scheduled large-document cost rows,
+ *    it runs on the full lane, which the merge queue and the nightly run, so it still gates
+ *    `main`.
  *
  *  `--search` also reads each moved row's recording for the literals its assertions name and
  *  prints the hits, which is k2's negative control made mechanical: a row whose asserted text is
@@ -35,7 +37,7 @@ import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
   multiprocessSpecs,
-  nonDefaultProjectNames,
+  outOfDefaultProjectNames,
   rowsOfListing,
   stubProjectNames,
 } from "../configurations";
@@ -69,16 +71,15 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the projects that carry `default: false` (`nonDefaultProjectNames`). A
-// listing that names no project holds none of their rows. Both listings run in one-process
-// mode, where those projects are declared.
+// The second names `outOfDefaultProjectNames`, whose rows a listing that names no project omits.
+// Both listings run in one-process mode, where those projects are declared.
 const [defaultListing, outOfDefaultListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
   listing(
     import.meta.url,
     "e2e/playwright.config.ts",
     {},
-    projectArguments(nonDefaultProjectNames)
+    projectArguments(outOfDefaultProjectNames)
   ),
 ]);
 const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(outOfDefaultListing)];
@@ -230,11 +231,13 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 
 ## The rows that stayed, and the server behaviour they depend on
 
-One line per file, with the text of its \`@stack real\` declaration. Every row of these files that
-the last table does not name runs on the full lane alone: at the merge queue, which gates
-\`main\`, and on the nightly. What such a row loses is feedback on the pull request itself.
-The exception is \`e2e/large-document-cost.e2e.ts\`, which runs in its own scheduled or
-manually dispatched job, outside the full lane.
+One line per file, with the text of its \`@stack real\` declaration.
+The rows of \`e2e/issue-page-view-ack.e2e.ts\` are manual-only: no CI job runs them.
+The rows of \`e2e/large-document-cost.e2e.ts\` run in their own scheduled or manually dispatched
+job, outside the full lane.
+Every other row of these files that the last table does not name runs on the full lane alone:
+at the merge queue, which gates \`main\`, and on the nightly.
+What such a row loses is feedback on the pull request itself.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}
 `;

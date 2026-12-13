@@ -200,6 +200,7 @@ if (mode === "shapes") {
           getAttrs(dom: HTMLElement) {
             const attrs = rule.getAttrs === undefined ? rule.attrs : rule.getAttrs(dom);
             if (attrs === false) return false;
+            // This parse reads a detached copy taken once, which nothing changes afterward.
             const element = dom.getAttribute("data-deep-element");
             if (element === null) throw new Error("a parsed block has no browser element index");
             // Ordinary display blocks have no stored id. A temporary one maps each parsed node
