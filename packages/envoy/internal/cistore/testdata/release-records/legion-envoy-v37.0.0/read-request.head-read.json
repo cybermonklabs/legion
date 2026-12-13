@@ -1,0 +1,39 @@
+{
+  "tag": "legion-envoy-v37.0.0",
+  "commit": "49c6a355c8d3758573cd917e23fd7599fdb0198b",
+  "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v37.0.0 --out <dir>",
+  "record": "read-request",
+  "head_sha256": "8c462fed29fbe0ce025a8f5efeecfe4df8a599b141a44470fdd73d65a77f1c19",
+  "cases": [
+    {
+      "name": "request",
+      "reading": {
+        "fields": {
+          "Kind": "read",
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567"
+        },
+        "derived": {
+          "names_its_key": true
+        }
+      }
+    },
+    {
+      "name": "unknown-field",
+      "reading": {
+        "fields": {
+          "Kind": "read",
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567"
+        },
+        "derived": {
+          "names_its_key": true
+        }
+      }
+    }
+  ]
+}

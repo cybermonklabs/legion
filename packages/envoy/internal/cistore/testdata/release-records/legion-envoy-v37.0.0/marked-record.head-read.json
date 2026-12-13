@@ -1,0 +1,66 @@
+{
+  "tag": "legion-envoy-v37.0.0",
+  "commit": "49c6a355c8d3758573cd917e23fd7599fdb0198b",
+  "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v37.0.0 --out <dir>",
+  "record": "marked-record",
+  "head_sha256": "e7d1028bdf592a7281b46edda96fb2d166c3ed07905cca70d2211fe8f8e8dd89",
+  "cases": [
+    {
+      "name": "marked",
+      "reading": {
+        "fields": {
+          "Kind": null,
+          "LastEventAt": 1796845400000,
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Webhook": true,
+          "WebhookAt": 1796845450000
+        },
+        "derived": {
+          "mark_time": 1796845450000,
+          "names_its_key": true
+        }
+      }
+    },
+    {
+      "name": "marked-before-webhook-at",
+      "reading": {
+        "fields": {
+          "Kind": null,
+          "LastEventAt": 1796845400000,
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Webhook": true,
+          "WebhookAt": null
+        },
+        "derived": {
+          "mark_time": 1796845400000,
+          "names_its_key": true
+        }
+      }
+    },
+    {
+      "name": "unknown-field",
+      "reading": {
+        "fields": {
+          "Kind": null,
+          "LastEventAt": 1796845400000,
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Webhook": true,
+          "WebhookAt": 1796845450000
+        },
+        "derived": {
+          "mark_time": 1796845450000,
+          "names_its_key": true
+        }
+      }
+    }
+  ]
+}
