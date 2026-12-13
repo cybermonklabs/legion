@@ -585,10 +585,10 @@ bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-resu
 
 For old-client compatibility, build the frozen base and give both its binary and its web
 bundle to the two-process harness, from the repository root, in the same build Job:
-The checkout must hold the base's ancestor chain and the release-floor tag. On a shallow
-Job checkout, fetch its ancestry first with
-`git fetch --unshallow --filter=blob:none origin <candidate-sha>`, then fetch
-`git fetch origin tag legion-envoy-v30.11.0` before the build command.
+The checkout must hold the base's ancestor chain and the release-floor tag. A
+`legion-remote-test.sh --pr-base main` Job fetches both histories whole, and its `origin` is a
+local stand-in that holds no tag, so fetch the tag from its `github` remote first:
+`git fetch --filter=blob:none github tag legion-envoy-v30.11.0`.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh \
