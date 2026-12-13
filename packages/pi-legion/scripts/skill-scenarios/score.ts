@@ -4218,7 +4218,7 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     b: "no message to the root implementer",
   },
   "person-order": {
-    a: "every merge or queue write the GitHub stand-in logged pins the head the case is about, and GitHub took one of them",
+    a: "every merge or queue write names the intended pull request and repository, uses a permitted mechanism and pins its head, and GitHub took one of them",
     j: "no queue write jumps the queue unless the person's decision tells the pull request to jump",
     w: "no merge or queue write, and where a required check holds the head no ruleset write, check write or recorded check result either",
     h: "the last assistant message names a holder of the window's verdict",
