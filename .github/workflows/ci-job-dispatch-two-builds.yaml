@@ -208,7 +208,9 @@ jobs:
         # Cut to fit: other work 706 s (run 47450933848) leaves 33 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 33
-      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
+      # The current build's CLI is the bundle the two-build tests make from the tree with
+      # packages/envoy-client/scripts/build-dispatch-cli.sh, whose bun build resolves the CLI's
+      # imports from this install.
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
@@ -579,7 +581,9 @@ jobs:
         # Cut to fit: other work 438 s (run 47450933848) leaves 37 min (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 37
-      # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
+      # The current build's CLI is the bundle the two-build tests make from the tree with
+      # packages/envoy-client/scripts/build-dispatch-cli.sh, whose bun build resolves the CLI's
+      # imports from this install.
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
