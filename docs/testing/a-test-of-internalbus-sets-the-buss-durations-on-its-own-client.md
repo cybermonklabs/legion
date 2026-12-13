@@ -173,6 +173,10 @@ Tests of the native write bound and omitted or zero option values use their own 
 
 nats.go's `timeoutWriter` uses `time.Now()` and the socket's `SetWriteDeadline`, not the bus's `WithClock`.
 
+The deterministic frozen-write test retains its `/attempt-1` case identifier for test-inventory readers, without retrying.
+The parallel parent runs that child once, with the complete fixture, captured test values, worker state, cleanup and real-I/O assertions owned by the child.
+The child does not call `Parallel`.
+
 The direct ad-hoc and connection-name class sets the same positive `WithWriteDeadline(UntilGiveUp(t))` before construction on these six handles:
 
 - `TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber`: its stream-owning client.
