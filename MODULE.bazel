@@ -58,6 +58,14 @@ go_deps.gazelle_override(
     path = "github.com/pulumi/appdash",
 )
 
+# Export the Storage module's two upstream signing fixtures without replacing its generated Go
+# rules. go_deps still takes the module version and checksum from go.work's modules.
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//patches:cloud_storage-conformance-fixtures.patch"],
+    path = "cloud.google.com/go/storage",
+)
+
 # pg_query_go's root package holds libpg_query's generated parse-tree types, which
 # internal/pgmigrate reads, and, in pg_query.go (built only with cgo), the Scan and Parse that call
 # the cgo parser in its parser package, which the claims walk (packages/daemon/internal/textcheck/

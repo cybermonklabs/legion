@@ -10,9 +10,11 @@
  *  outside the test directories and unreachable support modules must not place scripts.
  *
  *  It must take a test target of a package's BUILD.bazel as a CI step, a `manual` one as none,
- *  and refuse a target whose command it cannot read. Run by the census runner over this
- *  repository, it must give each file of the runner's `groups/` the runner as a place, which the
- *  runner's loader line gives.
+ *  and refuse a target whose command it cannot read. It must read a shell script's own directory,
+ *  `$(dirname "${BASH_SOURCE[0]}")` before the script's first `cd`, as a path from the repository
+ *  root, and as nothing after that `cd`. Run by the census runner over this repository, it must
+ *  give each file of the runner's `groups/` the runner as a place, which the runner's loader line
+ *  gives.
  */
 
 import { expect, test } from "bun:test";
@@ -264,6 +266,52 @@ test.skipIf(withoutGit)(
         detail:
           "has no place: no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command",
       },
+    ]);
+    expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
+  },
+  rowLimit("short", "short", "short")
+);
+
+// A shell script's own directory, `$(dirname "${BASH_SOURCE[0]}")` at the start of a word, is the
+// one value the group evaluates: before the script's first `cd` it is the script's directory from
+// the repository root, whatever directory the script was started in. After a `cd` it names nothing,
+// since a relative BASH_SOURCE then names a path from the directory the shell left. The wrapper has
+// the shape of scripts/check-clones-ci.sh, which the check_clones target runs: it moves to the root
+// from its own directory, then into its package, and runs the package script there.
+test.skipIf(withoutGit)(
+  "a script's own directory before its first cd names paths from the repository root, and after it nothing",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({
+          scripts: { "check:copies": "bun web/scripts/copy-gate.ts" },
+        }),
+        "packages/dispatch/web/scripts/copy-gate.ts": "export const ok = true;\n",
+        "packages/dispatch/scripts/prepare.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/scripts/moved.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/scripts/check-copies-ci.sh": [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          // biome-ignore-start lint/suspicious/noTemplateCurlyInString: bash's own expansion of the script's path.
+          'bash "$(dirname -- "${BASH_SOURCE[0]}")/prepare.sh"',
+          'cd "$(dirname "${BASH_SOURCE[0]}")/../../.."',
+          'bash "$(dirname "${BASH_SOURCE[0]}")/moved.sh"',
+          // biome-ignore-end lint/suspicious/noTemplateCurlyInString: bash's expansions end here.
+          "cd packages/dispatch",
+          'exec bun run check:copies --base "$BASE"',
+          "",
+        ].join("\n"),
+        "packages/dispatch/BUILD.bazel":
+          'bun_script_test(\n    name = "check_copies",\n    command = ["bash", "scripts/check-copies-ci.sh"],\n)\n',
+      },
+      env
+    );
+
+    const result = await groupRun(repo, env);
+    expect(result.hits).toEqual([
+      expect.objectContaining({ path: "packages/dispatch/scripts/moved.sh" }),
     ]);
     expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
   },

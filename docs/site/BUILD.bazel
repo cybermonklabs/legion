@@ -19,21 +19,23 @@ bun_script_test(
         "//packages/contracts:srcs",
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
+        "//packages/test-fixtures:srcs",
     ],
     tags = ["x86_64"],
 )
 
 # Job test-x86_64: the site's build and its screenshots, out of the sandbox: the build of the
 # Dispatch dashboard the screenshots show (`bun run build:web` in packages/dispatch), the
-# screenshots (`bun run docs:media`, which boots Dispatch on the e2e harness against the leg's
-# Postgres, DATABASE_URL) and the site's build (`bun run docs:build`, whose generator builds six Go
-# commands with the host go, then the listing of the notices it writes), followed by the
-# public-only private-name scan of dist/, from the checkout, outside the sandbox. Its data are what
-# those commands read, each as a label: this directory (its own outputs left out: dist, .astro,
-# media/.work), the install, the web app's build inputs (not its target, whose data would fetch
-# Bazel's Bun and install: this target builds it with the leg's own), the six commands' go_srcs
-# (each command's whole Go closure, with no binary compiled, since Bazel runs none), and the files
-# of other packages the generator and the screenshot harness read.
+# screenshots (`bun run docs:media`, which boots Dispatch on the e2e harness against a database of
+# the run's own, made on the leg's Postgres that LEGION_TEST_PG_DSN names and dropped at its end)
+# and the site's build (`bun run docs:build`, whose generator builds six Go commands with the host
+# go, then the listing of the notices it writes), followed by the public-only private-name scan of
+# dist/, from the checkout, outside the sandbox. Its data are what those commands read, each as a
+# label: this directory (its own outputs left out: dist, .astro, media/.work), the install, the web
+# app's build inputs (not its target, whose data would fetch Bazel's Bun and install: this target
+# builds it with the leg's own), the six commands' go_srcs (each command's whole Go closure, with
+# no binary compiled, since Bazel runs none), and the files of other packages the generator and the
+# screenshot harness read.
 step_test(
     name = "build",
     timeout = "eternal",
@@ -62,6 +64,7 @@ step_test(
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/test-fixtures:srcs",
         # cipher-refgen's parseDir follows imports and parses every non-test Go file of each
         # directory it reads (source.go). Hold the module's go_tree (bazel/go/defs.bzl), so a
         # new directory it reads needs no hand-kept list and its build constraints omit no file.
@@ -75,8 +78,8 @@ step_test(
     ],
     deadline = 3600,
     env_inherit = [
-        "DATABASE_URL",
         "HOME",
+        "LEGION_TEST_PG_DSN",
     ],
     tags = [
         "no-sandbox",
