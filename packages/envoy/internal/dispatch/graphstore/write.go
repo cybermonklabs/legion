@@ -754,29 +754,25 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		insertArgs = append(args, mark)
 		return insertArgs, nil
 	}
-	if hasScope {
-		queueScopedGraphNodesLock(b,
-			`select kind, id from unnest($1::text[], $2::text[]) as incoming(kind, id)`,
-			`select kind, id from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as incoming(kind, id, project_key, parties)
-			 where incoming.project_key is not null or incoming.parties is not null`,
-			func() ([]any, error) {
-				if _, err := buildNodeArgs(); err != nil {
-					return nil, err
-				}
-				return repairArgs, nil
-			},
-		)
-	}
 	markParam := "$" + strconv.Itoa(len(nodeArrayTypes)+1)
-	b.QueueBuilt("write graph nodes", `
-		insert into graph_nodes (`+nodeColumns+`)
-		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markMade)+`,
+	var insert string
+	if hasScope {
+		insert = `insert into graph_nodes (` + nodeColumns + `) ` +
+			scopedGraphNodeInsertSource(1, markSQL(markParam, markMade)) + `
+		on conflict (kind, id) do update set source_event = graph_nodes.source_event
+		where false`
+	} else {
+		insert = `
+		insert into graph_nodes (` + nodeColumns + `)
+		select kind, id, supertag, visibility, state, attributes, made_at, made_by, ` + markSQL(markParam, markMade) + `,
 		       project_key, string_to_array(parties, ' ')
-		from unnest(`+nodeArrays(1)+`) as node(`+nodeColumns+`)
+		from unnest(` + nodeArrays(1) + `) as node(` + nodeColumns + `)
 		order by kind, id
 		on conflict (kind, id) do update set source_event = graph_nodes.source_event
 		where false
-	`, func() ([]any, error) {
+	`
+	}
+	b.QueueBuilt("write graph nodes", insert, func() ([]any, error) {
 		args, err := buildNodeArgs()
 		insertArgs = nil
 		return args, err

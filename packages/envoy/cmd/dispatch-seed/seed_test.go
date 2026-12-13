@@ -546,19 +546,18 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 // (seedRun.excerptFreshness), finds none, records each document's excerpts with that release's
 // statement (recordExcerptsBeforeFreshness) and counts its stale mentions by that release's rule
 // (staleExcerptCountsBeforeFreshness), and runs to its end owing nothing. As
-// TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what that migration made from a
-// database migrated to the head, since a test process has no checkout of that release to migrate
-// from: the one table, which no trigger, view or function names. It leaves reference_excerpt_owed
-// (20261205112557), which that schema does not carry either: the seed takes that release's
-// statement wherever reference_excerpt_freshness is missing, whatever else the schema carries,
-// since both later statements name that table (writeDocument).
+// TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what that migration made.
+// The copied-project triggers stay off because their cascade plans name the removed table.
+// The newer graphstore writer still needs their function definitions. reference_excerpt_owed
+// (20261205112557) remains: the seed uses the older statement whenever freshness is absent,
+// since both later statements name that table.
 //
 // Negative control: with writeDocument queuing refs.QueueRecordExcerpts whatever the schema holds,
 // the seed fails on the reference_excerpt_freshness the database does not hold.
 func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := storetest.OpenCopiesOff(t)
 	if _, err := database.Pool.Exec(ctx, `drop table reference_excerpt_freshness`); err != nil {
 		t.Fatalf("drop what 20261204150510 made: %v", err)
 	}
@@ -589,10 +588,9 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 // statement (recordExcerptsBeforeOwed), which writes the freshness and names no owed row, counts
 // its stale mentions by the rule of a schema with the freshness table (staleExcerptCounts, which
 // reads no owed row), and runs to its end owing nothing, with the freshness of every document
-// holding a mention at that document's latest version. As
-// TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable does, the test drops what that migration made
-// from a database migrated to the head, since a test process has no checkout of that release to
-// migrate from: the two tables, which no trigger, view or function names.
+// holding a mention at that document's latest version. The copied-project triggers stay off
+// because their cascade plans name the removed tables; the newer graphstore writer still
+// needs their function definitions.
 //
 // Negative control: with writeDocument queuing refs.QueueRecordExcerpts wherever the schema carries
 // reference_excerpt_freshness, the seed fails on the reference_excerpt_owed the database does not
@@ -600,7 +598,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := storetest.OpenCopiesOff(t)
 	if _, err := database.Pool.Exec(ctx, `
 		drop table reference_excerpt_owed;
 		drop table server_process_excerpts_owed_by_document`); err != nil {

@@ -146,7 +146,7 @@ func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheRes
 				{"/api/v1/issues?" + form.query + "&limit=50", listingTextsV1.walk.paged, true, false},
 				{"/api/v2/issues?" + form.query, listingTextsV2.walk.paged, true, true},
 			} {
-				want := listingTextsV1.selectText(false, request.paged, source)
+				want := listingTextsV1.selectTextFor(asBob, false, request.paged, source)
 				switch {
 				case form.onePriority && source != listingWalk:
 					want = priorityPageTexts.of(source).unpaged
@@ -154,7 +154,7 @@ func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheRes
 						want = priorityPageTexts.of(source).atOffset
 					}
 				case request.v2:
-					want = listingTextsV2.selectText(false, true, source)
+					want = listingTextsV2.selectTextFor(asBob, false, true, source)
 				}
 				response, sent := listingRequestAs(t, handler, trace, "bob", request.target)
 				if sent.sql != want {

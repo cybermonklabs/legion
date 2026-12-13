@@ -218,6 +218,7 @@ func copiedTablesForInventory(t *testing.T, database *store.Store) map[string]bo
 }
 
 func TestEachRowHoldsTheProjectItsRuleReads(t *testing.T) {
+	t.Parallel()
 	t.Run("no_production_write_changes_a_followed_column", func(t *testing.T) {
 		sourceInventoryControl(t, "changesBlockAddress", followedWriteProblems)
 		constants, err := sourceInventoryConstants()

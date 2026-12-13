@@ -100,6 +100,9 @@ func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			requireEachDocsStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
+	t.Run("an early base tuple append is rejected", func(t *testing.T) {
+		requireEarlyBaseTupleAppendIsRejected(t, ctx, rig)
+	})
 	t.Run("the roll tick's object pass", requireTheRollTicksObjectPassLockOrder)
 }
 
@@ -265,7 +268,7 @@ func (r *docsWriterRig) tick() docsWriter {
 				// The tuples carry the artifact.created that recorded the version, which the log
 				// held before the tick began, so no event of this path orders them.
 				name: "the block index's tuple append", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsFirstTupleAppend, at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -301,8 +304,8 @@ func (r *docsWriterRig) tick() docsWriter {
 // row names no node, with the comment.created that stored it, and waits for the event log's safe
 // horizon to pass both. The owner lock is held as the advisory lock; the cursor row and the fence
 // row are there and are held as rows; the comment's node is new, and is held as a row another
-// transaction inserted and has not committed; the tuple append and the comments row are held as
-// their tables.
+// transaction inserted and has not committed; the tuple append is held by its next seq and the
+// comments row as its table.
 func (r *docsWriterRig) tickEvents() docsWriter {
 	awaitHorizon := func(t *testing.T, ctx context.Context) {
 		t.Helper()
@@ -341,7 +344,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 				// The tuples carry the comment.created that stored the comment, which the log
 				// held before the tick began, so no event of this path orders them.
 				name: "the comment's tuples", order: docsTupleStep, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsFirstTupleAppend, at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 			{
@@ -412,7 +415,7 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 			docsEventAppendStep(),
 			{
 				name: "the block index's tuple append", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsFirstTupleAppend, at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -459,7 +462,7 @@ func (r *docsWriterRig) settledAsk() docsWriter {
 			docsEventAppendStep(),
 			{
 				name: "the tuple append", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsFirstTupleAppend, at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -497,10 +500,10 @@ func (r *docsWriterRig) settledAsk() docsWriter {
 // writes of graph_nodes and of asks, so each is held as its table. The session's node and the ask
 // block's node come after the ask's, and are each held as a new row another transaction inserted
 // and has not committed: the block's address is the document's ref_key and the block's own id,
-// both known before the run. The block rows, the event and the tuple append are held as their
-// tables, so the run stops at the first of each: the version's artifact.version and the tuples
-// under it. The ask.opened and the follow's tuples after them are the steps the path without a
-// version holds.
+// both known before the run. The block rows and the event are held as their tables and the tuple
+// append by its next seq, so the run stops at the first of each: the version's artifact.version
+// and the tuples under it. The ask.opened and the follow's tuples after them are the steps the
+// path without a version holds.
 func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 	return docsWriter{
 		name: "appendEvents beside commitVersion",
@@ -519,7 +522,7 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 			docsEventAppendStep(),
 			{
 				name: "the block index's tuple append", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsFirstTupleAppend, at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
@@ -712,6 +715,25 @@ func holdDocsTableWrites(table string) func(t *testing.T, ctx context.Context, h
 	}
 }
 
+// holdDocsFirstTupleAppend holds the seq the write's first insert into graph_tuples draws, as an
+// uncommitted row in holder. A copy-only project repair UPDATE draws no seq and ignores holder's
+// uncommitted row, so only the first base append waits on holder.
+func holdDocsFirstTupleAppend(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
+	t.Helper()
+	var next int64
+	if err := holder.QueryRow(ctx, `
+		select coalesce(pg_sequence_last_value(pg_get_serial_sequence('graph_tuples', 'seq')::regclass), 0) + 1
+	`).Scan(&next); err != nil {
+		t.Fatalf("read the next seq of graph_tuples: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `
+		insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ($1, 'held', 'held', 'held', 'held', 'held', $2, '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+	`, next, time.Now().UTC()); err != nil {
+		t.Fatalf("hold the next seq %d of graph_tuples: %v", next, err)
+	}
+}
+
 // holdDocsNewNode writes the run's new node in holder and leaves it uncommitted: the write's
 // upsert of the same key waits to learn whether this row commits.
 func holdDocsNewNode(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
@@ -804,6 +826,11 @@ func requireTheDocsOrderAdmits(t *testing.T, writer docsWriter) {
 // well (requireNothingBetweenTheStepsAndTheFence).
 func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *docsWriterRig, writer docsWriter) {
 	t.Helper()
+	checkEachDocsStepIsWaitedAtInTurn(t, ctx, rig, writer, t.Errorf)
+}
+
+func checkEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *docsWriterRig, writer docsWriter, report func(format string, args ...any)) {
+	t.Helper()
 	first := map[docsTableLock]int{}
 	for position, step := range writer.steps {
 		for _, lock := range step.takes {
@@ -825,7 +852,7 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 		t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
 		t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
 		if !strings.HasPrefix(running, docsNormalizedStatement(step.at)) {
-			t.Errorf("%s held at %s waits at %q, which is not the statement that takes %s (%q)",
+			report("%s held at %s waits at %q, which is not the statement that takes %s (%q)",
 				writer.name, step.name, running, step.name, step.at)
 		}
 		for position, other := range writer.steps {
@@ -835,18 +862,18 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 				}
 				switch {
 				case position < index && !slices.Contains(held, lock):
-					t.Errorf("%s held at %s holds no %s, which %s takes, an earlier step: it reached %s before it took %s (it holds %v)",
+					report("%s held at %s holds no %s, which %s takes, an earlier step: it reached %s before it took %s (it holds %v)",
 						writer.name, step.name, lock, other.name, step.name, other.name, held)
 				case position > index:
 					// A table lock of a mode no writer's lock conflicts with is taken when pgx
 					// prepares the batch, so it says nothing of order (docsParseTimeMode); any
 					// stronger mode held before its step still fails.
 					if !docsParseTimeMode(lock.mode) && slices.Contains(held, lock) {
-						t.Errorf("%s held at %s already holds %s, which %s takes, a later step: it took %s before %s (it holds %v)",
+						report("%s held at %s already holds %s, which %s takes, a later step: it took %s before %s (it holds %v)",
 							writer.name, step.name, lock, other.name, other.name, step.name, held)
 					}
 					if locked := rig.rowsLocked(t, ctx, backend, []string{lock.table}); len(locked) > 0 {
-						t.Errorf("%s held at %s has locked %v, which %s takes, a later step: it took %s before %s",
+						report("%s held at %s has locked %v, which %s takes, a later step: it took %s before %s",
 							writer.name, step.name, locked, other.name, other.name, step.name)
 					}
 				}
@@ -858,17 +885,76 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 		// path that writes its issue's row a second time takes of its project's row, in the
 		// foreign key's check of that row, is no take of it (rowsLocked).
 		if locked := rig.rowsLocked(t, ctx, backend, []string{"projects"}); len(locked) > 0 {
-			t.Errorf("%s held at %s has locked %v: it took the project of its event, which an issue's event does not name",
+			report("%s held at %s has locked %v: it took the project of its event, which an issue's event does not name",
 				writer.name, step.name, locked)
 		}
 		if step.order == docsFenceStep {
-			rig.requireNothingBetweenTheStepsAndTheFence(t, ctx, writer, index, backend, held)
+			rig.requireNothingBetweenTheStepsAndTheFence(t, ctx, writer, index, backend, held, report)
 		}
 		release()
 		if err := testwait.Receive(t, writer.name+" to finish after being let go at "+step.name, done); err != nil {
 			t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
 		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
+	}
+}
+
+// requireEarlyBaseTupleAppendIsRejected proves that holdDocsFirstTupleAppend still rejects a
+// writer that runs its real base tuple append before the event it belongs after, even while the
+// scoped node write runs its copy-only project repair on graph_tuples first.
+func requireEarlyBaseTupleAppendIsRejected(t *testing.T, ctx context.Context, rig *docsWriterRig) {
+	t.Helper()
+	issueKey := "CORE-1"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	writer := docsWriter{
+		name: "earlyBaseTupleAppendControl",
+		steps: []docsStep{
+			rig.ownerStep(),
+			docsEventAppendStep(),
+			{
+				name: "the tuple append", order: docsTupleStep, caused: true,
+				hold: holdDocsFirstTupleAppend, at: docsTupleStatement,
+				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
+			},
+		},
+		ready: func(t *testing.T, _ context.Context) docsRun {
+			node := graphstore.ArtifactNode("CORE-1/"+rig.fresh("early-tuple-control"), "CORE", "", alice, time.Now().UTC())
+			return docsRun{write: func() error {
+				return pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
+					if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
+						return err
+					}
+					if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+						return err
+					}
+					return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+						return rig.service.events.QueueAppend(b, model.Event{
+							IssueKey: &issueKey,
+							Type:     "issue.updated",
+							Actor:    alice,
+							Payload:  map[string]any{"control": "early-tuple-append"},
+						}, func(model.Event) {})
+					})
+				})
+			}}
+		},
+	}
+	requireTheDocsOrderAdmits(t, writer)
+	var failures []string
+	checkEachDocsStepIsWaitedAtInTurn(t, ctx, rig, writer, func(format string, args ...any) {
+		failures = append(failures, fmt.Sprintf(format, args...))
+	})
+	foundMissingEvent := false
+	for _, failure := range failures {
+		if strings.Contains(failure, "which is not the statement that takes") {
+			t.Fatalf("the control stalled at the wrong statement instead of the real base tuple append: %s", failure)
+		}
+		if strings.Contains(failure, "holds no RowExclusiveLock on events") {
+			foundMissingEvent = true
+		}
+	}
+	if !foundMissingEvent {
+		t.Fatalf("moving the real base tuple append before the event was not rejected for missing events lock (failures = %v)", failures)
 	}
 }
 
@@ -906,7 +992,7 @@ func docsParseTimeMode(mode string) bool {
 // among them: a row it has taken passes where a step before it names that row, or where one of
 // those steps takes the row's table, so the fence accepts the rows the path's earlier declared
 // steps take and no row of a table none of them declares.
-func (r *docsWriterRig) requireNothingBetweenTheStepsAndTheFence(t *testing.T, ctx context.Context, writer docsWriter, index int, backend uint32, held []docsTableLock) {
+func (r *docsWriterRig) requireNothingBetweenTheStepsAndTheFence(t *testing.T, ctx context.Context, writer docsWriter, index int, backend uint32, held []docsTableLock, report func(format string, args ...any)) {
 	t.Helper()
 	step := writer.steps[index]
 	before := "the start of its transaction"
@@ -945,7 +1031,7 @@ func (r *docsWriterRig) requireNothingBetweenTheStepsAndTheFence(t *testing.T, c
 			tables = append(tables, lock.table)
 		}
 		if !taken[lock] && !docsParseTimeMode(lock.mode) {
-			t.Errorf("%s held at %s holds %s, which neither %s nor a step before it takes: it took that lock between %s and %s, which it takes right after %s (it holds %v)",
+			report("%s held at %s holds %s, which neither %s nor a step before it takes: it took that lock between %s and %s, which it takes right after %s (it holds %v)",
 				writer.name, step.name, lock, step.name, before, step.name, before, held)
 		}
 	}
@@ -953,7 +1039,7 @@ func (r *docsWriterRig) requireNothingBetweenTheStepsAndTheFence(t *testing.T, c
 	t.Logf("held at %s, %s has locked: %v", step.name, writer.name, locked)
 	for _, row := range locked {
 		if !slices.Contains(named, row) && !declared[row.table] {
-			t.Errorf("%s held at %s has locked %s, which no step before it locks: it took that lock between %s and %s, which it takes right after %s (it has locked %v)",
+			report("%s held at %s has locked %s, which no step before it locks: it took that lock between %s and %s, which it takes right after %s (it has locked %v)",
 				writer.name, step.name, row, before, step.name, before, locked)
 		}
 	}

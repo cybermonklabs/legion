@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -744,31 +745,26 @@ func statesParent(stated []graphstore.Tuple, address string, asserted bool) bool
 func unwriteTheStore(t *testing.T, document parentDocument) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := document.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the unwriting of the store: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	for _, statement := range []string{
-		`update document_blocks set node_kind = null, node_address = null, parent_block_id = null
-		 where artifact_id = $1::uuid`,
-		`update block_refs set node_kind = null, node_address = null where artifact_id = $1::uuid`,
-	} {
-		if _, err := tx.Exec(ctx, statement, document.artifact); err != nil {
-			t.Fatalf("take the node columns off the rows of %s: %v", document.artifact, err)
+	storetest.WithCopiesOff(t, document.database, func(ctx context.Context, tx pgx.Tx) error {
+		for _, statement := range []string{
+			`update document_blocks set node_kind = null, node_address = null, parent_block_id = null
+			 where artifact_id = $1::uuid`,
+			`update block_refs set node_kind = null, node_address = null where artifact_id = $1::uuid`,
+		} {
+			if _, err := tx.Exec(ctx, statement, document.artifact); err != nil {
+				return fmt.Errorf("take the node columns off the rows of %s: %w", document.artifact, err)
+			}
 		}
-	}
-	for _, statement := range []string{
-		`delete from graph_tuples where from_kind = $1 and starts_with(from_id, $2)`,
-		`delete from graph_nodes where kind = $1 and starts_with(id, $2)`,
-	} {
-		if _, err := tx.Exec(ctx, statement, BlockNodeKind, document.refKey+"#"); err != nil {
-			t.Fatalf("take the store's rows of the blocks of %s away: %v", document.refKey, err)
+		for _, statement := range []string{
+			`delete from graph_tuples where from_kind = $1 and starts_with(from_id, $2)`,
+			`delete from graph_nodes where kind = $1 and starts_with(id, $2)`,
+		} {
+			if _, err := tx.Exec(ctx, statement, BlockNodeKind, document.refKey+"#"); err != nil {
+				return fmt.Errorf("take the store's rows of the blocks of %s away: %w", document.refKey, err)
+			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the unwriting of the store: %v", err)
-	}
+		return nil
+	})
 	// The index pass that follows proves something only if the rows really name no node now.
 	var named, nodes int
 	if err := document.database.Pool.QueryRow(ctx, `
@@ -1008,7 +1004,8 @@ func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
 				t.Errorf("the refused pass failed with %q, want the fence's error, which says %q", err, says)
 			}
 		}
-		if err := tx.Rollback(ctx); err != nil {
+		// A failed owner section rolls its transaction back before returning the error.
+		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 			t.Fatalf("abandon the refused pass: %v", err)
 		}
 	} else {

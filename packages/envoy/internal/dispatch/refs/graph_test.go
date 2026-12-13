@@ -677,24 +677,19 @@ var edgesBlockArms = []edgesBlockArm{
 
 // An Index Cond keys a column when one of its comparisons has that column on the left, which is
 // where the plan writes an index's column, alone or under the scan's alias, each comparison in
-// parentheses. namesSourceDocument finds a scan of block_refs that tests the source document at
-// all, in its Index Cond or its Filter (the Filter less blockRefsPolicy, the policy of block_refs,
-// which tests the document of every row a request reads): heldByABlock's probe, or under form F2
-// the probe's read of a link its lookup answered (documentBlockHolds), which
-// condRereadsHeldBlockLink finds by its Index Cond: block_refs' primary key, artifact_id compared
-// with the lookup's row and the rest of the key as one row at least and at most the lookup's, under
-// the lookup's alias, which the plan writes with a number after it where the statement holds the
-// lookup more than once (heldBlockLinkAlias). namesRepliesToBlock finds a scan that tests the block
-// a reply names at all, and condKeysOwnID an Index Cond that keys a row's own id, as text or not.
+// parentheses. A visibility lookup uses the row's artifact_id without binding a source document,
+// so testsSourceDocument excludes only that call, not the surrounding policy or other predicates.
+// condRereadsHeldBlockLink recognizes the primary-key read of a link documentBlockHolds' lookup
+// answered: every comparison names the same lookup alias.
 const heldBlockLinkAlias = heldBlockLink + `(?:_\d+)?`
 
 var (
-	condKeysToKind           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
-	condKeysToID             = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
-	condKeysSourceDocument   = regexp.MustCompile(`\(\((?:[a-z_][a-z0-9_]*\.)?artifact_id\)::text = `)
-	namesSourceDocument      = regexp.MustCompile(`\bartifact_id\b`)
-	blockRefsPolicy          = regexp.MustCompile(`\(\(InitPlan \d+\)\.col1 OR \(InitPlan \d+\)\.col1 OR dispatch_artifact_visible\(artifact_id\)\)`)
-	condRereadsHeldBlockLink = regexp.MustCompile(`^\(\(artifact_id = (` + heldBlockLinkAlias + `)\.artifact_id\)` +
+	condKeysToKind            = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
+	condKeysToID              = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
+	condKeysSourceDocument    = regexp.MustCompile(`\(\((?:[a-z_][a-z0-9_]*\.)?artifact_id\)::text = `)
+	namesSourceDocument       = regexp.MustCompile(`\bartifact_id\b`)
+	blockRefsVisibilityLookup = regexp.MustCompile(`\bdispatch_artifact_visible\(artifact_id\)`)
+	condRereadsHeldBlockLink  = regexp.MustCompile(`^\(\(artifact_id = (` + heldBlockLinkAlias + `)\.artifact_id\)` +
 		` AND \(ROW\(block_id, to_kind, to_id, kind\) >= ROW\((` + heldBlockLinkAlias + `)\.block_id, (` + heldBlockLinkAlias + `)\.to_kind, (` + heldBlockLinkAlias + `)\.to_id, (` + heldBlockLinkAlias + `)\.kind\)\)` +
 		` AND \(ROW\(block_id, to_kind, to_id, kind\) <= ROW\((` + heldBlockLinkAlias + `)\.block_id, (` + heldBlockLinkAlias + `)\.to_kind, (` + heldBlockLinkAlias + `)\.to_id, (` + heldBlockLinkAlias + `)\.kind\)\)\)$`)
 	heldBlockLinkScan      = regexp.MustCompile(`^` + heldBlockLinkAlias + `$`)
@@ -702,6 +697,34 @@ var (
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
 	condKeysOwnID          = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?id(?:\)::text)? = `)
 )
+
+func testsSourceDocument(expression string) bool {
+	return namesSourceDocument.MatchString(blockRefsVisibilityLookup.ReplaceAllString(expression, ""))
+}
+
+func TestBlockRefProbeClassificationKeepsSourcePredicates(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, expression string
+		probe            bool
+	}{
+		{"visibility lookup", `dispatch_artifact_visible(artifact_id)`, false},
+		{"base policy", `((InitPlan 1).col1 OR (InitPlan 2).col1 OR dispatch_artifact_visible(artifact_id))`, false},
+		{"copy fallback", `((InitPlan 1).col1 OR (rule_project IS NOT NULL) OR dispatch_artifact_visible(artifact_id))`, false},
+		{"target key", `((to_kind = 'issue'::text) AND (to_id = 'CORE-1'::text))`, false},
+		{"source key", `((artifact_id)::text = r.from_id)`, true},
+		{"source filter beside visibility", `(dispatch_artifact_visible(artifact_id) AND ((artifact_id)::text = r.from_id))`, true},
+		{"source recheck", `(artifact_id = held_block_link.artifact_id)`, true},
+		{"other lookup", `other_dispatch_artifact_visible(artifact_id)`, true},
+		{"correlated visibility", `dispatch_artifact_visible(r.artifact_id)`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := testsSourceDocument(row.expression); got != row.probe {
+				t.Errorf("source-document predicate in %q: got %v, want %v", row.expression, got, row.probe)
+			}
+		})
+	}
+}
 
 // rereadsHeldBlockLink reports whether a scan of block_refs through index, with Index Cond cond,
 // is documentBlockHolds' read of one link its lookup answered: block_refs' primary key, keyed by
@@ -1209,9 +1232,9 @@ func graphViewBlockArms(t *testing.T, q store.Queryer) []string {
 // owner, in a plan an EXPLAIN of the statement does not show (a Function Scan names the function
 // alone), and requireLookupRule holds that plan to the rule's Index Cond. So in plan each Function
 // Scan of the lookup that ran is a probe that ran, and every scan of block_refs that ran and tests
-// the source document in its Index Cond, its Recheck Cond or its Filter, less the policy of
-// block_refs (blockRefsPolicy), is either the probe's read of a row the lookup answered - through
-// block_refs' primary key, its Index Cond keyed on one lookup's row (condRereadsHeldBlockLink), at
+// the source document in its Index Cond, its Recheck Cond or its Filter (testsSourceDocument),
+// is either the probe's read of a row the lookup answered - through block_refs' primary key, its
+// Index Cond keyed on one lookup's row (condRereadsHeldBlockLink), at
 // most one row a loop - or a probe of its own, which reads block_refs through an Index Cond that
 // holds to_kind, to_id and (artifact_id)::text, a Bitmap Heap Scan through a Bitmap Index Scan of
 // its bitmap that carries that Index Cond; and neither removes a row by a filter, so the policy of
@@ -1228,8 +1251,8 @@ func requireProbeRule(t *testing.T, plan json.RawMessage, want edgesProbes) {
 	}
 	judge := func(scan, index string, loops, rows float64, conds []string, filter, recheck string, removed float64) {
 		t.Helper()
-		tested := append([]string{blockRefsPolicy.ReplaceAllString(filter, ""), blockRefsPolicy.ReplaceAllString(recheck, "")}, conds...)
-		if !slices.ContainsFunc(tested, namesSourceDocument.MatchString) {
+		tested := append([]string{filter, recheck}, conds...)
+		if !slices.ContainsFunc(tested, testsSourceDocument) {
 			return
 		}
 		reread := len(conds) == 1 && rereadsHeldBlockLink(index, conds[0])

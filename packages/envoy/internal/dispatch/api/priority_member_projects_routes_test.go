@@ -27,7 +27,7 @@ func priorityRecomputeRouteTemplate(databaseURL string) error {
 		return err
 	}
 	defer db.Pool.Close()
-	if err := db.MigrateThrough(ctx, 20261212195015); err != nil {
+	if err := db.MigrateThrough(ctx, 20261212195309); err != nil {
 		return err
 	}
 	if _, err := db.Pool.Exec(ctx, `insert into people(email,member_kind) values ('alice','full');
@@ -88,7 +88,7 @@ func priorityProjectRecomputeRouteStatements(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("private=%t/%s", private, route.name), func(t *testing.T) {
 				run := func(head bool) priorityRouteAnswer {
-					db := storetest.OpenFrom(t, "priority routes before chain copies at 20261212195015", priorityRecomputeRouteTemplate)
+					db := storetest.OpenFrom(t, "priority routes before chain copies at 20261212195309", priorityRecomputeRouteTemplate)
 					if head {
 						if err := db.Migrate(t.Context()); err != nil {
 							t.Fatal(err)

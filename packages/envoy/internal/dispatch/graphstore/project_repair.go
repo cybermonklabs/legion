@@ -98,11 +98,32 @@ func scopedGraphNodesLock(owners, candidates string) string {
 	for update of held`
 }
 
-func scopedGraphNodesLockCTE(owners, candidates string) string {
-	return `graph_nodes_locked as materialized (
-	` + scopedGraphNodesLock(owners, candidates) + `
-)`
+func scopedGraphNodeInsertSource(first int, sourceExpr string) string {
+	kindParam := "$" + strconv.Itoa(first)
+	idParam := "$" + strconv.Itoa(first+1)
+	projectParam := "$" + strconv.Itoa(first+9)
+	partiesParam := "$" + strconv.Itoa(first+10)
+	return `
+	select kind, id, supertag, visibility, state, attributes, made_at, made_by, ` + sourceExpr + `,
+	       project_key, string_to_array(parties, ' ')
+	from (
+		select ` + nodeColumns + `, is_tail,
+		       lag(kind) over ordered as prev_kind, lag(id) over ordered as prev_id
+		from (
+			select node.*, false as is_tail
+			from unnest(` + nodeArrays(first) + `) as node(` + nodeColumns + `)
+			union all select null::text, null::text, null::text, null::text, null::text,
+			                 null::jsonb, null::timestamptz, null::jsonb, null::bigint, null::text, null::text, true
+		) raw
+		window ordered as (order by kind, id)
+		offset 0
+	) bounded
+	where case when public.dispatch_rule_project_lock_interval(
+		` + kindParam + `::text[], ` + idParam + `::text[], ` + projectParam + `::text[], ` + partiesParam + `::text[],
+		prev_kind, prev_id, kind, id
+	) then not is_tail else false end`
 }
+
 func queueScopedGraphNodesLock(b *store.WriteBatch, owners, candidates string, arguments func() ([]any, error)) {
 	store.QueueSwitchedToOwner(b, func(b *store.WriteBatch) {
 		b.QueueBuilt("lock graph nodes and their dependent item blocks in key order",

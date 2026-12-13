@@ -147,9 +147,9 @@ func requireTheObjectBatchLockOrder(t *testing.T) {
 // the artifact.version event of the version that wrote them, naming no project and no parties,
 // with the document_blocks rows that name them. The issue's and the document's nodes are written
 // by a backfill run before the blocks exist, as the object pass writes them, so the run the test
-// follows takes no owner lock for them; its one batch that does work is this fill. The first
-// block's project tuple carries the version's event, which gives it a repeat key a hold can stand
-// on.
+// follows takes no owner lock for them; its one batch that does work is this fill. A tuple hold
+// reserves the next append's sequence, so the copy-only repair of existing tuples cannot queue
+// behind it before the node rows.
 //
 // The comment nodes the same call site fills are held in a run of their own
 // (requireTheCommentScopeBatchLockOrder): the comment fill runs before the block fill, and in one
@@ -216,19 +216,15 @@ func requireTheBlockScopeBatchLockOrder(t *testing.T) {
 	nodeHold := func(address string) *lockstep.Hold {
 		return lockstep.HoldRow(t, database, &lockstep.Hold{
 			Name: address + "'s node row", Step: lockstep.StepNode, Taken: true, Kind: refs.BlockNodeKind, ID: address,
-			Statement: "select 1 from graph_nodes held",
+			Statement: "with active as materialized (",
 		}, `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`, refs.BlockNodeKind, address)
 	}
 	// The fill moves the node rows and appends their project tuples in one statement
 	// (graphstore.FillScopes), so that statement is the one that takes the tuple step.
-	tuple := holdWrite(t, database, &lockstep.Hold{
+	tuple := holdFirstTupleAppend(t, database, &lockstep.Hold{
 		Name: addresses[0] + "'s project tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with filled as (",
-	}, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: addresses[0], Kind: graphstore.AttributeProject,
-		ToKind: graphstore.KindValue, ToID: "CORE",
-		At: made, Who: alice, SourceEvent: versioned, Asserted: true,
-	}})
+	})
 	row := lockstep.HoldRow(t, database, &lockstep.Hold{Name: addresses[0] + "'s document_blocks row", Step: lockstep.StepProjection},
 		`select 1 from document_blocks where artifact_id = $1::uuid and block_id = $2 for no key update`, document.artifactID, blockIDs[0])
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CORE's row", Step: lockstep.StepEvent},
@@ -243,6 +239,7 @@ func requireTheBlockScopeBatchLockOrder(t *testing.T) {
 	if done := reportedKind(t, report, refs.BlockNodeKind+"_project"); done.Rows != 2 || done.Nodes != 2 || done.Tuples != 2 || !done.Complete {
 		t.Errorf("the backfill reports %#v for the block scopes, want 2 rows, 2 nodes, 2 tuples and every block complete", done)
 	}
+	t.Run("an early real tuple append is detected", requireEarlyTupleAppendIsDetected)
 }
 
 // requireTheCommentScopeBatchLockOrder holds writeScopeBatch over comment nodes to its steps. A
@@ -295,22 +292,79 @@ func requireTheCommentScopeBatchLockOrder(t *testing.T) {
 		`select 1 from comments where id = $1::uuid for no key update`, comment)
 	nodeRow := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the comment's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindComment, ID: comment,
-		Statement: "select 1 from graph_nodes held",
+		Statement: "with active as materialized (",
 	}, `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`, graphstore.KindComment, comment)
-	tuple := holdWrite(t, database, &lockstep.Hold{
+	tuple := holdFirstTupleAppend(t, database, &lockstep.Hold{
 		Name: "the comment's project tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with filled as (",
-	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindComment, FromID: comment, Kind: graphstore.AttributeProject,
-		ToKind: graphstore.KindValue, ToID: "SCOP",
-		At: at, Who: alice, SourceEvent: created, Asserted: true,
-	}})
+	})
 
 	report := followTheBackfill(t, database, "writeScopeBatch", []*lockstep.Hold{owner, project, row, nodeRow, tuple})
 
 	requireScopeFilledUnder(t, database, graphstore.KindComment, comment, "SCOP", created)
 	if done := reportedKind(t, report, graphstore.KindComment+"_project"); done.Rows != 1 || done.Nodes != 1 || done.Tuples != 1 || !done.Complete {
 		t.Errorf("the backfill reports %#v for the comment scopes, want 1 row, 1 node, 1 tuple and every comment complete", done)
+	}
+}
+
+// An explicit seq leaves the sequence unchanged. A copy-only UPDATE sees no committed row at
+// that seq, but the next real append must wait for the uncommitted row's primary key.
+func holdFirstTupleAppend(t *testing.T, database *store.Store, hold *lockstep.Hold) *lockstep.Hold {
+	t.Helper()
+	lockstep.Begin(t, database, hold)
+	ctx := context.Background()
+	var next int64
+	if err := hold.Tx.QueryRow(ctx, `
+		select coalesce(pg_sequence_last_value(pg_get_serial_sequence('graph_tuples', 'seq')::regclass), 0) + 1
+	`).Scan(&next); err != nil {
+		t.Fatalf("read the next seq of graph_tuples: %v", err)
+	}
+	if _, err := hold.Tx.Exec(ctx, `
+		insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ($1, 'held', 'held', 'held', 'held', 'held', $2, '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+	`, next, time.Now().UTC()); err != nil {
+		t.Fatalf("hold %s at seq %d: %v", hold.Name, next, err)
+	}
+	return hold
+}
+
+func requireEarlyTupleAppendIsDetected(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	document := seedIssueDocument(t, database, "CORE", coreDocumentID, "An early append.\n")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	at := time.Now().UTC()
+	node := graphstore.ArtifactNode(document.refKey, "CORE", "", alice, at)
+	nodeRow := holdWrite(t, database, &lockstep.Hold{
+		Name: "the document's node row", Step: lockstep.StepNode, Taken: true,
+		Kind: node.Kind, ID: node.ID, Statement: "insert into graph_nodes (",
+	}, []graphstore.Node{node}, nil)
+	tuples := holdFirstTupleAppend(t, database, &lockstep.Hold{
+		Name: "the early real tuple append", Step: lockstep.StepTuple, Taken: true,
+		Statement: "with written as (",
+	})
+	writer := storetest.SingleConnection(t, database)
+	var pid uint32
+	if err := writer.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the early append's backend: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- pgx.BeginFunc(ctx, writer.Pool, func(tx pgx.Tx) error {
+			if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
+				FromKind: node.Kind, FromID: node.ID, Kind: graphstore.AttributeState,
+				ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
+				At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
+			}}); err != nil {
+				return err
+			}
+			return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
+		})
+	}()
+	queued := lockstep.Follow(t, database, "the early real tuple append", pid, done, []*lockstep.Hold{nodeRow, tuples})
+	if len(queued) != 2 || queued[0] != tuples || queued[1] != nodeRow {
+		t.Fatalf("the early append queued behind %s, want [%s, %s]: the seq hold must detect the append before the node write",
+			lockstep.HoldNames(queued), tuples.Name, nodeRow.Name)
 	}
 }
 

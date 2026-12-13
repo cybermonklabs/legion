@@ -3,7 +3,7 @@
 import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
 import { modKey } from "./keyboard-palette";
-import { searchable } from "./search";
+import { searchable, searchPath } from "./search";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -64,6 +64,34 @@ async function openBarOnFixture(page: Page, fixture: TiersFixture): Promise<void
   await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
 }
 
+/** The pause's searches, held at the page's network edge (`holdMeaningSearches`). */
+interface HeldPause {
+  /** The query of each search by meaning the page asked for, in the order it asked. */
+  readonly asked: readonly string[];
+  /** Lets each held search, and every one after it, through to the server. */
+  readonly release: () => void;
+}
+
+/** Holds each search the page makes by meaning as well as by words - the pause's
+ *  (`useTieredSearch`) - at the page's network edge until the row calls `release`, and records
+ *  the query each one asked for. The keystroke's list stands on the page only from its own
+ *  answer until the pause's answer replaces it, a few hundred milliseconds, while an
+ *  assertion's retries come as much as half a second apart, so an unheld read can see the list
+ *  empty and then fused and never the keystroke's. A held search that the page withdraws never
+ *  reaches the server, so the embedder's count alone would miss it: the row reads `asked` too. */
+async function holdMeaningSearches(page: Page): Promise<HeldPause> {
+  const asked: string[] = [];
+  const released = Promise.withResolvers<void>();
+  await page.route(searchPath, async (route) => {
+    const parameters = new URL(route.request().url()).searchParams;
+    if (parameters.get("keywords_only") === "true") return route.fallback();
+    asked.push(parameters.get("q") ?? "");
+    await released.promise;
+    await route.fallback();
+  });
+  return { asked, release: () => released.resolve() };
+}
+
 // SLOW(>=2s): three seeded issues, the wait for the queue to embed them, and the two searches
 // one query makes.
 test("keystrokes embed nothing, and a pause embeds once and lists the hit words alone never find", async ({
@@ -72,9 +100,12 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
   await setEmbedMarkers([meaningGroup]);
   const fixture = await seedTiersFixture();
   const context = await asUser(browser, "alice");
+  let page: Page | undefined;
+  let pause: HeldPause | undefined;
 
   try {
-    const page = await context.newPage();
+    page = await context.newPage();
+    pause = await holdMeaningSearches(page);
     await openBarOnFixture(page, fixture);
     const dialog = page.getByRole("dialog", { name: "Search" });
     const box = page.getByRole("combobox", { name: "Search" });
@@ -83,16 +114,22 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     // The burst: every keystroke lands inside the pause, so the only searches made are the
     // keystroke tier's, which ask the route for the keyword leg alone.
     await box.pressSequentially(query, { delay: 25 });
+    expect(pause.asked).toEqual([]);
     expect(await embeddedQueries()).toEqual([]);
     await expect(options).toHaveCount(2);
     const highlighted = await box.getAttribute("aria-activedescendant");
     expect(highlighted).toMatch(/^search-option-issue-/);
 
-    // The pause: one embedding, counted here rather than waited out, and the fused order it
-    // answers replaces the list - the issue the query's words match nowhere is in it now.
+    // The pause: one search by meaning, of the words typed, and one embedding, counted here
+    // rather than waited out, and the fused order it answers replaces the list - the issue the
+    // query's words match nowhere is in it now.
+    const held = pause;
+    await expect.poll(() => held.asked).toEqual([query]);
+    held.release();
     await expect.poll(embeddedQueries).toEqual([query]);
     await expect(options).toHaveCount(3);
     await expect(page.locator(`#search-option-issue-${fixture.octant}`)).toBeVisible();
+    expect(held.asked).toEqual([query]);
 
     // The row the reader was looking at is still in the list, so it still holds the highlight,
     // and Enter opens that row and nothing else. Opening embeds nothing of its own.
@@ -103,6 +140,8 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     expect([fixture.sightings, fixture.brightness]).toContain(opened);
     expect(await embeddedQueries()).toEqual([query]);
   } finally {
+    if (page !== undefined) await page.unrouteAll({ behavior: "ignoreErrors" });
+    pause?.release();
     await context.close();
   }
 });
@@ -114,9 +153,12 @@ test("a query typed faster than the pause embeds once however many letters it ha
   await setEmbedMarkers([meaningGroup]);
   const fixture = await seedTiersFixture();
   const context = await asUser(browser, "alice");
+  let page: Page | undefined;
+  let pause: HeldPause | undefined;
 
   try {
-    const page = await context.newPage();
+    page = await context.newPage();
+    pause = await holdMeaningSearches(page);
     await openBarOnFixture(page, fixture);
     const dialog = page.getByRole("dialog", { name: "Search" });
     const box = page.getByRole("combobox", { name: "Search" });
@@ -127,6 +169,7 @@ test("a query typed faster than the pause embeds once however many letters it ha
     // that hold `quasar`, the one that holds both words first, and not the third.
     const typed = `${query} sightings`;
     await box.pressSequentially(typed, { delay: 25 });
+    expect(pause.asked).toEqual([]);
     expect(await embeddedQueries()).toEqual([]);
     await expect(dialog.getByRole("option")).toHaveCount(2);
     await expect(dialog.getByRole("option").first()).toHaveAttribute(
@@ -134,13 +177,19 @@ test("a query typed faster than the pause embeds once however many letters it ha
       `search-option-issue-${fixture.sightings}`
     );
 
-    // Waiting for that one embedding is what makes the count exact: every keystroke before it
-    // had its chance to embed and took none, so this stretch of typing cost one embedding and
-    // not sixteen.
+    // The page asks for meaning once, for the whole query, and waiting for that one embedding
+    // is what makes the count exact: every keystroke before it had its chance to embed and
+    // took none, so this stretch of typing cost one embedding and not sixteen.
+    const held = pause;
+    await expect.poll(() => held.asked).toEqual([typed]);
+    held.release();
     await expect.poll(embeddedQueries).toEqual([typed]);
     await expect(page.locator(`#search-option-issue-${fixture.sightings}`)).toBeVisible();
     expect(await embeddedQueries()).toEqual([typed]);
+    expect(held.asked).toEqual([typed]);
   } finally {
+    if (page !== undefined) await page.unrouteAll({ behavior: "ignoreErrors" });
+    pause?.release();
     await context.close();
   }
 });

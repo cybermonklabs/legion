@@ -196,15 +196,15 @@ func TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk(t *testing.T) 
 		{query: "advances=none&advances=" + third},
 		{query: "advances=any&advances=" + third, total: listCorpusAdvancing},
 	} {
-		for _, request := range []struct{ target, walking string }{
-			{"/api/v1/issues?" + form.query, listingTextsV1.walk.unpaged},
-			{"/api/v1/issues?" + form.query + "&limit=50", listingTextsV1.walk.paged},
-			{"/api/v1/issues?" + form.query + "&limit=50&offset=100", listingTextsV1.walk.paged},
-			{"/api/v2/issues?" + form.query, listingTextsV2.walk.paged},
-			{"/api/v2/issues?" + form.query + "&limit=50&offset=100", listingTextsV2.walk.paged},
+		for _, request := range []struct{ target, walking, keyed string }{
+			{"/api/v1/issues?" + form.query, listingTextsV1.walk.unpaged, listingTextsV1.keyedWalk.unpaged},
+			{"/api/v1/issues?" + form.query + "&limit=50", listingTextsV1.walk.paged, listingTextsV1.keyedWalk.paged},
+			{"/api/v1/issues?" + form.query + "&limit=50&offset=100", listingTextsV1.walk.paged, listingTextsV1.keyedWalk.paged},
+			{"/api/v2/issues?" + form.query, listingTextsV2.walk.paged, listingTextsV2.keyedWalk.paged},
+			{"/api/v2/issues?" + form.query + "&limit=50&offset=100", listingTextsV2.walk.paged, listingTextsV2.keyedWalk.paged},
 		} {
 			response, sent := listingRequest(t, handler, trace, request.target)
-			if sent.sql != request.walking {
+			if sent.sql != request.keyed {
 				t.Errorf("%s sent a statement that is not the walking text, to a viewer who reads no row of priority_members", request.target)
 			}
 			walked := viewedListingAnswer(t, asAlice, walker, request.target, request.walking, sent.arguments)

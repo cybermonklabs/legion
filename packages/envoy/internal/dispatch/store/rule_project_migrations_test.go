@@ -418,19 +418,19 @@ func TestTheCopiedProjectIndexesKeepUnboundedIssueKeys(t *testing.T) {
 		{
 			"search_term_queue", "issue_key", "search_term_queue_issue_key",
 			`insert into search_term_queue (id, kind, issue_key) values ($2, 'issue', $1)`,
-			20261212195006,
+			20261212195301,
 		},
 		{
 			"pull_request_attribution_moves", "from_key", "pull_request_attribution_moves_from_key",
 			`insert into pull_request_attribution_moves (repo, number, from_key, source)
 				values ('acme/long-key', $2, $1, 'title')`,
-			20261212195009,
+			20261212195304,
 		},
 		{
 			"pull_request_attribution_moves", "to_key", "pull_request_attribution_moves_to_key",
 			`insert into pull_request_attribution_moves (repo, number, to_key, source)
 				values ('acme/long-key', $2, $1, 'title')`,
-			20261212195010,
+			20261212195305,
 		},
 	} {
 		t.Run(row.table+"."+row.column, func(t *testing.T) {
@@ -491,6 +491,45 @@ func TestTheCopiedProjectIndexesKeepUnboundedIssueKeys(t *testing.T) {
 	}
 }
 
+func TestCopiedProjectColumnMigrationLetsADocumentReaderFinish(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	set := ruleProjectMigrations(t)
+	base := openRuleProjectBaseTemplate(t, set)
+	database := base.open(t)
+	before, err := set.Through(20261212195102)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.MigrateSet(ctx, before); err != nil {
+		t.Fatal(err)
+	}
+	through, err := set.Through(20261212195103)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, "lock table public.artifacts in access share mode"); err != nil {
+		t.Fatal(err)
+	}
+	migrated := make(chan error, 1)
+	go func() { migrated <- database.MigrateSet(ctx, through) }()
+	waitForQueuedLock(t, database, "artifacts", "AccessExclusiveLock")
+	if _, err := holder.Exec(ctx, "lock table public.artifact_versions in access share mode"); err != nil {
+		t.Fatalf("the document reader cannot finish while its column migration waits: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-migrated; err != nil {
+		t.Fatalf("the column migration failed after the document reader finished: %v", err)
+	}
+}
+
 // TestCopiedProjectMigrationsGiveUpBeforeAReadOrWriteCycleDeadlocks uses the shipped migrations
 // and runner, including its SHARE UPDATE EXCLUSIVE first locks. Those locks let the hand
 // transaction through; each migration's later upgrade closes the concrete read/write cycle.
@@ -502,7 +541,6 @@ func TestCopiedProjectMigrationsGiveUpBeforeAReadOrWriteCycleDeadlocks(t *testin
 		name, held, next, mode, waiting string
 		before, through                 int
 	}{
-		{"copy columns against a document read", "artifacts", "artifact_versions", "access share", "AccessExclusiveLock", 20261212195003, 20261212195004},
 		{"writer columns against a dashboard read", "dashboard_builds", "server_processes", "access share", "AccessExclusiveLock", 20261212195000, 20261212195001},
 		{"arrival triggers against a deregistration", "server_processes", "dashboard_builds", "row exclusive", "ShareRowExclusiveLock", 20261212195002, 20261212195003},
 	} {

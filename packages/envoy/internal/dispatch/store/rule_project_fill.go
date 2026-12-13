@@ -614,7 +614,7 @@ func ruleProjectFillPlanOf(ctx context.Context, q interface {
 		for _, copied := range spec.copies {
 			for _, lookup := range ruleProjectLookupCall.FindAllString(copied.lookup, -1) {
 				if lookupTables[lookup] == nil {
-					return nil, fmt.Errorf("%s's copy %s calls %s, which reads no table in the catalog: the lookups of migration 20261212195005 are missing", name, copied.column, lookup)
+					return nil, fmt.Errorf("%s's copy %s calls %s, which reads no table in the catalog: the lookups of migration 20261212195300 are missing", name, copied.column, lookup)
 				}
 				for read := range lookupTables[lookup] {
 					// dispatch_rule_project_reading reads rule_project_reading with no row lock; every

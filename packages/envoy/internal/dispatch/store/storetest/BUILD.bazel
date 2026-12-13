@@ -79,6 +79,7 @@ go_test(
         "built_test.go",
         "clones_test.go",
         "filled_test.go",
+        "historical_migrations_test.go",
         "jit_test.go",
         "past_end_test.go",
         "pool_hold_test.go",
@@ -108,7 +109,9 @@ go_test(
     # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/sourcetest",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",

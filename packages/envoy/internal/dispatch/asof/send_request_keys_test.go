@@ -39,9 +39,20 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 			return w
 		}},
 		{"on a database that ran the column", func(t *testing.T) world {
-			// The insert of createStoredMessage in the release holding the column
-			// (storetest.SendRequestKeyColumnInsert), then the next release's boot.
 			w := world{t: t, database: storetest.OpenAtSendRequestKeyColumn(t)}
+			var column, table bool
+			if err := w.database.Pool.QueryRow(context.Background(), `
+				select exists (
+					select 1 from pg_attribute
+					where attrelid = 'public.messages'::regclass
+					  and attname = 'send_request_key' and not attisdropped
+				), to_regclass('public.message_send_request_keys') is not null
+			`).Scan(&column, &table); err != nil {
+				t.Fatalf("read the historical send-key schema: %v", err)
+			}
+			if !column || table {
+				t.Fatalf("historical send-key schema has column=%t table=%t, want the column and no table", column, table)
+			}
 			w.exec(storetest.SendRequestKeyColumnInsert,
 				id, nil, w.encode(alice), "Where is the dashboard?", "session:s1", nil, nil, nil, nil, made, key)
 			if err := w.database.Migrate(context.Background()); err != nil {

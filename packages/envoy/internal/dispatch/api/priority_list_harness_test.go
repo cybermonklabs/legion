@@ -32,7 +32,7 @@ import (
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
 // listingStatements are the statement texts the issue listings of the present send: each
-// version's twelve (listingTextsV1, listingTextsV2), the four shapes walked, as read from
+// version's sixteen (listingTextsV1, listingTextsV2), the four shapes walked, keyed, read from
 // priority_members (the stored texts, which the server sends once that fill is done, only for a
 // request that names an `advances` key and only to a reader that sees every row of
 // priority_members), and as read from priority_members and issue_resolved (the resolved texts,
@@ -42,10 +42,10 @@ import (
 // to the same reader.
 var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(), priorityPageTexts.statements())
 
-// statements are texts' twelve texts, the four shapes of each source.
+// statements lists all four shapes of each source.
 func (texts listingTexts) statements() []string {
 	var all []string
-	for _, shapes := range []listingShapes{texts.walk, texts.stored, texts.resolved} {
+	for _, shapes := range []listingShapes{texts.walk, texts.keyedWalk, texts.stored, texts.resolved} {
 		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
 	}
 	return all

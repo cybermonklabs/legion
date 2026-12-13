@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "lockstep",
@@ -14,5 +14,17 @@ go_library(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "lockstep_test",
+    srcs = ["lockstep_test.go"],
+    embed = [":lockstep"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs.
+    tags = ["external"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
     ],
 )

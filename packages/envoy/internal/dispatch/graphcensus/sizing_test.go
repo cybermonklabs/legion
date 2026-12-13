@@ -851,7 +851,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Name: scopeBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeScopeBatch"},
 		Database: database,
 		Ready: func(t *testing.T) {
-			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			storetest.WithCopiesOff(t, database, func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `delete from graph_tuples where from_kind = $1 and kind = $2`,
 					graphstore.KindComment, graphstore.AttributeProject); err != nil {
 					return err
@@ -861,9 +861,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 					err = errors.New("no comment node to put back")
 				}
 				return err
-			}); err != nil {
-				t.Fatalf("put the comment node back to no project, as an earlier build stored it: %v", err)
-			}
+			})
 		},
 		Drive:  passes(backfillScopes),
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},

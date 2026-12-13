@@ -18,6 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+func init() {
+	privateListingExtraWalks = map[string]string{
+		"unpaged":  listingTextsV1.keyedWalk.unpaged,
+		"open":     listingTextsV1.keyedWalk.unpaged,
+		"paged-v1": listingTextsV1.keyedWalk.paged,
+		"paged-v2": listingTextsV2.keyedWalk.paged,
+	}
+}
+
 func TestThePrioritiesReadAnswersWithinItsBoundWithAProjectPrivate(t *testing.T) {
 	// Not parallel: it measures request latency on the database server's shared machine.
 	privateReadStamp(t)

@@ -43,7 +43,7 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	stores := openStampRig(t, client)
+	stores := openStampRig(t, client, store.WithTimerClock(clk))
 	mux := http.NewServeMux()
 	// The session consumers connect to the server directly, not through the relay: the freeze
 	// under test is the store's, and a registration reaches the store only once it has its
@@ -56,17 +56,17 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, consumers: consumers, mux: mux}
 }
 
-// observedSessionLeaderRead delegates to the real bucket through the frozen relay.
+// observedLeaderRead delegates to the real bucket through the frozen relay.
 // That read can make its own deadline when it receives no deadline from the route.
 // The 503 alone cannot distinguish those two DeadlineExceeded errors.
-type observedSessionLeaderRead struct {
+type observedLeaderRead struct {
 	nats.KeyValue
 	leader  bus.KeyValue
 	key     string
 	started chan<- context.Context
 }
 
-func (kv observedSessionLeaderRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+func (kv observedLeaderRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	if key == kv.key {
 		select {
 		case kv.started <- ctx:
@@ -83,7 +83,16 @@ func observeSessionLeaderRead(t *testing.T, delivery *sessionDelivery, sessions 
 	t.Helper()
 	started := make(chan context.Context, 1)
 	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(observedSessionLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
+		return bus.NewKeyValue(observedLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
+	})
+	return started
+}
+
+func observeRoleLeaderRead(t *testing.T, registry *store.Registry, key string) <-chan context.Context {
+	t.Helper()
+	started := make(chan context.Context, 1)
+	swapRegistryRoleHandle(t, registry, func(old bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(observedLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
 	})
 	return started
 }
@@ -291,23 +300,18 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 	})
 }
 
-// POST /v1/roles/set's claim (store.Registry.SetRoleWithPrevious) and a soft claim's read of the
-// role's holder are role-bucket calls the claimant's registration write does not reach, so each
-// is frozen on its own here: the relay passes everything up to the first protocol line naming the
-// role bucket and swallows that line and every one after it. For the claim's read that is the
-// direct get of the claim, published to $JS.API.DIRECT.GET; for the claim's write it is the
-// hard claim's conditional publish of the claim to its own subject, which nats.go sends after
-// the read and the claimant's interest write have answered, so the write itself is what meets the
-// silent bus, and the rollback that follows a write that did not answer must not take the request
-// past its budget either. The negative control is a hard claim of another role
-// (role-store-control) by the same claimant on the same rig before the freeze: it is served.
+// A claim's role read and conditional write must each reach the silent bus: a 503 from an
+// earlier registration step proves neither. The write row seeds the claimant's role topic so
+// its interest merge needs no write before the claim. Once the relay swallows the claim write,
+// the failure also exercises the holder read and topic rollback inside the caller's budget.
+// The control claims another role for the same claimant through the same rig before the freeze.
 func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.T) {
 	t.Parallel()
 	const (
 		claimant     = "ses_role_store_claimant"
 		path         = "/v1/roles/set"
 		callerBudget = 500 * time.Millisecond
-		writeTrigger = "PUB $KV." + bus.RoleClaimBucket + ".role-store-write"
+		writeTrigger = "PUB $KV." + bus.RoleClaimBucket + ".role-store-write "
 		writeBody    = `{"session_id":"` + claimant + `","role":"role-store-write"}`
 		route        = "POST " + path
 	)
@@ -333,37 +337,49 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			fake := clocktest.New(time.Unix(0, 0))
 			var clk clock.Clock = fake
 			if freeze.callerEndsWrite {
-				// The store's claimCleanupContext detaches cancellation and uses a wall-clock
-				// timer at the caller's deadline (or claimCleanupWindow without a deadline).
-				// The 500 ms deadline is allowed because every placement gives the same named 503.
-				// The caller may expire before the write. Check the response first and log
-				// whether the relay swallowed the write without waiting for that event.
+				// Cleanup detaches cancellation and uses the caller's wall-clock deadline,
+				// so this row keeps that real deadline while the read rows hold their clocks.
 				clk = clock.Real()
 			}
 			rig := newRig(t, clk)
+			var leaderRead <-chan context.Context
+			if freeze.callerEndsWrite {
+				if _, err := rig.registry.UpsertWithin(testwait.Context(t), store.Interest{
+					SessionID: claimant, MachineID: "test-machine",
+				}, []string{contracts.RoleTopicPrefix + "role-store-write"}); err != nil {
+					t.Fatalf("seed the claimant's role topic before freezing its claim write: %v", err)
+				}
+			} else if freeze.trigger == "role-store-read" {
+				leaderRead = observeRoleLeaderRead(t, rig.registry, freeze.trigger)
+			}
 			rig.relay.arm(freeze.trigger, 1)
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			if !freeze.callerEndsWrite {
-				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
-				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
-				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
-				if !strings.HasSuffix(refusal, want) {
-					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+				answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
+				if leaderRead != nil {
+					readCtx := testwait.Receive(t, "the frozen role leader read's context", leaderRead)
+					if err := readCtx.Err(); err != context.DeadlineExceeded {
+						t.Fatalf("the frozen role leader read's context ended with %v, want the route's deadline (%v), not the leader read's own wait", err, context.DeadlineExceeded)
+					}
 				}
 				return
 			}
+			var writeContext context.Context
 			answered := routeAnswer(t, func(w http.ResponseWriter, r *http.Request) {
 				ctx, cancel := clock.WithShownTimeout(clk, r.Context(), callerBudget)
+				writeContext = ctx
 				defer cancel()
 				rig.mux.ServeHTTP(w, r.WithContext(ctx))
 			}, request)
 			recorder := testwait.Receive(t, "the hard claim to refuse the unanswered role store", answered)
-			wantWriteBusUnanswered(t, route+" with the role store silent", recorder)
 			select {
 			case <-rig.relay.swallowed:
-				t.Logf("%s: the relay swallowed the write", freeze.name)
 			default:
-				t.Logf("%s: the caller deadline expired before the relay reported swallowing the write", freeze.name)
+				t.Fatalf("the claim answered before its conditional write reached the silent bus: status %d, body %s", recorder.Code, recorder.Body.String())
+			}
+			wantWriteBusUnanswered(t, route+" with the role store silent", recorder)
+			if err := writeContext.Err(); err != context.DeadlineExceeded {
+				t.Fatalf("the frozen claim write's context ended with %v, want the caller's deadline", err)
 			}
 		})
 	}
@@ -378,6 +394,11 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			rig.mux.ServeHTTP(w, r.WithContext(ctx))
 		}, request)
 		wantWriteBusUnanswered(t, route+" with the role store silent", testwait.Receive(t, "the claim with an already expired caller deadline to answer", answered))
+		select {
+		case <-rig.relay.swallowed:
+			t.Fatal("the claim with an already expired caller deadline sent a role write")
+		default:
+		}
 	})
 }
 

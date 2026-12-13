@@ -799,6 +799,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"rule_project_last_deregistration":                 definer("server_processes' deletion trigger: it counts live copied-project writers and, when none remains, takes the gate exclusively and turns writing and reading off in the owner-only switch tables"),
 	"dispatch_rule_project_reading":                    definer("the lookups and copy readers read the owner-only reading switch through it; it returns only that boolean"),
 	"dispatch_rule_project_writing":                    definer("the copy writers read the owner-only writing switch through it; it tries the gate shared and locks the mark for key share or for share, returns only that boolean and writes no table"),
+	"dispatch_rule_project_lock_interval":              definer("scoped graph_nodes insertions lock hidden dependent block rows and upgrade existing incoming rows in (lower, upper] order under P13; it returns constant true, never a hidden key, count or existence bit, and writes no table"),
 	"dispatch_viewer_project_keys":                     definer("it returns only the viewer's project keys and, for an open viewer, every public project's key, reading projects as owner to avoid policy recursion"),
 	"dispatch_viewer_projects":                         definer("each copied-project policy reads it once per scan: it returns dispatch_viewer_project_keys while reading is on, and null otherwise"),
 	"dispatch_rule_project_refuse":                     invoker,

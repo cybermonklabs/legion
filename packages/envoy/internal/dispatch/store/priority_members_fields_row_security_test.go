@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // TestARequestWriteKeepsHiddenAncestorMembershipAndStoredFields exercises the real issue and event writes.
@@ -119,9 +121,23 @@ const priorityFieldWritersVersion = 20261206095646
 func TestThePriorityFieldsUpgradeKeepsFunctionSecurity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	set := ruleProjectMigrations(t)
+	migrations, err := pgmigrate.LoadBuilt(set.Base, "migrations")
+	if err != nil {
+		t.Fatalf("load the baseline's migration boundaries: %v", err)
+	}
+	admin := adminDatabaseURL(t)
+	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
+	t.Cleanup(func() {
+		if err := ladder.dropAll(admin); err != nil {
+			t.Errorf("drop the priority security boundary templates: %v", err)
+		}
+	})
+	openAt := func(version int) *Store {
+		return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), ladder.template(t, admin, version))
+	}
 	before := migrationBefore(t, priorityMembersTwinVersion)
-	previous := openMigratedTestStore(t, before)
-	migrations := shippedMigrations(t)
+	previous := openAt(before)
 	// The old release ran neither the stored fields' migrations (priorityMembersTwinVersion to
 	// inFlightIndexVersion) nor the stored order's and the restoration (priorityMembersOrderVersion
 	// to priorityFieldWritersVersion). The two fill tables have no function. Include them so the
@@ -146,7 +162,8 @@ func TestThePriorityFieldsUpgradeKeepsFunctionSecurity(t *testing.T) {
 	}
 	// The migration right before the restoration is the stored order's index, so this schema holds
 	// every function the stored-fields and stored-order migrations left before the restoration.
-	unrestored := openMigratedTestStore(t, migrationBefore(t, priorityFieldWritersVersion))
+	unrestored := openAt(migrationBefore(t, priorityFieldWritersVersion))
+	restored := openAt(latestVersion)
 	current := openMigratedTestStore(t, latestVersion)
 	type catalogRow struct {
 		present bool
@@ -181,6 +198,7 @@ func TestThePriorityFieldsUpgradeKeepsFunctionSecurity(t *testing.T) {
 			old := read(t, "before stored fields", previous, name)
 			fields := read(t, "before restoration", unrestored, name)
 			held := read(t, "final", current, name)
+			restoration := read(t, "after restoration", restored, name)
 			config := ""
 			if reviewed.definer {
 				config = ownerRunSettings
@@ -191,8 +209,16 @@ func TestThePriorityFieldsUpgradeKeepsFunctionSecurity(t *testing.T) {
 			if old.present && (held.definer != old.definer || held.config != old.config || held.acl != old.acl) {
 				t.Errorf("%s lost the old release's security attributes or grants", name)
 			}
-			if name != "events_session_title" && held.body != fields.body {
-				t.Errorf("%s changed the fields migration's function body", name)
+			if !restoration.present || restoration.definer != held.definer || restoration.config != held.config || restoration.acl != held.acl {
+				t.Errorf("%s lost the restoration boundary's security attributes or grants", name)
+			}
+			if name != "events_session_title" && restoration.body != fields.body {
+				t.Errorf("%s changed the fields migration's function body at restoration", name)
+			}
+			// The feature intentionally replaces priority_members_recompute to maintain
+			// chain projects; every other stored-fields writer keeps its exact body on head.
+			if name != "events_session_title" && name != "priority_members_recompute" && held.body != fields.body {
+				t.Errorf("%s changed the fields migration's function body on head", name)
 			}
 		})
 	}

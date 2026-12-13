@@ -1594,22 +1594,20 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			}
 		})
 	}
-	// The budget ending does not end this wait: a cancelled settlement may still be rendering,
-	// which no context interrupts, and the store has to outlast it, and its room's editors are
-	// closed once it has returned, so their updates reach the store.
+	// A room close can be waiting on a repair that only the stop below can abandon. The drain
+	// budget must still close admission while that room's worker is waiting on its close gate.
+	_ = workers.WaitContext(drainCtx)
+	s.waitSettles(drainCtx)
+	s.stopAccepting()
+	// Rendering and a repair's commit cannot be interrupted, so the store still outlasts every
+	// worker and every admitted settlement under the caller's whole deadline.
 	_ = workers.WaitContext(ctx)
 	if err := ctx.Err(); err != nil {
-		s.stopAccepting()
 		// A worker may still be running, so its outcome is read under its lock.
 		mu.Lock()
 		defer mu.Unlock()
 		return settlementsUnconfirmed(err, owed, rooms)
 	}
-	// A settlement that a timer, or a room's last browser leaving, started before the timers
-	// stopped runs under no budget of its own; it gets what is left of this one before the gate
-	// closes and abandons it.
-	s.waitSettles(drainCtx)
-	s.stopAccepting()
 	s.waitSettles(ctx)
 	// A room that failed evicts itself on its own goroutine, and that eviction flushes the
 	// room through the store, so it has to finish before the store can go.

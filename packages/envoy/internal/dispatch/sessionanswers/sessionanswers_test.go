@@ -619,6 +619,11 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	if err := seed.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the seed: %w", err)
 	}
+	// A BEFORE INSERT trigger disables multi-insert in COPY FREEZE, so bulk extension can leave
+	// trailing zero pages below VACUUM's truncation fraction that the first pass only initializes.
+	if _, err := database.Pool.Exec(ctx, `vacuum message_deliveries`); err != nil {
+		return fmt.Errorf("initialize deliveries pages: %w", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze message_deliveries`); err != nil {
 		return fmt.Errorf("vacuum deliveries: %w", err)
 	}

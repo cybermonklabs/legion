@@ -266,14 +266,9 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 // the locks it holds; the sweep queues behind them in that order, and the lens, its finding and its
 // risk then read gone.
 //
-// The state tuples are appended at the sentinel, which no repeat key covers, so no row of them can
-// be held: they are held as the writes of graph_tuples, in share mode, which the sweep's node move
-// waits on as it appends them (graphstore's keptCauseNodeMove). Postgres takes a statement's table
-// locks when it parses it, and pgx prepares every statement of a batch its connection has not
-// cached before the first of them runs, so a sweep whose write's statements are new would queue
-// behind that hold ahead of the node rows. A sweep of another stale lens, with a finding and a risk
-// under it, therefore runs first on the sweep's one connection: each statement of the write is then
-// cached, and takes its table locks when it runs.
+// The state tuples are appended at the sentinel, which no repeat key covers. Holding the next
+// append's sequence catches that insert without stopping the copy-only repair of existing
+// tuples that the node write runs first.
 //
 // Its control is the owner lock taken out of the sweep: it then never queues behind the owner
 // lock, and takes the three node rows and the state tuples without it.
@@ -306,20 +301,16 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	nodeRow := func(name, kind, id string) *lockstep.Hold {
 		return lockstep.HoldRow(t, database, &lockstep.Hold{
 			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id,
-			Statement: "insert into graph_nodes (",
+			Statement: "with active as materialized (",
 		}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, kind, id)
 	}
 	findingRow := nodeRow("the finding's node row", refs.BlockNodeKind, finding)
 	lensRow := nodeRow("the lens's node row", graphstore.KindLens, lens)
 	riskRow := nodeRow("the risk's node row", graphstore.KindRisk, risk)
-	states := lockstep.Hold{
-		Name: "the writes of graph_tuples, which the state tuples take", Step: lockstep.StepTuple, Taken: true,
+	states := holdFirstTupleAppend(t, database, &lockstep.Hold{
+		Name: "the state tuple append", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with incoming as (",
-	}
-	lockstep.Begin(t, database, &states)
-	if _, err := states.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
-		t.Fatalf("hold %s: %v", states.Name, err)
-	}
+	})
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project ORPH's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for update`, "ORPH")
 	swept := make(chan error, 1)
@@ -328,8 +319,8 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 		swept <- err
 	}()
 	queued := lockstep.Follow(t, database, "the stale lens sweep", pid, swept,
-		[]*lockstep.Hold{owner, findingRow, lensRow, riskRow, &states, project})
-	if got, want := lockstep.HoldNames(queued), lockstep.HoldNames([]*lockstep.Hold{owner, findingRow, lensRow, riskRow, &states}); got != want {
+		[]*lockstep.Hold{owner, findingRow, lensRow, riskRow, states, project})
+	if got, want := lockstep.HoldNames(queued), lockstep.HoldNames([]*lockstep.Hold{owner, findingRow, lensRow, riskRow, states}); got != want {
 		t.Errorf("the stale lens sweep queued behind %s, want %s: the owner lock, the node rows in ascending (kind, id), then the state tuples", got, want)
 	}
 	for _, node := range []struct{ kind, id string }{{refs.BlockNodeKind, finding}, {graphstore.KindLens, lens}, {graphstore.KindRisk, risk}} {

@@ -32,50 +32,20 @@ type refsUpdate struct {
 	ChangedColumns []string
 }
 
-// installRefsUpdateTrigger installs in the test's own clone an after-update trigger on refs that
-// records each updated row's primary key and the names of every column whose value changed (OLD is
-// distinct from NEW). It verifies the columns of refs from pg_attribute first so a future
-// migration adding a column cannot go unnoticed.
 func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `
-		select attname from pg_attribute
+	var comparisons string
+	if err := database.Pool.QueryRow(ctx, `
+		select string_agg(format(
+			'if old.%1$I is distinct from new.%1$I then cols := array_append(cols, %1$L); end if;',
+			attname), E'\n' order by attname)
+		from pg_attribute
 		where attrelid = 'refs'::regclass and attnum > 0 and not attisdropped
-		order by attname
-	`)
-	if err != nil {
-		t.Fatalf("read refs columns: %v", err)
+	`).Scan(&comparisons); err != nil {
+		t.Fatalf("read refs columns for the update recorder: %v", err)
 	}
-	var gotColumns []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			t.Fatalf("scan refs column: %v", err)
-		}
-		gotColumns = append(gotColumns, name)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs columns: %v", err)
-	}
-	wantColumns := []string{
-		"created_at",
-		"excerpt_block_id",
-		"excerpt_text",
-		"excerpt_version",
-		"from_id",
-		"from_kind",
-		"kind",
-		"source_seq",
-		"to_id",
-		"to_kind",
-	}
-	if !slices.Equal(gotColumns, wantColumns) {
-		t.Fatalf("refs columns = %v, want %v; update installRefsUpdateTrigger", gotColumns, wantColumns)
-	}
-
-	if _, err := database.Pool.Exec(ctx, `
+	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 		create table test_refs_updates (
 			seq bigserial primary key,
 			from_kind text not null,
@@ -88,16 +58,7 @@ func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 		declare
 			cols text[] := array[]::text[];
 		begin
-			if old.from_kind is distinct from new.from_kind then cols := array_append(cols, 'from_kind'); end if;
-			if old.from_id is distinct from new.from_id then cols := array_append(cols, 'from_id'); end if;
-			if old.to_kind is distinct from new.to_kind then cols := array_append(cols, 'to_kind'); end if;
-			if old.to_id is distinct from new.to_id then cols := array_append(cols, 'to_id'); end if;
-			if old.kind is distinct from new.kind then cols := array_append(cols, 'kind'); end if;
-			if old.created_at is distinct from new.created_at then cols := array_append(cols, 'created_at'); end if;
-			if old.source_seq is distinct from new.source_seq then cols := array_append(cols, 'source_seq'); end if;
-			if old.excerpt_block_id is distinct from new.excerpt_block_id then cols := array_append(cols, 'excerpt_block_id'); end if;
-			if old.excerpt_text is distinct from new.excerpt_text then cols := array_append(cols, 'excerpt_text'); end if;
-			if old.excerpt_version is distinct from new.excerpt_version then cols := array_append(cols, 'excerpt_version'); end if;
+			%s
 			insert into test_refs_updates (from_kind, from_id, to_kind, to_id, changed_columns)
 			values (new.from_kind, new.from_id, new.to_kind, new.to_id, cols);
 			return null;
@@ -105,8 +66,55 @@ func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 		create trigger test_record_refs_update
 			after update on refs for each row
 			execute function test_record_refs_update();
-	`); err != nil {
+	`, comparisons)); err != nil {
 		t.Fatalf("install refs update trigger: %v", err)
+	}
+}
+
+func TestTheRefsUpdateRecorderTracksEveryColumn(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	document := writeIndexedDocument(t, database, service, "recorded-columns", "A paragraph cites dispatch://CORE-2.\n")
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `alter table refs add column test_recorded_value jsonb`); err != nil {
+		t.Fatalf("add a column the recorder has not named: %v", err)
+	}
+	installRefsUpdateTrigger(t, database)
+	for _, step := range []struct {
+		name    string
+		value   any
+		changed []string
+	}{
+		{name: "unchanged SQL null"},
+		{name: "SQL null to JSON null", value: "null", changed: []string{"test_recorded_value"}},
+		{name: "JSON null to SQL null", changed: []string{"test_recorded_value"}},
+		{name: "SQL null to object", value: `{"recorded":true}`, changed: []string{"test_recorded_value"}},
+		{name: "unchanged object", value: `{"recorded":true}`},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			seq := latestRefsUpdateSeq(t, database)
+			result, err := database.Pool.Exec(ctx, `
+				update refs set test_recorded_value = $2::jsonb
+				where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = 'CORE-2'
+			`, document, step.value)
+			if err != nil {
+				t.Fatalf("update the recorder's column: %v", err)
+			}
+			if result.RowsAffected() != 1 {
+				t.Fatalf("updated %d mention rows, want 1", result.RowsAffected())
+			}
+			updates, _ := refsUpdatesSince(t, database, seq)
+			if len(updates) != 1 {
+				t.Fatalf("recorded %d updates, want 1: %+v", len(updates), updates)
+			}
+			update := updates[0]
+			if update.FromKind != "artifact" || update.FromID != document || update.ToKind != "issue" || update.ToID != "CORE-2" {
+				t.Fatalf("recorded the wrong mention: %+v", update)
+			}
+			if !slices.Equal(update.ChangedColumns, step.changed) {
+				t.Fatalf("changed columns = %v, want %v", update.ChangedColumns, step.changed)
+			}
+		})
 	}
 }
 

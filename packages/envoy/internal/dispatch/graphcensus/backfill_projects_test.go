@@ -105,7 +105,7 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	// of it out of the store itself. The asks pass marked the ask's row and its followers' rows with
 	// the node, and a mark is a foreign key into graph_nodes, so the control first takes the marks
 	// off, leaving the rows as a build before the store wrote them.
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+	storetest.WithCopiesOff(t, database, func(ctx context.Context, tx pgx.Tx) error {
 		for _, table := range []string{"asks", "ask_followers"} {
 			if _, err := tx.Exec(ctx, `update `+table+` set node_kind = null, node_address = null
 				where node_kind = $1 and node_address = $2`, graphstore.KindAsk, seeded.ask); err != nil {
@@ -117,9 +117,7 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 			delete from graph_nodes where kind = $1 and id = $2
 		`, graphstore.KindAsk, seeded.ask)
 		return err
-	}); err != nil {
-		t.Fatalf("take the ask's node away: %v", err)
-	}
+	})
 	incomplete, err := ProjectComplete(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("read the incomplete rows after the control: %v", err)

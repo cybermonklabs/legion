@@ -196,6 +196,96 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 		explaintest.PlanCacheModes, prior, explaintest.Statement{SQL: "with " + claimArmsBefore(first) + "\nselect 1", Args: params})
 }
 
+func TestScopedNodeInsertPlansStreamEveryIntervalAndProbeDependentOwners(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := newIntervalLockDatabase(t)
+	owner := lockOrderNode("comment", "interval-plan-owner")
+	writeInOneTransaction(t, ctx, database.Pool, []Node{
+		intervalBlockNode("ask_block", owner, "prefix"),
+		intervalBlockNode("comment_block", owner, "middle"),
+		intervalBlockNode("message_block", owner, "tail"),
+	}, nil, "the plan's dependent block rows")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'block', 'PLAN/unrelated#' || n, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
+		from generate_series(1, 2000) n;
+		analyze graph_nodes
+	`); err != nil {
+		t.Fatal(err)
+	}
+	queued := queuedBy(t, func(b *store.WriteBatch) error {
+		queueNodes(b, []Node{owner}, nextNodeMark(), 0, nil)
+		return nil
+	})
+	var inserted explaintest.Statement
+	for _, statement := range queued {
+		if strings.HasPrefix(strings.TrimSpace(statement.SQL), "insert into graph_nodes (") {
+			inserted = statement
+			break
+		}
+	}
+	if inserted.SQL == "" {
+		t.Fatal("queueNodes queued no node INSERT")
+	}
+	var body string
+	if err := database.Pool.QueryRow(ctx, `select prosrc from pg_proc where oid =
+		'public.dispatch_rule_project_lock_interval(text[],text[],text[],text[],text,text,text,text)'::regprocedure`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	locked := regexp.MustCompile(`(?s)perform\s+(1\s+from\s+\(.*?\)\s+locked)\s*;`).FindStringSubmatch(body)
+	if len(locked) != 2 {
+		t.Fatal("the interval hook has no reviewed PERFORM lock query")
+	}
+	lockSQL := "select " + strings.NewReplacer(
+		"candidate_kinds", "$1::text[]", "candidate_ids", "$2::text[]",
+		"candidate_projects", "$3::text[]", "candidate_parties", "$4::text[]",
+		"lower_kind", "$5::text", "lower_id", "$6::text", "upper_kind", "$7::text", "upper_id", "$8::text",
+	).Replace(locked[1])
+	discovery := explaintest.Statement{
+		SQL: lockSQL,
+		Args: []any{[]string{owner.Kind}, []string{owner.ID}, []*string{&owner.Project}, []*string{nil},
+			nil, nil, nil, nil},
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		t.Run(mode, func(t *testing.T) {
+			plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, inserted, mode, "json")
+			nodes := explaintest.Nodes(t, plan)
+			hooks := 0
+			for _, node := range nodes {
+				if !strings.Contains(node.Filter, "dispatch_rule_project_lock_interval") {
+					continue
+				}
+				hooks++
+				for parent := node.Parent; parent >= 0; parent = nodes[parent].Parent {
+					switch nodes[parent].Type {
+					case "Sort", "Materialize", "Incremental Sort", "Memoize":
+						t.Errorf("%s buffers rows above the interval hook:\n%s", nodes[parent].Type, plan)
+					}
+				}
+			}
+			if hooks != 1 {
+				t.Errorf("node INSERT has %d interval-hook filters, want one:\n%s", hooks, plan)
+			}
+			if !strings.Contains(string(plan), "WindowAgg") {
+				t.Errorf("node INSERT has no input window below its hook:\n%s", plan)
+			}
+			plan = explaintest.ExplainAfter(t, ctx, database.Pool, nil, discovery, mode, "json")
+			if explaintest.SeqScansRelation(t, plan, "graph_nodes") {
+				t.Errorf("the interval hook scans graph_nodes sequentially:\n%s", plan)
+			}
+			ownerIndex, rowLocks := false, false
+			for _, node := range explaintest.Nodes(t, plan) {
+				ownerIndex = ownerIndex || node.Index == "graph_nodes_rule_project_owner"
+				rowLocks = rowLocks || node.Type == "LockRows"
+			}
+			if !ownerIndex || !rowLocks {
+				t.Errorf("hook owner index = %t, row locks = %t, want both:\n%s", ownerIndex, rowLocks, plan)
+			}
+		})
+	}
+}
+
 // analyzeNearEmpty analyzes the store's two tables as the migrations left them, before the test
 // writes anything: the statistics a production store holds of rows a batch has not reached yet.
 func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {

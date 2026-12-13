@@ -160,11 +160,14 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 			return "Shutdown has not reached the held repair gate", false
 		}
 	})
+	testwait.Until(t, "the drain budget to close settlement admission while the room close waits", func() (bool, bool) {
+		stopping := service.stopping.Load()
+		return stopping, stopping
+	})
 	pause.let()
 	if err := testwait.Receive(t, "Shutdown to return once the last browser's settlement could go on", shutdown); err != nil {
 		t.Fatalf("shutdown under the browser's settlement: %v", err)
 	}
-	// The stamp went with the shutdown's gate, so the document is left to resume, its edit stored.
 	if owed, err := settlementPending(context.Background(), database.Pool, artifactID); err != nil || !owed {
 		t.Fatalf("the document owes no settlement (%v) after a shutdown that settled nothing", err)
 	}

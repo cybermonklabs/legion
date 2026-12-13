@@ -105,8 +105,9 @@ func listingShapesOf(write func(pinned, paged bool) string) listingShapes {
 	return listingShapes{unpaged: write(false, false), pinned: write(true, false), paged: write(false, true), pinnedPaged: write(true, true)}
 }
 
-// listingTexts are the twelve texts one version's listing of the present picks from
-// (selectText): the four shapes walking, stored and resolved.
+// listingTexts keeps separate walking plans for restricted readers because full issues scans
+// evaluate row security for unrelated projects. The original walking plans remain available to
+// public readers before the fills and to the equality oracle.
 //
 // Once the fill of priority_members has recorded itself done (server.priorityMembersFilled), a
 // listing of the present whose request names an `advances` key, for a reader that sees every row
@@ -125,21 +126,23 @@ func listingShapesOf(write func(pinned, paged bool) string) listingShapes {
 // TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheResolvedFill hold a
 // viewer of a private project to the walking texts.
 type listingTexts struct {
-	walk, stored, resolved listingShapes
+	walk, keyedWalk, stored, resolved listingShapes
 }
 
 // listingTextsV1 are the texts listIssues picks from for a listing of the present, and
 // listingTextsV2 the texts answerIssueListV2 picks from.
 var (
 	listingTextsV1 = listingTexts{
-		walk:     listingShapesV1(listingWalk),
-		stored:   listingShapesV1(listingStored),
-		resolved: listingShapesV1(listingResolved),
+		walk:      listingShapesV1(listingWalk),
+		keyedWalk: listingShapesV1(listingWalkKeyed),
+		stored:    listingShapesV1(listingStored),
+		resolved:  listingShapesV1(listingResolved),
 	}
 	listingTextsV2 = listingTexts{
-		walk:     listingShapesV2(listingWalk),
-		stored:   listingShapesV2(listingStored),
-		resolved: listingShapesV2(listingResolved),
+		walk:      listingShapesV2(listingWalk),
+		keyedWalk: listingShapesV2(listingWalkKeyed),
+		stored:    listingShapesV2(listingStored),
+		resolved:  listingShapesV2(listingResolved),
 	}
 )
 
@@ -154,6 +157,13 @@ func (texts listingTexts) selectText(pinned, paged bool, source issueListingSour
 		return texts.resolved.pick(pinned, paged)
 	}
 	return texts.walk.pick(pinned, paged)
+}
+
+func (texts listingTexts) selectTextFor(ctx context.Context, pinned, paged bool, source issueListingSource) string {
+	if viewer, ok := store.ViewerFrom(ctx); source == listingWalk && ok && !viewer.ReadsEveryRow() {
+		return texts.keyedWalk.pick(pinned, paged)
+	}
+	return texts.selectText(pinned, paged, source)
 }
 
 // listingSource says which texts a listing of the present sends. The walking texts, unless the
@@ -294,6 +304,7 @@ const (
 	// its candidates (issuePriorityFilterTerms), as in every text. issue_resolved holds what each
 	// issue resolves now, so no text reads it at a cut either.
 	listingResolved
+	listingWalkKeyed
 )
 
 // listingValues are the columns and the joins that answer a listing row's resolved priority and
@@ -395,7 +406,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances, values, issueMovedJoin) + `
+	` + issueSummaryJoinsFrom(readAdvances, values, issueMovedJoin, reads.children) + `
 	order by ` + issueListOrder + `
 `
 }
@@ -409,9 +420,9 @@ const listingPageSeed = "subjects s join issues i on i.key = s.key"
 // values are read from issue_resolved), the terms the rows' other values read, their columns and
 // joins (values), and the `matched` and `filtered` terms.
 type listingReads struct {
-	filterTerms, advancesTerms, walk, valueTerms string
-	values                                       listingValues
-	filtered                                     func(filters, columns, pinnedJoin string) string
+	filterTerms, advancesTerms, walk, valueTerms, children string
+	values                                                 listingValues
+	filtered                                               func(filters, columns, pinnedJoin string) string
 }
 
 // listingReadsOf are source's reads, whose walk up the rows' chains starts from seed. The walk is
@@ -420,10 +431,10 @@ type listingReads struct {
 func listingReadsOf(source issueListingSource, seed string) listingReads {
 	const chain = "subjects_chain"
 	walked := func(componentsOn func(string) string) (walk, valueTerms string) {
-		return refs.IssueChainTerm(chain, seed) + `, `,
+		return refs.IssueChainTerm(chain, seed, source == listingWalkKeyed) + `, `,
 			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
 	}
-	reads := listingReads{values: listingValuesWalked, filtered: issueListFiltered}
+	reads := listingReads{values: listingValuesWalked, filtered: issueListFiltered, children: issueListChildren}
 	switch source {
 	case listingStored:
 		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
@@ -440,6 +451,9 @@ func listingReadsOf(source issueListingSource, seed string) listingReads {
 		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTerms, issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin)
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
 	}
+	if source == listingWalkKeyed {
+		reads.filtered, reads.children = issueListFilteredKeyed, issueListChildrenKeyed
+	}
 	return reads
 }
 
@@ -447,9 +461,13 @@ func listingReadsOf(source issueListingSource, seed string) listingReads {
 // `matched`, applied to `issues i` (joined to the reader's pinned rows by pinnedJoin), and the
 // matched issues read back by their addresses with columns.
 func issueListFiltered(filters, columns, pinnedJoin string) string {
+	return issueListFilteredFrom(filters, columns, pinnedJoin, "issues i")
+}
+
+func issueListFilteredFrom(filters, columns, pinnedJoin, from string) string {
 	return `matched as (
 		select i.ctid as address
-		from issues i` + pinnedJoin + `
+		from ` + from + pinnedJoin + `
 		` + filters + `
 	), filtered as (
 		select ` + columns + `
@@ -457,6 +475,26 @@ func issueListFiltered(filters, columns, pinnedJoin string) string {
 		cross join generate_subscripts(m.addresses, 1) as place(n)
 		join issues i on i.ctid = m.addresses[place.n]
 	)`
+}
+
+// The positive advances arms already hold each candidate once. Probing those keys avoids a
+// visibility check on every unrelated issue; the complement and unfiltered arms still need
+// every visible issue. Their gates are disjoint, including own=true with no advances filter.
+func issueListFilteredKeyed(filters, columns, pinnedJoin string) string {
+	return `listing_candidates as (
+		select key from advancing
+		where not $15::boolean and not $12::boolean and (named or $13::boolean)
+		union all
+		select key from advances_originating
+		where $15::boolean and (named or $13::boolean)
+		union all
+		select i.key from issues i
+		where (cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
+		   or (not $15::boolean and $12::boolean)
+	), ` + issueListFilteredFrom(filters, columns, pinnedJoin, `listing_candidates candidate
+		cross join lateral (
+			select i.*, i.ctid from issues i where i.key = candidate.key offset 0
+		) i`)
 }
 
 // issueListFilteredAtCut is issueListFiltered for a read at a cut. At a cut `issues` names the
@@ -1004,6 +1042,18 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 // the decisions step's catch-up tick that states it on the node; R3 holds the reads that show an
 // answer to the node, and a count shows none.
 func issueSummaryJoins(readAdvances bool, values listingValues, moved string) string {
+	return issueSummaryJoinsFrom(readAdvances, values, moved, issueListChildren)
+}
+
+const issueListChildren = `issues c
+		where c.parent_key in (select key from subjects)`
+
+const issueListChildrenKeyed = `(select distinct key from subjects) s
+		cross join lateral (
+			select c.parent_key, c.status from issues c where c.parent_key = s.key offset 0
+		) c`
+
+func issueSummaryJoinsFrom(readAdvances bool, values listingValues, moved, children string) string {
 	joins := `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
@@ -1019,8 +1069,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, moved string) st
 	) open_asks on open_asks.issue_key = i.key
 	left join (
 		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c
-		where c.parent_key in (select key from subjects)
+		from ` + children + `
 		group by c.parent_key
 	) progress on progress.parent_key = i.key
 	`
@@ -1453,7 +1502,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		listQuery = listIssuesQueryAtCut
 	default:
 		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
+		listQuery = listingTextsV1.selectTextFor(r.Context(), pinned, inSQL, source)
 	}
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)

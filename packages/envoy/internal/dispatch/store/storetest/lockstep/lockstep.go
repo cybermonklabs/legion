@@ -80,6 +80,9 @@ type Hold struct {
 	// Unlocked are the tables the writer's transaction may not hold a lock on while it waits
 	// behind this hold: those of its later steps, and those of a step it does not take.
 	Unlocked []string
+	// Unwritten names insertion-only projection tables. Source-copy lookups may hold their
+	// AccessShareLock or RowShareLock without having attempted the projection insert.
+	Unwritten []string
 	// Tx is the transaction the row is held in.
 	Tx pgx.Tx
 
@@ -161,6 +164,15 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 		if slices.Contains(locked, table) {
 			t.Errorf("%s already holds a lock on %s while it waits behind %s (%s): it ran a statement on %s, a table of a later step or of a step it does not take, before it took %s (it holds locks on %v)",
 				run, table, hold.Name, hold.Step, table, hold.Step, locked)
+		}
+	}
+	if len(hold.Unwritten) > 0 {
+		written := TablesWriteLockedBy(t, ctx, database, pid)
+		for _, table := range hold.Unwritten {
+			if slices.Contains(written, table) {
+				t.Errorf("%s already holds or requests a write lock on %s while it waits behind %s (%s): it attempted that projection before %s (write-locked tables: %v)",
+					run, table, hold.Name, hold.Step, hold.Step, written)
+			}
 		}
 	}
 }
@@ -283,6 +295,27 @@ func TablesLockedBy(t testing.TB, ctx context.Context, database *store.Store, pi
 	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatalf("read the tables backend %d has locked: %v", pid, err)
+	}
+	return tables
+}
+
+// TablesWriteLockedBy excludes only the two lookup modes: a plain read's AccessShareLock and
+// a row-locking read's RowShareLock. Every other relation mode rejects an early projection
+// insert, including a write whose relation lock has not been granted yet.
+func TablesWriteLockedBy(t testing.TB, ctx context.Context, database *store.Store, pid uint32) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select distinct c.relname::text from pg_locks l
+		join pg_class c on c.oid = l.relation
+		where l.pid = $1 and c.relkind in ('r', 'p')
+		  and l.mode not in ('AccessShareLock', 'RowShareLock')
+		order by 1`, pid)
+	if err != nil {
+		t.Fatalf("read the tables backend %d has write-locked: %v", pid, err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the tables backend %d has write-locked: %v", pid, err)
 	}
 	return tables
 }

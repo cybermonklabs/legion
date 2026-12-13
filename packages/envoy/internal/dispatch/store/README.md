@@ -113,6 +113,11 @@ There, under a viewer whose transaction `AsOwner` would switch, the settings sta
 `../../../cmd/dispatch/README.md` ("Database migrations") has the classes, the role, the rules a policy keeps for the read login, the forms an index read takes under row security, and the accepted residuals.
 
 **Copied projects are filled in the background.**
+Migrations `20261212195000` through `20261212195902` add the copied-project setup, columns, indexes, triggers, readers, policies and final grants in that dependency order.
+The column migrations (`20261212195100` through `20261212195229`) and policy migrations (`20261212195700` through `20261212195830`) each change one table.
+All column additions of a table stay in its column migration; its restrictive `viewer_project_gate` policy precedes its permissive `viewer_project` policy in one transaction.
+Each split migration on a held table uses that table's measured `heldTableWaits` timeout and exact admission in `migration_locks_test.go`.
+The runner's first-lock bound remains separate from those local timeouts.
 `RuleProjectFill` walks the tables recorded in `rule_project_fill` in catalogue-derived dependency order, in bounded NOWAIT batches.
 Every process reserves one lease-pool caller for `api.RunRuleProjectFill` in `cmd/dispatch/startup_leases.go` and starts it in `startup_store_loops.go`, without holding readiness.
 The first full pass waits until no earlier writer serves, turns writing on, waits for older transactions, snapshots and prepared transactions, fills the rows, and turns reading on only if the generation still matches.

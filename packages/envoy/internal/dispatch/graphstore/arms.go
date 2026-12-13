@@ -204,25 +204,18 @@ func nodeArm(first int, states, hasScope bool) string {
 	if !states {
 		source = markSQL("$"+strconv.Itoa(first+len(nodeArrayTypes)), markMade)
 	}
-	lockPrefix, lockWhere := "", ""
+	var insertSource string
 	if hasScope {
-		kindParam := "$" + strconv.Itoa(first)
-		idParam := "$" + strconv.Itoa(first+1)
-		projectParam := "$" + strconv.Itoa(first+9)
-		partiesParam := "$" + strconv.Itoa(first+10)
-		lockPrefix = scopedGraphNodesLockCTE(
-			`select kind, id from unnest(`+kindParam+`::text[], `+idParam+`::text[]) as incoming(kind, id)`,
-			`select kind, id from unnest(`+kindParam+`::text[], `+idParam+`::text[], `+projectParam+`::text[], `+partiesParam+`::text[]) as incoming(kind, id, project_key, parties)
-			 where incoming.project_key is not null or incoming.parties is not null`,
-		) + ",\n"
-		lockWhere = "\n\twhere (select count(*) from graph_nodes_locked) >= 0"
-	}
-	written := lockPrefix + `graph_nodes_written as (
-	insert into graph_nodes (` + nodeColumns + `)
+		insertSource = scopedGraphNodeInsertSource(first, source)
+	} else {
+		insertSource = `
 	select kind, id, supertag, visibility, state, attributes, made_at, made_by, ` + source + `,
 	       project_key, string_to_array(parties, ' ')
-	from unnest(` + nodeArrays(first) + `) as node(` + nodeColumns + `)` + lockWhere + `
-	order by kind, id
+	from unnest(` + nodeArrays(first) + `) as node(` + nodeColumns + `)
+	order by kind, id`
+	}
+	written := `graph_nodes_written as (
+	insert into graph_nodes (` + nodeColumns + `)` + insertSource + `
 	on conflict (kind, id) do nothing
 	returning kind, id, visibility, state, project_key, parties, made_at, made_by, source_event
 )`

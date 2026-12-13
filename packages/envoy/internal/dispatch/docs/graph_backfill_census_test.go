@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // backfilledDocuments is how many documents this test seeds. The block index reads twenty owed
@@ -246,18 +247,20 @@ func drainBlockIndex(t *testing.T, service *Service, what string) int {
 // production path: the one thing that writes graph_nodes and graph_tuples is graphstore.
 func takeTheStoreOff(t *testing.T, database *store.Store) {
 	t.Helper()
-	ctx := context.Background()
-	for _, statement := range []string{
-		`delete from graph_tuples where from_kind = 'block'`,
-		`delete from graph_tuples where to_kind = 'block'`,
-		`update document_blocks set node_kind = null, node_address = null, parent_block_id = null`,
-		`update block_refs set node_kind = null, node_address = null`,
-		`delete from graph_nodes where kind = 'block'`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("take the store off the seeded rows (%s): %v", statement, err)
+	storetest.WithCopiesOff(t, database, func(ctx context.Context, tx pgx.Tx) error {
+		for _, statement := range []string{
+			`delete from graph_tuples where from_kind = 'block'`,
+			`delete from graph_tuples where to_kind = 'block'`,
+			`update document_blocks set node_kind = null, node_address = null, parent_block_id = null`,
+			`update block_refs set node_kind = null, node_address = null`,
+			`delete from graph_nodes where kind = 'block'`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("take the store off the seeded rows (%s): %w", statement, err)
+			}
 		}
-	}
+		return nil
+	})
 }
 
 // blockStates reads every document_blocks row by its node address, which is the address the

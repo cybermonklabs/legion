@@ -155,7 +155,7 @@ func pmBegin(t *testing.T, db *store.Store) pgx.Tx {
 }
 
 func TestEachPriorityMemberHoldsTheProjectsOfItsChain(t *testing.T) {
-	// The log recorder is process-wide, so this suite cannot run beside package tests.
+	// Not parallel: its subtests swap the process-wide default logger with logtest.SetDefault to read the fill and refusal records.
 	priorityMemberWriterInventory(t)
 	t.Run("each_source_write_keeps_its_chain", func(t *testing.T) {
 		db := pmOpen(t)

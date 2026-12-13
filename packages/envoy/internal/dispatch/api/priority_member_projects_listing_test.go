@@ -22,17 +22,25 @@ func priorityProjectsListingGateFixture(t *testing.T) {
 	}
 	ctx := store.WithViewer(context.Background(), viewer)
 	walker := &server{deps: Deps{Store: storetest.Request(t, w.database)}}
-	for _, row := range []struct{ target, walking, stored, resolved string }{
-		{"/api/v1/issues?advances=" + w.priority + "&own=true", listingTextsV1.walk.unpaged, listingTextsV1.stored.unpaged, listingTextsV1.resolved.unpaged},
-		{"/api/v1/issues?advances=" + w.priority + "&own=true&limit=50", listingTextsV1.walk.paged, listingTextsV1.stored.paged, listingTextsV1.resolved.paged},
-		{"/api/v2/issues?advances=" + w.priority + "&own=true", listingTextsV2.walk.paged, listingTextsV2.stored.paged, listingTextsV2.resolved.paged},
+	for _, row := range []struct {
+		target, walking, keyed, stored, resolved string
+		empty                                    bool
+	}{
+		{"/api/v1/issues?advances=" + w.priority + "&own=true", listingTextsV1.walk.unpaged, listingTextsV1.keyedWalk.unpaged, listingTextsV1.stored.unpaged, listingTextsV1.resolved.unpaged, false},
+		{"/api/v1/issues?advances=" + w.priority + "&own=true&limit=50", listingTextsV1.walk.paged, listingTextsV1.keyedWalk.paged, listingTextsV1.stored.paged, listingTextsV1.resolved.paged, false},
+		{"/api/v2/issues?advances=" + w.priority + "&own=true", listingTextsV2.walk.paged, listingTextsV2.keyedWalk.paged, listingTextsV2.stored.paged, listingTextsV2.resolved.paged, false},
+		{"/api/v1/issues?advances=" + w.priority + "&own=true&limit=1&offset=100", listingTextsV1.walk.paged, listingTextsV1.keyedWalk.paged, listingTextsV1.stored.paged, listingTextsV1.resolved.paged, true},
 	} {
 		response, sent := listingRequestAs(t, handler, trace, rlsMember, row.target)
-		if sent.sql != row.walking {
+		if sent.sql != row.keyed {
 			t.Fatalf("%s left the fast-path listing gate", row.target)
 		}
 		walk := viewedListingAnswer(t, ctx, walker, row.target, row.walking, sent.arguments)
-		if !slices.Contains(walk.keys, w.own) {
+		if row.empty {
+			if walk.total == 0 || len(walk.keys) != 0 {
+				t.Fatalf("%s did not read an empty page of matching issues: total=%d keys=%v", row.target, walk.total, walk.keys)
+			}
+		} else if !slices.Contains(walk.keys, w.own) {
 			t.Fatalf("the walk omitted own issue %s: %v", w.own, walk.keys)
 		}
 		holdToAnswer(t, row.target, "served listing", "walk", servedListingAnswer(t, row.target, response.Body.Bytes()), walk)

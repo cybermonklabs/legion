@@ -28,5 +28,5 @@ func PriorityMemberProjectsBatchForTest(ctx context.Context, s *Store, drain boo
 
 func OpenBeforePriorityMemberProjectsForTest(t *testing.T) *Store {
 	t.Helper()
-	return openMigratedTestStore(t, 20261212195015)
+	return openMigratedTestStore(t, 20261212195309)
 }

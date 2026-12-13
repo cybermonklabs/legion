@@ -69,7 +69,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	if first != 1 {
 		t.Fatalf("the first run's batch counts %d row(s) written, want 1: the comment stood unmarked", first)
 	}
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+	storetest.WithCopiesOff(t, database, func(ctx context.Context, tx pgx.Tx) error {
 		if err := store.LockOwners(ctx, tx, store.IssueOwner("IDEN-1")); err != nil {
 			return err
 		}
@@ -81,9 +81,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 			delete from graph_nodes where kind = 'comment' and id = $1
 		`, id)
 		return err
-	}); err != nil {
-		t.Fatalf("take the first run's comment away: %v", err)
-	}
+	})
 	written, _, _, err := writeCommentBatch(ctx, database, ids, causes)
 	if err != nil {
 		t.Fatalf("write the second run's cached batch: %v", err)

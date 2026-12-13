@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -15,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -26,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // typeMigrations are the type migrations written before the store's backfill, in the order the
@@ -312,17 +318,110 @@ func writeRowsBeforeTheStore(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
-// runTheBackfill runs backfill-graph-store's own run over the store and fails unless it gave a
-// node to every comment writeRowsBeforeTheStore wrote (its Rows; its Nodes count the author's node
-// too): a backfill that wrote nothing would leave graph_nodes and graph_tuples as the migrations
-// alone left them, and this test would prove nothing about a store it filled.
-func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
+const ruleProjectBaseBackfillCommit = "c62e57598f7327e611e8589535879477cc6c9d2c"
+
+// Verbatim required-base graphstore sources overlaid into the historical
+// backfill runner so pre-feature schema tests execute graphcensus without
+// copied-project SQL dependencies.
+var ruleProjectBaseGraphstoreSnapshots = []struct {
+	target   string
+	snapshot string
+	sha256   string
+}{
+	{"write.go", "testdata/rule_project_base_backfill/graphstore_write.go.txt", "0b86b954b0c3b682ff6a7689ed0128ffa885b11e4d6a0c6393b1695ab7c81b8b"},
+	{"arms.go", "testdata/rule_project_base_backfill/graphstore_arms.go.txt", "c41e096972019ea519e17bdee6f3a4f6c3054e684a1be68309c50ae0dbccd46f"},
+	{"scope.go", "testdata/rule_project_base_backfill/graphstore_scope.go.txt", "75b460e0589c2e7b2d7895f0f285f00a00f7846bce9426f983b7ed03cbc468eb"},
+}
+
+var ruleProjectBaseBackfillBinary struct {
+	once   sync.Once
+	binary string
+	err    error
+}
+
+func buildRuleProjectBaseBackfill(t *testing.T) string {
 	t.Helper()
-	var out strings.Builder
-	report, err := graphcensus.BackfillBeforeAskNodes(ctx, database, &out)
-	t.Logf("backfill-graph-store:\n%s", out.String())
+	ruleProjectBaseBackfillBinary.once.Do(func() {
+		checkout, err := testcheckout.Find()
+		if err != nil {
+			ruleProjectBaseBackfillBinary.err = fmt.Errorf("resolve checkout for historical backfill overlay: %w", err)
+			return
+		}
+		dir, err := os.MkdirTemp("", "dispatch-base-backfill-overlay-")
+		if err != nil {
+			ruleProjectBaseBackfillBinary.err = fmt.Errorf("make historical backfill overlay directory: %w", err)
+			return
+		}
+		defer os.RemoveAll(dir)
+		graphstoreDir := filepath.Join(checkout, "..", "..", "internal", "dispatch", "graphstore")
+		replace := make(map[string]string, len(ruleProjectBaseGraphstoreSnapshots)+1)
+		for _, item := range ruleProjectBaseGraphstoreSnapshots {
+			body, err := os.ReadFile(filepath.Join(checkout, item.snapshot))
+			if err != nil {
+				ruleProjectBaseBackfillBinary.err = fmt.Errorf("read %s (%s): %w", item.snapshot, ruleProjectBaseBackfillCommit, err)
+				return
+			}
+			sum := sha256.Sum256(body)
+			if got := hex.EncodeToString(sum[:]); got != item.sha256 {
+				ruleProjectBaseBackfillBinary.err = fmt.Errorf("%s sha256 = %s, want %s (%s)", item.snapshot, got, item.sha256, ruleProjectBaseBackfillCommit)
+				return
+			}
+			replacement := filepath.Join(dir, item.target)
+			if err := os.WriteFile(replacement, body, 0o600); err != nil {
+				ruleProjectBaseBackfillBinary.err = fmt.Errorf("write overlay %s: %w", item.target, err)
+				return
+			}
+			replace[filepath.Join(graphstoreDir, item.target)] = replacement
+		}
+		projectRepair := filepath.Join(graphstoreDir, "project_repair.go")
+		if _, err := os.Stat(projectRepair); err == nil {
+			replace[projectRepair] = ""
+		}
+		overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
+		if err != nil {
+			ruleProjectBaseBackfillBinary.err = fmt.Errorf("encode historical backfill overlay: %w", err)
+			return
+		}
+		overlayFile := filepath.Join(dir, "overlay.json")
+		if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
+			ruleProjectBaseBackfillBinary.err = fmt.Errorf("write historical backfill overlay: %w", err)
+			return
+		}
+		ruleProjectBaseBackfillBinary.binary = cmdtest.BuildCommand(t, cmdtest.Command{
+			Name:   "rule-project-base-backfill",
+			Target: "./testdata/rule_project_base_backfill",
+			Flags:  []string{"-overlay", overlayFile},
+		})
+	})
+	if ruleProjectBaseBackfillBinary.err != nil {
+		t.Fatal(ruleProjectBaseBackfillBinary.err)
+	}
+	if ruleProjectBaseBackfillBinary.binary == "" {
+		t.Fatal("build rule-project-base-backfill failed in an earlier caller")
+	}
+	return ruleProjectBaseBackfillBinary.binary
+}
+
+// runTheBackfill runs the pinned required-base backfill-graph-store over the pre-feature store
+// and fails unless it gave a node to every comment writeRowsBeforeTheStore wrote (its Rows; its
+// Nodes count the author's node too): a backfill that wrote nothing would leave graph_nodes and
+// graph_tuples as the migrations alone left them, and this test would prove nothing about a store
+// it filled.
+func runTheBackfill(t *testing.T, _ context.Context, database *store.Store) {
+	t.Helper()
+	binary := buildRuleProjectBaseBackfill(t)
+	cmd := exec.CommandContext(testwait.Context(t), binary)
+	cmd.Env = []string{"DATABASE_URL=" + database.Pool.Config().ConnString()}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	t.Logf("backfill-graph-store:\n%s", stderr.String())
 	if err != nil {
 		t.Fatalf("backfill-graph-store: %v", err)
+	}
+	var report graphcensus.BackfillReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("decode backfill-graph-store report %q: %v", stdout.String(), err)
 	}
 	for _, kind := range report.Kinds {
 		if kind.Kind != "comment" {

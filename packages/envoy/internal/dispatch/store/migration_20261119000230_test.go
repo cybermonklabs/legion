@@ -130,6 +130,15 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate to the head: %v", err)
 	}
+	if got := readText(t, store, `select jsonb_agg(to_jsonb(e) - 'rule_project' - 'source_rule_project' order by e.id)::text from events e`); got != events {
+		t.Errorf("events' columns but rule_project and source_rule_project after migrating to head:\n%s\nwant them as they were:\n%s", got, events)
+	}
+	if got := readText(t, store, `select count(*)::text from events where rule_project is not null or source_rule_project is not null`); got != "0" {
+		t.Errorf("events with non-null copied-project columns before the fill = %s, want 0", got)
+	}
+	// The pass must preserve the head's complete rows, including columns added after
+	// projectsDefaultRepoVersion.
+	headEvents := readText(t, store, storedEvents)
 	pairs, err := ReadRepoRenames(ctx, store.Pool)
 	if err != nil {
 		t.Fatalf("read the pairs: %v", err)
@@ -147,7 +156,7 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 		`select repo from architecture_sources`:                                                           "cybermonklabs/legion",
 		`select string_agg(key || '=' || coalesce(default_repo, 'none'), ' ' order by key) from projects`: "BETA=none GAMMA=none INFRA=cybermonklabs/legion",
 		mappingRows:  mapping,
-		storedEvents: events,
+		storedEvents: headEvents,
 	} {
 		if got := readText(t, store, query); got != want {
 			t.Errorf("after the pass, %s\n= %s\nwant %s", query, got, want)

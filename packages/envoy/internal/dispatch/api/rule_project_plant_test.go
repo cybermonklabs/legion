@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -415,12 +416,20 @@ const rulePlantEmbeddingProject = `case l.kind
 
 func rulePlantDocumentRead(t *testing.T, database *store.Store) func() {
 	t.Helper()
+	ctx := context.Background()
 	var document string
-	if err := database.Pool.QueryRow(context.Background(), `select a.id::text from artifacts a
-		where a.issue_key = 'SEED1-2495' and a.kind = 'doc'
+	err := database.Pool.QueryRow(ctx, `select a.id::text from artifacts a
+		where a.kind = 'doc'
 		and exists (select from doc_updates u where u.artifact_id = a.id)
-		order by a.is_primary desc, a.id limit 1`).Scan(&document); err != nil {
-		t.Fatalf("find a plant document with durable updates: %v", err)
+		order by (a.issue_key = 'SEED1-2495') desc nulls last, a.is_primary desc, a.id limit 1`).Scan(&document)
+	if err == pgx.ErrNoRows {
+		err = database.Pool.QueryRow(ctx, `select a.id::text from artifacts a
+			where a.issue_key = 'SEED1-2495' and a.kind = 'doc'
+			order by a.is_primary desc, a.id limit 1`).Scan(&document)
+	}
+	if err != nil {
+		rulePlantDocumentHistoryDiagnostics(t, database, document)
+		t.Fatalf("find a plant document to read across the fill: %v", err)
 	}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
 	target := "/api/v1/artifacts/" + document + "/text"
@@ -428,25 +437,79 @@ func rulePlantDocumentRead(t *testing.T, database *store.Store) func() {
 	if before.Code != http.StatusOK {
 		t.Fatalf("warm the document's stored-text cache before the fill: status=%d body=%.300s", before.Code, before.Body.String())
 	}
-	var stamp string
-	if err := database.Pool.QueryRow(context.Background(), `select xmin::text from doc_updates where artifact_id = $1::uuid order by version desc limit 1`, document).Scan(&stamp); err != nil {
-		t.Fatal(err)
+	stamps := docs.NewPgVersioned(database)
+	stamp, err := stamps.DocumentStamp(ctx, document)
+	if err != nil {
+		t.Fatalf("read the warmed plant document's durable head: %v", err)
+	}
+	if stamp.Version == 0 || stamp.Row == "" {
+		rulePlantDocumentHistoryDiagnostics(t, database, document)
+		t.Fatalf("plant document %s has no genuine durable head after its API read: version=%d xmin=%q; artifact_versions alone cannot prove post-fill xmin cache invalidation",
+			document, stamp.Version, stamp.Row)
 	}
 	return func() {
 		began := time.Now()
 		after := dispatchRequest(t, handler, http.MethodGet, target, nil, rulePlantPerson)
 		elapsed := time.Since(began)
-		fmt.Printf("c-plant4-cost: first-document-read: artifact=%s duration_ms=%.3f status=%d\n", document, rulePlantMilliseconds(elapsed), after.Code)
+		fmt.Printf("c-plant4-cost: first-document-read: artifact=%s durable_updates=true duration_ms=%.3f status=%d\n", document, rulePlantMilliseconds(elapsed), after.Code)
 		if after.Code != http.StatusOK || !bytes.Equal(before.Body.Bytes(), after.Body.Bytes()) {
 			t.Fatalf("the first document read after the fill changed its answer: status=%d difference=%s", after.Code,
 				firstJSONDifference(after.Body.Bytes(), before.Body.Bytes()))
 		}
-		var filled string
-		if err := database.Pool.QueryRow(context.Background(), `select xmin::text from doc_updates where artifact_id = $1::uuid order by version desc limit 1`, document).Scan(&filled); err != nil {
-			t.Fatal(err)
+		filled, err := stamps.DocumentStamp(ctx, document)
+		if err != nil {
+			t.Fatalf("read the plant document's durable head after the fill: %v", err)
 		}
-		if stamp == filled && os.Getenv("DISPATCH_PLANT_SKIP_FILL_TABLE") != "doc_updates" {
+		if filled.Version == 0 || filled.Row == "" {
+			t.Fatalf("the plant document lost its durable head across the fill: before=%+v after=%+v", stamp, filled)
+		}
+		if stamp.Row == filled.Row && os.Getenv("DISPATCH_PLANT_SKIP_FILL_TABLE") != "doc_updates" {
 			t.Fatal("the fill did not change the warmed document's stored head stamp, so no post-fill cache miss was measured")
 		}
+	}
+}
+
+func rulePlantDocumentHistoryDiagnostics(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	ctx := context.Background()
+	if document != "" {
+		var kind, issue, project, session string
+		err := database.Pool.QueryRow(ctx, `select kind, coalesce(issue_key, ''), coalesce(project_key, ''), coalesce(session_id, '')
+			from artifacts where id = $1::uuid`, document).Scan(&kind, &issue, &project, &session)
+		if err != nil {
+			t.Logf("read plant document candidate's owner: artifact=%s error=%v", document, err)
+		} else {
+			t.Logf("plant document candidate: artifact=%s kind=%s issue=%q project=%q session=%q", document, kind, issue, project, session)
+		}
+	}
+	rows, err := database.Pool.Query(ctx, `with histories as (
+			select artifact_id, count(*) as updates from doc_updates group by artifact_id
+		)
+		select coalesce(a.kind, '<missing>'),
+			case when a.id is null then 'missing'
+				when a.issue_key is not null then 'issue'
+				when a.session_id is not null then 'session'
+				when a.project_key is not null then 'project' else 'none' end,
+			count(a.id), count(a.id) filter (where a.issue_key = 'SEED1-2495'),
+			count(h.artifact_id), coalesce(sum(h.updates), 0)::bigint
+		from artifacts a full join histories h on h.artifact_id = a.id
+		group by 1, 2 order by 1, 2`)
+	if err != nil {
+		t.Logf("read plant document history counts: %v", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, owner string
+		var artifacts, preferred, histories, updates int64
+		if err := rows.Scan(&kind, &owner, &artifacts, &preferred, &histories, &updates); err != nil {
+			t.Logf("read plant document history counts: %v", err)
+			return
+		}
+		t.Logf("plant document history: kind=%s owner=%s artifacts=%d seed1_2495=%d with_updates=%d update_rows=%d",
+			kind, owner, artifacts, preferred, histories, updates)
+	}
+	if err := rows.Err(); err != nil {
+		t.Logf("read plant document history counts: %v", err)
 	}
 }

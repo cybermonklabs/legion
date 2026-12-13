@@ -295,20 +295,25 @@ func (r privateListingRequest) texts() (walk, stored, resolved string) {
 	return texts.walk.unpaged, texts.stored.unpaged, texts.resolved.unpaged
 }
 
+// Head-only query shapes are registered by priority_read_private_bound_test.go so this file
+// also builds unchanged at the required base.
+var privateListingExtraWalks map[string]string
+
 func privateListingStatement(t *testing.T, request privateListingRequest, sent []speedStatement) (string, speedStatement) {
 	t.Helper()
 	walk, stored, resolved := request.texts()
+	extraWalk := privateListingExtraWalks[request.name]
 	var shape string
 	var body speedStatement
 	for _, statement := range sent {
-		if statement.sql != walk && statement.sql != stored && statement.sql != resolved && !isPriorityListingText(statement.sql) {
+		if statement.sql != walk && statement.sql != extraWalk && statement.sql != stored && statement.sql != resolved && !isPriorityListingText(statement.sql) {
 			continue
 		}
 		if shape != "" {
 			t.Fatal("one listing request sent more than one listing statement")
 		}
 		shape, body = "stored", statement
-		if statement.sql == walk {
+		if statement.sql == walk || (extraWalk != "" && statement.sql == extraWalk) {
 			shape = "walk"
 		}
 	}

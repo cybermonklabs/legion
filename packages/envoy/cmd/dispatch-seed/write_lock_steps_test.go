@@ -432,6 +432,25 @@ func holdSeedLockTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	}
 }
 
+// A row at the next sequence value blocks the actual append, not a copy-only repair of
+// existing tuples. The holder supplies seq explicitly so it does not advance the sequence.
+func holdSeedLockAppend(t *testing.T, holder pgx.Tx, before int) {
+	t.Helper()
+	ctx := context.Background()
+	var next int64
+	if err := holder.QueryRow(ctx, `
+		select coalesce(pg_sequence_last_value(pg_get_serial_sequence('graph_tuples', 'seq')::regclass), 0) + 1
+	`).Scan(&next); err != nil {
+		t.Fatalf("read the next seq of graph_tuples: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `
+		insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ($1, 'held', 'held', 'held', 'held', 'held', $2, $3::jsonb, 0, true)
+	`, next+int64(before), baseTime, seedActor); err != nil {
+		t.Fatalf("hold the seq of the append's first tuple: %v", err)
+	}
+}
+
 // requireSeedLockCommitted holds the batch to finishing once its holders have let go.
 func requireSeedLockCommitted(t *testing.T, done chan error) {
 	t.Helper()

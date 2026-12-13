@@ -871,3 +871,255 @@ func deadlockNote(err error) string {
 	}
 	return ""
 }
+
+func TestScopedNodeInsertsWaitForAnAbsentLowerKeyBeforeLockingHigherRows(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []string{"queueNodes", "WriteArms"} {
+		t.Run(writer, func(t *testing.T) {
+			ctx := context.Background()
+			database := newIntervalLockDatabase(t)
+			lower := lockOrderNode("comment", "interval-absent")
+			upper := lockOrderNode("issue", "interval-existing")
+			child := intervalBlockNode("message_block", lower, "higher")
+			writeInOneTransaction(t, ctx, database.Pool, []Node{upper, child}, nil, "the higher incoming and dependent nodes")
+			request := storetest.Request(t, database)
+			viewed := intervalLockViewer(ctx)
+			requireIntervalNodesHidden(t, viewed, request, []Node{child})
+
+			holder, release := beginHolder(t, ctx, database)
+			insertNodeRow(t, ctx, holder, lower)
+			pid, done := startIntervalNodeWrite(t, viewed, request, writer, []Node{upper, lower}, "")
+			requireIntervalQueued(t, holder, pid, done, writer+" at the absent lower incoming node")
+			query := runningStatement(t, ctx, database, pid)
+			prefix := "insert into graph_nodes ("
+			if writer == "WriteArms" {
+				prefix = "with graph_nodes_written as ( insert into graph_nodes ("
+			}
+			if !strings.HasPrefix(strings.TrimSpace(query), prefix) {
+				t.Errorf("waiting statement = %q, want prefix %q", query, prefix)
+			}
+			probe, releaseProbe := beginHolder(t, ctx, database)
+			requireIntervalNodeLock(t, ctx, probe, upper, "update", false)
+			requireIntervalNodeLock(t, ctx, probe, child, "update", false)
+			releaseProbe()
+			release()
+			requireCommitted(t, done, writer)
+		})
+	}
+}
+
+func TestScopedNodeInsertIntervalsLockHiddenBlocksAndUpgradeIncomingRowsInOrder(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []string{"queueNodes", "WriteArms"} {
+		t.Run(writer, func(t *testing.T) {
+			ctx := context.Background()
+			database := newIntervalLockDatabase(t)
+			lower := lockOrderNode("comment", "interval-a")
+			owner := lockOrderNode("comment", "interval-b")
+			upper := lockOrderNode("issue", "interval-z")
+			prefix := intervalBlockNode("ask_block", owner, "prefix")
+			middle := intervalBlockNode("comment_block", owner, "middle")
+			tail := intervalBlockNode("message_block", owner, "tail")
+			ordered := []Node{prefix, lower, middle, upper, tail}
+			writeInOneTransaction(t, ctx, database.Pool, ordered, nil, "the interval boundaries and hidden dependent nodes")
+			request := storetest.Request(t, database)
+			viewed := intervalLockViewer(ctx)
+			requireIntervalNodesHidden(t, viewed, request, []Node{prefix, middle, tail})
+			holders := make([]pgx.Tx, len(ordered))
+			releases := make([]func(), len(ordered))
+			for index, node := range ordered {
+				holders[index], releases[index] = beginHolder(t, ctx, database)
+				var id string
+				if err := holders[index].QueryRow(ctx,
+					`select id from graph_nodes where kind = $1 and id = $2 for key share`, node.Kind, node.ID).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pid, done := startIntervalNodeWrite(t, viewed, request, writer, []Node{upper, owner, lower}, "")
+			probe, releaseProbe := beginHolder(t, ctx, database)
+			for index, node := range ordered {
+				requireIntervalQueued(t, holders[index], pid, done, writer+" at "+node.Kind+"/"+node.ID)
+				for before := range index {
+					requireIntervalNodeLock(t, ctx, probe, ordered[before], "key share", true)
+				}
+				for after := index + 1; after < len(ordered); after++ {
+					requireIntervalNodeLock(t, ctx, probe, ordered[after], "key share", false)
+				}
+				releases[index]()
+			}
+			releaseProbe()
+			requireCommitted(t, done, writer)
+		})
+	}
+}
+
+func TestScopedNodeInsertBoundariesUseTheDatabaseCollation(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []string{"queueNodes", "WriteArms"} {
+		t.Run(writer, func(t *testing.T) {
+			ctx := context.Background()
+			database := newIntervalLockDatabase(t)
+			nodes := []Node{lockOrderNode("comment", "A"), lockOrderNode("comment", "a")}
+			var first string
+			if err := database.Pool.QueryRow(ctx, `select id from unnest(array['A', 'a']) named(id) order by id limit 1`).Scan(&first); err != nil {
+				t.Fatal(err)
+			}
+			if nodes[0].ID != first {
+				nodes[0], nodes[1] = nodes[1], nodes[0]
+			}
+			t.Logf("SQL orders comment/%s before comment/%s", nodes[0].ID, nodes[1].ID)
+			request := storetest.Request(t, database)
+			lower, releaseLower := beginHolder(t, ctx, database)
+			insertNodeRow(t, ctx, lower, nodes[0])
+			upper, releaseUpper := beginHolder(t, ctx, database)
+			insertNodeRow(t, ctx, upper, nodes[1])
+			pid, done := startIntervalNodeWrite(t, intervalLockViewer(ctx), request, writer, []Node{nodes[1], nodes[0]}, "")
+			requireIntervalQueued(t, lower, pid, done, writer+" at the SQL-lower key")
+			releaseLower()
+			requireIntervalQueued(t, upper, pid, done, writer+" at the SQL-upper key")
+			releaseUpper()
+			requireCommitted(t, done, writer)
+		})
+	}
+}
+
+func TestUnconsumedConflictingNodeArmsDrainTheFinalInterval(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []string{"WriteArms", "WriteArmsUncaused"} {
+		for _, query := range []string{"select 1", "select 1 limit 0", "select count(*) from graph_nodes_written"} {
+			for _, existing := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/existing=%t", writer, query, existing), func(t *testing.T) {
+					ctx := context.Background()
+					database := newIntervalLockDatabase(t)
+					owner := lockOrderNode("comment", "interval-conflict")
+					tail := intervalBlockNode("message_block", owner, "tail")
+					seeded := []Node{tail}
+					if existing {
+						seeded = append(seeded, owner)
+					}
+					writeInOneTransaction(t, ctx, database.Pool, seeded, nil, "the final dependent and optional conflicting node")
+					request := storetest.Request(t, database)
+					holder, release := beginHolder(t, ctx, database)
+					lockNodeRow(t, ctx, holder, tail)
+					pid, done := startIntervalNodeWrite(t, intervalLockViewer(ctx), request, writer, []Node{owner}, query)
+					requireIntervalQueued(t, holder, pid, done, writer+" at its final tail")
+					release()
+					requireCommitted(t, done, writer)
+					var source int64
+					if err := database.Pool.QueryRow(ctx, `select source_event from graph_nodes where kind = $1 and id = $2`, owner.Kind, owner.ID).Scan(&source); err != nil {
+						t.Fatal(err)
+					}
+					if source != NoEvent {
+						t.Errorf("node's cause = %d, want %d", source, NoEvent)
+					}
+				})
+			}
+		}
+	}
+}
+
+func newIntervalLockDatabase(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into people (email, member_kind) values ('alice', 'full');
+		insert into projects (key, name, default_assignee) values ('GRAPH', 'Interval locks', 'alice')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	return database
+}
+
+func intervalLockViewer(ctx context.Context) context.Context {
+	return store.WithViewer(ctx, model.Viewer{
+		Person: "alice", Open: true, AnyPrivate: true, Sees: []string{lockOrderProj},
+		Credential: model.CallerCredentialOf(model.BrowserActor("alice")),
+	})
+}
+
+func intervalBlockNode(kind string, owner Node, suffix string) Node {
+	node := lockOrderNode(kind, owner.Kind+"/"+owner.ID+"#"+suffix)
+	node.Supertag, node.Project = "block", ""
+	return node
+}
+
+func requireIntervalNodesHidden(t *testing.T, ctx context.Context, request *store.Store, nodes []Node) {
+	t.Helper()
+	for _, node := range nodes {
+		var count int
+		if err := request.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind = $1 and id = $2`, node.Kind, node.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("dependent %s/%s has %d visible rows before its owner is inserted, want zero", node.Kind, node.ID, count)
+		}
+	}
+}
+
+func startIntervalNodeWrite(t *testing.T, ctx context.Context, database *store.Store, writer string, nodes []Node, final string) (uint32, chan error) {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := tx.Conn().PgConn().PID()
+	done := make(chan error, 1)
+	go func() {
+		defer tx.Rollback(context.Background())
+		var err error
+		switch writer {
+		case "queueNodes":
+			err = Write(ctx, tx, nodes, nil)
+		case "WriteArms", "WriteArmsUncaused":
+			var arms string
+			var args []any
+			var held Uncaused
+			if writer == "WriteArms" {
+				arms, args, err = WriteArms(1, nodes, nil, nil)
+			} else {
+				arms, args, held, err = WriteArmsUncaused(1, nodes, nil, nil)
+			}
+			if final == "" {
+				final = "select 1"
+			}
+			if err == nil {
+				_, err = tx.Exec(ctx, "with "+arms+"\n"+final, args...)
+			}
+			if err == nil && writer == "WriteArmsUncaused" {
+				err = Caused(ctx, tx, held, NoEvent)
+			}
+		}
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		done <- err
+	}()
+	return pid, done
+}
+
+func requireIntervalQueued(t *testing.T, holder pgx.Tx, pid uint32, done chan error, what string) {
+	t.Helper()
+	if answer, answered := storetest.WaitForQueuedBehind(t, holder, pid, done); answered {
+		t.Fatalf("%s finished without waiting: %v%s", what, answer, deadlockNote(answer))
+	}
+}
+
+func requireIntervalNodeLock(t *testing.T, ctx context.Context, probe pgx.Tx, node Node, mode string, locked bool) {
+	t.Helper()
+	if _, err := probe.Exec(ctx, `savepoint interval_probe`); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	err := probe.QueryRow(ctx, `select id from graph_nodes where kind = $1 and id = $2 for `+mode+` nowait`, node.Kind, node.ID).Scan(&id)
+	var refusal *pgconn.PgError
+	blocked := errors.As(err, &refusal) && refusal.Code == "55P03"
+	if _, rollbackErr := probe.Exec(ctx, `rollback to savepoint interval_probe; release savepoint interval_probe`); rollbackErr != nil {
+		t.Fatal(rollbackErr)
+	}
+	if err != nil && !blocked {
+		t.Fatalf("probe %s/%s FOR %s: %v", node.Kind, node.ID, mode, err)
+	}
+	if blocked != locked {
+		t.Errorf("%s/%s blocks FOR %s = %t, want %t", node.Kind, node.ID, mode, blocked, locked)
+	}
+}

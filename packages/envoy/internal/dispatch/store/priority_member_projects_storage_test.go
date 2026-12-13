@@ -292,7 +292,7 @@ func pmWiderDelete(t *testing.T) {
 
 func pmMigrationBoundaries(t *testing.T) {
 	db := store.OpenEmptyTestStore(t)
-	if err := db.MigrateThrough(t.Context(), 20261212195200); err != nil {
+	if err := db.MigrateThrough(t.Context(), 20261212195500); err != nil {
 		t.Fatal(err)
 	}
 	pmSeed(t, db)
@@ -301,18 +301,18 @@ func pmMigrationBoundaries(t *testing.T) {
 	if pmPending(t, db) == 0 {
 		t.Fatal("pre-copy issue change was not owed")
 	}
-	if err := db.MigrateThrough(t.Context(), 20261212195201); err != nil {
+	if err := db.MigrateThrough(t.Context(), 20261212195501); err != nil {
 		t.Fatal(err)
 	}
 	pmExec(t, db.Pool, `update priority_tuples set asserted=false where from_id='ACME-1'; delete from issue_resolved where issue_key='GAMMA-2'; update issues set key='RENAMED-2' where key='GAMMA-2'`)
-	if err := db.MigrateThrough(t.Context(), 20261212195202); err != nil {
+	if err := db.MigrateThrough(t.Context(), 20261212195502); err != nil {
 		t.Fatal(err)
 	}
 	pmDrain(t, db)
 	pmWant(t, db, "GAMMA-2")
 	pmAdvance(t, db, "ACME-1", true)
 	pmWant(t, db, "GAMMA-1", "ACME", "GAMMA")
-	if err := db.MigrateThrough(t.Context(), 20261212195203); err != nil {
+	if err := db.MigrateThrough(t.Context(), 20261212195503); err != nil {
 		t.Fatal(err)
 	}
 	var done bool

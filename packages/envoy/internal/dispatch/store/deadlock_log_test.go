@@ -17,10 +17,10 @@ import (
 )
 
 func TestADeadlockRetryLogsEachAttempt(t *testing.T) {
+	// Not parallel: the test captures the process's default logger.
 	// Setup can log; capture only the retries under test.
 	database := store.OpenMigratedForTest(t)
 	storetest.CopiesActing(t, database)
-	// Not parallel: the test captures the process's default logger.
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	ctx := t.Context()

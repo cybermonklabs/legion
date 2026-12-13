@@ -276,15 +276,11 @@ func newRuleProjectCorpus(t *testing.T) *ruleProjectCorpus {
 			defer cancel()
 			source := storetest.Open(seed)
 			w := c.world(seed, source, lifetime)
-			seedPeople(seed, source, drivePerson)
+			seedPeople(seed, source, drivePerson, rlsOwner)
 			w.mintTokens(seed)
 			w.seed(seed)
 			w.startPersonalPair(seed)
 			w.as(seed, rlsOwner, "POST", "/api/v1/issues", map[string]any{"project": driveRelatedProject, "title": "The comparison's other project", "force": true}, 201)
-			seedRLSPeople(seed, source)
-			listOnProject(seed, source, driveProject, "group", rlsGroup)
-			listOnProject(seed, source, driveProject, "person", rlsListed)
-			listOnProject(seed, source, driveProject, "person", drivePerson)
 			ruleProjectSeedGuardRows(seed, w)
 			w.as(seed, rlsOwner, "POST", "/api/v1/issues/"+w.values["issue"]+"/comments", map[string]any{
 				"body": "A delivered comment for the update guards.", "mentions": []map[string]any{{"target": "session:" + driveSession}}, "delivery": "btw"}, 201)
@@ -298,6 +294,13 @@ func newRuleProjectCorpus(t *testing.T) *ruleProjectCorpus {
 				seed.Fatal(err)
 			}
 			seedRuleProjectRealProducers(seed, w)
+			// Seed restricted RLS members only after the real role-publish outbox producers run:
+			// rolePublishWithheld refuses unheld role publishes whenever any limited member exists.
+			ruleProjectComparisonExec(seed, source.Pool, `delete from session_projects_filled`)
+			seedRLSPeople(seed, source)
+			listOnProject(seed, source, driveProject, "group", rlsGroup)
+			listOnProject(seed, source, driveProject, "person", rlsListed)
+			listOnProject(seed, source, driveProject, "person", drivePerson)
 			snapshot = ruleProjectCapture(seed, source, target, directory)
 			identities := &driveWorld{values: maps.Clone(w.values), caller: w.caller, github: w.github,
 				readOnly: w.readOnly, writer: w.writer, personalReadOnly: w.personalReadOnly, personalWriter: w.personalWriter}

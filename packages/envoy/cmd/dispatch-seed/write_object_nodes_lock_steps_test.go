@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -45,10 +47,9 @@ const (
 // node, a tuple or a row. The two nodes are new, so each is held as a row another transaction
 // inserted and has not committed; they are listed with the higher one first. The issue and the
 // message batches' tuples carry the sentinel, which no repeat key covers, so the tuple append is
-// held as the table it writes, in share mode, which conflicts with an insert's lock and with no
-// read; that hold conflicts as well with the ask batch's append, whose tuples carry each ask's
-// opening event. The node write is the batch's first write of graph_tuples. The first row the
-// batch writes is held as a row of its key another transaction inserted and has not committed.
+// held at the next graph_tuples seq. A table hold would also stop a copy-only repair before
+// the append. The first row the batch writes is held as a row of its key another transaction
+// inserted and has not committed.
 //
 // Each run is held to the store's invariants (lockstep.RequireTheStoreLockOrder) and to the order
 // the code takes its steps in: the owner lock where it takes one, the lower node, the upper node,
@@ -70,13 +71,9 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 				CreatedAt: baseTime.Add(time.Duration(number) * time.Hour), Primary: -1,
 			}
 		}
-		// The batch is the first write of graphstore's statements on the run's one connection, and
-		// pgx prepares a statement that connection has not cached in a round trip of its own before
-		// the batch runs (QueryExecModeCacheStatement): parsing the tuple append takes its row
-		// exclusive lock on graph_tuples then, before the node insert runs, which no writer's
-		// statement waits on but the tuple hold's share lock does. So an unheld batch of two other
-		// issues writes first, and the batch followed below runs its statements as a deployment's
-		// warm connection does.
+		// Prepare graphstore's statements on the single connection before the followed batch runs:
+		// pgx prepares uncached batch statements up front, and parsing the tuple append locks
+		// graph_tuples before the node insert runs.
 		f.run.plan.issues = []issuePlan{issue(5), issue(4)}
 		if err := f.run.writeIssues(context.Background()); err != nil {
 			t.Fatalf("write two issues to cache the batch's statements: %v", err)
@@ -161,6 +158,41 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			keyColumn: "id",
 		})
 	})
+
+	t.Run("moving a real base append before the node write is rejected by the seq hold", func(t *testing.T) {
+		tuples := &lockstep.Hold{
+			Name: "the tuple append", Step: lockstep.StepTuple, Taken: true,
+		}
+		lockstep.Begin(t, f.database, tuples)
+		holdSeedLockAppend(t, tuples.Tx, 0)
+		node := graphstore.IssueNode(fmt.Sprintf("%s-999", seedLockProject), seedLockProject, seedAuthor, baseTime)
+		nodeHold := &lockstep.Hold{
+			Name: "the node row of " + node.Kind + "/" + node.ID, Step: lockstep.StepNode, Taken: true,
+			Kind: node.Kind, ID: node.ID, Statement: seedNodeWrite,
+		}
+		lockstep.Begin(t, f.database, nodeHold)
+		holdNewSeedLockNode(t, nodeHold.Tx, node)
+		pid, done := f.startWrite(t, func(ctx context.Context) error {
+			return f.run.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
+					FromKind: node.Kind, FromID: node.ID, Kind: graphstore.AttributeState,
+					ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
+					At: baseTime, Who: seedAuthor, SourceEvent: graphstore.NoEvent, Asserted: true,
+				}}); err != nil {
+					return err
+				}
+				return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
+			})
+		})
+		queued := lockstep.Follow(t, f.database, "the early base append", pid, done, []*lockstep.Hold{nodeHold, tuples})
+		want := []*lockstep.Hold{nodeHold, tuples}
+		if slices.Equal(queued, want) {
+			t.Fatalf("the early base append queued in the valid order %s; the seq hold did not catch it before the node write", lockstep.HoldNames(queued))
+		}
+		if len(queued) != 2 || queued[0] != tuples || queued[1] != nodeHold {
+			t.Fatalf("the early base append queued behind %s, want [%s, %s]", lockstep.HoldNames(queued), tuples.Name, nodeHold.Name)
+		}
+	})
 }
 
 // ownerLock is the owner whose lock a batch is held to: how a failure names it, the owner, and
@@ -211,7 +243,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 		hold := &lockstep.Hold{
 			Name: "the node row of " + held.Kind + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
 			Kind: held.Kind, ID: held.ID, Statement: seedNodeWrite,
-			Unlocked: []string{"graph_tuples", batch.table},
+			Unlocked: []string{"graph_tuples"}, Unwritten: []string{batch.table},
 		}
 		lockstep.Begin(t, f.database, hold)
 		holdNewSeedLockNode(t, hold.Tx, held)
@@ -220,12 +252,10 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	lower, upper := node(batch.lower), node(batch.upper)
 	tuples := &lockstep.Hold{
 		Name: "the tuple append", Step: lockstep.StepTuple, Taken: true,
-		Statement: seedTupleAppend, Unlocked: []string{batch.table},
+		Statement: seedTupleAppend, Unwritten: []string{batch.table},
 	}
 	lockstep.Begin(t, f.database, tuples)
-	if _, err := tuples.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
-		t.Fatalf("hold the writes of graph_tuples: %v", err)
-	}
+	holdSeedLockAppend(t, tuples.Tx, 0)
 	row := &lockstep.Hold{
 		Name: batch.rowLabel, Step: lockstep.StepProjection, Taken: true, Names: upper,
 		Statement: batch.firstRow,

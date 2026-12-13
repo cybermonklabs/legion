@@ -370,7 +370,18 @@ var issueRepoAnswer = `repo as (
 // of every issue above climbs (api's issueAdvancesTerms), and is bounded by IssueDepthCap like
 // every walk of the chain, so it terminates even if a raced reparent ever commits a cycle. A row
 // carries its depth, so no two rows of one chain are equal and the walk is a `union all`.
-func IssueChainTerm(chain, from string) string {
+//
+// keyed fences each parent read so a restricted listing checks visibility only for parents it
+// reaches, rather than hashing every visible issue. With false, public and historical listings
+// retain their existing plan choices and SQL text.
+func IssueChainTerm(chain, from string, keyed bool) string {
+	parents := `issues p on p.key = c.parent_key`
+	if keyed {
+		parents = `lateral (
+			select p.key, p.parent_key, p.project_key, p.priority, p.repo
+			from issues p where p.key = c.parent_key offset 0
+		) p on true`
+	}
 	return chain + ` as (
 		select i.key as start, i.key, i.parent_key, i.project_key, i.priority, i.repo,
 		       true as in_project, true as repo_open, true as priority_open, 0 as depth
@@ -381,7 +392,7 @@ func IssueChainTerm(chain, from string) string {
 		       c.repo_open and ` + issueRowNoRepo + ` and ` + IssueParentInProject + `,
 		       c.priority_open and ` + issueRowNoPriority + `,
 		       c.depth + 1
-		from ` + chain + ` c join issues p on p.key = c.parent_key
+		from ` + chain + ` c join ` + parents + `
 		where c.depth < ` + issueDepthCapSQL + `
 	)`
 }

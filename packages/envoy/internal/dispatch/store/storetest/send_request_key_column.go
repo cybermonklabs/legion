@@ -7,6 +7,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,14 +44,11 @@ var sendRequestKeysTablePrefixes = []string{
 	"20261206113030_row_security_message_send_request_keys.",
 }
 
-// OpenAtSendRequestKeyColumn returns a store on a new database as a release that ran the first
-// text of 20261204090404 left it: messages has send_request_key, and there is no
-// message_send_request_keys. A test writes the rows that release wrote, then calls Migrate, as the
-// next release's boot does. Each call clones a template made once (OpenFrom), which the runner
-// migrates over every embedded migration but the forward files of 20261206082611 and
-// 20261206113030 (sendRequestKeysTablePrefixes), with the text of 20261204090404 in place of this
-// tree's (sendRequestKeyColumnText), and on which it then runs each of templateSteps, as on Open's
-// (migrateWith). It skips t when DISPATCH_TEST_DATABASE_URL is unset.
+// OpenAtSendRequestKeyColumn returns the baseline schema with the original
+// messages.send_request_key column and no message_send_request_keys table.
+// The copied-project migrations stay pending because they require that table.
+// A later Migrate checks the original migration identity and carries its keys
+// into the table before applying those migrations.
 func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, sendRequestKeyColumnKey, func(databaseURL string) error {
@@ -62,12 +60,14 @@ func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	})
 }
 
-// sendRequestKeyColumnSet is the migration set of OpenAtSendRequestKeyColumn's template, laid out
-// as the embedded one (store.Migrations). It refuses an embedded set in which it finds no file of
-// 20261204090404 to replace or not the one forward file of each of sendRequestKeysTablePrefixes
-// to leave out, since a set made from it would not be the one that release ran.
+// The fixture starts from the explicit baseline so later feature migrations cannot
+// acquire a dependency on a table this historical schema deliberately lacks.
 func sendRequestKeyColumnSet() (fs.FS, error) {
-	embedded := store.Migrations()
+	partition, err := sourcetest.RuleProjectMigrationSets(store.Migrations())
+	if err != nil {
+		return nil, fmt.Errorf("partition rule-project migrations: %w", err)
+	}
+	embedded := partition.Base
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)

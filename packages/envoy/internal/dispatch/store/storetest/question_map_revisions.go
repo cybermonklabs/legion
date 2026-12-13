@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -46,13 +47,9 @@ var questionMapRevisionsDependents = []string{"20261206023400", "20261206023401"
 //go:embed testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql
 var questionMapRevisionsFirstText []byte
 
-// OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
-// 20261203165018, the nine migrations above it that create its triggers, 20261203165019 to
-// 20261203165027, and the later versions that cannot run before them
-// (questionMapRevisionsDependents), as a database where those versions are pending holds them.
-// Each call clones a template made once (OpenFrom), with autovacuum off for embeddings as in Open
-// (migrateWith). A later Migrate applies the pending versions in version order, as the next
-// release's boot does. It skips t when DISPATCH_TEST_DATABASE_URL is unset.
+// OpenAtQuestionMapRevisionsPending leaves the revision tables and their dependents
+// pending, including copied-project migrations that require those tables.
+// A later Migrate applies them in version order and checks their recorded identities.
 func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, questionMapRevisionsPendingKey, func(databaseURL string) error {
@@ -81,13 +78,14 @@ func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 	})
 }
 
-// questionMapRevisionsSet is the embedded set without the question revision version, its nine
-// trigger migrations (questionMapRevisionsVersion to questionMapRevisionTriggersLast) and their
-// dependents (questionMapRevisionsDependents), or, for firstText, the set through that version with
-// its first text. It refuses an embedded set with no file of either end of the versions to leave
-// out, no file of a dependent, or no forward file to replace.
+// The historical revision schemas exclude feature migrations even when their version
+// sorts before a baseline file; a timestamp cutoff alone cannot identify a release.
 func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
-	embedded := store.Migrations()
+	partition, err := sourcetest.RuleProjectMigrationSets(store.Migrations())
+	if err != nil {
+		return nil, fmt.Errorf("partition rule-project migrations: %w", err)
+	}
+	embedded := partition.Base
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)
