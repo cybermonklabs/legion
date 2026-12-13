@@ -146,3 +146,18 @@ test("a gone session's held card shows the late-resume warning without a held li
     view.unmount();
   }
 });
+
+test("a held attempt without receipt metadata explains the hold rather than claiming delivery", () => {
+  const held = row({
+    withdrawn_at: undefined,
+    write_receipt: undefined,
+    held_reason: "behind_undecided",
+  });
+  const view = render(card(deliveryAttempts([held], "planner", "session:planner")));
+  try {
+    expect(screen.getByText("Held: waiting behind an earlier message the session has not confirmed")).toBeInTheDocument();
+    expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});

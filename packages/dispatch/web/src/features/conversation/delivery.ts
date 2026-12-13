@@ -271,7 +271,11 @@ export function attemptOutcome(
     return "refused";
   if (latest.withdrawnAt != null) return "withdrawn";
   if (latest.writeReceipt === "written") return "written";
-  if (latest.heldReason != null && latest.sessionGone === true) return "unconfirmed";
+  if (latest.heldReason != null) {
+    return latest.sessionGone === true || latest.writeReceiptExpiredAt != null
+      ? "unconfirmed"
+      : "pending";
+  }
   // With no receipt or envelope-backed error reply, the older plugin's acceptance still means
   // delivered: a later listener failure cannot undo the session's claim that it took the Send.
   if (latest.acceptedAs === "user_turn" && latest.writeReceipt == null) return "legacy-accepted";

@@ -261,16 +261,10 @@ function storedDeliveryNotice(
   if (postDeletion(message) !== null || answered.has(message.id)) return undefined;
   const latest = latestAttemptTo(message, sessionId);
   if (latest === undefined) return undefined;
-  const outcome = attemptOutcome(deliveryOutcome(latest));
+  const outcome = attemptOutcome({ ...deliveryOutcome(latest), sessionGone });
   if (outcome === "refused") return `Failed: ${latest.error ?? "delivery failed"}`;
-  if (
-    latest.held_reason != null &&
-    (outcome === "pending" || outcome === "sent" || outcome === "legacy-accepted")
-  ) {
-    if (sessionGone) return nativeWriteNotice("unconfirmed");
-    return [nativeWriteNotice("pending"), heldNotice(latest.held_reason)]
-      .filter(Boolean)
-      .join("\n");
+  if (latest.held_reason != null && outcome === "pending") {
+    return [nativeWriteNotice(outcome), heldNotice(latest.held_reason)].filter(Boolean).join("\n");
   }
   return nativeWriteNotice(outcome);
 }
