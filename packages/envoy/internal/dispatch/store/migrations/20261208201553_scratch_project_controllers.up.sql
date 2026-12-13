@@ -1,0 +1,2 @@
+-- pgmigrate:supersedes 20261201015904_project_controllers.up.sql sha256:a686b0aaf1556d3a4c7806682530f4c804d5a44a01eadef5e1f6e3ba6db3cda1
+select 1;
