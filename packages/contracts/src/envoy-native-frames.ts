@@ -94,6 +94,9 @@ export const GAP_SEQ_HEADER = "Envoy-Gap-Seq";
 export const GAP_FROM_HEADER = "Envoy-Gap-From";
 /** A range role gap's inclusive end. */
 export const GAP_THROUGH_HEADER = "Envoy-Gap-Through";
+/** A session catch-up frame's retention gap before its copy: the first sequence after the gap,
+ *  which is the copy's own `Nats-Sequence`, beside `Envoy-Gap-Kind: retention`. */
+export const GAP_FIRST_SEQ_HEADER = "Envoy-Gap-First-Seq";
 /**
  * A session copy's `Envoy-Session-Contexts`: the context ids of the copy's session that fan-out
  * copies the same source to, the copy's own context among them, so a client that holds several of
@@ -442,17 +445,24 @@ function serviceFrameHeaderMax(
   );
 }
 
+/** The read's retention gap a session catch-up frame carries on its first copy above the
+ *  context's `accounted_seq`, at its longest: `Envoy-Gap-Kind: retention` and
+ *  `Envoy-Gap-First-Seq`, the copy's sequence, at 20 digits. */
+const SESSION_RETENTION_GAP_BYTES =
+  headerLineBytes(GAP_KIND_HEADER, "retention".length) +
+  headerLineBytes(GAP_FIRST_SEQ_HEADER, DIGITS_U64);
+
 /**
  * The exact encoded maximum of a service frame of a session copy but its `Envoy-Session-Contexts`
  * line: a catch-up frame (a role frame is a role mailbox's) of the longest session mailbox subject,
  * with the other republish headers at their longest, `Envoy-Mailbox-Stream-Id`, `Envoy-Frame`,
- * `Envoy-Frame-Request` (a request id) and the session copy's other `Envoy-` lines at their
- * longest.
+ * `Envoy-Frame-Request` (a request id), the session copy's other `Envoy-` lines at their longest,
+ * and the read's retention gap, `Envoy-Gap-Kind: retention` and `Envoy-Gap-First-Seq` at 20 digits.
  */
 export const SESSION_SERVICE_FRAME_HEADER_BASE_BYTES = serviceFrameHeaderMax(
   "catchup",
   SESSION_MAILBOX_SUBJECT_MAX_BYTES,
-  SESSION_COPY_ENVOY_BYTES
+  SESSION_COPY_ENVOY_BYTES + SESSION_RETENTION_GAP_BYTES
 );
 
 /**
@@ -940,13 +950,16 @@ export interface FrameCopy {
 
 /**
  * A gap as a frame carries it, which names no publication digest, so no reader can take it for a
- * handled message. A session mailbox's gap names only its kind. A role gap names its form and its
- * gap digest: a scalar gap its covered sequence (a `lost` gap's is its own marker's sequence), a
- * range gap the descriptor's interval (`from`, `through`].
+ * handled message. A session mailbox's gap names only its kind. A session catch-up frame's
+ * retention gap before its copy (`NativeFrame.gap_before`) names its kind and `first_seq`, the
+ * copy's own sequence. A role gap names its form and its gap digest: a scalar gap its covered
+ * sequence (a `lost` gap's is its own marker's sequence), a range gap the descriptor's interval
+ * (`from`, `through`].
  */
 export interface FrameGap {
   readonly kind: GapKind;
   readonly form?: (typeof GAP_FORMS)[number];
+  readonly first_seq?: bigint;
   readonly covered_seq?: bigint;
   readonly from?: bigint;
   readonly through?: bigint;
@@ -984,6 +997,11 @@ export interface NativeFrame {
   readonly mailbox: MailboxKind;
   /** `Nats-Subject`: the stored copy's mailbox subject. */
   readonly subject: string;
+  /** The session and context a session mailbox's subject names (`parseSessionMailboxSubject`): the
+   *  context's own mailbox, another of its session's, or, in an inherited read's catch-up frame, a
+   *  predecessor's. A role mailbox's frame names neither. */
+  readonly mailbox_session?: string;
+  readonly mailbox_context?: string;
   readonly sequence: bigint;
   readonly stored_at_ns: bigint;
   /** `Nats-Last-Sequence`: NATS's subject predecessor on a republished frame, the request chain's
@@ -994,6 +1012,11 @@ export interface NativeFrame {
   readonly role_request?: RoleFrameRequest;
   /** A role mailbox item's stored `Envoy-Role-Predecessor`. */
   readonly role_predecessor?: bigint;
+  /** The read's retention gap that a session catch-up frame carries on the first copy the read
+   *  returns above the context's `accounted_seq` (`Envoy-Gap-Kind: retention` and
+   *  `Envoy-Gap-First-Seq`), which the library reports before it hands `item`, the copy, to its
+   *  host. */
+  readonly gap_before?: FrameGap;
   readonly item: FrameItem;
 }
 
@@ -1110,17 +1133,33 @@ function readSessionContexts(value: string, subject: string): readonly string[] 
   return contexts;
 }
 
-/** The item a stored copy's `Envoy-` headers describe. */
+/**
+ * The read's retention gap a session catch-up frame of a data copy carries, or undefined where it
+ * carries neither of its headers: `Envoy-Gap-Kind: retention` with `Envoy-Gap-First-Seq`, which is
+ * the frame's own `Nats-Sequence`, since the gap comes before the first copy the read returns above
+ * the context's `accounted_seq`. Either header alone, another kind or another sequence is refused.
+ */
+function readGapBefore(map: Map<string, string>, sequence: bigint): FrameGap | undefined {
+  if (!map.has(GAP_KIND_HEADER) && !map.has(GAP_FIRST_SEQ_HEADER)) return undefined;
+  requiredValue(map, GAP_KIND_HEADER, (value) => value === "retention");
+  const firstSeq = requiredSequence(map, GAP_FIRST_SEQ_HEADER);
+  if (firstSeq !== sequence) refuse("invalid_header", GAP_FIRST_SEQ_HEADER);
+  return { kind: "retention", first_seq: firstSeq };
+}
+
+/** The item a stored copy's `Envoy-` headers describe. A data copy carries no gap header but the
+ *  retention gap's `Envoy-Gap-Kind`, where `gapBefore` says its frame carries one. */
 function readItem(
   map: Map<string, string>,
   mailbox: MailboxKind,
   subject: string,
   sequence: bigint,
-  streamId: string
+  streamId: string,
+  gapBefore: boolean
 ): FrameItem {
   const marker = map.get(MARKER_HEADER);
   if (marker === undefined) {
-    forbid(map, GAP_HEADERS);
+    forbid(map, gapBefore ? [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER] : GAP_HEADERS);
     const copy: FrameCopy = {
       publication_digest: requiredValue(map, PUBLICATION_DIGEST_HEADER, isPublicationDigestHeader),
       origin_subject: requiredValue(map, ORIGIN_SUBJECT_HEADER, isOriginSubject),
@@ -1270,15 +1309,26 @@ function decode(headers: NativeHeaders): NativeFrame {
   } else {
     forbid(map, [ROLE_PREDECESSOR_HEADER]);
   }
-  const item = readItem(map, mailbox, subject, sequence, streamId);
+  // The first copy a session catch-up read returns above the context's accounted_seq may carry
+  // the read's retention gap, which the frame gives before its copy; no other frame or item
+  // carries Envoy-Gap-First-Seq.
+  const gapBefore =
+    kind === "catchup" && mailbox === "session" && !map.has(MARKER_HEADER)
+      ? readGapBefore(map, sequence)
+      : undefined;
+  if (gapBefore === undefined) forbid(map, [GAP_FIRST_SEQ_HEADER]);
+  const item = readItem(map, mailbox, subject, sequence, streamId, gapBefore !== undefined);
   // A live role frame's predecessor is its copy's stored one, which witnesses stored order.
   if (kind === "role" && lastSequence !== rolePredecessor) {
     refuse("invalid_header", NATS_LAST_SEQUENCE_HEADER);
   }
+  // A session mailbox names the session and context it is a mailbox of; mailboxKindOf parsed it.
+  const owner = mailbox === "session" ? parseSessionMailboxSubject(subject) : undefined;
   return {
     kind,
     mailbox,
     subject,
+    ...(owner === undefined ? {} : { mailbox_session: owner.sid, mailbox_context: owner.ctx }),
     sequence,
     stored_at_ns: storedAt,
     last_sequence: lastSequence,
@@ -1286,6 +1336,7 @@ function decode(headers: NativeHeaders): NativeFrame {
     ...(catchupRequestId === undefined ? {} : { catchup_request_id: catchupRequestId }),
     ...(roleRequest === undefined ? {} : { role_request: roleRequest }),
     ...(rolePredecessor === undefined ? {} : { role_predecessor: rolePredecessor }),
+    ...(gapBefore === undefined ? {} : { gap_before: gapBefore }),
     item,
   };
 }
@@ -1306,9 +1357,15 @@ function attempt<T>(run: () => T): FrameResult<T> {
  * (`catchup` or `role`) and its request, and none of those four. Every frame carries
  * `Nats-Stream: ENVOY_MAILBOXES`, a mailbox `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`,
  * `Nats-Last-Sequence` and `Envoy-Mailbox-Stream-Id`; a role mailbox's item its
- * `Envoy-Role-Predecessor`, which a live role frame's `Nats-Last-Sequence` equals. A header of
- * neither family is refused; an `Envoy-` header the contract does not name is passed over, so a
- * writer can add one without breaking a deployed reader.
+ * `Envoy-Role-Predecessor`, which a live role frame's `Nats-Last-Sequence` equals. A session
+ * mailbox's frame gives the session and context its `Nats-Subject` names, as `mailbox_session`
+ * and `mailbox_context`, which a predecessor's mailbox in an inherited read's frame names too;
+ * whether the context may read that mailbox is `acceptFrameMailbox`'s to decide. A session
+ * catch-up frame of a data copy may carry the read's retention gap, `Envoy-Gap-Kind: retention`
+ * with `Envoy-Gap-First-Seq` equal to its own `Nats-Sequence`, which it gives as `gap_before`,
+ * before its item; either header alone is refused. A header of neither family is refused; an
+ * `Envoy-` header the contract does not name is passed over, so a writer can add one without
+ * breaking a deployed reader.
  */
 export function decodeFrame(headers: NativeHeaders): FrameResult<NativeFrame> {
   return attempt(() => decode(headers));
@@ -1334,6 +1391,9 @@ export type ServiceFrameInput =
       /** The mailbox sequence of the request's previous frame, or its start cursor for its first
        *  frame. */
       readonly lastSequence: bigint;
+      /** Whether this frame carries the read's retention gap: it is a session copy's, the first
+       *  the read returns above the context's `accounted_seq`, of a read that reports one. */
+      readonly retentionGap?: boolean;
     }
   | {
       readonly kind: "role";
@@ -1349,12 +1409,15 @@ export type ServiceFrameInput =
  * `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`, `Nats-Last-Sequence`,
  * `Envoy-Mailbox-Stream-Id` (the read stream's), `Envoy-Frame`, `Envoy-Frame-Request`, then the
  * stored copy's own `Envoy-` headers this contract names, unchanged, in ITEM_HEADERS' order, a
- * session copy's `Envoy-Session-Contexts` among them. A catch-up frame's `Nats-Last-Sequence` is the
- * request chain's previous frame; a role frame's is the copy's stored `Envoy-Role-Predecessor`, so
- * a role frame of a copy without one is refused. The stored copy's `Nats-` headers and its own
- * `Envoy-Mailbox-Stream-Id` are not carried, nor an `Envoy-` header the contract does not name, so
- * the block keeps `serviceFrameHeaderMaxBytes` of the cap the copy was written under. A stored copy
- * the frame's decoder would refuse is refused here, naming the same header.
+ * session copy's `Envoy-Session-Contexts` among them, and last, on a catch-up frame that carries
+ * the read's retention gap, `Envoy-Gap-Kind: retention` and `Envoy-Gap-First-Seq`, the copy's own
+ * sequence. A catch-up frame's `Nats-Last-Sequence` is the request chain's previous frame; a role
+ * frame's is the copy's stored `Envoy-Role-Predecessor`, so a role frame of a copy without one is
+ * refused. The stored copy's `Nats-` headers and its own `Envoy-Mailbox-Stream-Id` are not
+ * carried, nor an `Envoy-` header the contract does not name, so the block keeps
+ * `serviceFrameHeaderMaxBytes` of the cap the copy was written under. A stored copy the frame's
+ * decoder would refuse is refused here, naming the same header, and so is a retention gap on any
+ * frame but a session data copy's catch-up frame.
  */
 export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeHeaders> {
   return attempt(() => {
@@ -1381,6 +1444,12 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
     for (const name of ITEM_HEADERS) {
       const value = stored.get(name);
       if (value !== undefined) headers.push([name, value]);
+    }
+    if (input.kind === "catchup" && input.retentionGap === true) {
+      headers.push(
+        [GAP_KIND_HEADER, "retention"],
+        [GAP_FIRST_SEQ_HEADER, formatSequence(input.stored.sequence)]
+      );
     }
     decode(headers);
     return headers;
@@ -1412,6 +1481,56 @@ export function decodeCatchupGap(text: string): CatchupGap | null | undefined {
   }
   if (!isWholeNumber(firstSeq, JSON_SEQUENCE_MAX) || firstSeq < 1) return undefined;
   return { kind: kind as CatchupGap["kind"], first_seq: BigInt(firstSeq) };
+}
+
+/**
+ * The field of a catch-up tail answer that names `restored_through`: the last sequence of
+ * ENVOY_MAILBOXES that a restore recovered while writers were held, from the restore's recovery
+ * record, so the library knows which copies the restore kept, every copy at or below it. A tail
+ * answer carries it only where its `mailbox_stream_id` is an identity that a restore created.
+ */
+export const RESTORED_THROUGH_FIELD = "restored_through" as const;
+
+/**
+ * A catch-up tail answer's `restored_through`, read from its field's JSON text as every native
+ * decoder reads it (`readNativeJson`), against the answer's mailbox stream identity and tail, which
+ * the tail answer's decoder reads and passes: null where the answer carries no such field
+ * (`text` undefined), as for an identity no restore created, else a whole number from 0 to the
+ * tail. Undefined refuses it: a `restored_through` above the tail, any other value, JSON null
+ * among them, and an identity that is no stream identity.
+ */
+export function decodeRestoredThrough(
+  mailboxStreamId: string,
+  tail: bigint,
+  text: string | undefined
+): bigint | null | undefined {
+  if (!isStreamId(mailboxStreamId)) return undefined;
+  if (text === undefined) return null;
+  let value: unknown;
+  try {
+    value = readNativeJson(text);
+  } catch {
+    return undefined;
+  }
+  if (!isWholeNumber(value, JSON_SEQUENCE_MAX) || BigInt(value) > tail) return undefined;
+  return BigInt(value);
+}
+
+/** The JSON text of a tail answer's `restored_through` for an identity a restore created, which
+ *  `decodeRestoredThrough` takes back. It throws for what that decoder refuses: a
+ *  `restored_through` above the tail, or an identity that is no stream identity. */
+export function encodeRestoredThrough(
+  mailboxStreamId: string,
+  tail: bigint,
+  restoredThrough: bigint
+): string {
+  const text = wholeNumberText(restoredThrough, JSON_SEQUENCE_MAX);
+  if (decodeRestoredThrough(mailboxStreamId, tail, text) === undefined) {
+    throw new RangeError(
+      `restored_through ${restoredThrough} of ${JSON.stringify(mailboxStreamId)} is above the tail ${tail}, or the identity is no stream identity`
+    );
+  }
+  return text;
 }
 
 /** The most messages one stored-read page holds: a request's `max` is at most 100. */

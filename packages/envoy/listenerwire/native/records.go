@@ -113,6 +113,14 @@ func (r *recordReader) protocol(version int) {
 	}
 }
 
+// version refuses a record in the context records' JSON rules, a context operation's form or a
+// transfer state, whose v is not version.
+func (r *recordReader) version(version uint64) {
+	if v := r.integer("v", JSONSequenceMax); r.failed() == nil && v != version {
+		r.fail("unknown version %d", v)
+	}
+}
+
 // text reads a text field: one holding no control character, of at most max bytes, and not empty
 // when nonEmpty.
 func (r *recordReader) text(key string, max int, nonEmpty bool) string {

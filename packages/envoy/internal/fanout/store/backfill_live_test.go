@@ -110,8 +110,9 @@ func TestACommittedTransfersBackfillArrivesInOrderBeforeLaterCopies(t *testing.T
 		copyAt(notifications, s2), copyAt(notifications, s4), native.MarkerRegistration, copyAt(notifications, s6.Seq))
 }
 
-// Under floor_unknown the backfill's start is the stream's first sequence minus one, so the source
-// at the stream's first sequence, the first retained one, is copied, and the one after it.
+// Under floor_unknown the backfill's start is the stream's first sequence minus one, even when
+// the transfer's start equals that first retained sequence. Unlike a normal exclusive start,
+// this copies the first retained source as well as the one after it.
 func TestUnderFloorUnknownTheFirstRetainedSourceIsCopied(t *testing.T) {
 	w := startWorld(t)
 	notifications := w.streamID(t, bus.Stream)
@@ -129,7 +130,7 @@ func TestUnderFloorUnknownTheFirstRetainedSourceIsCopied(t *testing.T) {
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
 	ctx := ctxN(1)
-	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(0, true))
+	registration := w.contextRecord(t, sid(0), ctx, transferRegistration(first, true))
 
 	backfill(t, owner, coreOf(t), cw, registration)
 	w.requireBackfillLog(t, mailboxOf(t, sid(0), ctx),

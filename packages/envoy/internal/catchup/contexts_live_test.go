@@ -411,63 +411,72 @@ func counter(t *testing.T, service *catchup.Service, name string) int64 {
 // registration_stream, the whole topic set after the change, and the registration's sequence; and
 // none carries the fields of an owner's retirement or a transfer. Each change answers its commit
 // answer: its change id, its record's sequence, and the registration's sequence, registration_stream
-// and kept pair as watermark.
+// and kept pair as watermark. So it is for a session id of native.NativeSessionIDMaxBytes, the
+// longest the contracts admit, on the rig's servers, which keep nats-server's default 4,096-byte
+// max_control_line: the session's request lines and subjects pass the server and the import, and
+// each record is stored on its context subject, none refused for its length.
 func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	longest := strings.Repeat("s", native.NativeSessionIDMaxBytes)
+	r := newRig(t, rigConfig{sessions: []string{longest}})
 	r.start("a", 0, replicaConfig{})
-	c := r.contextClient(1, rigSession, "person", catchuptest.CopyProject)
-	registration := c.registered(betaTopic, alphaTopic)
-	commitOf := func(what string, result *native.ContextCommitAnswer, refusal *listenerwire.CatchupRefusal) native.ContextCommitAnswer {
-		stored(t, what, result, refusal)
-		return *result
-	}
-	follow, refusal := c.followAs(newChangeID(), gammaTopic)
-	followed := commitOf("the follow", follow, refusal)
-	unfollow, refusal := c.unfollowAs(newChangeID(), alphaTopic)
-	unfollowed := commitOf("the unfollow", unfollow, refusal)
-	retirement, refusal := c.retireAs(newChangeID())
-	retired := commitOf("the retirement", retirement, refusal)
-	want := []struct {
-		commit native.ContextCommitAnswer
-		kind   listenerwire.CatchupContextRecordKind
-		topics []string
-	}{
-		{registration.Commit, listenerwire.CatchupContextRegistration, []string{alphaTopic, betaTopic}},
-		{followed, listenerwire.CatchupContextFollow, []string{alphaTopic, betaTopic, gammaTopic}},
-		{unfollowed, listenerwire.CatchupContextUnfollow, []string{betaTopic, gammaTopic}},
-		{retired, listenerwire.CatchupContextRetirement, []string{betaTopic, gammaTopic}},
-	}
-	records := c.records()
-	if len(records) != len(want) {
-		t.Fatalf("the context subject holds %d records, want one for each of its %d operations", len(records), len(want))
-	}
-	stream := r.writer.RegistrationStream()
-	cut := registration.Commit.Seq
-	for i, w := range want {
-		got := records[i]
-		record := got.record
-		if got.seq != w.commit.Seq || record.Kind != w.kind || !slices.Equal(record.Topics, w.topics) {
-			t.Errorf("record %d is a %s at %d with the topics %v, want a %s at %d with the whole accepted set %v", i, record.Kind, got.seq, record.Topics, w.kind, w.commit.Seq, w.topics)
-		}
-		if record.SessionID != rigSession || record.ContextID != c.ctx || record.Scope != c.scope || record.ReadOnly || !slices.Equal(record.Projects, c.projects) {
-			t.Errorf("the %s record names session %s, context %s, scope %q, read_only %v and projects %v; want the context's own %s, %s, %q, false and %v",
-				record.Kind, record.SessionID, record.ContextID, record.Scope, record.ReadOnly, record.Projects, rigSession, c.ctx, c.scope, c.projects)
-		}
-		watermark := registration.Commit.Watermark
-		if record.MailboxStreamID != registration.MailboxStreamID || record.TailSeq != watermark.Seq || !record.TailAt.Equal(watermark.At) || record.RegistrationStream != stream {
-			t.Errorf("the %s record keeps the pair %s/%d/%s under registration_stream %s, want the registration's %s/%d/%s under %s, the digest of ENVOY_NOTIFICATIONS' identity",
-				record.Kind, record.MailboxStreamID, record.TailSeq, record.TailAt, record.RegistrationStream, registration.MailboxStreamID, watermark.Seq, watermark.At, stream)
-		}
-		wantRegistration := w.kind != listenerwire.CatchupContextRegistration
-		if (record.RegistrationSeq != nil) != wantRegistration || (wantRegistration && *record.RegistrationSeq != cut) {
-			t.Errorf("the %s record names the registration %v, want %d for every record after the registration and none on it", record.Kind, record.RegistrationSeq, cut)
-		}
-		if record.Change != w.commit.Change || record.Term != nil || record.NamedSeq != nil || record.Transfer != nil {
-			t.Errorf("the %s record carries change %q, term %v, named sequence %v and transfer %v; want the change %s it answered and none of the rest", record.Kind, record.Change, record.Term, record.NamedSeq, record.Transfer, w.commit.Change)
-		}
-		if wantCommit := (native.ContextCommitAnswer{Change: w.commit.Change, Seq: got.seq, RegistrationSeq: cut, RegistrationStream: stream, Watermark: native.ContextWatermark{Seq: record.TailSeq, At: record.TailAt}}); !sameCommit(w.commit, wantCommit) {
-			t.Errorf("the %s answered the commit answer %+v, want %+v: its record's sequence under the registration's cut, registration_stream and kept pair", record.Kind, w.commit, wantCommit)
-		}
+	for _, sid := range []string{rigSession, longest} {
+		t.Run(fmt.Sprintf("a session id of %d bytes", len(sid)), func(t *testing.T) {
+			r := r.on(t)
+			c := r.contextClient(1, sid, "person", catchuptest.CopyProject)
+			registration := c.registered(betaTopic, alphaTopic)
+			commitOf := func(what string, result *native.ContextCommitAnswer, refusal *listenerwire.CatchupRefusal) native.ContextCommitAnswer {
+				stored(t, what, result, refusal)
+				return *result
+			}
+			follow, refusal := c.followAs(newChangeID(), gammaTopic)
+			followed := commitOf("the follow", follow, refusal)
+			unfollow, refusal := c.unfollowAs(newChangeID(), alphaTopic)
+			unfollowed := commitOf("the unfollow", unfollow, refusal)
+			retirement, refusal := c.retireAs(newChangeID())
+			retired := commitOf("the retirement", retirement, refusal)
+			want := []struct {
+				commit native.ContextCommitAnswer
+				kind   listenerwire.CatchupContextRecordKind
+				topics []string
+			}{
+				{registration.Commit, listenerwire.CatchupContextRegistration, []string{alphaTopic, betaTopic}},
+				{followed, listenerwire.CatchupContextFollow, []string{alphaTopic, betaTopic, gammaTopic}},
+				{unfollowed, listenerwire.CatchupContextUnfollow, []string{betaTopic, gammaTopic}},
+				{retired, listenerwire.CatchupContextRetirement, []string{betaTopic, gammaTopic}},
+			}
+			records := c.records()
+			if len(records) != len(want) {
+				t.Fatalf("the context subject holds %d records, want one for each of its %d operations", len(records), len(want))
+			}
+			stream := r.writer.RegistrationStream()
+			cut := registration.Commit.Seq
+			for i, w := range want {
+				got := records[i]
+				record := got.record
+				if got.seq != w.commit.Seq || record.Kind != w.kind || !slices.Equal(record.Topics, w.topics) {
+					t.Errorf("record %d is a %s at %d with the topics %v, want a %s at %d with the whole accepted set %v", i, record.Kind, got.seq, record.Topics, w.kind, w.commit.Seq, w.topics)
+				}
+				if record.SessionID != sid || record.ContextID != c.ctx || record.Scope != c.scope || record.ReadOnly || !slices.Equal(record.Projects, c.projects) {
+					t.Errorf("the %s record names session %s, context %s, scope %q, read_only %v and projects %v; want the context's own %s, %s, %q, false and %v",
+						record.Kind, record.SessionID, record.ContextID, record.Scope, record.ReadOnly, record.Projects, sid, c.ctx, c.scope, c.projects)
+				}
+				watermark := registration.Commit.Watermark
+				if record.MailboxStreamID != registration.MailboxStreamID || record.TailSeq != watermark.Seq || !record.TailAt.Equal(watermark.At) || record.RegistrationStream != stream {
+					t.Errorf("the %s record keeps the pair %s/%d/%s under registration_stream %s, want the registration's %s/%d/%s under %s, the digest of ENVOY_NOTIFICATIONS' identity",
+						record.Kind, record.MailboxStreamID, record.TailSeq, record.TailAt, record.RegistrationStream, registration.MailboxStreamID, watermark.Seq, watermark.At, stream)
+				}
+				wantRegistration := w.kind != listenerwire.CatchupContextRegistration
+				if (record.RegistrationSeq != nil) != wantRegistration || (wantRegistration && *record.RegistrationSeq != cut) {
+					t.Errorf("the %s record names the registration %v, want %d for every record after the registration and none on it", record.Kind, record.RegistrationSeq, cut)
+				}
+				if record.Change != w.commit.Change || record.Term != nil || record.NamedSeq != nil || record.Transfer != nil {
+					t.Errorf("the %s record carries change %q, term %v, named sequence %v and transfer %v; want the change %s it answered and none of the rest", record.Kind, record.Change, record.Term, record.NamedSeq, record.Transfer, w.commit.Change)
+				}
+				if wantCommit := (native.ContextCommitAnswer{Change: w.commit.Change, Seq: got.seq, RegistrationSeq: cut, RegistrationStream: stream, Watermark: native.ContextWatermark{Seq: record.TailSeq, At: record.TailAt}}); !sameCommit(w.commit, wantCommit) {
+					t.Errorf("the %s answered the commit answer %+v, want %+v: its record's sequence under the registration's cut, registration_stream and kept pair", record.Kind, w.commit, wantCommit)
+				}
+			}
+		})
 	}
 }
 
@@ -1076,5 +1085,31 @@ func TestARetryAnswersTheIdentityItsRegistrationLandedUnder(t *testing.T) {
 	other := admitted(t, "a registration after the change", r.contextOf(1, rigSession, 1).register(alphaTopic))
 	if now := r.writer.RegistrationStream(); other.Commit.RegistrationStream != now {
 		t.Errorf("a registration whose record landed after the identity changed answered the registration_stream %s, want %s, the new identity's digest", other.Commit.RegistrationStream, now)
+	}
+}
+
+// A registration's registration_stream is native.RegistrationStream of ENVOY_NOTIFICATIONS'
+// identity, so while that identity is one native.ValidStreamID refuses (here one byte past
+// native.StreamIDMaxBytes) no registration_stream names it: a registration is answered unavailable
+// with its one-second retry, as one whose read of the stream failed, and stores no record. Once the
+// stream holds a valid identity again, the same change registers and names that identity's digest.
+func TestARegistrationUnderAnIdentityNoRegistrationStreamNamesIsAnsweredUnavailable(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	restored := r.writer.NotificationsIdentity()
+	r.writer.SetNotificationsIdentity(strings.Repeat("i", native.StreamIDMaxBytes+1))
+	request := c.registerRequest(alphaTopic)
+	answer := c.registerWith(request)
+	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+		raw, _ := json.Marshal(answer)
+		t.Errorf("the registration under an identity no stream identity holds was answered %s, want unavailable with retry_after_ms %d", raw, listenerwire.CatchupUnavailableRetryAfterMs)
+	}
+	c.noRecords("the registration under an identity no stream identity holds")
+
+	r.writer.SetNotificationsIdentity(restored)
+	again := admitted(t, "the registration once the identity is valid", c.registerWith(retryOf(request)))
+	if want := r.writer.RegistrationStream(); again.Commit.RegistrationStream != want {
+		t.Errorf("the registration once the identity is valid answered the registration_stream %s, want %s, that identity's digest", again.Commit.RegistrationStream, want)
 	}
 }

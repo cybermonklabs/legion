@@ -1,6 +1,6 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import { contextId } from "./envoy-native-context";
-import { ENVOY_TRANSFER_LIMITS, ENVOY_VISIBLE_ASCII_PATTERN } from "./envoy-native-records";
+import { ENVOY_VISIBLE_ASCII_PATTERN } from "./envoy-native-records";
 import { readNativeJson } from "./envoy-native-text";
 import { GITHUB_TOPIC_PREFIX } from "./subject";
 
@@ -16,8 +16,8 @@ import { GITHUB_TOPIC_PREFIX } from "./subject";
  * scope-permits.json are the vector sets both run.
  *
  * The answer is one JSON object, fields in this order: `admission_profile` and
- * `admission_profile_version`, the profile's name and version, each visible ASCII as a transfer
- * key's target profile is; `scope`, the canonical scope, visible ASCII; `read_only`;
+ * `admission_profile_version`, the profile's name and version, each visible ASCII; `scope`, the
+ * canonical scope, visible ASCII; `read_only`;
  * `approve_only`, true for the token the broker mints for a person's approve grant, which the
  * verifier reads as approve-only (`ciphertoken.Caller.ApproveOnly`); and `projects`, project keys
  * each once and in bytewise order, empty for a token of no project. Its strings are written as
@@ -29,10 +29,10 @@ import { GITHUB_TOPIC_PREFIX } from "./subject";
 
 /** The bound of each text field of a token answer, in bytes. */
 export const TOKEN_ANSWER_LIMITS = {
-  /** The admission profile is the profile a transfer key names as its target, so the two share
-   *  their bounds. */
-  admission_profile: ENVOY_TRANSFER_LIMITS.target_profile,
-  admission_profile_version: ENVOY_TRANSFER_LIMITS.target_profile_version,
+  /** The profile name and version a token answer carries are visible ASCII of at most 64 bytes
+   *  each. A transfer state names its target profile's version by digest, so it bounds neither. */
+  admission_profile: 64,
+  admission_profile_version: 64,
   /** A canonical scope is one word. The bound is the profile's own, beside it: the broker's
    *  project scopes (`ProjectScope*` in packages/envoy/internal/cipher/oauthwire) are 11 bytes at
    *  the longest. */

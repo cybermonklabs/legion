@@ -35,9 +35,11 @@ export type LegionWakeSubject<Token extends string = string> =
   `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.wake`;
 
 /** The wake lane of the Legion deployment whose project token is `token`
- * (`legionProjectToken`), beside its controller lane: the role and agent messages the listener
- * reports for a released issue pod of that deployment. Until the listener moves its wakes here,
- * every wake goes to the one `notifications.legion.wake` (`bus.LegionWakeTopic`). */
+ * (`legionProjectToken`), beside its controller lane: the role, agent and followed-topic wakes the
+ * listener reports for a released issue pod of that deployment. The listener stores each wake of a
+ * known project here and on the shared `notifications.legion.wake` (`bus.LegionWakeTopic`), one
+ * envelope but for its topic, which names the subject that stores it; a wake of no known project,
+ * and `listener_ready`, go on the shared subject alone. */
 export function legionWakeSubject<Token extends string>(token: Token): LegionWakeSubject<Token> {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.wake`;
 }
@@ -288,6 +290,30 @@ export type GithubPushRefType = "branch" | "tag";
  * `contracts.SubjectMaxBytes`.
  */
 export const SUBJECT_MAX_BYTES = 4032;
+
+/**
+ * The longest protocol line nats-server takes from a client, in bytes: `MAX_CONTROL_LINE_SIZE`,
+ * the default `max_control_line` (nats-server `server/const.go`, line 90, at v2.15.1 and v2.15.3).
+ * The server closes a client connection whose control line runs past it. It measures the line's
+ * arguments alone; these contracts measure the whole line, verb, spaces and CRLF included, which is
+ * a few bytes more and so keeps under the server's limit. `scripts/gen-go.ts` emits it as
+ * `native.NatsMaxControlLineBytes`.
+ */
+export const NATS_MAX_CONTROL_LINE_BYTES = 4096;
+
+/**
+ * The widest size field of a `PUB` or `HPUB` line, in decimal digits: nats-server's `parseSize`
+ * refuses a longer one (`maxParseSizeLen`, `server/util.go` line 84, at v2.15.1 and v2.15.3).
+ * `scripts/gen-go.ts` emits it as `native.NatsSizeFieldMaxDigits`.
+ */
+export const NATS_SIZE_FIELD_MAX_DIGITS = 9;
+
+/**
+ * The widest subscription id of a `SUB` line, in decimal digits: nats.go v1.55.0's subscription id
+ * is an `int64`, whose largest value has 19 digits. `scripts/gen-go.ts` emits it as
+ * `native.NatsSubscriptionIDMaxDigits`.
+ */
+export const NATS_SUBSCRIPTION_ID_MAX_DIGITS = 19;
 
 export type GithubPushSubject<
   Owner extends string = string,

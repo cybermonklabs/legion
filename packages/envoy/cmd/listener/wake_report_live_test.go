@@ -27,13 +27,9 @@ import (
 // it, and the liveness report at the listener's start.
 func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
-		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-	if err != nil {
-		t.Fatalf("connect the bus: %v", err)
-	}
-	t.Cleanup(client.Close)
+	rig := newWakeCopiesRig(t)
+	client := rig.harness.client
+	url := client.Conn.ConnectedUrl()
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	subscription, err := conn.SubscribeSync(bus.LegionWakeTopic)
@@ -63,22 +59,28 @@ func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 		listenerwire.WakeKindFollowedTopic + " " + follower: `{"kind":"followed_topic","session":"` + follower + `","topic":"` + followTopic + `","at":%d}`,
 		listenerwire.WakeKindListenerReady + " ":            `{"kind":"listener_ready","at":%d}`,
 	}
+	for _, sessionID := range []string{sentAgent, delivered, follower} {
+		rig.agentOf(t, sessionID, wakeRowProject)
+	}
 
 	reporting, stopReporting := context.WithCancel(context.Background())
 	t.Cleanup(stopReporting)
 	reporter := newWakeReporter(reporting, client)
 	reporter.clock = heldToTheGiveUp(t)
+	rig.deps.wakes = reporter
 	logger := logging.New("test")
 	now := time.Now()
-	reportRoleWake(&listenerDeps{wakes: reporter}, logger, sentRole)
-	publishSweptRoleWake(reporting, heldToTheGiveUp(t), client, logger, sweptRole, now)
-	reportAgentWake(reporter, logger, sentAgent)
-	if err := storeAgentWake(heldToTheGiveUp(t), client, logger, delivered); err != nil {
+	reportRoleWake(rig.deps, logger, sentRole)
+	publishSweptRoleWake(reporting, heldToTheGiveUp(t), client, logger, rig.deps.wakesWithoutProject, sweptRole, now)
+	reportAgentWake(rig.deps, logger, sentAgent, "sent-message", legionEntryRead{})
+	deliveredProject := agentWakeProject(reporting, heldToTheGiveUp(t), rig.deps.handoff, delivered, legionEntryRead{})
+	if err := storeAgentWake(heldToTheGiveUp(t), client, logger, delivered, "delivered-message", deliveredProject); err != nil {
 		t.Fatalf("store the agent delivery's report: %v", err)
 	}
+	followerProject := agentWakeProject(reporting, heldToTheGiveUp(t), rig.deps.handoff, follower, legionEntryRead{})
 	if err := storeKeyedWake(reporting, heldToTheGiveUp(t), client, logger,
 		wakeReport{Kind: wakeKindFollowed, Session: follower, Topic: followTopic, At: now.UnixMilli()},
-		followedWakeID(follower, followTopic, now)); err != nil {
+		followedWakeID(follower, followTopic, now), followerProject); err != nil {
 		t.Fatalf("store the followed-topic report: %v", err)
 	}
 	startListenerReadyReports(reporting, client, logger, time.Hour)

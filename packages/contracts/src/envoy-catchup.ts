@@ -317,7 +317,7 @@ export const CATCHUP_REQUEST_MAX_BYTES = 2061764;
  * alphabet JSON writes as it is, a reply subject of SUBJECT_MAX_BYTES, every byte of it one JSON
  * writes as two, and a receipt time with nine fractional digits.
  */
-export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 12341;
+export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 10320;
 
 /** The response threshold of the session export: the program's setting R, never a fixed number. */
 export const CATCHUP_RESPONSE_THRESHOLD_SETTING = "ENVOY_CATCHUP_RESPONSE_THRESHOLD" as const;

@@ -115,30 +115,57 @@ func sequences(frames []native.Frame) []uint64 {
 	return seqs
 }
 
-// noGap fails the row unless result reports no gap.
-func (row retentionRow) noGap(what string, result listenerwire.CatchupFramesResult) {
+// gapFrames is the sequence of each frame that carries a retention gap before its copy
+// (native.Frame.GapBefore), which the contracts' frame decoder takes only with first_seq the
+// frame's own sequence.
+func gapFrames(frames []native.Frame) []uint64 {
+	var seqs []uint64
+	for _, f := range frames {
+		if f.GapBefore != nil && f.GapBefore.Kind == native.GapKindRetention && f.GapBefore.FirstSeq != nil && *f.GapBefore.FirstSeq == f.Sequence {
+			seqs = append(seqs, f.Sequence)
+		}
+	}
+	return seqs
+}
+
+// noGap fails the row unless the read reports no gap: none in its answer and none on a frame.
+func (row retentionRow) noGap(what string, result listenerwire.CatchupFramesResult, frames []native.Frame) {
 	row.t.Helper()
 	if result.Gap != nil {
 		row.t.Errorf("%s reported the gap %+v, want none", what, *result.Gap)
 	}
+	if carried := gapFrames(frames); len(carried) != 0 {
+		row.t.Errorf("%s carried a retention gap on the frames %v, want none", what, carried)
+	}
 }
 
-// retentionGap fails the row unless result reports a retention gap before the first frame above
-// accountedSeq, with first_seq that frame's sequence, or the tail L + 1 when no frame is above it.
+// retentionGap fails the row unless the read reports one retention gap before the first copy it
+// returns above accountedSeq: on that copy's frame alone, with first_seq the copy's own sequence,
+// and not in its answer; or, where it returns no copy above accountedSeq, in its answer alone,
+// with first_seq the tail L + 1.
 func (row retentionRow) retentionGap(what string, result listenerwire.CatchupFramesResult, frames []native.Frame, accountedSeq uint64) {
 	row.t.Helper()
-	first := result.TailSeq + 1
+	if result.BoundEnded {
+		row.t.Errorf("%s ended at its read bound, so it decides nothing", what)
+	}
+	var first uint64
 	for _, f := range frames {
-		if f.Sequence > accountedSeq {
+		if f.Sequence > accountedSeq && f.Item.Type == native.ItemTypeCopy {
 			first = f.Sequence
 			break
 		}
 	}
-	if result.BoundEnded {
-		row.t.Errorf("%s ended at its read bound, so it decides nothing", what)
+	carried := gapFrames(frames)
+	if first == 0 {
+		if len(carried) != 0 || result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != result.TailSeq+1 {
+			row.t.Errorf("%s returned no copy above accounted_seq %d (frames %v) and reported the gap %+v in its answer and a retention gap on the frames %v, want retention from the tail's next %d in its answer alone",
+				what, accountedSeq, sequences(frames), result.Gap, carried, result.TailSeq+1)
+		}
+		return
 	}
-	if result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != first {
-		row.t.Errorf("%s reported the gap %+v, want retention from %d (frames %v, tail %d, accounted_seq %d)", what, result.Gap, first, sequences(frames), result.TailSeq, accountedSeq)
+	if result.Gap != nil || !slices.Equal(carried, []uint64{first}) {
+		row.t.Errorf("%s reported the gap %+v in its answer and a retention gap on the frames %v, want it on the frame of its first copy above accounted_seq alone, %d (frames %v, tail %d, accounted_seq %d)",
+			what, result.Gap, carried, first, sequences(frames), result.TailSeq, accountedSeq)
 	}
 }
 
@@ -159,8 +186,8 @@ func (row retentionRow) retentionGap(what string, result listenerwire.CatchupFra
 //   - (h) a restore between two reads: stream_replaced first, then no numeric retention decision
 //     under the old identity.
 //
-// Each gap comes before the first copy the read returns above accounted_seq, with first_seq that
-// copy's sequence, or L + 1 when it returns none.
+// Each gap comes before the first copy the read returns above accounted_seq, on that copy's frame
+// with first_seq the copy's sequence, or in the answer with L + 1 when the read returns none.
 func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigConfig{})
@@ -209,7 +236,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 			cursor := uint64(0)
 			for time.Since(storedAt) < retentionTTL+2*time.Second {
 				result, frames := row.read(cursor)
-				row.noGap("a read of the quiet context", result)
+				row.noGap("a read of the quiet context", result, frames)
 				if len(frames) > 0 {
 					cursor = frames[len(frames)-1].Sequence
 				}
@@ -217,8 +244,8 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 				testwait.Span(row.t, watermarkRefresh, "the quiet context reads at its own pace, as a library's heartbeat does")
 			}
 			row.gone(copied)
-			result, _ := row.read(cursor)
-			row.noGap("the quiet context's read after its last copy expired", result)
+			result, frames := row.read(cursor)
+			row.noGap("the quiet context's read after its last copy expired", result, frames)
 		}},
 		{"(b) sequences of other mailboxes interleaved with its own", func(row retentionRow) {
 			row.mark(0)
@@ -232,7 +259,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 			if !slices.Equal(sequences(frames), own) {
 				row.t.Errorf("the read sent %v, want the context's own copies %v", sequences(frames), own)
 			}
-			row.noGap("a read among other mailboxes' sequences", result)
+			row.noGap("a read among other mailboxes' sequences", result, frames)
 		}},
 		{"(c) a copy that a rising floor excluded from the view", func(row retentionRow) {
 			row.mark(0)
@@ -244,15 +271,15 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 			if !slices.Equal(sequences(frames), copies[2:]) {
 				row.t.Errorf("the read from the risen floor %d sent %v, want %v", copies[1], sequences(frames), copies[2:])
 			}
-			row.noGap("a read whose floor excluded copies above its watermark", result)
+			row.noGap("a read whose floor excluded copies above its watermark", result, frames)
 		}},
 		{"(d) a context away longer than the TTL", func(row retentionRow) {
 			mark := row.mark(0)
 			testwait.Span(row.t, retentionTTL+time.Second, "the context stays away longer than the TTL: its absence is the case")
-			copied := row.copy()
+			copied := []uint64{row.copy(), row.copy()}
 			result, frames := row.read(0)
-			if !slices.Equal(sequences(frames), []uint64{copied}) {
-				row.t.Errorf("the read sent %v, want the copy written on the return %d", sequences(frames), copied)
+			if !slices.Equal(sequences(frames), copied) {
+				row.t.Errorf("the read sent %v, want the copies written on the return %v", sequences(frames), copied)
 			}
 			row.retentionGap("the read of a context away longer than the TTL", result, frames, mark.TailSeq)
 		}},
@@ -331,7 +358,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 		row.mark(0)
 		restoredCopy := row.copy()
 		result, frames := row.read(0)
-		row.noGap("the read before the restore", result)
+		row.noGap("the read before the restore", result, frames)
 		cursor := frames[len(frames)-1].Sequence
 		before := row.mark(cursor)
 		// A watermark the rule reads as long expired, under the identity before the restore: a
@@ -354,12 +381,81 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 		if !slices.Equal(sequences(frames), []uint64{restoredCopy, later}) {
 			t.Errorf("the read after the restore sent %v, want every copy from the stream's first, %v", sequences(frames), []uint64{restoredCopy, later})
 		}
+		if carried := gapFrames(frames); len(carried) != 0 {
+			t.Errorf("the read after the restore carried a retention gap on the frames %v, want none under the old identity's watermark", carried)
+		}
 		for _, f := range frames {
 			if f.MailboxStreamID != "identity-after-the-restore" {
 				t.Errorf("the frame of %d names the identity %q, want the restored stream's", f.Sequence, f.MailboxStreamID)
 			}
 		}
 	})
+}
+
+// A read that reports a retention gap carries it on the frame of the first copy it returns above
+// accounted_seq. When the network loses that frame, the library's chain breaks at the next frame
+// and it asks again from its durable cursor; the read it then gets carries the gap again on the
+// frame of its own first copy above accounted_seq, so the library takes the gap before that copy.
+// No other frame and no answer of the catch-up carries the gap, and each copy is taken once.
+func TestARetentionGapWhoseFrameIsLostComesAgainOnTheNextRead(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	ctx := newContext()
+	r.register(rigSession, ctx)
+	c := r.client(1, ctx)
+	tail := c.tail()
+	// A watermark the rule reads as long expired, so each read reports a retention gap before the
+	// first copy it returns above accounted_seq.
+	r.writer.Position(rigSession, ctx, native.NativePosition{
+		MailboxStreamID: tail.MailboxStreamID,
+		AccountedSeq:    tail.TailSeq,
+		AccountedAt:     tail.TailAt.Add(-73 * time.Hour),
+	})
+	var copies []uint64
+	for range 3 {
+		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
+	}
+	var lost *native.Frame
+	c.lose = func(d delivery) bool {
+		if lost != nil || !d.isFrame() {
+			return false
+		}
+		lost = &d.frame
+		return true
+	}
+	got := c.catchUp(tail.TailSeq)
+	if lost == nil || lost.Sequence != copies[0] || !slices.Equal(gapFrames([]native.Frame{*lost}), copies[:1]) {
+		t.Fatalf("the network lost the frame %+v, want the first read's frame of its first copy %d, which carries the retention gap", lost, copies[0])
+	}
+	if !slices.Equal(got.handled, copies) {
+		t.Errorf("the library took %v, want each copy once, %v", got.handled, copies)
+	}
+	reads := 0
+	for _, attempt := range got.attempts {
+		var frames []native.Frame
+		for _, f := range c.framesOf(attempt, -1) {
+			frames = append(frames, f.frame)
+		}
+		answer, _ := c.answerOf(attempt)
+		if len(frames) == 0 {
+			// An attempt the endpoint answered unavailable while the read before it still held the
+			// context's subject sends no frame.
+			continue
+		}
+		reads++
+		if carried := gapFrames(frames); frames[0].Sequence != copies[0] || !slices.Equal(carried, copies[:1]) {
+			t.Errorf("attempt %s sent %v with a retention gap on the frames %v, want it on the frame of its first copy %d alone", attempt, sequences(frames), carried, copies[0])
+		}
+		switch {
+		case answer.Result == nil:
+			t.Errorf("attempt %s, which sent frames, was refused %+v, want a result", attempt, answer.Refusal)
+		case answer.Result.Gap != nil:
+			t.Errorf("attempt %s was answered the gap %+v beside the frame that carried it, want none in its answer", attempt, *answer.Result.Gap)
+		}
+	}
+	if reads != 2 {
+		t.Errorf("the catch-up took %d reads that sent frames, want the read whose frame was lost and the one after it", reads)
+	}
 }
 
 // A read that reaches its bound D ends: its answer says the read ended at its bound, names the

@@ -183,8 +183,12 @@ func TestNativePositionKeyVectors(t *testing.T) {
 	}
 }
 
-// Each native position decodes the registration_stream its record names, 64 lowercase hexadecimal
-// characters apart from its source_stream_id, a registration-time position and a later
+// RegistrationStream builds each committed registration_stream from its identity, the SHA-256 of
+// the identity's bytes in lowercase hexadecimal with no domain tag and no length prefix, at a
+// one-byte and a StreamIDMaxBytes identity and one holding '.', '_' and '-', and refuses each
+// identity ValidStreamID refuses, one a byte past StreamIDMaxBytes among them. Each native position
+// decodes the registration_stream its record names, one RegistrationStream builds, 64 lowercase
+// hexadecimal characters apart from its source_stream_id, a registration-time position and a later
 // registration's among them, and encodes it back in its place after registration_seq; a position
 // with no registration_stream, with one in upper case or with one of 63 characters is refused.
 func TestPositionRegistrationStreamVectors(t *testing.T) {
@@ -192,10 +196,46 @@ func TestPositionRegistrationStreamVectors(t *testing.T) {
 	var vectors struct {
 		Native                    []recordVector  `json:"native"`
 		RegistrationStreamRefused []refusedVector `json:"registration_stream_refused"`
+		RegistrationStreams       []struct {
+			Name               string `json:"name"`
+			Identity           string `json:"identity"`
+			RegistrationStream string `json:"registration_stream"`
+		} `json:"registration_streams"`
+		IdentityRefused []struct {
+			Name     string `json:"name"`
+			Identity string `json:"identity"`
+		} `json:"registration_stream_identity_refused"`
 	}
 	readVectors(t, "position", &vectors)
 	atLeast(t, "native positions", len(vectors.Native), 9)
 	atLeast(t, "registration_stream refusals", len(vectors.RegistrationStreamRefused), 3)
+	atLeast(t, "registration_streams", len(vectors.RegistrationStreams), 4)
+	atLeast(t, "registration_stream identity refusals", len(vectors.IdentityRefused), 4)
+	built, lengths := map[string]bool{}, map[int]bool{}
+	for _, row := range vectors.RegistrationStreams {
+		got, err := native.RegistrationStream(row.Identity)
+		if err != nil || got != row.RegistrationStream {
+			t.Errorf("%s: RegistrationStream(%q) = %q, %v; want %q", row.Name, row.Identity, got, err, row.RegistrationStream)
+			continue
+		}
+		built[got] = true
+		lengths[len(row.Identity)] = true
+	}
+	for _, length := range []int{1, native.StreamIDMaxBytes} {
+		if !lengths[length] {
+			t.Errorf("no registration_streams vector of a %d-byte identity that RegistrationStream builds", length)
+		}
+	}
+	refusedLengths := map[int]bool{}
+	for _, row := range vectors.IdentityRefused {
+		if got, err := native.RegistrationStream(row.Identity); err == nil {
+			t.Errorf("%s: RegistrationStream(%q) = %q, want a refusal", row.Name, row.Identity, got)
+		}
+		refusedLengths[len(row.Identity)] = true
+	}
+	if !refusedLengths[native.StreamIDMaxBytes+1] {
+		t.Errorf("no registration_stream identity refusal of %d bytes", native.StreamIDMaxBytes+1)
+	}
 	firstRegistrations, laterRegistrations := 0, 0
 	for _, row := range vectors.Native {
 		p, err := native.DecodeNativePosition([]byte(row.Value))
@@ -206,6 +246,9 @@ func TestPositionRegistrationStreamVectors(t *testing.T) {
 		want, _ := fields(t, row.Record)["registration_stream"].(string)
 		if p.RegistrationStream != want || p.RegistrationStream == p.SourceStreamID {
 			t.Errorf("%s: registration_stream = %q, want %q, apart from source_stream_id %q", row.Name, p.RegistrationStream, want, p.SourceStreamID)
+		}
+		if !built[p.RegistrationStream] {
+			t.Errorf("%s: registration_stream %q is none RegistrationStream builds from a registration_streams identity", row.Name, p.RegistrationStream)
 		}
 		if raw, err := native.EncodeNativePosition(p); err != nil || !strings.Contains(string(raw), fmt.Sprintf(`"registration_seq":%d,"registration_stream":%q,`, p.RegistrationSeq, want)) {
 			t.Errorf("%s: EncodeNativePosition = %s, %v; want registration_stream after registration_seq", row.Name, raw, err)

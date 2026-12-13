@@ -129,26 +129,54 @@ func startGate(r *rig) (*replica, *catchuptest.Histories, *logLines) {
 	return a, histories, logs
 }
 
+// transferFollowed are the followed subjects of every committed transfer key a row writes, each
+// under a topic key of its transfer.
+var transferFollowed = []string{gammaTopic, alphaTopic}
+
+// digestOf is value's digest as a transfer state names a source stream or a profile version
+// (native.TransferDigest).
+func digestOf(t *testing.T, value string) string {
+	t.Helper()
+	digest, err := native.TransferDigest(value)
+	if err != nil {
+		t.Fatalf("the digest of %q: %v", value, err)
+	}
+	return digest
+}
+
+// topicDigests is the topic digest of each of subjects (native.TopicDigest).
+func topicDigests(t *testing.T, subjects []string) []string {
+	t.Helper()
+	digests := make([]string, len(subjects))
+	for i, subject := range subjects {
+		digest, err := native.TopicDigest(subject)
+		if err != nil {
+			t.Fatalf("the topic digest of %s: %v", subject, err)
+		}
+		digests[i] = digest
+	}
+	return digests
+}
+
 // key is a transfer key of the row's session in state, for transferID, whose source stream is
-// ENVOY_NOTIFICATIONS: its commit's start is transferStart, its followed subjects alphaTopic and
-// gammaTopic, and floorUnknown, when not empty, is the reason no record supports its floor.
-func (g *gate) key(state native.TransferState, transferID, floorUnknown string) native.Transfer {
+// ENVOY_NOTIFICATIONS by its digest: its commit's start is transferStart, its topics the digests of
+// transferFollowed, and floorUnknown, when not empty, the reason no record supports its floor.
+func (g *gate) key(state native.TransferState, transferID string, floorUnknown native.FloorUnknownReason) native.Transfer {
 	g.t.Helper()
 	key := native.Transfer{
-		State:                state,
-		TransferID:           transferID,
-		SessionID:            g.sid,
-		SourceStreamID:       g.r.writer.NotificationsIdentity(),
-		TargetProfile:        catchup.ProfileNative,
-		TargetProfileVersion: "1",
+		State:        state,
+		TransferID:   transferID,
+		SessionID:    g.sid,
+		SourceStream: digestOf(g.t, g.r.writer.NotificationsIdentity()),
+		Profile:      native.TransferProfile{Name: native.TransferProfileNative, Version: digestOf(g.t, "1")},
 	}
 	switch state {
 	case native.TransferCommitted, native.TransferOpen, native.TransferActivated:
 		key.Commit = &native.TransferCommit{
-			Start:              transferStart,
-			FloorUnknownReason: floorUnknown,
-			Followed:           []native.FollowedSubject{{Subject: gammaTopic, After: transferStart}, {Subject: alphaTopic, After: transferStart + 2}},
-			Transition:         native.TransitionIdentity{Place: 7, Digest: transferDigest, CommittedAt: time.Now().UTC().Truncate(time.Millisecond)},
+			Start:      transferStart,
+			Reason:     floorUnknown,
+			Topics:     topicDigests(g.t, transferFollowed),
+			Transition: native.TransitionIdentity{Place: 7, Link: transferDigest, At: time.Now().UTC().Truncate(time.Millisecond)},
 		}
 	}
 	if state == native.TransferOpen || state == native.TransferActivated {
@@ -157,13 +185,24 @@ func (g *gate) key(state native.TransferState, transferID, floorUnknown string) 
 	return key
 }
 
-// put writes key as the session's transfer key, which must be in the state the row declares.
+// put writes key as the session's transfer key, which must be in the state the row declares, and
+// for a committed key the topic key of each of transferFollowed.
 func (g *gate) put(key native.Transfer) native.Transfer {
+	g.t.Helper()
+	var followed []string
+	if key.Commit != nil {
+		followed = transferFollowed
+	}
+	return g.putFollowing(key, followed)
+}
+
+// putFollowing is put with the topic key of each of followed, whatever key's topics name.
+func (g *gate) putFollowing(key native.Transfer, followed []string) native.Transfer {
 	g.t.Helper()
 	if key.State != g.keyState {
 		g.t.Fatalf("the row writes a %s transfer key, but declares %q", key.State, g.keyState)
 	}
-	g.r.writer.Transfer(key)
+	g.r.writer.Transfer(key, followed...)
 	return key
 }
 
@@ -190,21 +229,19 @@ func (g *gate) ordinary(c *contextClient, answer listenerwire.CatchupRegisterAns
 }
 
 // activation fails the row unless answer admits the activation of key: the answer and the record
-// carry the transfer id, start, floor_unknown and followed subjects of the key whatever the
-// request asked, and the record follows the key's subjects.
+// carry the head's activation member, the key's transfer id, start and floor_unknown, whatever the
+// request asked, and the record follows the subjects of the transfer's topic keys,
+// transferFollowed.
 func (g *gate) activation(c *contextClient, answer listenerwire.CatchupRegisterAnswer, key native.Transfer) listenerwire.CatchupRegisterResult {
 	g.t.Helper()
 	result := admitted(g.t, "the activation", answer)
-	want, err := key.Registration()
-	if err != nil {
-		g.t.Fatalf("the key's registration: %v", err)
-	}
+	want := listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start, FloorUnknown: key.Commit.FloorUnknown()}
 	record := c.recordAt(result.Commit.Seq).record
 	if !reflect.DeepEqual(result.Transfer, &want) || !reflect.DeepEqual(record.Transfer, &want) {
 		g.t.Errorf("the activation answered the transfer %+v and stored %+v, want the key's %+v", result.Transfer, record.Transfer, want)
 	}
-	if !slices.Equal(record.Topics, []string{alphaTopic, gammaTopic}) {
-		g.t.Errorf("the activation follows %v, want the key's followed subjects %v", record.Topics, []string{alphaTopic, gammaTopic})
+	if followed := slices.Sorted(slices.Values(transferFollowed)); !slices.Equal(record.Topics, followed) {
+		g.t.Errorf("the activation follows %v, want the subjects of the transfer's topic keys %v", record.Topics, followed)
 	}
 	return result
 }
@@ -298,10 +335,27 @@ var gateRows = []gateRow{
 		c, answer := g.register(0, &lower)
 		g.activation(c, answer, key)
 	}},
+	{name: "open whose topic keys name 257 subjects", key: native.TransferOpen, run: func(g *gate) {
+		transferID := id.New()
+		g.histories.Set(g.sid, moved(g.t, transferID))
+		subjects := make([]string, listenerwire.CatchupTopicsMax+1)
+		for i := range subjects {
+			subjects[i] = fmt.Sprintf("notifications.team.t%03d", i)
+		}
+		key := g.key(native.TransferOpen, transferID, "")
+		key.Commit.Topics = topicDigests(g.t, subjects[:native.TransferMaxTopics])
+		g.putFollowing(key, subjects)
+		c, answer := g.register(0, nil)
+		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalTooManyTopics || answer.Refusal.RetryAfterMs != nil {
+			raw, _ := json.Marshal(answer)
+			g.t.Errorf("the activation of a transfer whose topic keys name %d subjects was answered %s, want too_many_topics", len(subjects), raw)
+		}
+		c.noRecords("the activation past the topic limit")
+	}},
 	{name: "open floor_unknown", key: native.TransferOpen, run: func(g *gate) {
 		transferID := id.New()
 		g.histories.Set(g.sid, moved(g.t, transferID))
-		key := g.put(g.key(native.TransferOpen, transferID, "no server record supports the legacy consumer's acknowledgement floor"))
+		key := g.put(g.key(native.TransferOpen, transferID, native.FloorUnknownConsumerMissing))
 		c, answer := g.register(0, nil)
 		result := g.activation(c, answer, key)
 		if result.AccountedSeq != 0 || !result.AccountedAt.IsZero() {
@@ -310,21 +364,25 @@ var gateRows = []gateRow{
 		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: result.MailboxStreamID, RegistrationSeq: result.Commit.RegistrationSeq, RegistrationStream: result.Commit.RegistrationStream})
 		first := g.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: g.sid, ContextID: c.ctx})
 		reader := g.r.clientOf(2, g.sid, c.ctx)
-		read := func(cursor uint64) listenerwire.CatchupFramesResult {
+		read := func(cursor uint64) (listenerwire.CatchupFramesResult, []native.Frame) {
 			requestID := newRequestID()
 			g.r.idleOf(g.sid, c.ctx)
 			reader.send(own(requestID, cursor))
-			answer, _ := reader.answerOf(requestID)
-			return resultOf(g.t, "a read of the activated context", requestID, answer)
+			answer, at := reader.answerOf(requestID)
+			var frames []native.Frame
+			for _, f := range reader.framesOf(requestID, at) {
+				frames = append(frames, f.frame)
+			}
+			return resultOf(g.t, "a read of the activated context", requestID, answer), frames
 		}
-		firstRead := read(0)
-		if firstRead.Gap == nil || firstRead.Gap.Kind != native.GapKindRetention || firstRead.Gap.FirstSeq != first || firstRead.LastFrameSeq != first {
-			g.t.Errorf("the first read under floor_unknown answered %+v, want one retention gap before its first copy %d", firstRead, first)
+		firstRead, frames := read(0)
+		if carried := gapFrames(frames); firstRead.Gap != nil || firstRead.LastFrameSeq != first || !slices.Equal(carried, []uint64{first}) {
+			g.t.Errorf("the first read under floor_unknown answered %+v and carried a retention gap on the frames %v, want one retention gap on the frame of its first copy %d and none in its answer", firstRead, carried, first)
 		}
 		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: firstRead.MailboxStreamID, MailboxSeq: first, RegistrationSeq: result.Commit.RegistrationSeq, RegistrationStream: result.Commit.RegistrationStream, AccountedSeq: firstRead.TailSeq, AccountedAt: firstRead.TailAt})
 		later := g.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: g.sid, ContextID: c.ctx})
-		if next := read(first); next.Gap != nil || next.LastFrameSeq != later {
-			g.t.Errorf("the next read answered %+v, want the later copy %d and no second gap", next, later)
+		if next, frames := read(first); next.Gap != nil || next.LastFrameSeq != later || len(gapFrames(frames)) != 0 {
+			g.t.Errorf("the next read answered %+v and carried a retention gap on the frames %v, want the later copy %d and no second gap", next, gapFrames(frames), later)
 		}
 	}},
 	{name: "second registration after the activation", key: native.TransferOpen, run: func(g *gate) {
@@ -340,7 +398,7 @@ var gateRows = []gateRow{
 		transferID := id.New()
 		g.histories.Set(g.sid, moved(g.t, transferID))
 		key := g.key(native.TransferOpen, transferID, "")
-		key.SourceStreamID = "a-source-stream-before-a-restore"
+		key.SourceStream = digestOf(g.t, "a-source-stream-before-a-restore")
 		g.put(key)
 		c, answer := g.register(0, nil)
 		g.refused(c, answer, listenerwire.CatchupRefusalTransferPending)
@@ -378,7 +436,7 @@ var gateRows = []gateRow{
 			MailboxStreamID: g.r.writer.MailboxIdentity(),
 			TailSeq:         g.r.writer.MailboxTail(),
 			TailAt:          time.Now(),
-			Transfer:        &native.TransferRegistration{TransferID: key.TransferID, Start: key.Commit.Start, Followed: key.Commit.Followed},
+			Transfer:        &listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start},
 		}
 		g.r.writer.ContextRecord(activation)
 		before, answer := g.register(1, nil)

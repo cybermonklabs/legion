@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,90 +11,99 @@ import (
 )
 
 // A session's transfer key, <sid> in the envoy_transfers bucket, which only the move tool writes,
-// and the reason of the Cipher transition a move appends: the twins of packages/contracts'
-// decodeEnvoyTransfer, envoyTransitionReason and parseEnvoyTransitionReason, which
-// fixtures/envoy-native/transfer.json holds both to.
+// the topic keys t.<tkey>.<topic> of its followed subjects, and the reason of the Cipher transition
+// a move appends: the twins of packages/contracts' decodeEnvoyTransfer, encodeEnvoyTransfer,
+// envoyTransferTopicKey, envoyTransitionReason and parseEnvoyTransitionReason, which
+// fixtures/envoy-native/transfer.json holds both to. A transfer state is JSON in the context
+// records' rules: v first, no white space, digests of 64 lowercase hexadecimal characters, ids of
+// 32, whole numbers in decimal, times in their canonical text (canonicalTime), and every other
+// string a word of this package.
 
 // Transfer is a session's transfer key. Every state holds the transfer id (128 random bits as 32
-// lowercase hexadecimal characters), the session, the source stream's identity and the target
-// profile's name and version. Commit is set exactly for TransferCommitted, TransferOpen and
+// lowercase hexadecimal characters), the session, the SHA-256 of the source stream's identity and
+// the target profile. Commit is set exactly for TransferCommitted, TransferOpen and
 // TransferActivated, and RoleCut exactly for TransferOpen and TransferActivated.
 type Transfer struct {
-	State                TransferState
-	TransferID           string
-	SessionID            string
-	SourceStreamID       string
-	TargetProfile        string
-	TargetProfileVersion string
-	Commit               *TransferCommit
+	State      TransferState
+	TransferID string
+	SessionID  string
+	// SourceStream is the SHA-256 of the source stream's identity (TransferDigest), since no rule
+	// bounds a stream identity's length.
+	SourceStream string
+	Profile      TransferProfile
+	Commit       *TransferCommit
 	// RoleCut is the identity of the role-side cut for the session's cohort, as the role side
 	// names it.
 	RoleCut string
 }
 
-// TransferCommit is what a committed transfer adds: its start, the session's followed subjects
-// and the Cipher transition's identity.
+// TransferProfile is a transfer's target profile: its name (TransferProfileLegacy or
+// TransferProfileNative) and the SHA-256 of its version (TransferDigest), since no rule bounds a
+// profile version's length.
+type TransferProfile struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// TransferCommit is what a committed transfer adds: its start, the topic digest of each of the
+// session's followed subjects and the Cipher transition's identity. Each followed subject has one
+// eligibility interval, the sources after Start, and its own topic key (TransferTopicKey).
 type TransferCommit struct {
-	// Start is the legacy consumer's acknowledgement floor, or, where FloorUnknownReason is set,
-	// the retained start.
+	// Start is the legacy consumer's acknowledgement floor, or, where Reason is set, the source
+	// stream's retained start.
 	Start uint64
-	// FloorUnknownReason says why no server record supports a floor; empty when the floor is known.
-	FloorUnknownReason string
-	// Followed are the session's followed subjects, each once.
-	Followed   []FollowedSubject
+	// Reason says why no floor is known (FloorUnknownConsumerMissing, FloorUnknownExpired or
+	// FloorUnknownStreamReplaced); empty when Start is the floor.
+	Reason FloorUnknownReason
+	// Topics are the topic digests (TopicDigest) of the session's followed subjects, each once.
+	Topics     []string
 	Transition TransitionIdentity
 }
 
 // FloorUnknown reports whether the start is the retained start of an unknown floor.
 func (c TransferCommit) FloorUnknown() bool {
-	return c.FloorUnknownReason != ""
-}
-
-// FollowedSubject is one followed subject of a transfer and its one eligibility interval: the
-// sources after After, which is at or after the transfer's start.
-type FollowedSubject struct {
-	Subject string `json:"subject"`
-	After   uint64 `json:"after"`
+	return c.Reason != ""
 }
 
 // TransitionIdentity is the identity of the Cipher transition a forward move appended: its place
 // in the chain, its link digest (64 lowercase hexadecimal characters) and its commit time.
 type TransitionIdentity struct {
-	Place       uint64
-	Digest      string
-	CommittedAt time.Time
-}
-
-// TransferRegistration is what a registration record that activates a transfer copies from its
-// open state, as that record's transfer member, in the order the fields are written.
-type TransferRegistration struct {
-	TransferID   string            `json:"transfer_id"`
-	Start        uint64            `json:"start"`
-	FloorUnknown bool              `json:"floor_unknown"`
-	Followed     []FollowedSubject `json:"followed"`
+	Place uint64
+	Link  string
+	At    time.Time
 }
 
 type transitionWire struct {
-	Place       uint64 `json:"place"`
-	Digest      string `json:"digest"`
-	CommittedAt string `json:"committed_at"`
+	Place uint64 `json:"place"`
+	Link  string `json:"link"`
+	At    string `json:"at"`
 }
 
 // transferWire is a transfer as the bucket stores it, in its one field order.
 type transferWire struct {
-	Protocol             int                `json:"protocol"`
-	State                TransferState      `json:"state"`
-	TransferID           string             `json:"transfer_id"`
-	SessionID            string             `json:"session_id"`
-	SourceStreamID       string             `json:"source_stream_id"`
-	TargetProfile        string             `json:"target_profile"`
-	TargetProfileVersion string             `json:"target_profile_version"`
-	Start                *uint64            `json:"start,omitempty"`
-	FloorUnknown         *bool              `json:"floor_unknown,omitempty"`
-	FloorUnknownReason   string             `json:"floor_unknown_reason,omitempty"`
-	Followed             *[]FollowedSubject `json:"followed,omitempty"`
-	Transition           *transitionWire    `json:"transition,omitempty"`
-	RoleCut              string             `json:"role_cut,omitempty"`
+	V            int                `json:"v"`
+	State        TransferState      `json:"state"`
+	Transfer     string             `json:"transfer"`
+	Session      string             `json:"session"`
+	SourceStream string             `json:"source_stream"`
+	Profile      TransferProfile    `json:"profile"`
+	Start        *uint64            `json:"start,omitempty"`
+	FloorUnknown *bool              `json:"floor_unknown,omitempty"`
+	Reason       FloorUnknownReason `json:"reason,omitempty"`
+	Topics       *[]string          `json:"topics,omitempty"`
+	Transition   *transitionWire    `json:"transition,omitempty"`
+	RoleCut      string             `json:"role_cut,omitempty"`
+}
+
+// TransferDigest is the SHA-256 of value's bytes in lowercase hexadecimal: how a transfer state
+// names its source stream's identity (Transfer.SourceStream) and its target profile's version
+// (TransferProfile.Version). A value that is not UTF-8 is refused, as the TypeScript twin,
+// envoyTransferDigest, refuses a lone surrogate.
+func TransferDigest(value string) (string, error) {
+	if !utf8.ValidString(value) {
+		return "", fmt.Errorf("native: %q is not UTF-8", value)
+	}
+	return plainDigest(value), nil
 }
 
 // TransferKey is the key of a session's transfer: the session id alone, never a project token.
@@ -104,10 +114,67 @@ func TransferKey(sid string) (string, error) {
 	return sid, nil
 }
 
+// checkTransferID refuses transferID unless it is 128 random bits as 32 lowercase hexadecimal
+// characters.
+func checkTransferID(transferID string) error {
+	if !isRandomID(transferID) {
+		return fmt.Errorf("native: %q is not a transfer id", transferID)
+	}
+	return nil
+}
+
+// TransferTkey is a transfer's tkey: textDigest of TransferKeyTag over the session id and the
+// transfer id, which every topic key of the transfer holds.
+func TransferTkey(sid, transferID string) (string, error) {
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	if err := checkTransferID(transferID); err != nil {
+		return "", err
+	}
+	return textDigest(TransferKeyTag, sid, transferID)
+}
+
+// TransferTopicKey is the topic key of one followed subject of a transfer, t.<tkey>.<topic>, where
+// topic is the subject's topic digest (TopicDigest): 131 bytes, and 151 as a subject
+// (TransferTopicKeySubject), whatever the session id's length. Its value is the subject
+// (DecodeTransferTopic).
+func TransferTopicKey(sid, transferID, topic string) (string, error) {
+	if !isDigestHex(topic) {
+		return "", fmt.Errorf("native: %q is not a topic digest", topic)
+	}
+	tkey, err := TransferTkey(sid, transferID)
+	if err != nil {
+		return "", err
+	}
+	return TransferTopicKeyToken + "." + tkey + "." + topic, nil
+}
+
+// TransferTopicKeySubject is the subject of a transfer's topic key in the envoy_transfers bucket,
+// $KV.envoy_transfers.t.<tkey>.<topic>, 151 bytes.
+func TransferTopicKeySubject(sid, transferID, topic string) (string, error) {
+	key, err := TransferTopicKey(sid, transferID, topic)
+	return keySubject(TransfersBucket, key, err)
+}
+
+// DecodeTransferTopic reads the value of a transfer's topic key of topic: the followed subject,
+// refused unless it is a subject under notifications. of at most SubjectMaxBytes whose topic
+// digest is topic.
+func DecodeTransferTopic(value []byte, topic string) (string, error) {
+	subject := string(value)
+	if !validFollowedSubject(subject) {
+		return "", fmt.Errorf("native: transfer topic: %q is not a subject under notifications.", subject)
+	}
+	if digest, err := TopicDigest(subject); err != nil || digest != topic {
+		return "", fmt.Errorf("native: transfer topic: the subject's topic digest is not %q", topic)
+	}
+	return subject, nil
+}
+
 // TransitionReason is the reason of the Cipher transition a move appends for transferID.
 func TransitionReason(transferID string) (string, error) {
-	if !isRandomID(transferID) {
-		return "", fmt.Errorf("native: %q is not a transfer id", transferID)
+	if err := checkTransferID(transferID); err != nil {
+		return "", err
 	}
 	return TransferReasonPrefix + transferID, nil
 }
@@ -132,47 +199,32 @@ func opened(state TransferState) bool {
 	return state == TransferOpen || state == TransferActivated
 }
 
-// Registration is the transfer member of the registration record that activates t, an open
-// transfer.
-func (t Transfer) Registration() (TransferRegistration, error) {
-	if t.State != TransferOpen || t.Commit == nil {
-		return TransferRegistration{}, fmt.Errorf("native: a %s transfer activates no registration", t.State)
-	}
-	return TransferRegistration{
-		TransferID:   t.TransferID,
-		Start:        t.Commit.Start,
-		FloorUnknown: t.Commit.FloorUnknown(),
-		Followed:     append([]FollowedSubject{}, t.Commit.Followed...),
-	}, nil
-}
-
-// EncodeTransfer writes t as the bucket stores it. It refuses what DecodeTransfer refuses, a
-// commit or a role-side cut its state does not carry among them, so the move tool stores no value
-// a reader cannot read.
+// EncodeTransfer writes t as the bucket stores it, its fields in the order v, state, transfer,
+// session, source_stream, profile (name, version), start, floor_unknown, reason, topics,
+// transition (place, link, at) and role_cut, each one its state carries. It refuses what
+// DecodeTransfer refuses, a commit or a role-side cut its state does not carry among them, so the
+// move tool stores no value a reader cannot read.
 func EncodeTransfer(t Transfer) ([]byte, error) {
 	wire := transferWire{
-		Protocol:             TransferProtocol,
-		State:                t.State,
-		TransferID:           t.TransferID,
-		SessionID:            t.SessionID,
-		SourceStreamID:       t.SourceStreamID,
-		TargetProfile:        t.TargetProfile,
-		TargetProfileVersion: t.TargetProfileVersion,
-		RoleCut:              t.RoleCut,
+		V:            TransferVersion,
+		State:        t.State,
+		Transfer:     t.TransferID,
+		Session:      t.SessionID,
+		SourceStream: t.SourceStream,
+		Profile:      t.Profile,
+		RoleCut:      t.RoleCut,
 	}
-	texts := []string{string(t.State), t.TransferID, t.SessionID, t.SourceStreamID, t.TargetProfile, t.TargetProfileVersion, t.RoleCut}
+	texts := []string{string(t.State), t.TransferID, t.SessionID, t.SourceStream, t.Profile.Name, t.Profile.Version, t.RoleCut}
 	if c := t.Commit; c != nil {
 		floorUnknown := c.FloorUnknown()
-		followed := c.Followed
-		if followed == nil {
-			followed = []FollowedSubject{}
+		topics := c.Topics
+		if topics == nil {
+			topics = []string{}
 		}
-		wire.Start, wire.FloorUnknown, wire.FloorUnknownReason, wire.Followed = &c.Start, &floorUnknown, c.FloorUnknownReason, &followed
-		wire.Transition = &transitionWire{Place: c.Transition.Place, Digest: c.Transition.Digest, CommittedAt: canonicalTime(c.Transition.CommittedAt)}
-		texts = append(texts, c.FloorUnknownReason, c.Transition.Digest)
-		for _, f := range c.Followed {
-			texts = append(texts, f.Subject)
-		}
+		wire.Start, wire.FloorUnknown, wire.Reason, wire.Topics = &c.Start, &floorUnknown, c.Reason, &topics
+		wire.Transition = &transitionWire{Place: c.Transition.Place, Link: c.Transition.Link, At: canonicalTime(c.Transition.At)}
+		texts = append(texts, string(c.Reason), c.Transition.Link)
+		texts = append(texts, c.Topics...)
 	}
 	raw, err := encodeRecord(wire, texts...)
 	if err != nil {
@@ -187,10 +239,10 @@ func EncodeTransfer(t Transfer) ([]byte, error) {
 // DecodeTransfer reads a session's transfer key. A prepared or aborted state carries no start,
 // transition or role-side cut; a committed state carries the start and the transition and no
 // role-side cut; an open or activated state carries all three; floor_unknown true carries its
-// reason, and a reason comes with nothing else. An encoding past TransferValueMaxBytes is refused.
+// reason, and a reason comes with nothing else. An encoding past TransferMaxBytes is refused.
 func DecodeTransfer(raw []byte) (Transfer, error) {
-	r := readRecord("transfer", raw, TransferValueMaxBytes)
-	r.protocol(TransferProtocol)
+	r := readRecord("transfer", raw, TransferMaxBytes)
+	r.version(TransferVersion)
 	var t Transfer
 	if r.decode("state", &t.State, "a string") && !slices.Contains(transferStates, t.State) {
 		r.fail("state %q is no transfer state", t.State)
@@ -198,8 +250,8 @@ func DecodeTransfer(raw []byte) (Transfer, error) {
 	if r.failed() != nil {
 		return Transfer{}, r.failed()
 	}
-	commitFields := []string{"start", "floor_unknown", "followed", "transition"}
-	for _, key := range append(append(commitFields, "floor_unknown_reason"), "role_cut") {
+	commitFields := []string{"start", "floor_unknown", "topics", "transition"}
+	for _, key := range append(append(commitFields, "reason"), "role_cut") {
 		allowed := committed(t.State)
 		if key == "role_cut" {
 			allowed = opened(t.State)
@@ -208,20 +260,26 @@ func DecodeTransfer(raw []byte) (Transfer, error) {
 			r.fail("a %s state carries %s", t.State, key)
 		}
 	}
-	required := []string{"protocol", "state", "transfer_id", "session_id", "source_stream_id", "target_profile", "target_profile_version"}
+	required := []string{"v", "state", "transfer", "session", "source_stream", "profile"}
 	var optional []string
 	if committed(t.State) {
-		required, optional = append(required, commitFields...), []string{"floor_unknown_reason"}
+		required, optional = append(required, commitFields...), []string{"reason"}
 	}
 	if opened(t.State) {
 		required = append(required, "role_cut")
 	}
 	r.keys(required, optional...)
-	t.TransferID = r.matching("transfer_id", isRandomID, "a transfer id")
-	t.SessionID = r.session("session_id")
-	t.SourceStreamID = r.streamIdentity("source_stream_id")
-	t.TargetProfile = r.visibleText("target_profile", TransferTargetProfileMaxBytes, "a profile name")
-	t.TargetProfileVersion = r.visibleText("target_profile_version", TransferTargetProfileVersionMaxBytes, "a profile version")
+	t.TransferID = r.matching("transfer", isRandomID, "a transfer id")
+	t.SessionID = r.session("session")
+	t.SourceStream = r.matching("source_stream", isDigestHex, "a SHA-256 digest of the source stream's identity")
+	if r.failed() == nil {
+		profile := r.object("profile", r.fields["profile"])
+		profile.keys([]string{"name", "version"})
+		t.Profile = TransferProfile{
+			Name:    profile.word("name", transferProfiles),
+			Version: profile.matching("version", isDigestHex, "a SHA-256 digest of the profile's version"),
+		}
+	}
 	if committed(t.State) {
 		t.Commit = decodeTransferCommit(r)
 	}
@@ -237,23 +295,55 @@ func DecodeTransfer(raw []byte) (Transfer, error) {
 func decodeTransferCommit(r *recordReader) *TransferCommit {
 	c := &TransferCommit{Start: r.integer("start", JSONSequenceMax)}
 	floorUnknown := r.boolean("floor_unknown")
-	if floorUnknown != r.has("floor_unknown_reason") {
-		r.fail("floor_unknown and floor_unknown_reason come together")
+	if r.failed() == nil && floorUnknown != r.has("reason") {
+		r.fail("floor_unknown and reason come together")
 	}
 	if floorUnknown {
-		c.FloorUnknownReason = r.text("floor_unknown_reason", TransferFloorUnknownReasonMaxBytes, true)
+		var reason string
+		if r.decode("reason", &reason, "a string") && !slices.Contains(floorUnknownReasons, FloorUnknownReason(reason)) {
+			r.fail("reason %q is none of %v", reason, floorUnknownReasons)
+		}
+		c.Reason = FloorUnknownReason(reason)
 	}
-	c.Followed = decodeFollowed(r, c.Start)
+	c.Topics = decodeTransferTopics(r)
 	if r.failed() == nil {
 		transition := r.object("transition", r.fields["transition"])
-		transition.keys([]string{"place", "digest", "committed_at"})
+		transition.keys([]string{"place", "link", "at"})
 		c.Transition = TransitionIdentity{
-			Place:       transition.integer("place", JSONSequenceMax),
-			Digest:      transition.matching("digest", isDigestHex, "a digest of 64 lowercase hexadecimal characters"),
-			CommittedAt: transition.time("committed_at"),
+			Place: transition.integer("place", JSONSequenceMax),
+			Link:  transition.matching("link", isDigestHex, "a digest of 64 lowercase hexadecimal characters"),
+			At:    transition.time("at"),
 		}
 	}
 	return c
+}
+
+// decodeTransferTopics reads a committed transfer's topic digests: each once, at most
+// TransferMaxTopics.
+func decodeTransferTopics(r *recordReader) []string {
+	values := r.array("topics")
+	if r.failed() == nil && len(values) > TransferMaxTopics {
+		r.fail("more than %d topics", TransferMaxTopics)
+	}
+	if r.failed() != nil {
+		return nil
+	}
+	topics := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for i, value := range values {
+		var topic string
+		if isJSONNull(value) || json.Unmarshal(value, &topic) != nil || !isDigestHex(topic) {
+			r.fail("topics[%d] is not a topic digest of 64 lowercase hexadecimal characters", i)
+			return nil
+		}
+		if _, named := seen[topic]; named {
+			r.fail("topic %s is named twice", topic)
+			return nil
+		}
+		seen[topic] = struct{}{}
+		topics = append(topics, topic)
+	}
+	return topics
 }
 
 // validFollowedSubject reports whether subject is a followed subject: a NATS subject under
@@ -278,66 +368,4 @@ func validFollowedSubject(subject string) bool {
 		}
 	}
 	return true
-}
-
-// decodeFollowed reads the followed subjects of a transfer or of its registration: each once, each
-// with an interval that begins at or after start.
-func decodeFollowed(r *recordReader, start uint64) []FollowedSubject {
-	values := r.array("followed")
-	followed := make([]FollowedSubject, 0, len(values))
-	seen := make(map[string]bool, len(values))
-	for i, value := range values {
-		item := r.object(fmt.Sprintf("followed[%d]", i), value)
-		item.keys([]string{"subject", "after"})
-		var f FollowedSubject
-		if item.decode("subject", &f.Subject, "a string") && !validFollowedSubject(f.Subject) {
-			item.fail("subject is not a subject under notifications.")
-		}
-		if seen[f.Subject] {
-			item.fail("subject %s is followed twice", f.Subject)
-		}
-		seen[f.Subject] = true
-		if f.After = item.integer("after", JSONSequenceMax); f.After < start {
-			item.fail("its eligibility interval begins before the start %d", start)
-		}
-		followed = append(followed, f)
-	}
-	return followed
-}
-
-// DecodeTransferRegistration reads the transfer member of a registration record that activated a
-// transfer.
-func DecodeTransferRegistration(raw []byte) (TransferRegistration, error) {
-	r := readRecord("transfer registration", raw, TransferValueMaxBytes)
-	r.keys([]string{"transfer_id", "start", "floor_unknown", "followed"})
-	reg := TransferRegistration{
-		TransferID:   r.matching("transfer_id", isRandomID, "a transfer id"),
-		Start:        r.integer("start", JSONSequenceMax),
-		FloorUnknown: r.boolean("floor_unknown"),
-	}
-	reg.Followed = decodeFollowed(r, reg.Start)
-	if err := r.failed(); err != nil {
-		return TransferRegistration{}, err
-	}
-	return reg, nil
-}
-
-// EncodeTransferRegistration writes reg as a registration record's transfer member, refusing what
-// DecodeTransferRegistration refuses.
-func EncodeTransferRegistration(reg TransferRegistration) ([]byte, error) {
-	texts := []string{reg.TransferID}
-	for _, f := range reg.Followed {
-		texts = append(texts, f.Subject)
-	}
-	if reg.Followed == nil {
-		reg.Followed = []FollowedSubject{}
-	}
-	raw, err := encodeRecord(reg, texts...)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := DecodeTransferRegistration(raw); err != nil {
-		return nil, err
-	}
-	return raw, nil
 }
