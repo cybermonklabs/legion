@@ -8,10 +8,9 @@ import {
   formatNatsTimeStamp,
   sessionMailboxSubject,
   sessionReplyPrefix,
-  sessionServiceSubject,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
@@ -208,39 +207,38 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     await until("the copy handled", () => shown(host, LATE.sid).length === 1);
     // The first read's frames brought the copy and the registration's marker after it.
     await positionWhen(harness, LATE, "the marker passed", (p) => p.read_seq > copy.seq);
-    const [first] = catchup.requestsOf("catchup", LATE).map((record) => record.request);
-    // A responder ahead of the stand-in answers the next attempt with an answer of the expected
-    // type that names the first attempt's id. The export takes one answer for each request, so
-    // the next attempt gets that answer alone, and the stand-in's own, held, never reaches it.
+    const first = await until(
+      "the first attempt's request",
+      () => catchup.requestsOf("catchup", LATE)[0]?.request
+    );
     const identity = await cluster.mailboxStreamId();
-    let forged = false;
-    const responder = harness.subscribe(sessionServiceSubject("catchup", LATE.sid, LATE.ctx), {
-      callback: (error, message) => {
-        if (error !== null || forged || first === undefined) return;
-        const answer = encodeCatchup("CatchupCatchupAnswer", {
-          request_id: first.request_id,
-          result: {
-            mailbox_stream_id: identity,
-            tail_seq: copy.seq,
-            tail_at: formatNatsTimeStamp(BigInt(catchupNow) * 1_000_000n),
-            last_frame_seq: copy.seq,
-            gap: null,
-            bound_ended: false,
-          },
-        });
-        message.respond(answer);
-        forged = true;
-      },
-    });
-    await settled("the responder's subscription", harness.flush());
     catchup.hold("catchup");
     clock.advance(answerWaitMs);
     await until("the next attempt", () => catchup.requestsOf("catchup", LATE).length === 2);
+    // The export takes one answer per request. Use the stand-in's own reply so a second
+    // subscriber's interest need not reach another server before the request does.
+    const reply = await until(
+      "the next attempt's reply",
+      () => catchup.requestsOf("catchup", LATE)[1]?.reply
+    );
+    harness.publish(
+      reply,
+      encodeCatchup("CatchupCatchupAnswer", {
+        request_id: first.request_id,
+        result: {
+          mailbox_stream_id: identity,
+          tail_seq: copy.seq,
+          tail_at: formatNatsTimeStamp(BigInt(catchupNow) * 1_000_000n),
+          last_frame_seq: copy.seq,
+          gap: null,
+          bound_ended: false,
+        },
+      })
+    );
     await until(
       "the answer naming the first attempt dropped",
       () => session.counters().inbox.wrong_request_id === 1
     );
-    responder.unsubscribe();
     // The next attempt read the registration's marker again, a repeat behind the position.
     await positionWhen(harness, LATE, "the marker's repeat", (p) => p.repeats === 1);
     const position = await readPosition(harness, LATE);

@@ -5,7 +5,6 @@ import {
   agentInputSubject,
   agentStreamControlSubject,
   agentSubject,
-  type CatchupWireTypes,
   ENVOY_MAILBOXES_STREAM,
   encodeCatchup,
   FANOUT_COPY_TTL,
@@ -14,12 +13,11 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
-  sessionServiceSubject,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
-import type { Msg, NatsConnection } from "@nats-io/nats-core";
+import type { NatsConnection } from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn, changeOf } from "../../test/native/catchup-stand-in";
 import {
   msgHeaders,
@@ -350,36 +348,37 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       );
     });
 
-    // A responder ahead of the held stand-in: the export takes one answer per request, so each
-    // pending tail check gets the forged answer alone.
-    const forged: string[] = [];
-    const responder = harness.subscribe(sessionServiceSubject("tail", INJECTED.sid, INJECTED.ctx), {
-      callback: (error, message: Msg) => {
-        if (error !== null || message.reply === undefined) return;
-        const asked = JSON.parse(message.string()) as CatchupWireTypes["CatchupTailRequest"];
-        if (forged.length === 0) {
-          message.respond('{"stream":"KV_envoy_presence","seq":1}');
-          forged.push("pub-ack");
-        } else if (forged.length === 1) {
-          const answer = encodeCatchup("CatchupTailAnswer", {
-            request_id: asked.request_id.replace(/^./, (c) => (c === "0" ? "1" : "0")),
-            refusal: { code: "unknown" },
-          });
-          message.respond(answer);
-          forged.push("wrong-id");
-        }
-      },
-    });
-    await settled("the responder's subscription", harness.flush());
+    // A request-owned reply avoids depending on a second subscriber's interest reaching
+    // another server before the request does.
+    const tails = catchup.requestsOf("tail", INJECTED).length;
     catchup.hold("tail", 2);
     clock.advance(periods.heartbeatMs);
+    const pubAckReply = await until(
+      "the held PubAck attempt's reply",
+      () => catchup.requestsOf("tail", INJECTED)[tails]?.reply
+    );
+    harness.publish(pubAckReply, '{"stream":"KV_envoy_presence","seq":1}');
     await until(
       "the PubAck answer dropped",
       () => session.counters().inbox.undecodable_answer === 1
     );
     clock.advance(periods.heartbeatMs);
+    const wrongIdReply = await until(
+      "the held wrong-id attempt's reply",
+      () => catchup.requestsOf("tail", INJECTED)[tails + 1]?.reply
+    );
+    const asked = await until(
+      "the held wrong-id request",
+      () => catchup.requestsOf("tail", INJECTED)[tails + 1]?.request
+    );
+    harness.publish(
+      wrongIdReply,
+      encodeCatchup("CatchupTailAnswer", {
+        request_id: asked.request_id.replace(/^./, (c) => (c === "0" ? "1" : "0")),
+        refusal: { code: "unknown" },
+      })
+    );
     await until("the other id dropped", () => session.counters().inbox.wrong_request_id === 1);
-    responder.unsubscribe();
     catchup.release("tail");
     // Neither forged answer re-registered the context nor reached the host.
     expect(catchup.requestsOf("register", INJECTED)).toHaveLength(1);

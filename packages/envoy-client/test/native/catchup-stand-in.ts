@@ -148,6 +148,9 @@ export interface CatchupRequestRecord {
   readonly receivedAt: number;
   /** The request as it decoded; undefined when `unanswered` says why not. */
   readonly request?: ServedRequest;
+  /** Where a decoded request's answer goes in the store account, so a row can answer there itself
+   *  while the stand-in holds its own answer. */
+  readonly reply?: string;
   /** Why the stand-in answers nothing: an unserved verb, no reply subject, or the decoder's
    *  refusal. */
   readonly unanswered?: string;
@@ -925,7 +928,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     if (holder === undefined) {
       store.set(key, { verb: served, sid, ctx, requestId: request.request_id });
     }
-    requests.push({ ...base, request });
+    requests.push({ ...base, request, reply: message.reply });
     if (served === "catchup" && reading.has(context)) {
       const refusal: CatchupRefusal = {
         code: "unavailable",
