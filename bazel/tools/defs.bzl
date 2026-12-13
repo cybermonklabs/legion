@@ -2,8 +2,8 @@
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, the wrapped test's executable,
-with this target's args. The Go test macros take tools = names and make the wrapper for the
-caller. Tool packages and the complete SDK are runfiles. Host runtime bytes are keyed by
+with this target's args. The Go and Bun test macros take tools = names and make the wrapper for
+the caller. Tool packages and the complete SDK are runfiles. Host runtime bytes are keyed by
 LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
@@ -65,14 +65,16 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, **kwargs):
+def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, data = [], **kwargs):
     """The test name: an sh_test that runs with-tools.sh, which resolves the tools' runfiles and
     execs test, the label of the wrapped test, with this target's args (Bazel passes a target's
     args to its own executable only, so the wrapped test gets them once, from here).
 
     The wrapped test is this target's data, so its runfiles, its data among them, are this
-    target's; its own env and args are not read. env, tags and kwargs (size, timeout, flaky,
-    shard_count, args, env_inherit, visibility) are this target's, with tags through test_tags."""
+    target's; its own env and args are not read. data adds files the wrapped executable reads
+    that its own runfiles lack (a script that bazel/sh:checkout.sh or the Bun runner runs). env,
+    tags and kwargs (size, timeout, flaky, shard_count, args, env_inherit, target_compatible_with,
+    visibility) are this target's, with tags through test_tags."""
     if not tools:
         fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
@@ -82,7 +84,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, *
     sh_test(
         name = name,
         srcs = [Label("//bazel/tools:with-tools.sh")],
-        data = merge_data([test], declared.data),
+        data = merge_data([test] + data, declared.data),
         env = test_env,
         tags = test_tags(tags, cacheable = cacheable),
         **kwargs
