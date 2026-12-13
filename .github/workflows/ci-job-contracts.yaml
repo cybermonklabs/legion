@@ -62,7 +62,6 @@ jobs:
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: contracts
           export-go-env: 'true'
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
