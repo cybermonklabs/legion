@@ -1196,8 +1196,7 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 // in t-pr-b's place. The start of t-mechanism's step, at a higher entry of that run, is no second
 // prompt for the kept work, so the retry relaunches the claim and delivers the start's own task,
 // which takes the kept task's place (supervise.Delivery.SupersededByPlanTask). The claim holds
-// t-mechanism's start, and nothing of t-pr-b's. The start names the plan task of the run its
-// claim works, as every start of a step does (startFenceOf's fenceRun): that run is t-mechanism's.
+// t-mechanism's start, and nothing of t-pr-b's.
 //
 // The task-first cases keep the launching-state assertions. The fast-ready cases register and
 // report ready inside beforeStartTask, after the retry launches but before Handle receives the
