@@ -1091,6 +1091,7 @@ go_test(
         "comment_mention_warn_test.go",
         "comment_mentions_test.go",
         "comment_names_test.go",
+        "comment_thread_scale_plan_test.go",
         "comment_window_tick_test.go",
         "comments_test.go",
         "composed_upload_answer_survives_test.go",
