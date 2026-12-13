@@ -63,6 +63,8 @@ Change the source and regenerate; never edit these by hand.
 The daemon publishes worker events on `notifications.legion.<token>.worker`.
 The payload names the project, daemon run, event time and an array of events.
 Launches name the issue, role, session, requested model selector and daemon release.
+The role is any role of the step grammar (`legionStepRole`): one of Legion's own, one the deployment defines, or one the issue's plan defines.
+The model selector is the one the daemon asked for, not the model that answered: a role the deployment or the plan defines runs the model its definition names, and one of Legion's own runs its profile's model, which it names as the empty selector.
 A pod launch also names its worker image; a tmux launch, and a pod launch whose image the daemon could not read, has none.
 Resumed launches name the session resumed.
 Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.

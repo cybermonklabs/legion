@@ -227,3 +227,35 @@ test("a confirmation of a send whose wait ran out names its delivery and its sen
     ).toBe(false);
   }
 });
+
+test("a worker event names a role a plan defines, and no name outside the step grammar", () => {
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "code-checker",
+        session: "s1",
+        model: "claude-opus-4-5",
+        release: "v1",
+        start: "fresh",
+      },
+    ],
+  };
+  expect(api.legionWorkerMessage.safeParse(message).success).toBe(true);
+  for (const role of ["implementer", "merger", "acceptance"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({ ...message, events: [{ ...message.events[0], role }] })
+        .success
+    ).toBe(true);
+  }
+  for (const role of ["controller", "Checker", "", "session-writer"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({ ...message, events: [{ ...message.events[0], role }] })
+        .success
+    ).toBe(false);
+  }
+});

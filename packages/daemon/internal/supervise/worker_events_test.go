@@ -316,6 +316,40 @@ func workerFacts(h *harness) func() []WorkerEvent {
 	}
 }
 
+// A role an issue's plan defines (runtime.SpawnSpec.PlanRole) runs the model that definition gives
+// it, and the launch keeps that selector for the lane's launch event (the store's
+// queueClaimWorker reads Claim.SessionRun.WorkerModel); its prompts name the plan role and a
+// reason, as every prompt does.
+func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing.T) {
+	const planned claim.Role = "code-checker"
+	h := newBareHarness(t)
+	events := workerFacts(h)
+	h.token = claim.Token("legion-legion-legion-209-" + planned)
+	h.specs.runsPlanRole("claude-opus-4-5")
+	c := queuedClaim()
+	c.Token, c.Role = h.token, planned
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	if run := h.claim().SessionRun; run.WorkerModel != "claude-opus-4-5" || run.WorkerRelease != h.deps.WorkerRelease {
+		t.Fatalf("the launch kept %+v, want the plan's model claude-opus-4-5 and the daemon's release", run)
+	}
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
+	sent := h.wantPrompts(1)[0]
+	h.m.Wait()
+	got := events()
+	for _, event := range got {
+		if event.Role != string(planned) {
+			t.Fatalf("worker event %+v names a role other than the plan's %s", event, planned)
+		}
+	}
+	if facts, want := factsOf(got, sent.SendID), []string{"prompt:operator task", "prompt_result:sent"}; !slices.Equal(facts, want) {
+		t.Fatalf("facts of the plan-defined role's send = %v, want %v", facts, want)
+	}
+}
+
 // factsOf is each event of send as kind:reason-or-outcome, in the order the lane got them.
 func factsOf(events []WorkerEvent, send string) []string {
 	var facts []string

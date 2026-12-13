@@ -740,20 +740,23 @@ func (s *memStore) history() []Claim {
 
 // testSpecs answers every launch with the same environment, or with the error it was told to,
 // names the repository it was told every launch works (none, until names), gives a reviewer the
-// head it was told (runtime.SpawnSpec.ReviewHead, none until setReviewHead), and records the claim
-// each launch was built for.
+// head it was told (runtime.SpawnSpec.ReviewHead, none until setReviewHead), names the model and
+// the plan role it was told every launch runs under (none, until runsPlanRole), and records the
+// claim each launch was built for.
 type testSpecs struct {
 	err        error
 	mu         sync.Mutex
 	claims     []Claim
 	repository ghrepo.Repository
 	reviewHead string
+	model      string
+	planRole   bool
 }
 
 func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	s.claims = append(s.claims, copyClaim(c))
-	repository, head := s.repository, s.reviewHead
+	repository, head, model, planRole := s.repository, s.reviewHead, s.model, s.planRole
 	s.mu.Unlock()
 	if s.err != nil {
 		return runtime.SpawnSpec{}, s.err
@@ -762,7 +765,18 @@ func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, er
 		Env:        map[string]string{"LEGION_ISSUE": c.Issue},
 		Repository: repository,
 		ReviewHead: head,
+		Model:      model,
+		PlanRole:   planRole,
 	}, nil
+}
+
+// runsPlanRole is the launch of a role an issue's plan defines: it runs the model that definition
+// gives it (runtime.SpawnSpec.Model, specs.spawnSpec), and takes none of the deployment's
+// settings keyed by its name (runtime.SpawnSpec.PlanRole).
+func (s *testSpecs) runsPlanRole(model string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.model, s.planRole = model, true
 }
 
 // names is a correction of the issue's repository: every launch built from here on names
