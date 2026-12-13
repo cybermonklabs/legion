@@ -138,6 +138,7 @@ filegroup(
     srcs = [
         "//packages/envoy/agentloop:all_files",
         "//packages/envoy/awsbody:all_files",
+        "//packages/envoy/cievidence:all_files",
         "//packages/envoy/cipheraddr:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/consumernames:all_files",
@@ -223,6 +224,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/legion/metrics:all_files",
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
+        "//packages/envoy/internal/dispatch/mergebot:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
@@ -792,6 +796,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -812,6 +817,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -1208,6 +1214,7 @@ filegroup(
         "//packages/envoy/internal/cipher/reread:all_files",
         "//packages/envoy/internal/cipher/rulehost:all_files",
         "//packages/envoy/internal/cipher/secrets:all_files",
+        "//packages/envoy/internal/cipher/secrets/secretstest:all_files",
         "//packages/envoy/internal/cipher/secretstore:all_files",
         "//packages/envoy/internal/cipher/secretstore/aws:all_files",
         "//packages/envoy/internal/cipher/secretstore/aws/awstest:all_files",
@@ -1304,6 +1311,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
+        "//packages/envoy/internal/dispatch/mergebot:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",

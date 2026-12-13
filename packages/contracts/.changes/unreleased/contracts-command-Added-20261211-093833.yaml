@@ -59,6 +59,9 @@ body: |-
   contracts, lists the pull-request attribution event payload and the `/auth/whoami` reader on
   their incidental pairs, and keeps incidental matches on private proxy, outbox, input-reply and
   NATS acknowledgement formats.
+  The tool register owns the merge-bot shadow Go output. The copy inventory follows each
+  existing tool callback through inserted tools and the shared Kubernetes test-account
+  decoder through its move, without changing the scan or history rules.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command

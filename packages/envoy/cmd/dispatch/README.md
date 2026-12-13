@@ -2821,7 +2821,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
 - The edit notice sweep (`docs.Service.RunEditNotices`, lease `edit-notices`) is woken by a row trigger on `document_edit_notices` (`0157`) that notifies `dispatch_edit_notices` each time a writer gives a notice a due time:
   a person's settled version opening or moving its quiet window, from either build.
   A sweep sends the notices that are due, each as one `artifact.human_edited` event, and then reads the earliest due time left (`document_edit_notices_due`) and arms one timer for it, so a notice goes when its quiet window ends.
-  Sweeps start at least 5 s apart, the period of the timer it replaced, and each processes at most 20 due notices:
+  Sweep attempts start at least 5 s apart, including lease acquisition, and each sweep processes at most 20 due notices:
   a notice still due after a sweep (past a batch of 20, or one whose send failed) is eligible for a later sweep, and a backlog, failures and a sweep's own duration can delay a notice by more than 5 s past its due time.
   A held window, which names nobody and has no due time, neither wakes it nor keeps a timer.
 
