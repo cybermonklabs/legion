@@ -104,6 +104,7 @@ const (
 	manyMerges
 	taskOwner
 	taskPartOf
+	taskIssue
 	acceptanceNoKey
 	stepKey
 	roleTwice
@@ -137,6 +138,7 @@ var causeWords = [causes]string{
 	manyMerges:             "plans in which more than one task merges",
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
+	taskIssue:              "tasks that bind another issue's workflow",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
@@ -154,7 +156,7 @@ var causeWords = [causes]string{
 	unlistedModel:          "roles whose model the deployment does not list",
 	agentModel:             "steps whose role runs on another model than their agent's",
 	missingParent:          "task blocks whose parent no typed block of the version holds",
-	elementNames:           "elements that name steps, owner or merges",
+	elementNames:           "elements that name steps, owner, merges or issue",
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
 	outsideIssueNeed:       "needs that name another issue",
@@ -227,8 +229,8 @@ func (r *reasons) refusals() []Refusal {
 // once, and each role the key owner does at a step of a task whose model is not the
 // owner's, at its first such step; each task block whose `parent` names an id of the plan's
 // document that no typed block of the version holds (Task.MissingParent), in the document's order;
-// each element that names `steps`, `owner` or `merges` (Element.Names), in the document's order,
-// since Legion does not carry out an element; for each task, each `needs` word that names an
+// each element that names `steps`, `owner`, `merges` or `issue` (Element.Names), in the document's
+// order, since Legion does not carry out an element; for each task, each `needs` word that names an
 // element (Task.ElementNeeds), then each `needs` word that names no task of the plan
 // (Task.Unresolved), then each `needs` word that is a reference into another issue
 // (Task.OutsideIssue), naming that issue, each in the block's order, as FromBlocks fills them, then
@@ -277,7 +279,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 				under = fmt.Sprintf("%s, an element of %s", element.Under, element.Of)
 			}
 			return fmt.Sprintf("task block %s is an element of task %s: it stands under %s. "+
-				"Legion does not carry out an element, so an element names no steps, owner or merges, and %s names %s.",
+				"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and %s names %s.",
 				element.ID, element.Of, under, element.ID, wordList(element.Names))
 		})
 	}
@@ -296,7 +298,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 		for _, word := range task.OutsideIssue {
 			found.add(outsideIssueNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
-					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two.", task.ID, quoted(word), quoted(issueOf(word)))
+					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes.", task.ID, quoted(word), quoted(issueOf(word)))
 			})
 		}
 		refused := map[string]bool{}
@@ -800,11 +802,11 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 	panic(fmt.Sprintf("plan: task %d leads back to itself by no need inside its component", task))
 }
 
-// Supported refuses multiple sinks (Sinks), multiple merging tasks (Merging), task owners and
-// parts, invalid owner keys, repeated roles within a task, missing implementers and steps that
-// read a pull request before their implementer. It also refuses an implementation-type step
-// after the implementer, whose agent does that task's retro. Types come from RolesOf, including
-// roles the plan defines.
+// Supported refuses multiple sinks (Sinks), multiple merging tasks (Merging), task owners, parts
+// and bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles
+// within a task, missing implementers and steps that read a pull request before their
+// implementer. It also refuses an implementation-type step after the implementer, whose agent
+// does that task's retro. Types come from RolesOf, including roles the plan defines.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
 // tasks start after their inputs pass their own steps, before attestation. A dependent task with
@@ -841,6 +843,9 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 	}
 	if t.PartOf != "" {
 		found.yet(taskPartOf, t.ID, func() string { return fmt.Sprintf("task %s is a part of task %s.", t.ID, t.PartOf) })
+	}
+	if t.IssueRef != "" {
+		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
 	}
 	if t.NamesSteps() {
 		stepReasons(t, roles, found)
