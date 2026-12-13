@@ -47,7 +47,8 @@ func compactJSON(t *testing.T, body []byte) string {
 // names read answers the delete's mark, an ask id no ask holds and an issue key no issue holds,
 // each the 404 its single read answers. The known text of the two deleted posts is nowhere in the
 // answer. Both versions of the route answer the same members, and a read named twice is answered
-// twice.
+// twice. Scalar and undeclared query keys keep the single route's repeat refusal, declared lists
+// still answer, and the as_of gate keeps precedence over the repeat guard.
 func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -94,6 +95,26 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		"/api/v1/issues/CORE-999999/summary",
 		"/api/v1/comments/" + comment.ID,
 	}
+	repeatedCut := url.Values{"as_of": {"2001-01-01T00:00:00Z", "2001-01-01T00:00:00Z"}}.Encode()
+	queryCases := []struct {
+		read   string
+		status int
+		code   string
+	}{
+		{"/api/v1/references?" + url.Values{"to": {block, block}}.Encode(), http.StatusBadRequest, "INVALID_QUERY"},
+		{"/api/v1/comments/" + comment.ID + "?session=&session=", http.StatusBadRequest, "INVALID_QUERY"},
+		{"/api/v1/comments/" + comment.ID + "?undeclared_probe=one&undeclared_probe=two", http.StatusBadRequest, "INVALID_QUERY"},
+		{"/api/v1/comments/" + comment.ID + "?undeclared_probe=one", http.StatusOK, ""},
+		{"/api/v1/reference-targets?" + url.Values{"ref": {
+			"dispatch://CORE/artifact/" + document.Slug, "dispatch://" + other.Key + "/comment/" + comment.ID,
+		}}.Encode(), http.StatusOK, ""},
+		{"/api/v1/comments/" + comment.ID + "?" + repeatedCut, http.StatusBadRequest, "INVALID_AS_OF"},
+		{"/api/v1/issues/" + issue.Key + "/summary?" + repeatedCut, http.StatusBadRequest, "AS_OF_NOT_SERVED"},
+	}
+	firstQueryRead := len(reads)
+	for _, test := range queryCases {
+		reads = append(reads, test.read)
+	}
 	for _, version := range []string{"v1", "v2"} {
 		response := listRead(t, handler, referenceReadsOf(version, reads...), listReadOptions{trees: true})
 		if response.Code != http.StatusOK {
@@ -107,6 +128,9 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		answer := decodeBody[page[referenceRead]](t, response)
 		if answer.Total != len(reads) || len(answer.Items) != len(reads) {
 			t.Fatalf("%s: the answer holds %d of %d members, want one per read: %s", version, len(answer.Items), answer.Total, response.Body.String())
+		}
+		if healthy := answer.Items[0]; healthy.Status != http.StatusOK {
+			t.Errorf("%s: the healthy ask beside the refused query members answered %d %s, want 200", version, healthy.Status, healthy.Body)
 		}
 		for index, read := range reads {
 			member := answer.Items[index]
@@ -122,6 +146,30 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 			}
 			if got, want := member.RetryAfter, single.Header().Get("Retry-After"); got != want {
 				t.Errorf("%s: %s carried Retry-After %q in the read of several, and %q alone", version, read, got, want)
+			}
+		}
+		for index, test := range queryCases {
+			member := answer.Items[firstQueryRead+index]
+			if member.Status != test.status {
+				t.Errorf("%s: %s answered status %d, want %d", version, test.read, member.Status, test.status)
+			}
+			if test.code != "" {
+				var refusal errorBody
+				if err := json.Unmarshal(member.Body, &refusal); err != nil {
+					t.Fatalf("%s: %s answered no refusal body: %s", version, test.read, member.Body)
+				}
+				if refusal.Code != test.code {
+					t.Errorf("%s: %s answered code %q, want %q: %s", version, test.read, refusal.Code, test.code, member.Body)
+				}
+			}
+		}
+		for _, test := range []struct{ query, code string }{
+			{url.Values{"as_of": {"2001-01-01T00:00:00Z"}}.Encode(), "QUERY_KEY_UNKNOWN"},
+			{repeatedCut, "INVALID_QUERY"},
+		} {
+			outer := listRead(t, handler, referenceReadsOf(version, reads[0])+"&"+test.query, listReadOptions{trees: true})
+			if outer.Code != http.StatusBadRequest || decodeBody[errorBody](t, outer).Code != test.code {
+				t.Errorf("%s: outer %s answered %d %s, want 400 %s", version, test.query, outer.Code, outer.Body.String(), test.code)
 			}
 		}
 	}

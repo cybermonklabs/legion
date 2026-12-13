@@ -38,7 +38,9 @@ export function eventProse(
   return { prose, source, tree: event.trees?.[path] };
 }
 
-/** An ask event's question as a part of its sentence: the ask is the record the question is. */
+/** An ask event's question as a part of its sentence: the ask is the record the question is,
+ *  whose document the events read names for its reader (`question_document`, absent from a live
+ *  frame). */
 export function askQuestionProse(
   event: DispatchEvent & { readonly payload: { readonly id: string; readonly question: string } }
 ): ProsePart {
@@ -46,7 +48,7 @@ export function askQuestionProse(
     event,
     "payload.question",
     event.payload.question,
-    textSourceOf("ask", event.payload.id, event.issue_key)
+    textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
   );
 }
 
@@ -66,7 +68,7 @@ export function askResolvedParts(
           event,
           "payload.resolution.reason",
           reason,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
       ];
 }

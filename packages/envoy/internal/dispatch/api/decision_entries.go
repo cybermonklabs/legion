@@ -55,6 +55,12 @@ import (
 // reaches this node, each with its node state and the far end of its authored_by tuple, null where
 // it holds none; a reading whose own document a delete marked is left out, its node and tuples
 // kept, so the restore lists it again.
+//
+// An ask's entry names question_document (model.NamedDocument): the document a `#id` in the ask's
+// texts - its question, its options and its answer - resolves against for the read's reader,
+// refs.ScopeOf's for that reader, read in the entries' own statement (decisionEntriesRead), null
+// where they resolve against none. A decision's entry leaves it out: its text is a block of the
+// document it stands in (document), and so is each reading's.
 type decisionEntry struct {
 	Node     decisionEntryNode      `json:"node"`
 	Ref      string                 `json:"ref"`
@@ -105,6 +111,7 @@ type decisionEntry struct {
 	// it settles, decisionread's Decision.Asks), and [] for an ask's own entry.
 	FromAsk  []string          `json:"from_ask"`
 	Readings []decisionReading `json:"readings"`
+	model.NamedDocument
 
 	// openedAt is the ask row's created_at, which orders the open asks among themselves.
 	openedAt time.Time
@@ -173,7 +180,9 @@ var entryFactKinds = []string{
 // decided_by, shaped and from_ask), keyed by the document. Each candidate is then read by its
 // own key, the present nodes of the `decision` supertag kept: a node at any state but gone, so a
 // proposed, settled or overtaken decision, ask or reading is drawn wherever its node is (the
-// spec's R5 and R12).
+// spec's R5 and R12). Each row ends with the document an ask's texts resolve against for the
+// reader bound at $2 (refs.ScopeColumn of the ask's row, q), null on a decision's row, which joins
+// no ask.
 func decisionEntriesRead() string {
 	return `
 		with documents as (
@@ -256,7 +265,8 @@ func decisionEntriesRead() string {
 		        where part.asserted
 		          and not exists (select 1 from artifacts reading_document
 		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
-		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null))
+		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null)),
+		       ` + refs.ScopeColumn("ask", "q.id", "$2") + `
 		from members m
 		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
 		left join lateral (
@@ -300,8 +310,9 @@ func decisionEntriesRead() string {
 //
 // It answers too the Decisions read's old `decisions` member: decisionread's displaymodel.Decision of
 // each entry that is a decision node or an answered ask, in the order of the entries, a `decision`
-// block a person decided and nobody kept answered kind `person` (compatDecision), so a page of the
-// release before reads what the store holds.
+// block a person decided and nobody kept answered kind `person`, and an answered ask naming its
+// entry's question_document (compatDecision), so a page of the release before reads what the store
+// holds. GET /api/v2/issues/{key}/decisions pages the same rows.
 func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []displaymodel.Decision, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -326,9 +337,10 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 		var issueKey, session *string
 		var primary bool
 		var facts, readings []byte
+		var scope *string
 		if err := rows.Scan(&entry.Node.Kind, &entry.Node.ID, &entry.State, &question, &options, &urgency, &multiple, &opened, &askBlock,
 			&document, &artifactID, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary, &holds,
-			&facts, &readings); err != nil {
+			&facts, &readings, &scope); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read a decision of %s: %w", key, err)
 		}
@@ -348,6 +360,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 		}
 		if entry.Node.Kind == graphstore.KindAsk {
 			entry.Kind, entry.Question, entry.Urgency, entry.Multiple = "person", question, urgency, multiple
+			entry.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 			if opened != nil {
 				entry.openedAt = *opened
 			}
@@ -492,13 +505,16 @@ func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 // "Replaced", and draws a decision of kind `person` as a person's. A `decision` block whose
 // decided_by names a person, which nobody kept, is kind `agent` with no Keep and waits for nobody
 // (decisionread), so that page would list it nowhere: this member answers it kind `person`. The
-// entry keeps kind `agent`, the node's shape, with its decided_by beside it.
+// entry keeps kind `agent`, the node's shape, with its decided_by beside it. It names the entry's
+// question_document: an answered ask's, whose question is its text and heading, as
+// decisionEntriesRead read it for the reader, and none on a decision's, as its entry names none.
 //
 // kept for one release: compat-objects
 func compatDecision(entry decisionEntry, decision displaymodel.Decision) displaymodel.Decision {
 	if entry.Node.Kind == refs.BlockNodeKind && entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindPerson && decision.Kept == nil {
 		decision.Kind = "person"
 	}
+	decision.NamedDocument = entry.NamedDocument
 	return decision
 }
 
