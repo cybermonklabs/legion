@@ -34,18 +34,26 @@ import (
 // whose shape moved. A route, a schema or a field added since the fork point is no regression
 // and is not read.
 //
-// Two moves are no regression. One is a field that now names the values it takes, as an `enum`
+// Three moves are no regression. One is a field that now names the values it takes, as an `enum`
 // over the type it had, where the fork point named none, in a schema this build answers and never
 // takes - reachable from no request body and no parameter of its document (requestSchemas). Every
 // value such a field is sent is a value of the type a reader of the fork point's document reads,
 // so nothing it read is gone; it is logged, naming the schema, the field and the values
 // (compareSchemas). The same enum on a schema a request takes refuses values the fork point
-// took, and fails as any other move does. The other is an answer the fork point declared as JSON
-// of no shape (an Opaque row, opaqueJSON) that this build's table now names a shape for: a reader
-// of the fork point's document read it as whatever JSON it was sent, so it reads every answer of
-// the shape now named, and it is logged, naming the operation and the shape (compareAnswer). A
-// request body the fork point took as JSON of no shape is held as before, since a shape named on
-// it refuses bodies the fork point took.
+// took, and fails as any other move does. Another is a field of such a schema that names another
+// component where the fork point's named one, at any depth (the field itself, its items, a member
+// of a union), and the component it names keeps every field of the fork point's at the same shape
+// under the same rule, every member it required and its own keywords, such as its type, or, for a
+// component of no fields, its whole shape (renamedComponents): a reader of the fork point's
+// document reads every value it is sent, and it is logged, naming each component and the one it
+// stands for. The new component may lack write_recipients where this build declares that member in
+// place on the old one, a component a write answers (declareInPlace): a write's handler sends it on
+// its top-level answer alone, so no answer that names the old component in a field carried it. The
+// third is an answer the fork point declared as JSON of no shape (an Opaque row, opaqueJSON) that
+// this build's table now names a shape for: a reader of the fork point's document read it as
+// whatever JSON it was sent, so it reads every answer of the shape now named, and it is logged,
+// naming the operation and the shape (compareAnswer). A request body the fork point took as JSON of
+// no shape is held as before, since a shape named on it refuses bodies the fork point took.
 //
 // The test hooks have a document of their own, which only the testhooks build renders
 // (OpenAPITestHooksDocumentPath), and a fork point holds them in one of two shapes. An older fork
@@ -178,13 +186,17 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 			publicBase.schemas[name] = schema
 		}
 	}
-	failures, narrowings := compareSchemas(t, publicBase, now, requestSchemas(t, rendered))
+	emitter, _, err := openAPIDocument(apiV1)
+	if err != nil {
+		t.Fatalf("emit this build's document: %v", err)
+	}
+	failures, narrowings := compareSchemas(t, publicBase, now, requestSchemas(t, rendered), emitter.writeAnswers)
 	if hooks != nil {
 		requested := requestSchemas(t, hooksRendered)
-		hookFailures, hookNarrowings := compareSchemas(t, hookBase, *hooks, requested)
+		hookFailures, hookNarrowings := compareSchemas(t, hookBase, *hooks, requested, nil)
 		failures, narrowings = append(failures, hookFailures...), append(narrowings, hookNarrowings...)
 		if forkHasHooks {
-			hookFailures, hookNarrowings = compareSchemas(t, forkHooks, *hooks, requested)
+			hookFailures, hookNarrowings = compareSchemas(t, forkHooks, *hooks, requested, nil)
 			failures, narrowings = append(failures, hookFailures...), append(narrowings, hookNarrowings...)
 		}
 	} else {
@@ -345,7 +357,7 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 		}
 		return decodeServedDocument(t, what, raw)
 	}
-	failures, narrowings := compareSchemas(t, encode("the fork point", before), encode("this build", after), requested)
+	failures, narrowings := compareSchemas(t, encode("the fork point", before), encode("this build", after), requested, nil)
 	for _, narrowing := range narrowings {
 		t.Log(narrowing)
 	}
@@ -365,11 +377,145 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	}
 }
 
+// TestAComponentKeepingTheForkPointsIsLoggedInItsPlaceAndAnyOtherFails holds compareSchemas to its
+// allowance for a field that names another component, on documents written here. A field of a
+// schema no request takes may name, itself, as its items or as a member of a union, a component
+// that keeps every field, requirement and own keyword of the fork point's, nested ones read the
+// same way, and a component of no fields that keeps its whole shape; each is logged, naming the
+// component and the one it stands for. A component that drops a field or a requirement, or moves a
+// field's shape or its own type, or one of no fields whose whole shape moved, fails; so does any
+// such field of a schema a request takes; and the new component may lack write_recipients only
+// where a write answers the old one (writeAnswers). It reads no history, so it runs wherever the
+// tag is set.
+func TestAComponentKeepingTheForkPointsIsLoggedInItsPlaceAndAnyOtherFails(t *testing.T) {
+	t.Parallel()
+	ref := func(name string) map[string]any { return map[string]any{"$ref": openAPISchemaPrefix + name} }
+	object := func(required []any, fields map[string]any) map[string]any {
+		schema := map[string]any{"type": "object", "properties": fields}
+		if required != nil {
+			schema["required"] = required
+		}
+		return schema
+	}
+	text := func() map[string]any { return map[string]any{"type": "string"} }
+	holder := func(node, kind, written string) map[string]any {
+		return object(nil, map[string]any{
+			"node":    ref(node),
+			"nodes":   map[string]any{"type": "array", "items": ref(node)},
+			"maybe":   map[string]any{"anyOf": []any{ref(node), map[string]any{"type": "null"}}},
+			"kind":    ref(kind),
+			"written": ref(written),
+		})
+	}
+	// forkPoint is the fork point's schemas: Holder, which only a GET answers, names Node, Kind and
+	// Written, and Taken, which a POST takes, names Node.
+	forkPoint := func() map[string]any {
+		return map[string]any{
+			"Node":       object([]any{"id"}, map[string]any{"id": text(), "label": text(), "pin": ref("Pin")}),
+			"Pin":        object(nil, map[string]any{"at": text()}),
+			"Kind":       map[string]any{"type": "string", "enum": []any{"one", "two"}},
+			"Written":    object(nil, map[string]any{"id": text(), "write_recipients": ref("Recipients")}),
+			"Recipients": object(nil, map[string]any{"names": map[string]any{"type": "array", "items": text()}}),
+			"Holder":     holder("Node", "Kind", "Written"),
+			"Taken":      object(nil, map[string]any{"node": ref("Node")}),
+		}
+	}
+	// renamed is this build's schemas: the fork point's, with Holder naming components that add an
+	// optional field to Node and Pin, keep Kind's whole shape, and drop the write_recipients the
+	// emitter declares in place on Written.
+	renamed := func() map[string]any {
+		schemas := forkPoint()
+		schemas["NodeRead"] = object([]any{"id"}, map[string]any{"id": text(), "label": text(), "pin": ref("PinRead"), "text_tree": text()})
+		schemas["PinRead"] = object(nil, map[string]any{"at": text(), "text_tree": text()})
+		schemas["KindRead"] = map[string]any{"type": "string", "enum": []any{"one", "two"}}
+		schemas["WrittenRead"] = object(nil, map[string]any{"id": text()})
+		schemas["Holder"] = holder("NodeRead", "KindRead", "WrittenRead")
+		return schemas
+	}
+	document := func(what string, schemas map[string]any) (servedDocument, []byte) {
+		body := func(name string) map[string]any {
+			return map[string]any{"content": map[string]any{"application/json": map[string]any{"schema": ref(name)}}}
+		}
+		raw, err := json.Marshal(map[string]any{
+			"paths": map[string]any{"/holder": map[string]any{
+				"get":  map[string]any{"responses": map[string]any{"200": body("Holder")}},
+				"post": map[string]any{"requestBody": body("Taken"), "responses": map[string]any{"204": map[string]any{}}},
+			}},
+			"components": map[string]any{"schemas": schemas},
+		})
+		if err != nil {
+			t.Fatalf("encode %s: %v", what, err)
+		}
+		return decodeServedDocument(t, what, raw), raw
+	}
+	base, _ := document("the fork point", forkPoint())
+	compare := func(schemas map[string]any, writeAnswers map[string]bool) (failures, narrowings []string) {
+		now, raw := document("this build", schemas)
+		return compareSchemas(t, base, now, requestSchemas(t, raw), writeAnswers)
+	}
+	written := map[string]bool{"Written": true}
+
+	failures, narrowings := compare(renamed(), written)
+	if len(failures) != 0 {
+		t.Errorf("components that keep the fork point's fail %v; want no failure", failures)
+	}
+	for field, components := range map[string]string{
+		"node": "NodeRead for Node, PinRead for Pin", "nodes": "NodeRead for Node, PinRead for Pin",
+		"maybe": "NodeRead for Node, PinRead for Pin", "kind": "KindRead for Kind", "written": "WrittenRead for Written",
+	} {
+		if !slices.ContainsFunc(narrowings, func(line string) bool { return strings.HasPrefix(line, "Holder."+field+" names "+components+" now;") }) {
+			t.Errorf("Holder.%s, naming %s, is not logged so: %v", field, components, narrowings)
+		}
+	}
+	if len(narrowings) != 5 {
+		t.Errorf("compareSchemas logs %d fields, want Holder's five: %v", len(narrowings), narrowings)
+	}
+
+	for _, control := range []struct {
+		name         string
+		change       func(schemas map[string]any)
+		writeAnswers map[string]bool
+		fails        string
+	}{
+		{"a component that drops a field", func(schemas map[string]any) {
+			delete(schemas["NodeRead"].(map[string]any)["properties"].(map[string]any), "label")
+		}, written, "Holder.node was "},
+		{"a component that no longer requires a member", func(schemas map[string]any) {
+			delete(schemas["NodeRead"].(map[string]any), "required")
+		}, written, "Holder.node was "},
+		{"a component whose field's shape moved", func(schemas map[string]any) {
+			schemas["NodeRead"].(map[string]any)["properties"].(map[string]any)["label"] = map[string]any{"type": "integer"}
+		}, written, "Holder.node was "},
+		{"a component whose own type moved", func(schemas map[string]any) {
+			schemas["NodeRead"].(map[string]any)["type"] = []any{"object", "null"}
+		}, written, "Holder.node was "},
+		{"a nested component that drops a field", func(schemas map[string]any) {
+			delete(schemas["PinRead"].(map[string]any)["properties"].(map[string]any), "at")
+		}, written, "Holder.nodes was "},
+		{"a component of no fields whose whole shape moved", func(schemas map[string]any) {
+			schemas["KindRead"] = map[string]any{"type": "string", "enum": []any{"one", "two", "three"}}
+		}, written, "Holder.kind was "},
+		{"write_recipients dropped where no write answers the old component", func(map[string]any) {}, nil, "Holder.written was "},
+		{"a component in place of the fork point's in a schema a request takes", func(schemas map[string]any) {
+			schemas["Taken"] = object(nil, map[string]any{"node": ref("NodeRead")})
+		}, written, "Taken.node was "},
+	} {
+		schemas := renamed()
+		control.change(schemas)
+		failures, _ := compare(schemas, control.writeAnswers)
+		if !slices.ContainsFunc(failures, func(line string) bool { return strings.HasPrefix(line, control.fails) }) {
+			t.Errorf("%s fails %v; want a failure naming %s", control.name, failures, strings.TrimSuffix(control.fails, " was "))
+		}
+	}
+}
+
 // compareSchemas holds every schema the fork point declared to this build's (now), field by
 // field: a failure for each schema, field or requirement that is gone and each shape that moved,
 // and apart from them each narrowing, a field of a schema no request takes (requested names
-// those a request does) whose shape is the fork point's with an enum added (narrowedToEnum).
-func compareSchemas(t *testing.T, base, now servedDocument, requested map[string]bool) (failures, narrowings []string) {
+// those a request does) whose shape is the fork point's with an enum added (narrowedToEnum) or
+// with a component that keeps the one it named in its place (renamedComponents, which reads
+// writeAnswers, the components this build declares write_recipients on in place).
+func compareSchemas(t *testing.T, base, now servedDocument, requested, writeAnswers map[string]bool) (failures, narrowings []string) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(base.schemas)) {
 		declared := base.schemas[name]
@@ -393,6 +539,13 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested map[string
 					narrowings = append(narrowings, fmt.Sprintf("%s.%s was %s at the fork point and names its values now, %s; no request takes %s, so a reader of the fork point reads every value it is sent",
 						name, field, shape, enum, name))
 					continue
+				}
+				if !requested[name] {
+					if renamed, kept := renamedComponents(t, base, now, writeAnswers, shape, current); kept {
+						narrowings = append(narrowings, fmt.Sprintf("%s.%s names %s now; each keeps every field, requirement and own keyword of the component it stands for, and no request takes %s, so a reader of the fork point reads every value it is sent",
+							name, field, strings.Join(renamed, ", "), name))
+						continue
+					}
 				}
 				failures = append(failures, fmt.Sprintf("%s.%s was %s at the fork point and is %s now", name, field, shape, current))
 			}
@@ -435,6 +588,151 @@ func narrowedToEnum(t *testing.T, base, current string) (string, bool) {
 		t.Fatalf("encode an enum: %v", err)
 	}
 	return string(values), true
+}
+
+// renamedComponents reports whether current, a field's shape now (schemaShape), is was, its shape
+// at the fork point, but for the components it names: wherever was names a component, current names
+// that one or one that keeps it (componentReader.keeps), at any depth. It answers each component
+// current names in place of another as "<new> for <old>", sorted, and false where it names none.
+func renamedComponents(t *testing.T, base, now servedDocument, writeAnswers map[string]bool, was, current string) ([]string, bool) {
+	t.Helper()
+	reader := componentReader{t: t, base: base, now: now, writeAnswers: writeAnswers, reading: map[[2]string]bool{}, renamed: map[string]bool{}}
+	if !reader.sameShapes(was, current) || len(reader.renamed) == 0 {
+		return nil, false
+	}
+	return slices.Sorted(maps.Keys(reader.renamed)), true
+}
+
+// componentReader compares two shapes as renamedComponents does. reading holds each pair of
+// components whose comparison is under way, so a component that names itself through others is
+// read once; renamed gathers each pair it found to keep under another name.
+type componentReader struct {
+	t            *testing.T
+	base, now    servedDocument
+	writeAnswers map[string]bool
+	reading      map[[2]string]bool
+	renamed      map[string]bool
+}
+
+func (r *componentReader) sameShapes(was, is string) bool {
+	decode := func(shape string) any {
+		var value any
+		if err := json.Unmarshal([]byte(shape), &value); err != nil {
+			r.t.Fatalf("decode a schema's shape: %v", err)
+		}
+		return value
+	}
+	return r.same(decode(was), decode(is))
+}
+
+// same reports whether is, a part of a schema now, is was, the same part at the fork point, where
+// each component was names is the one is names or one that keeps it.
+func (r *componentReader) same(was, is any) bool {
+	switch old := was.(type) {
+	case map[string]any:
+		current, ok := is.(map[string]any)
+		if !ok {
+			return false
+		}
+		if from, named := componentOf(old); named {
+			to, still := componentOf(current)
+			return still && (from == to || r.keeps(from, to))
+		}
+		if len(old) != len(current) {
+			return false
+		}
+		for key, value := range old {
+			if other, held := current[key]; !held || !r.same(value, other) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		current, ok := is.([]any)
+		if !ok || len(old) != len(current) {
+			return false
+		}
+		for index := range old {
+			if !r.same(old[index], current[index]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return was == is
+	}
+}
+
+// keeps reports whether the component this build declares as to keeps the one the fork point
+// declared as from: every field of from at the same shape (same), every member it required and its
+// own keywords (ownKeywords), or, where from has no fields, its whole shape, as compareSchemas
+// compares such a component. to may lack write_recipients where this build declares it in place on
+// from (writeAnswers): a write's handler sends that member on its top-level answer alone, so no
+// answer that names from in a field carried it, and the write that answers from still sends it.
+func (r *componentReader) keeps(from, to string) bool {
+	pair := [2]string{from, to}
+	if r.reading[pair] {
+		return true
+	}
+	declared, wasDeclared := r.base.schemas[from]
+	held, isDeclared := r.now.schemas[to]
+	if !wasDeclared || !isDeclared {
+		return false
+	}
+	r.reading[pair] = true
+	defer delete(r.reading, pair)
+	if len(declared.properties) == 0 {
+		if !r.sameShapes(declared.whole, held.whole) {
+			return false
+		}
+	} else if !r.sameShapes(r.ownKeywords(declared.whole), r.ownKeywords(held.whole)) {
+		return false
+	}
+	for field, shape := range declared.properties {
+		current, kept := held.properties[field]
+		if !kept {
+			if field == "write_recipients" && r.writeAnswers[from] {
+				continue
+			}
+			return false
+		}
+		if !r.sameShapes(shape, current) {
+			return false
+		}
+	}
+	for _, field := range declared.required {
+		if !slices.Contains(held.required, field) {
+			return false
+		}
+	}
+	r.renamed[to+" for "+from] = true
+	return true
+}
+
+// ownKeywords is shape, a component's whole shape (schemaShape), without its fields and the members
+// it requires, which keeps holds one by one: what is left is the component's own keywords, such as
+// a type that a replacement widened to allow null.
+func (r *componentReader) ownKeywords(shape string) string {
+	var schema map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(shape), &schema); err != nil {
+		r.t.Fatalf("decode a component's shape: %v", err)
+	}
+	delete(schema, "properties")
+	delete(schema, "required")
+	own, err := json.Marshal(schema)
+	if err != nil {
+		r.t.Fatalf("encode a component's own keywords: %v", err)
+	}
+	return string(own)
+}
+
+// componentOf answers the component a schema names, where the schema is that reference alone.
+func componentOf(schema map[string]any) (string, bool) {
+	reference, ok := schema["$ref"].(string)
+	if !ok || len(schema) != 1 {
+		return "", false
+	}
+	return strings.CutPrefix(reference, openAPISchemaPrefix)
 }
 
 // requestSchemas is every component schema a request of document may carry: each one a `$ref`

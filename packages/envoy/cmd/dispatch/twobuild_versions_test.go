@@ -26,6 +26,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -572,12 +573,13 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 // decisions; the issue, its listing, its results and checks and its references; the references
 // to the chain and to its block pinned to the version at the cut, with the display trees, the
 // reference targets, the spec's questions and asks; the keyword searches for a word of the versions
-// before the cut and one of the versions after it; and the project's related terms. Each is read
-// again at the cut: a route that answers as_of answers the version visible then, or 404 for one
-// written after it, and one that does not refuses it, which the manifest records alike.
-func (w *previousWorld) reads(t *testing.T) []versionRead {
+// before the cut and one of the versions after it; and the project's related terms. Those are the
+// reads at the present. Each is read again at the cut, where a route that answers as of a cut
+// answers the version visible then, or 404 for one written after it, and one that does not refuses
+// the cut (heldCuts). A read whose route is no operation of this build's documents is mislabelled
+// or reads a route this build removed, so it fails here (routesOfThisBuild).
+func (w *previousWorld) reads(t *testing.T) (present []versionRead, cuts []cutRead) {
 	t.Helper()
-	var present []versionRead
 	add := func(subject, route, target string, trees bool) {
 		present = append(present, versionRead{subject: subject, route: route, target: target, trees: trees})
 	}
@@ -629,14 +631,152 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 		"text":  {"The " + readBackEarlierWord + " and the " + readBackLaterWord + " of the chain."},
 	}.Encode(), false)
 
-	reads := slices.Clone(present)
+	routes := routesOfThisBuild(t)
 	for _, read := range present {
-		atCut := read
-		atCut.subject = read.subject + " at the cut " + w.cut.String()
-		atCut.target = atTheCut(t, read.target, w.cut)
-		reads = append(reads, atCut)
+		if !routes[read.route] {
+			t.Fatalf("%s reads %s, which is no operation of this build's documents", read.subject, read.route)
+		}
+		cut := read
+		cut.subject = read.subject + " at the cut " + w.cut.String()
+		cut.target = atTheCut(t, read.target, w.cut)
+		cuts = append(cuts, cutRead{present: read, atCut: cut})
 	}
-	return reads
+	return present, cuts
+}
+
+// routesOfThisBuild is each operation of this build's public documents, named as a versionRead
+// names its route ("GET <pattern>").
+func routesOfThisBuild(t *testing.T) map[string]bool {
+	t.Helper()
+	files, err := api.RenderOpenAPI()
+	if err != nil {
+		t.Fatalf("render this build's OpenAPI documents: %v", err)
+	}
+	operations := map[string]bool{}
+	for _, file := range files {
+		if file.Version == 0 {
+			// The test hooks' own document: no read of the read-back reaches a hook.
+			continue
+		}
+		var document struct {
+			Paths map[string]map[string]json.RawMessage `json:"paths"`
+		}
+		if err := json.Unmarshal(file.Bytes, &document); err != nil {
+			t.Fatalf("decode %s: %v", file.Path, err)
+		}
+		for pattern, item := range document.Paths {
+			for method := range item {
+				if slices.Contains([]string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}, method) {
+					operations[strings.ToUpper(method)+" "+pattern] = true
+				}
+			}
+		}
+	}
+	return operations
+}
+
+// cutRead is a read at the cut beside the same read at the present.
+type cutRead struct {
+	present, atCut versionRead
+}
+
+// heldCuts is the reads at the cut, sorted by the previous build's answer to each (sortCuts), which
+// decides how a later build's answer to it is held (heldToTheManifest).
+type heldCuts struct {
+	// answered holds each read the previous build answers as of the cut: with a version (2xx), with
+	// 404 for a version written after the cut, or with the refusal, by status and code, that its
+	// read at the present gets too, as GET /api/v1/artifacts/{id}/events refuses a document an issue
+	// holds (ARTIFACT_LINKED). A later build's answer to it is compared in full, so a route that no
+	// longer answers as of a cut fails.
+	answered []cutRead
+	// withoutCut holds each read the previous build refuses because its route takes no cut, with 400
+	// QUERY_KEY_UNKNOWN naming as_of or 400 AS_OF_NOT_SERVED, where its read at the present gets
+	// another answer. The previous release has no answer at the cut there for a client to depend on.
+	withoutCut []cutRead
+	// refused names each read at the cut the previous build answers otherwise: a build that answers
+	// no version where it should.
+	refused []string
+}
+
+// codeAndKey is the code and the query key a refusal's body names, empty where the body is no JSON
+// object that names them.
+func codeAndKey(body []byte) (code, key string) {
+	var refusal struct {
+		Code string `json:"code"`
+		Key  string `json:"key"`
+	}
+	_ = json.Unmarshal(body, &refusal)
+	return refusal.Code, refusal.Key
+}
+
+// sortCuts sorts cuts by the previous build's answers in manifest (heldCuts).
+func sortCuts(cuts []cutRead, manifest versionManifest) heldCuts {
+	var held heldCuts
+	for _, cut := range cuts {
+		answer, now := manifest.answers[cut.atCut.key()], manifest.answers[cut.present.key()]
+		code, key := codeAndKey(answer.body)
+		nowCode, _ := codeAndKey(now.body)
+		switch {
+		case answer.status/100 == 2, answer.status == http.StatusNotFound, answer.status == now.status && code == nowCode:
+			held.answered = append(held.answered, cut)
+		case answer.status == http.StatusBadRequest && (code == "QUERY_KEY_UNKNOWN" && key == "as_of" || code == "AS_OF_NOT_SERVED"):
+			held.withoutCut = append(held.withoutCut, cut)
+		default:
+			held.refused = append(held.refused, fmt.Sprintf("%s, %s: %d %s", cut.atCut.subject, cut.atCut, answer.status, abbreviatedBody(answer.body)))
+		}
+	}
+	return held
+}
+
+// heldToTheManifest is how reading, a later build's reading of the manifest's reads, differs from
+// the manifest, the previous build's. It gives a line for each read at the present, and each read
+// at the cut the previous build answered (heldCuts.answered), whose answer differs
+// (versionManifest.differences) or is missing. It gives a line, too, for each read at the cut the
+// previous build refused for its cut (heldCuts.withoutCut) that reading leaves unanswered, or
+// answers with neither the same refusal, by status and code, nor a 2xx or a 404 answer: the keys a
+// QUERY_KEY_UNKNOWN refusal lists move whenever a route gains one, so they are not compared. A
+// deployed client of the previous release reads no addition: members holds each member only
+// reading's answer holds (acrossBuilds), and answers each read at the cut that reading answers
+// where the previous release refused it for its cut.
+func heldToTheManifest(manifest versionManifest, present []versionRead, held heldCuts, reading versionManifest) (lines, members, answers []string) {
+	compared := versionManifest{reads: slices.Clone(present), answers: manifest.answers}
+	for _, cut := range held.answered {
+		compared.reads = append(compared.reads, cut.atCut)
+	}
+	lines, members = compared.differences(reading, acrossBuilds)
+	for _, cut := range held.withoutCut {
+		named := cut.atCut.subject + ", " + cut.atCut.String()
+		base := manifest.answers[cut.atCut.key()]
+		code, _ := codeAndKey(base.body)
+		answer, answered := reading.answers[cut.atCut.key()]
+		answerCode, _ := codeAndKey(answer.body)
+		switch {
+		case !answered:
+			lines = append(lines, named+": the reading holds no answer to it")
+		case answer.status == base.status && answerCode == code:
+		case answer.status/100 == 2 || answer.status == http.StatusNotFound:
+			answers = append(answers, fmt.Sprintf("%s: it answers %d, where the previous release refuses the read with 400 %s", named, answer.status, code))
+		default:
+			lines = append(lines, fmt.Sprintf("%s: it answered %d %s, where the previous release refuses the read with 400 %s; want that refusal, or a 2xx or 404 answer",
+				named, answer.status, abbreviatedBody(answer.body), code))
+		}
+	}
+	return lines, members, answers
+}
+
+// controlRefusal is a 400 answer with code, and with key where key is not empty, as Dispatch writes
+// a refusal: a control's stand-in for a build's answer.
+func controlRefusal(t *testing.T, code, key string) versionAnswer {
+	t.Helper()
+	refusal := map[string]string{"code": code, "error": "a control's refusal"}
+	if key != "" {
+		refusal["key"] = key
+	}
+	body, err := json.Marshal(refusal)
+	if err != nil {
+		t.Fatalf("encode a control's refusal: %v", err)
+	}
+	return versionAnswer{status: http.StatusBadRequest, header: http.Header{"Content-Type": {"application/json"}}, body: body}
 }
 
 // recordManifest reads every read through p until two readings in a row answer alike, and answers
@@ -668,26 +808,40 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // previous build's schema, before this build's migrations: the answer of every read of the routes
 // that return version text (previousWorld.reads), each at the present and at the cut, which falls
 // strictly between the chain's versions 3 and 4; each version's id and raw SHA-256; and each
-// approval's content hash. The text at the cut must be the chain's version 3, and the manifest
-// must hold answers, versions and approvals, or the comparison would hold nothing.
+// approval's content hash. The previous build's answer to each read at the cut decides how it is
+// held (sortCuts). Where it answers the cut, with a version, with 404 for a version written after
+// the cut, or with the refusal its read at the present gets too, this build's answer is compared
+// as any answer is, so a route that no longer answers as of a cut fails. Where it refuses the read
+// because the route takes no cut, with 400 QUERY_KEY_UNKNOWN naming as_of or 400 AS_OF_NOT_SERVED,
+// the previous release has no answer at the cut, and this build answers it with the same refusal,
+// by status and code alone, or with a 2xx or a 404 answer, an addition the test names. Any other
+// answer at the cut is a build that answers no version where it should, and fails, naming the
+// read. The text at the cut must be the chain's version 3, and the manifest must hold answers,
+// versions and approvals, or the comparison would hold nothing.
 //
 // Then this build starts beside the previous build, which runs its migrations, and once every pass
-// its boot started has run, every answer of this build equals the manifest: its status; every
-// header, its presence and its values, but those a server makes again on each read (unreadHeaders)
-// and an ETag's value, since both builds send an ETag or neither does and its value is each build's
-// own validator; and its body, but the members a server makes again on each read (unreadMembers)
-// and each member the previous release does not send, an addition a deployed client ignores, which
-// the test names in its output and does not compare. So does every answer of the previous build,
-// which still serves beside it, where a member one answer holds and the other lacks differs; each
-// version keeps its id and raw SHA-256 and each approval its content hash; no row holds a delta,
-// and none the previous build wrote before the record holds a schema version. A difference names
-// the build, the version or list, the route and the request. Outside that comparison, this build
-// answers a change set from a former file version of a document, on both APIs, with 400
-// NOT_DOCUMENT naming that version: a change set compares two versions that store document text,
-// and the previous release can answer that one otherwise. Last, this build approves each version
-// the previous build approved, and its approval's content hash is the one the previous build's
-// holds. Each control first finds this build's answer to its read equal to the manifest's, then
-// changes one answer and must fail the comparison with a line naming that version and route.
+// its boot started has run, every answer of this build equals the manifest, but for the reads at
+// the cut the previous build refused for the cut, held as above (heldToTheManifest): its status;
+// every header, its presence and its values, but those a server makes again on each read
+// (unreadHeaders) and an ETag's value, since both builds send an ETag or neither does and its value
+// is each build's own validator; and its body, but the members a server makes again on each read
+// (unreadMembers) and each member the previous release does not send, an addition a deployed
+// client ignores, which the test names in its output and does not compare. So does every answer of
+// the previous build, which still serves beside it, where a member one answer holds and the other
+// lacks differs; each version keeps its id and raw SHA-256 and each approval its content hash; no
+// row holds a delta, and none the previous build wrote before the record holds a schema version. A
+// difference names the build, the version or list, the route and the request. Outside that
+// comparison, this build answers a change set from a former file version of a document, on both
+// APIs, with 400 NOT_DOCUMENT naming that version: a change set compares two versions that store
+// document text, and the previous release can answer that one otherwise. Last, this build approves
+// each version the previous build approved, and its approval's content hash is the one the
+// previous build's holds. Each control first finds this build's answer to its read equal to the
+// manifest's, then changes one answer and must fail the comparison with a line naming that version
+// and route. Three controls hold the reads at the cut: one the previous build answered 200, which
+// this build refuses with 400 QUERY_KEY_UNKNOWN naming as_of, fails, naming the read; one the
+// previous build refused for its cut, which this build answers 200, is an addition and no failure;
+// and one the previous build refuses with another code, where it answers its read at the present
+// 200, fails, naming the read.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
@@ -696,8 +850,18 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	world := writePreviousWorld(t, builds)
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, 0)
-	reads := world.reads(t)
+	present, cuts := world.reads(t)
+	atCut := make([]versionRead, len(cuts))
+	for index, cut := range cuts {
+		atCut[index] = cut.atCut
+	}
+	reads := slices.Concat(present, atCut)
 	manifest := recordManifest(t, previous, reads)
+	held := sortCuts(cuts, manifest)
+	if len(held.refused) > 0 {
+		t.Fatalf("the previous build answers %d of the %d reads at the cut %s with neither a version, a 404, the refusal its read at the present gets, nor a refusal of the cut:\n%s",
+			len(held.refused), len(cuts), world.cut, strings.Join(held.refused, "\n"))
+	}
 
 	type versionFact struct {
 		document *servedDocument
@@ -738,19 +902,20 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		}
 	}
 
-	present, atCut := 0, 0
-	for index, read := range reads {
+	answeredNow, answeredAtCut := 0, 0
+	for _, read := range present {
 		if manifest.answers[read.key()].status == http.StatusOK {
-			if index < len(reads)/2 {
-				present++
-			} else {
-				atCut++
-			}
+			answeredNow++
 		}
 	}
-	if len(reads) == 0 || len(facts) == 0 || len(world.approvals) == 0 || present == 0 || atCut == 0 {
-		t.Fatalf("the manifest holds %d reads (%d answered 200 at the present, %d at the cut), %d versions and %d approvals; an empty manifest compares nothing",
-			len(reads), present, atCut, len(facts), len(world.approvals))
+	for _, cut := range held.answered {
+		if manifest.answers[cut.atCut.key()].status == http.StatusOK {
+			answeredAtCut++
+		}
+	}
+	if len(reads) == 0 || len(facts) == 0 || len(world.approvals) == 0 || answeredNow == 0 || answeredAtCut == 0 {
+		t.Fatalf("the manifest holds %d reads (%d answered 200 at the present, %d of the %d it answered as of the cut), %d versions and %d approvals; an empty manifest compares nothing",
+			len(reads), answeredNow, answeredAtCut, len(held.answered), len(facts), len(world.approvals))
 	}
 	textAtTheCut := manifest.answers[versionRead{target: atTheCut(t, "/api/v1/artifacts/"+world.chain.id+"/text", world.cut)}.key()]
 	versionAtTheCut := manifest.answers[versionRead{target: "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(readBackChainAtTheCut)}.key()]
@@ -770,7 +935,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	currentReading := readEvery(reads, readThrough(t, current))
 	previousReading := readEvery(reads, readThrough(t, previous))
 	var problems []string
-	currentLines, additions := manifest.differences(currentReading, acrossBuilds)
+	currentLines, additions, cutAnswers := heldToTheManifest(manifest, present, held, currentReading)
 	for _, line := range currentLines {
 		problems = append(problems, "the "+builds.currentName()+": "+line)
 	}
@@ -780,6 +945,12 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	}
 	for _, addition := range additions {
 		t.Logf("the %s: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
+	}
+	logCutAnswer := func(t *testing.T, answer string) {
+		t.Logf("the %s: %s: an addition, since the previous release gives a client no answer at the cut to depend on", builds.currentName(), answer)
+	}
+	for _, answer := range cutAnswers {
+		logCutAnswer(t, answer)
 	}
 	for index, id := range versionIDs() {
 		fact := facts[index]
@@ -904,8 +1075,8 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			}},
 		{"control: a header this build's answer adds, which the manifest's answer lacks, fails the comparison, naming its version and route", versionJSON,
 			func(t *testing.T, answer *versionAnswer) {
-				if held := manifest.answers[versionJSON.key()].header.Values(addedHeader); held != nil {
-					t.Fatalf("the control needs a header the manifest's answer lacks, and its answer to %s, %s, carries %s %q", versionJSON.subject, versionJSON, addedHeader, held)
+				if values := manifest.answers[versionJSON.key()].header.Values(addedHeader); values != nil {
+					t.Fatalf("the control needs a header the manifest's answer lacks, and its answer to %s, %s, carries %s %q", versionJSON.subject, versionJSON, addedHeader, values)
 				}
 				answer.header.Set(addedHeader, "added")
 			}},
@@ -921,12 +1092,70 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		})
 	}
 
+	namesRead := func(lines []string, read versionRead) int {
+		prefix := read.subject + ", " + read.String() + ": "
+		count := 0
+		for _, line := range lines {
+			if strings.HasPrefix(line, prefix) {
+				count++
+			}
+		}
+		return count
+	}
+	t.Run("control: a read at the cut the previous build answered 200, which this build refuses for its cut, fails the read-back, naming the read", func(t *testing.T) {
+		index := slices.IndexFunc(held.answered, func(cut cutRead) bool { return manifest.answers[cut.atCut.key()].status == http.StatusOK })
+		if index < 0 {
+			t.Fatal("the control needs a read at the cut the previous build answered 200, and the manifest holds none")
+		}
+		read := held.answered[index].atCut
+		if lines, _, _ := heldToTheManifest(manifest, present, held, currentReading); namesRead(lines, read) != 0 {
+			t.Fatalf("the control needs a read at the cut this build's answer equals, and %s, %s, differs: %q", read.subject, read, lines)
+		}
+		changed := currentReading.withAnswer(read, func(answer *versionAnswer) { *answer = controlRefusal(t, "QUERY_KEY_UNKNOWN", "as_of") })
+		if lines, _, _ := heldToTheManifest(manifest, present, held, changed); namesRead(lines, read) != 1 {
+			t.Errorf("this build's answer to %s, %s, replaced by 400 QUERY_KEY_UNKNOWN naming as_of, fails the read-back with %q; want one line naming that read", read.subject, read, lines)
+		}
+	})
+	t.Run("control: a read at the cut the previous build refused for its cut, which this build answers 200, is an addition and no failure", func(t *testing.T) {
+		index := slices.IndexFunc(held.withoutCut, func(cut cutRead) bool { return currentReading.answers[cut.present.key()].status == http.StatusOK })
+		if index < 0 {
+			t.Fatal("the control needs a read at the cut the previous build refused for its cut, where this build answers its read at the present 200, and the reading holds none")
+		}
+		read, atThePresent := held.withoutCut[index].atCut, currentReading.answers[held.withoutCut[index].present.key()]
+		if lines, _, _ := heldToTheManifest(manifest, present, held, currentReading); namesRead(lines, read) != 0 {
+			t.Fatalf("the control needs a read at the cut this build's answer holds to the previous build's refusal, and %s, %s, differs: %q", read.subject, read, lines)
+		}
+		changed := currentReading.withAnswer(read, func(answer *versionAnswer) { *answer = atThePresent })
+		lines, _, answers := heldToTheManifest(manifest, present, held, changed)
+		if namesRead(lines, read) != 0 || namesRead(answers, read) != 1 {
+			t.Errorf("this build's answer to %s, %s, replaced by its 200 answer at the present, is held as the lines %q and the additions %q; want one addition naming that read and no line", read.subject, read, lines, answers)
+		}
+		for _, answer := range answers {
+			if namesRead([]string{answer}, read) == 1 {
+				logCutAnswer(t, answer)
+			}
+		}
+	})
+	t.Run("control: a read at the cut the previous build refuses with another code, where it answers its read at the present 200, fails, naming the read", func(t *testing.T) {
+		index := slices.IndexFunc(held.answered, func(cut cutRead) bool {
+			return manifest.answers[cut.present.key()].status == http.StatusOK && manifest.answers[cut.atCut.key()].status == http.StatusOK
+		})
+		if index < 0 {
+			t.Fatal("the control needs a read the previous build answered 200 at the present and at the cut, and the manifest holds none")
+		}
+		read := held.answered[index].atCut
+		changed := manifest.withAnswer(read, func(answer *versionAnswer) { *answer = controlRefusal(t, "INVALID_QUERY", "") })
+		if refused := sortCuts(cuts, changed).refused; len(refused) != 1 || !strings.HasPrefix(refused[0], read.subject+", "+read.String()+": 400 ") {
+			t.Errorf("the previous build's answer to %s, %s, replaced by 400 INVALID_QUERY, fails the read-back with %q; want one refusal naming that read", read.subject, read, refused)
+		}
+	})
+
 	routes := map[string]bool{}
 	for _, read := range reads {
 		routes[read.route] = true
 	}
-	t.Logf("the previous build, commit %s, answered %d reads (%d answered 200 at the present, %d at the cut %s) of %d versions; the %s and the previous build beside it were held to them on these %d routes:\n%s",
-		builds.build.commit, len(reads), present, atCut, world.cut, len(facts), builds.currentName(), len(routes), strings.Join(slices.Sorted(maps.Keys(routes)), "\n"))
+	t.Logf("the previous build, commit %s, answered %d reads (%d answered 200 at the present; of the %d reads at the cut %s, it answered %d as of the cut, %d of them 200, and refused %d because the route takes no cut) of %d versions; the %s and the previous build beside it were held to them on these %d routes:\n%s",
+		builds.build.commit, len(reads), answeredNow, len(cuts), world.cut, len(held.answered), answeredAtCut, len(held.withoutCut), len(facts), builds.currentName(), len(routes), strings.Join(slices.Sorted(maps.Keys(routes)), "\n"))
 }
 
 // ───── each build reads every version the other writes ──────────────────────
