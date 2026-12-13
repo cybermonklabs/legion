@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,7 +71,7 @@ func TestEveryStartRunsInTheProcess(t *testing.T) {
 			tmpdir := t.TempDir()
 			t.Setenv("TEST_TMPDIR", tmpdir)
 			aPoolOfItsOwn(t)
-			first := row.start(t)
+			first := os.Getenv("LEGION_TEST_NATS_URL")
 			server := testnatsinprocess.ServerAt(first)
 			if server == nil {
 				t.Fatalf("no NATS server of this process serves %s, the URL %s answered", first, row.name)
