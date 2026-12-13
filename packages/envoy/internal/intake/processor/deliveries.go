@@ -111,6 +111,15 @@ func (b *prefetchBudget) settle(asked, reservedBytes int, msgs []*nats.Msg) []in
 	return sizes
 }
 
+func (b *prefetchBudget) setLimit(maxMsgs int) {
+	b.mu.Lock()
+	b.maxMsgs = maxMsgs
+	if b.maxMsgs-b.inMsgs > 0 && b.maxBytes-b.inBytes >= prefetchFloor {
+		b.notify()
+	}
+	b.mu.Unlock()
+}
+
 func (b *prefetchBudget) release(size int) {
 	b.mu.Lock()
 	b.inMsgs--
@@ -148,8 +157,10 @@ var errMalformed = errors.New("malformed")
 // its end unless work ends too; the durable's own bound of unacknowledged deliveries bounds how
 // many it holds. A pull that fails is bound again after a backoff.
 func (p *Processor) pull(ctx, work context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup) {
+	maxMsgs, maxBytes := routePrefetchBounds(route)
+	budget := newPrefetchBudget(maxMsgs, maxBytes)
 	for failures := 1; ctx.Err() == nil; failures++ {
-		err := p.pullFrom(ctx, work, route, ci, handling)
+		err := p.pullFrom(ctx, work, route, ci, handling, budget)
 		if ctx.Err() != nil {
 			return
 		}
@@ -164,8 +175,10 @@ func (p *Processor) pull(ctx, work context.Context, route delivery.Route, ci CIR
 }
 
 // pullFrom binds route's durable and pulls from it until ctx ends or a pull fails. It asks for as
-// many deliveries as it has room to hold, up to the durable's bound of unacknowledged deliveries.
-func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup) error {
+// many deliveries as it has room to hold, up to the durable's bound of unacknowledged deliveries
+// and the shared per-route local prefetch budget that persists across rebinds while prior handlers
+// finish on work.
+func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup, budget *prefetchBudget) error {
 	js := p.config.Bus.JS()
 	durable := delivery.Durable(route)
 	info, err := js.ConsumerInfo(bus.IntakeDeliveriesStream, durable, nats.Context(ctx))
@@ -183,7 +196,7 @@ func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci
 	}
 	maxMsgs, maxBytes := routePrefetchBounds(route)
 	limit := min(max(1, info.Config.MaxAckPending), maxMsgs)
-	budget := newPrefetchBudget(limit, maxBytes)
+	budget.setLimit(limit)
 	p.fullMu.Lock()
 	p.routeBounds[route] = limit
 	p.routeByteBounds[route] = maxBytes
