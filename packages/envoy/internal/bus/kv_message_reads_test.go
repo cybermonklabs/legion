@@ -378,6 +378,9 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 		t.Fatalf("the caller ended instead of the marker read's clock-owned deadline: %v", err)
 	}
 	err := testwait.Receive(t, "the bound Create's answer after its marker read's deadline", created)
+	if n, _ := gets.read(); n != 1 {
+		t.Fatalf("a bound Create over a live value made %d marker reads, want one", n)
+	}
 	if !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("a bound Create over a live value whose marker read was held = %v, want nats.ErrKeyExists", err)
 	}

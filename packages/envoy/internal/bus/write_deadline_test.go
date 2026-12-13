@@ -31,7 +31,6 @@ import (
 func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T) {
 	t.Parallel()
 	t.Run("attempt-1", func(t *testing.T) {
-		testnats.RequireSocketQueues(t)
 		const deadline = 100 * time.Millisecond
 		// Capture all test-derived fixture values and register teardown before the factory escapes.
 		ctx := testwait.Context(t)
