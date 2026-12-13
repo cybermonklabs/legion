@@ -2635,6 +2635,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Decision reads, task counts, source ranges, spec extraction and version comparisons use the stamp fetched beside the same version's Markdown.
   Live coverage, results, footnotes and display trees use the grammar returned by the same render or cached read.
   Fresh request input keeps the creation gate.
+
+- **Stored documents: math in a cut.**
   A display read of a first line, an excerpt or a search window keeps a formula only where the cut holds it whole.
   An unclosed dollar block is read in the ordinary Markdown grammar, so the cut draws no empty or partial formula.
   On the cut's last line, a dollar try whose closing dollar would lie past the cut, or that passes a `\text{` group the cut leaves open, leaves the rest of its line as text.
