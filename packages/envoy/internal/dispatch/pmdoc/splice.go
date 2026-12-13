@@ -450,12 +450,11 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 		if !fits {
 			continue
 		}
-		candidate := shallowCopy(parent)
-		children := make([]*Node, 0, len(candidate.Children)+len(replacement))
-		children = append(children, candidate.Children[:boundary.index]...)
+		children := make([]*Node, 0, len(parent.Children)+len(replacement))
+		children = append(children, parent.Children[:boundary.index]...)
 		children = append(children, replacement...)
-		children = append(children, candidate.Children[boundary.index:]...)
-		candidate.Children = children
+		children = append(children, parent.Children[boundary.index:]...)
+		candidate := copyHolding(parent, children)
 		if err := validateInserted(candidate, boundary.path, boundary.index, len(replacement)); err != nil {
 			continue
 		}
@@ -595,9 +594,8 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	if !fits {
 		return nil, CutRows{}, false, nil
 	}
-	candidate := shallowCopy(parent)
 	children, open := combineFragments(before, replacement, after)
-	candidate.Children = children
+	candidate := copyHolding(parent, children)
 	if candidate.Type == "doc" && len(candidate.Children) == 0 {
 		candidate.Children = []*Node{{Type: "paragraph"}}
 	}
@@ -827,9 +825,8 @@ func closeOpenSide(node *Node, path []int, replacement *Node, rows *CutRows) (*N
 	if !ok {
 		return nil, false
 	}
-	out := shallowCopy(node)
-	out.Children = out.Children[:index]
-	out.Children = append(out.Children, child)
+	children := append(make([]*Node, 0, index+1), node.Children[:index]...)
+	out := copyHolding(node, append(children, child))
 	keepRow(&rows.start, node, out)
 	return out, true
 }
@@ -843,12 +840,12 @@ func closeSideRemainder(node *Node, path []int, rows *CutRows) *Node {
 		return nil
 	}
 	child := closeSideRemainder(node.Children[index], path[1:], rows)
-	out := shallowCopy(node)
-	out.Children = out.Children[:0]
+	rest := node.Children[index+1:]
+	children := make([]*Node, 0, len(rest)+1)
 	if child != nil {
-		out.Children = append(out.Children, child)
+		children = append(children, child)
 	}
-	out.Children = append(out.Children, node.Children[index+1:]...)
+	out := copyHolding(node, append(children, rest...))
 	if out = normalizeCut(out, node, rows); out != nil {
 		keepRow(&rows.end, node, out)
 	}
@@ -864,24 +861,21 @@ func beforeRange(node *Node, path []int, textblockStart, cut int, rows *CutRows)
 		if err != nil || len(children) == 0 {
 			return nil, err
 		}
-		out := shallowCopy(node)
-		out.Children = children
-		return out, nil
+		return copyHolding(node, children), nil
 	}
 	index := path[0]
-	out := shallowCopy(node)
-	out.Children = out.Children[:index]
 	child, err := beforeRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
-	if child != nil {
-		out.Children = append(out.Children, child)
-	}
-	if len(out.Children) == 0 {
+	if index == 0 && child == nil {
 		return nil, nil
 	}
-	out = normalizeCut(out, node, rows)
+	children := append(make([]*Node, 0, index+1), node.Children[:index]...)
+	if child != nil {
+		children = append(children, child)
+	}
+	out := normalizeCut(copyHolding(node, children), node, rows)
 	keepRow(&rows.start, node, out)
 	return out, nil
 }
@@ -895,24 +889,22 @@ func afterRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) 
 		if err != nil || len(children) == 0 {
 			return nil, err
 		}
-		out := shallowCopy(node)
-		out.Children = children
-		return out, nil
+		return copyHolding(node, children), nil
 	}
 	index := path[0]
-	out := shallowCopy(node)
-	out.Children = out.Children[index+1:]
 	child, err := afterRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
-	if child != nil {
-		out.Children = append([]*Node{child}, out.Children...)
-	}
-	if len(out.Children) == 0 {
+	rest := node.Children[index+1:]
+	if child == nil && len(rest) == 0 {
 		return nil, nil
 	}
-	out = normalizeCut(out, node, rows)
+	children := make([]*Node, 0, len(rest)+1)
+	if child != nil {
+		children = append(children, child)
+	}
+	out := normalizeCut(copyHolding(node, append(children, rest...)), node, rows)
 	keepRow(&rows.end, node, out)
 	return out, nil
 }

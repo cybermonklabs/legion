@@ -753,15 +753,24 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	// document in this transaction plans against (Held): a row the pass writes names its node
 	// wherever its address fits, since the parents' projection names it on every placed row. A
 	// derived index holds the rows an earlier indexing of this transaction wrote beside the ones
-	// this pass reads, and this pass carries both forward; a whole one holds every stored row,
-	// and the loop below writes each of them again.
+	// this pass reads, and this pass carries both forward from a copy of them. A whole one holds
+	// every stored row, and held starts empty instead: the loop below writes the row of every
+	// block of the version again, and each other row the index holds is a block the version
+	// dropped, which the pass deletes (b.deleted). Its room is no more than the copy took, the
+	// rows the index holds, and no more than the version's blocks, of which repeated and
+	// unkeyable ids take no row: a first indexing grows it as the copy grew.
 	// A block the index holds whose changed version another renderer version stored, or none
 	// stamped, may hold its tree in that renderer's spelling, and is a candidate for
 	// KeepRespelled; every other block whose text moved takes this version, which this build
 	// renders, so the index holds it as respellable no longer.
-	held := maps.Clone(index.blocks)
-	if held == nil {
-		held = make(map[string]storedBlock, len(index.blocks))
+	var held map[string]storedBlock
+	switch {
+	case index.derived == nil:
+		held = make(map[string]storedBlock, min(len(index.blocks), len(nodes.blocks)))
+	case index.blocks == nil:
+		held = map[string]storedBlock{}
+	default:
+		held = maps.Clone(index.blocks)
 	}
 	respellable := maps.Clone(index.respellable)
 	// The blocks of this version whose row names no node, each with the time that row was
@@ -2124,7 +2133,7 @@ type DocumentAddress struct {
 // block each of targets names, by node id (text.TargetID), as the block index would hold it once
 // that write, leaving the blocks written (the offsets of its rendering, in document order, each
 // parent before its children), is indexed, read through q: a block of that document as written's
-// node for its id (writtenBlockType: the first holder of a repeated id, and no id the index
+// node for its id (firstWrittenHolders: the first holder of a repeated id, and no id the index
 // cannot key), any other as its document's current blocks (document_blocks) hold it, with one
 // query for every such target. A target no block has is absent. The issue's ancestors are read
 // only once a target turns out to sit in another document (IssueAncestors, walked from
@@ -2132,9 +2141,10 @@ type DocumentAddress struct {
 // document - a plan task's `needs`, the common case - is held to nothing above it
 // (pmdoc.CheckBlockPointers), and this runs inside the write's transaction.
 //
-// It builds nothing per block of the write: each target of the writing document is resolved by
-// reading the offsets in place, so a pointer checked on a document of ten thousand blocks costs
-// what a pointer checked on a document of a hundred costs.
+// It builds nothing per block of the write: the targets of the writing document are resolved
+// together, by one read of the offsets in place, with a map of the ids those targets name, so a
+// pointer checked on a document of ten thousand blocks allocates what a pointer checked on a
+// document of a hundred allocates, and a write of thousands of pointers reads its offsets once.
 func BlockTargets(
 	ctx context.Context,
 	q store.Queryer,
@@ -2146,13 +2156,29 @@ func BlockTargets(
 	writing := pmdoc.BlockWriting{Document: address.RefKey, Issue: address.IssueKey}
 	found := make(map[string]pmdoc.BlockTarget, len(targets))
 	var elsewhere []string
+	// The targets of the writing document whose ids the index can key, each with its node id,
+	// and for each id they name the place among written of its first holder, which one read of
+	// the offsets finds once every target is known.
+	type ownTarget struct{ nodeID, block string }
+	var own []ownTarget
+	var holders map[string]int
 	for _, target := range targets {
 		nodeID := text.TargetID(target)
 		// A ref_key holds no '#', so the node id's document part ends at its first one.
 		if document, _, _ := strings.Cut(nodeID, "#"); document != writing.Document {
 			elsewhere = append(elsewhere, nodeID)
-		} else if typ, ok := writtenBlockType(written, target.Block); ok {
-			found[nodeID] = pmdoc.BlockTarget{Types: []string{typ}, Document: writing.Document, Issue: writing.Issue}
+		} else if blockIDIndexable(target.Block) {
+			if holders == nil {
+				holders = make(map[string]int, len(targets))
+			}
+			own = append(own, ownTarget{nodeID: nodeID, block: target.Block})
+			holders[target.Block] = -1
+		}
+	}
+	firstWrittenHolders(written, holders)
+	for _, target := range own {
+		if at := holders[target.block]; at >= 0 {
+			found[target.nodeID] = pmdoc.BlockTarget{Types: []string{written[at].Type}, Document: writing.Document, Issue: writing.Issue}
 		}
 	}
 	if len(elsewhere) == 0 {
@@ -2497,21 +2523,20 @@ func blockIDIndexable(id string) bool {
 	return id != "" && text.Storable(id) && len(id) <= text.MaxBlockIDBytes
 }
 
-// writtenBlockType is the type of the block a write leaves under id, read off written, the
-// offsets of its rendering in document order: the first offset carrying the id, which is the node
-// uniqueBlocks keeps for it, and none for an id the index cannot key (blockIDIndexable) or no
-// offset carries. It reads the offsets in place, so the block each pointer of a write names costs
-// no map and no slice of the document's blocks (BlockTargets).
-func writtenBlockType(written []pmdoc.BlockOffset, id string) (string, bool) {
-	if !blockIDIndexable(id) {
-		return "", false
-	}
-	for _, offset := range written {
-		if offset.ID == id {
-			return offset.Type, true
+// firstWrittenHolders sets each id of holders, ids the index can key (blockIDIndexable) each set
+// to -1, to the place among written, the offsets of a write's rendering in document order, of the
+// first offset carrying it, which is the node uniqueBlocks keeps for it; an id no offset carries
+// stays at -1. It reads the offsets in place, once, and stops at the offset that answers the last
+// id, so the blocks the pointers of a write name cost a map of their ids and no map or slice of
+// the document's blocks (BlockTargets).
+func firstWrittenHolders(written []pmdoc.BlockOffset, holders map[string]int) {
+	unanswered := len(holders)
+	for at := 0; at < len(written) && unanswered > 0; at++ {
+		if holder, wanted := holders[written[at].ID]; wanted && holder < 0 {
+			holders[written[at].ID] = at
+			unanswered--
 		}
 	}
-	return "", false
 }
 
 // uniqueBlocks keeps the first block of each id, in order, as the node GET …/blocks addresses by

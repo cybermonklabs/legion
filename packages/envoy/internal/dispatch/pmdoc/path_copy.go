@@ -36,12 +36,21 @@ func copiedPath(root, out *Node, path []int) *Node {
 // node's. A node with no children keeps none, so a copy prints as the node does (Node.Equal
 // compares no slice's identity).
 func shallowCopy(node *Node) *Node {
+	return copyHolding(node, slices.Clone(node.Children))
+}
+
+// copyHolding is shallowCopy of node holding children in place of a copy of node's own: a caller
+// that builds the copy's children itself - a prefix or a suffix of node's, or node's around an
+// insertion - hands them over rather than first copying every child node holds. children is a
+// slice the caller made, never node's own, so the copy's children can change without changing
+// node's.
+func copyHolding(node *Node, children []*Node) *Node {
 	return &Node{
 		Type:     node.Type,
 		Attrs:    cloneAttrs(node.Attrs),
 		Text:     node.Text,
 		Marks:    cloneMarks(node.Marks),
-		Children: slices.Clone(node.Children),
+		Children: children,
 	}
 }
 

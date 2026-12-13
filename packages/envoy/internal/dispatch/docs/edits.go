@@ -1691,10 +1691,11 @@ const editReadBackBound = 2000
 func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	// The render reads the document the batch wrote, so a tree only the renderer refuses is the
 	// document's own refusal (ErrDocOutsideSchema), which the route answers 409 DOC_SCHEMA, as
-	// every other render of a document names it (documentMarkdownValidWithOffsets).
-	markdown, offsets, err := written.RenderWithBlockOffsets()
+	// every other render of a document names it, and the render is counted as every other whole
+	// render of a document is (documentMarkdownValidWithOffsets).
+	markdown, offsets, err := documentMarkdownValidWithOffsets(written)
 	if err != nil {
-		return "", documentSchemaError(err)
+		return "", err
 	}
 	return b.readBackOf(written, markdown, offsets)
 }

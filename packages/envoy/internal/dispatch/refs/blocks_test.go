@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -945,5 +946,55 @@ func TestUniqueBlocksKeepsTheFirstHolderOfEachID(t *testing.T) {
 	want := []node{{"a", 0, 10}, {atBound, 78, 79}, {"b", 80, 90}}
 	if !slices.Equal(nodes, want) || long != 2 || longest != 3200 {
 		t.Fatalf("uniqueBlocks = %#v, %d long, longest %d; want %#v, 2 long, longest 3200", nodes, long, longest, want)
+	}
+}
+
+// A pointer at a block of the writing document names the block the index keys once the write is
+// indexed, read off the write's offsets: the first offset holding the id, whatever an offset after
+// it holds under the same id, and no block for an id the index cannot key (empty, holding a NUL,
+// not UTF-8 or past text.MaxBlockIDBytes), even where an offset holds it, nor for an id no offset
+// holds. A target named twice is answered once, and the targets come in another order than their
+// blocks. Such targets read nothing of the store: q is nil, which a read would panic on.
+func TestBlockTargetsOfTheWritingDocumentTakeTheFirstHolderOfEachID(t *testing.T) {
+	t.Parallel()
+	atBound := strings.Repeat("é", text.MaxBlockIDBytes/2)
+	pastBound := atBound + "x"
+	written := []pmdoc.BlockOffset{
+		{ID: "", Type: "paragraph"},
+		{ID: pastBound, Type: "plan_task"},
+		{ID: "x\x00", Type: "plan_task"},
+		{ID: "\xff", Type: "plan_task"},
+		{ID: "task", Type: "plan_task"},
+		{ID: atBound, Type: "requirement"},
+		{ID: "task", Type: "paragraph"},
+		{ID: "last", Type: "callout"},
+		{ID: atBound, Type: "paragraph"},
+		{ID: "last", Type: "paragraph"},
+	}
+	block := func(id string) text.Ref {
+		return text.Ref{Kind: "block", IssueKey: "CORE-1", ID: "spec", Block: id}
+	}
+	targets := []text.Ref{
+		block("last"), block("task"), block(pastBound), block("x\x00"), block("\xff"),
+		block(""), block("absent"), block("task"), block(atBound),
+	}
+	address := DocumentAddress{RefKey: "CORE-1/spec", IssueKey: "CORE-1"}
+	writing, found, err := BlockTargets(context.Background(), nil, "spec-artifact", address, written, targets)
+	if err != nil {
+		t.Fatalf("BlockTargets answered %v, want the writing document's targets resolved", err)
+	}
+	if want := (pmdoc.BlockWriting{Document: "CORE-1/spec", Issue: "CORE-1"}); !reflect.DeepEqual(writing, want) {
+		t.Errorf("BlockTargets writes at %#v, want %#v", writing, want)
+	}
+	target := func(typ string) pmdoc.BlockTarget {
+		return pmdoc.BlockTarget{Types: []string{typ}, Document: "CORE-1/spec", Issue: "CORE-1"}
+	}
+	want := map[string]pmdoc.BlockTarget{
+		"CORE-1/spec#last":       target("callout"),
+		"CORE-1/spec#task":       target("plan_task"),
+		"CORE-1/spec#" + atBound: target("requirement"),
+	}
+	if !reflect.DeepEqual(found, want) {
+		t.Errorf("BlockTargets finds %#v, want %#v", found, want)
 	}
 }

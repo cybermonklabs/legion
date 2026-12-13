@@ -986,14 +986,14 @@ func (l *Layout) readChange(markdown string, runs []BlockRun, read func(index in
 	for _, run := range runs {
 		switch run.Edit {
 		case BlockKept:
-			for block := range run.Blocks {
-				if (old+block == 0) != (index+block == 0) {
-					moved, cause := l.movedFlags(markdown, read, old+block, index+block)
-					if cause != "" {
-						return spliceChange{}, cause
-					}
-					change.moved = append(change.moved, moved)
+			// Only a run's first block can stand first in one document and not in the other:
+			// every later block of the run stands past index 0 in both.
+			if run.Blocks > 0 && (old == 0) != (index == 0) {
+				moved, cause := l.movedFlags(markdown, read, old, index)
+				if cause != "" {
+					return spliceChange{}, cause
 				}
+				change.moved = append(change.moved, moved)
 			}
 			old, index = old+run.Blocks, index+run.Blocks
 		case BlockChanged, BlockInserted:
