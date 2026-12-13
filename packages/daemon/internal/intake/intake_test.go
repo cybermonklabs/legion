@@ -2005,9 +2005,11 @@ func migratedPool(t *testing.T) *pgxpool.Pool {
 
 type lockedBuffer = testlog.Buffer
 
-// Facts apply one at a time: the handlers read and rewrite whole records (an issue, the admission
-// slots that span trees), so a second fact running beside the first would act on what the first is
-// about to change and overwrite it. The second fact waits for the first to commit.
+// Exclusive facts apply one at a time: the handlers read and rewrite whole records (the admission
+// slots that span trees), so a second such fact running beside the first would act on what the
+// first is about to change and overwrite it. The second fact waits for the first to commit. The two
+// facts are controller ticks, which ScopeOf gives the exclusive barrier; Dispatch updates of two
+// issues run on their own keys (C3).
 func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -2037,13 +2039,13 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	defer letFirstFinish()
 	first := make(chan error, 1)
 	go func() {
-		_, err := ApplyFact(ctx, firstPool, "test", "first", DispatchIssue{Key: "LEGION-208"}, increment(read, release))
+		_, err := ApplyFact(ctx, firstPool, "test", "first", ControllerTick{}, increment(read, release))
 		first <- err
 	}()
 	<-read
 	second := make(chan error, 1)
 	go func() {
-		_, err := ApplyFact(ctx, secondPool, "test", "second", DispatchIssue{Key: "LEGION-209"}, increment(nil, nil))
+		_, err := ApplyFact(ctx, secondPool, "test", "second", ControllerTick{}, increment(nil, nil))
 		second <- err
 	}()
 	testwait.Eventually(t, "the second fact to wait for the first", func() bool {
