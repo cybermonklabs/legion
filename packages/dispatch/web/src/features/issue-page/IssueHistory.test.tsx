@@ -80,7 +80,6 @@ import { useHandoffFold } from "./HistoryHandoff";
 import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-landing";
 import { historyLogKey } from "./history-log";
 import { arriveInHistoryLog } from "./history-log-fixture";
-import * as historyModel from "./history-model";
 import { HISTORY_EXCLUDED_TYPES } from "./history-model";
 import { FIRST_SLICE } from "./history-paint";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
@@ -323,7 +322,6 @@ function SlicedHistory(
 }
 
 test("the busy history keeps its observers and reveals its whole first page in one commit", async () => {
-  const build = spyOn(historyModel, "buildHistory");
   const log = Promise.withResolvers<DispatchEvent[]>();
   const runs = Promise.withResolvers<IssueSteps>();
   const handoffs = Promise.withResolvers<HandoffSummary[]>();
@@ -334,9 +332,6 @@ test("the busy history keeps its observers and reveals its whole first page in o
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["comments", KEY], []);
-  queryClient.setQueryData(["issue-messages", KEY], []);
-  queryClient.setQueryData(["asks", KEY], []);
   const issue = { artifacts: [], key: KEY, last_seq: 2 } as unknown as IssueDetails;
   const commits: string[] = [];
   const draw = (waiting: boolean) => (
@@ -381,8 +376,6 @@ test("the busy history keeps its observers and reveals its whole first page in o
     expect(commits, "the handoffs answer redrew the busy place").toHaveLength(busyCommits);
     expect(screen.getByTestId("issue-history")).toBe(waiting);
     expect(drawnEntries()).toHaveLength(0);
-    expect(build, "the first model waited for the reveal commit").toHaveBeenCalled();
-    const builtWhileBusy = build.mock.calls.length;
     const observers = ["comments", "issue-messages", "asks"].map((name) =>
       queryClient
         .getQueryCache()
@@ -392,9 +385,6 @@ test("the busy history keeps its observers and reveals its whole first page in o
 
     view.rerender(draw(false));
     await waitFor(() => expect(drawnEntries()).toHaveLength(11));
-    expect(build.mock.calls.length, "revealing the prepared first page rebuilt its model").toBe(
-      builtWhileBusy
-    );
     expect(drawnEntries().map((entry) => entry.getAttribute("data-event-seq"))).toEqual(
       events.map((event) => String(event.seq))
     );
@@ -420,7 +410,6 @@ test("the busy history keeps its observers and reveals its whole first page in o
     view.unmount();
     queryClient.clear();
     restoreReads();
-    build.mockRestore();
   }
 });
 

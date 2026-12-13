@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
 import { NEAR_BAND } from "./clamp-measurer";
-import { HandoffBodyLoader, HandoffBodyReader } from "./handoff-body-loader";
+import { HandoffBodyLoader } from "./handoff-body-loader";
 
 /**
  * The handoff entries of one history within one screen of the view of the box Details scrolls in
@@ -135,7 +135,6 @@ class HandoffBand {
 
 export interface HandoffBodyReads {
   readonly loader: HandoffBodyLoader | undefined;
-  readonly reader: HandoffBodyReader;
   readonly watch: HandoffBand["watch"];
 }
 
@@ -152,7 +151,6 @@ export function useHandoffBodies(
   open: boolean
 ): { readonly band: HandoffBand; readonly value: HandoffBodyReads } {
   const client = useQueryClient();
-  const reader = useMemo(() => new HandoffBodyReader(client), [client]);
   const [held, setHeld] = useState(() => ({ band: new HandoffBand(), issue: issueKey }));
   let band = held.band;
   if (held.issue !== issueKey) {
@@ -170,6 +168,6 @@ export function useHandoffBodies(
       band.use(undefined);
     };
   }, [band, client, issueKey, open]);
-  const value = useMemo(() => ({ loader, reader, watch: band.watch }), [band, loader, reader]);
+  const value = useMemo(() => ({ loader, watch: band.watch }), [band, loader]);
   return { band, value };
 }

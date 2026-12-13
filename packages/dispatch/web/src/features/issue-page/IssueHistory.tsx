@@ -52,7 +52,7 @@ import {
 } from "./history-model";
 import { useHistoryPaint } from "./history-paint";
 import { comparePlaces, type HistoryPlace } from "./history-place";
-import type { HistoryReadOwner, HistoryReads } from "./history-reads";
+import type { HistoryReadOwner } from "./history-reads";
 import { HistoryTasks } from "./history-tasks";
 import { DetailsScrollBoxContext } from "./margin-slot";
 import { AdoptedRead } from "./opening-reads";
@@ -190,7 +190,7 @@ function HistoryEntries({
   const issueKey = issue.key;
   const queryClient = useQueryClient();
   const ready = open && !waiting;
-  const { handoffs, log, runs } = useSyncExternalStore(
+  const { handoffs, log, runs, unreadFrom } = useSyncExternalStore(
     ready ? owner.subscribe : noHistoryChanges,
     owner.getSnapshot
   );
@@ -292,89 +292,59 @@ function HistoryEntries({
   const writer = useOutlineWriter();
   const landing = writer?.landing?.in === "history" ? writer.landing : undefined;
   const reopenedFor = landing?.opensDetails === true ? landing.under?.id : undefined;
-  const earlyModel = item !== undefined || landing !== undefined;
+  // An address or writer landing needs the cached thread even before the first log page
+  // answers: the landing records the turns already present instead of ending for a missing
+  // thread. An ordinary opening can wait before building a model it cannot draw yet.
+  const buildsHistory =
+    ready &&
+    (item !== undefined || landing !== undefined || (log.data !== undefined && timelineAnswered));
+  // The day the reader is in, read every render so a midnight rollover moves the `Today` label;
+  // the model is rebuilt only when one of its reads changes.
   const today = dateKey(new Date().toISOString());
-  // The answer task prepares the model before the drawer can synchronously reveal it. Its
-  // cache depends on the reads' data, not on whether that reveal has happened.
-  const readModel = useMemo(() => {
-    let logData: HistoryReads["log"]["data"];
-    let runsData: HistoryReads["runs"]["data"];
-    let handoffsData: HistoryReads["handoffs"]["data"];
-    let boundary: string | undefined;
-    let prepared = false;
-    let days: readonly HistoryDay[] = EMPTY_DAYS;
-    return ({ log, runs, handoffs, unreadFrom }: HistoryReads): readonly HistoryDay[] => {
-      const timelineAnswered =
-        (runs.data !== undefined || runs.errorUpdateCount > 0) &&
-        (handoffs.data !== undefined || handoffs.errorUpdateCount > 0);
-      if (!earlyModel && (log.data === undefined || !timelineAnswered)) return EMPTY_DAYS;
-      if (
-        prepared &&
-        log.data === logData &&
-        runs.data === runsData &&
-        handoffs.data === handoffsData &&
-        unreadFrom === boundary
-      ) {
-        return days;
-      }
-      logData = log.data;
-      runsData = runs.data;
-      handoffsData = handoffs.data;
-      boundary = unreadFrom;
-      prepared = true;
-      const events = logData?.pages.flat() ?? [];
-      const loadedFrom = log.hasNextPage
-        ? events.reduce<(typeof events)[number] | undefined>(
-            (oldest, event) => (oldest === undefined || event.seq < oldest.seq ? event : oldest),
-            undefined
-          )?.created_at
-        : undefined;
-      const everyAsk = issueAsks(issue.open_asks, asks.data);
-      const refusesCheck = events.some(
-        (event) => event.type === "block.invalid" && event.payload.block_type === "check"
-      );
-      const answered = asks.data !== undefined && (!refusesCheck || results.data !== undefined);
-      days = buildHistory({
-        artifacts: issue.artifacts ?? [],
-        asks: everyAsk,
-        blocks: answered
-          ? historyBlocks(issueKey, everyAsk, results.data?.checks ?? [])
-          : undefined,
-        comments: comments.data,
-        events,
-        handoffs: handoffsData,
-        issueCreatedAt: issue.created_at,
-        lastReadSeq: visitMark,
-        ...(kept === undefined ? {} : { addressed: kept }),
-        ...(loadedFrom === undefined ? {} : { loadedFrom }),
-        messages: messages.data,
-        runs: runsData,
-        today,
-        ...(unreadFrom === undefined ? {} : { unreadFrom }),
-      });
-      return days;
-    };
+  const days = useMemo(() => {
+    if (!buildsHistory) return EMPTY_DAYS;
+    // The outline's own ask input (`tree-drafts.ts`), so no turn is in both or neither.
+    const everyAsk = issueAsks(issue.open_asks, asks.data);
+    // The blocks are known once every read they come from has answered: the asks read, and the
+    // results read where a line names a check's block. A read that failed before it answered
+    // holds no answer, so until it does no line says that a block is gone.
+    const answered = asks.data !== undefined && (!refusesCheck || results.data !== undefined);
+    return buildHistory({
+      artifacts: issue.artifacts ?? [],
+      asks: everyAsk,
+      blocks: answered ? historyBlocks(issueKey, everyAsk, results.data?.checks ?? []) : undefined,
+      comments: comments.data,
+      events,
+      handoffs: handoffs.data,
+      issueCreatedAt: issue.created_at,
+      lastReadSeq: visitMark,
+      ...(kept === undefined ? {} : { addressed: kept }),
+      ...(loadedFrom === undefined ? {} : { loadedFrom }),
+      messages: messages.data,
+      runs: runs.data,
+      today,
+      ...(unreadFrom === undefined ? {} : { unreadFrom }),
+    });
   }, [
     asks.data,
+    buildsHistory,
     comments.data,
-    earlyModel,
+    events,
+    handoffs.data,
     issue.artifacts,
     issue.created_at,
     issue.open_asks,
     issueKey,
     kept,
+    loadedFrom,
     messages.data,
+    refusesCheck,
     results.data,
+    runs.data,
     today,
+    unreadFrom,
     visitMark,
   ]);
-  useLayoutEffect(() => {
-    if (!open) return;
-    const prepare = () => readModel(owner.getSnapshot());
-    prepare();
-    return owner.subscribe(prepare);
-  }, [open, owner, readModel]);
-  const days = ready ? readModel(owner.getSnapshot()) : EMPTY_DAYS;
   // The key each run of uploads is drawn under, held from one render to the next by its files'
   // uploads (`runKeys`), so a run a newer upload joins is drawn on, not drawn anew, and so is the
   // newer part of a run that upload splits.
