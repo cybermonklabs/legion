@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parse, postprocess, preprocess } from "micromark";
+import { micromark, parse, postprocess, preprocess } from "micromark";
 import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
@@ -7,10 +7,28 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import {
   type Destination,
   keepsLaterBlocks,
+  keepsTypedBlocks,
   type MovedBlock,
   readsBack,
 } from "./textarea-list-readback";
 import { readEvents, type SourceEdit } from "./textarea-list-source";
+
+for (const [name, text, html] of [
+  [
+    "ordered list starting at two",
+    "    code\n\n2. word",
+    '<pre><code>code\n</code></pre>\n<ol start="2">\n<li>word</li>\n</ol>',
+  ],
+  [
+    "blank first item line",
+    "    code\n-\n  word",
+    "<pre><code>code\n</code></pre>\n<ul>\n<li>word</li>\n</ul>",
+  ],
+] as const) {
+  test(`indented code does not impose paragraph interruption rules on a following ${name}`, () => {
+    expect(micromark(text)).toBe(html);
+  });
+}
 
 type Events = ReturnType<typeof readEvents>["events"];
 
@@ -105,6 +123,17 @@ for (const [name, text, item, edits, keeps] of [
 ] satisfies readonly (readonly [string, string, number, readonly SourceEdit[], boolean])[]) {
   test(`the end-split read-back checks only later outside blocks: ${name}`, () => {
     expect(keepsLaterBlocks(text, edits, item)).toBe(keeps);
+  });
+}
+
+for (const [name, text, at, keeps] of [
+  ["inside existing words", "- a b", 4, false],
+  ["after an earlier paragraph line", "- a\n  b", 6, false],
+  ["at the start of strong words", "- **b**", 4, true],
+  ["at the start of linked words", "- [b](https://example.com)", 3, true],
+] as const) {
+  test(`typed words may join only a paragraph they begin: ${name}`, () => {
+    expect(keepsTypedBlocks(text, { end: at, start: at, text: "Zed" })).toBe(keeps);
   });
 }
 

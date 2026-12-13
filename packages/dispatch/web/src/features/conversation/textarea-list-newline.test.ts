@@ -94,6 +94,13 @@ for (const [id, before, caret, after, placed] of [
     15,
   ],
   ["marker-line-code", "- One\n\n      - \n- Two", 5, "- One\n\n      - \n- Two", 5],
+  [
+    "join-after-code-mid-word-control",
+    "- a\n\n      code\n  1) b c",
+    23,
+    "- a\n\n      code\n  1) b \n  2) c",
+    29,
+  ],
 ] as const) {
   test(`${id}: the newline key keeps the expected text and caret, and typing keeps code and HTML values`, () => {
     expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });

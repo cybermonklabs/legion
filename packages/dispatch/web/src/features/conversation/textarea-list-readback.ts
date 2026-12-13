@@ -1,7 +1,11 @@
+import { afterOpeners } from "./textarea-list-inline";
 import {
+  afterTaskBox,
   type Block,
   boxBlocks,
   lineStart,
+  markerAt,
+  markerLineBox,
   type SourceEdit,
   sourceLine,
 } from "./textarea-list-source";
@@ -42,15 +46,15 @@ export interface MovedBlock {
  *  in its line's indent; `end` is where it ends there. `holds` is whether it is an item or a quote,
  *  the blocks that hold others. `reading` is what it reads as wherever it stands: an item's kind,
  *  numbered or not, a quote's, and any other block's kind and words. `holder` is the item or quote
- *  it stands right in, undefined at the top level. `paragraph` is whether it is a paragraph, the
- *  one kind of block that words typed at a caret can join (`keepsTypedBlocks`). */
+ *  it stands right in, undefined at the top level. `wordsAt` is a paragraph's first content
+ *  position, past a task box and opening mark delimiters; undefined for any other block. */
 interface ReadBlock {
   readonly at: number;
   readonly end: number;
   readonly holds: boolean;
   readonly reading: string;
-  readonly paragraph: boolean;
   readonly holder: ReadBlock | undefined;
+  readonly wordsAt: number | undefined;
 }
 
 /** What `node`, a block that holds no other and starts at `start` in `text`, reads as wherever it
@@ -99,16 +103,31 @@ function outline(text: string): readonly ReadBlock[] | undefined {
       if (start === undefined || end === undefined) return false;
       if (node.type === "listItem" || node.type === "blockquote") {
         const reading = node.type === "listItem" ? `listItem ${numbered}` : node.type;
-        const block = { at: start, end, holder, holds: true, paragraph: false, reading };
+        const block = { at: start, end, holder, holds: true, reading, wordsAt: undefined };
         read.push(block);
         if (!visit(node.children, block, false)) return false;
       } else {
+        let wordsAt: number | undefined;
+        if (node.type === "paragraph") {
+          let words = start;
+          const head =
+            node === nodes[0] && holder !== undefined && holder.reading !== "blockquote"
+              ? markerAt(text, holder.at)
+              : undefined;
+          if (head !== undefined && start === head.at + head.token.length + head.padding.length) {
+            const box = markerLineBox(text, head, end > head.end);
+            if (box !== undefined) {
+              words = Math.max(start + box.length, afterTaskBox(text, start, end));
+            }
+          }
+          wordsAt = afterOpeners(text, node.children, words);
+        }
         read.push({
           at: start,
           end,
           holder,
           holds: false,
-          paragraph: node.type === "paragraph",
+          wordsAt,
           reading: leafReading(text, node, start),
         });
       }
@@ -283,16 +302,14 @@ export function keepsLaterBlocks(
  *  them, its text opening with them, so they start at its `start` in the typed text. A block keeps
  *  its identity by the source lines it stood on before the typing, so a block swallowed into the
  *  typed paragraph, or a later line that becomes the underline of the typed words' heading, no
- *  longer stands. Only a paragraph of the item or quote that holds the typed paragraph can be the
- *  one the words join: a lazy paragraph of another item that they swallow changes the item it
- *  belongs to. */
+ *  longer stands. The typed words must begin their paragraph's content. They may join only a
+ *  paragraph of the same item or quote whose content starts at or after the caret before typing:
+ *  a paragraph already begun before the caret is not theirs to change. */
 export function keepsTypedBlocks(text: string, typing: SourceEdit): boolean {
   const plan = readPlan(text, [typing]);
   if (plan === undefined) return false;
   const { after, before, match, place } = plan;
-  const typed = after.find(
-    (block) => block.paragraph && block.at <= typing.start && typing.start < block.end
-  );
+  const typed = after.find((block) => block.wordsAt === typing.start);
   const images = new Map<ReadBlock, ReadBlock>();
   const taken = new Set<ReadBlock>();
   let joined = false;
@@ -303,7 +320,8 @@ export function keepsTypedBlocks(text: string, typing: SourceEdit): boolean {
     if (
       !joined &&
       typed !== undefined &&
-      block.paragraph &&
+      block.wordsAt !== undefined &&
+      block.wordsAt >= typing.start &&
       typed.holder === holder &&
       typed.at <= at &&
       at < typed.end
