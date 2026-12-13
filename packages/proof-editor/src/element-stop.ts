@@ -40,6 +40,8 @@ interface OpenTable {
   readonly header: boolean;
   rows: number;
   rowLine: boolean;
+  bodyRows: number;
+  written: number;
 }
 
 type CountBlock = (kind: string, at: number, units: number, parser?: ParseContext) => void;
@@ -76,9 +78,10 @@ export function weighing<T>(
   const reached = new Map<string, number>();
   const inlineCounts = new WeakMap<GuardContext, InlineCount>();
   let table: OpenTable | undefined;
-  // Goldmark's guard held every node a write's parses made against twice its limit, so a read
-  // late in a write starts from the nodes the write's earlier reads made, not from what its
-  // weight has left.
+  let padding = 0;
+  // The guard bounds the parse work of the whole write: the nodes all its parses make stay within
+  // twice its limit, so a read late in a write starts from the nodes its earlier reads made, not
+  // from what its weight has left.
   const guard = 2 * budget.limit - budget.nodes;
   const stop = (
     at: number,
@@ -107,12 +110,17 @@ export function weighing<T>(
     else inlines += units;
     if (blocks + inlines > guard) stop(at, phase, 0, reReadWhole);
   };
-  // Goldmark's table transformer charges every row, the head's included, at the delimiter row's
-  // width when the table's paragraph closes, after each of its lines was charged.
+  // A table counts every row, the head's included, at the delimiter row's width once it ends,
+  // after each of its lines was charged, since the service pads each short row to that width. A
+  // table whose padding takes the write past the cells its tables may add counts no more: the
+  // service refuses that padding (WriteBudget.add in pmdoc) before it makes one of those cells,
+  // and every later table's with it, unless the guard stops the parse first.
   const closeTable = (): void => {
     if (table === undefined) return;
-    const { at, width, header, rows } = table;
+    const { at, width, header, rows, bodyRows, written } = table;
     table = undefined;
+    padding += (bodyRows + 1) * width - written;
+    if (padding > budget.padding) return;
     const charged = rows + (header ? 1 : 0);
     const passing = Math.floor((guard - blocks - inlines) / width);
     if (passing < charged) {
@@ -144,11 +152,21 @@ export function weighing<T>(
         charge("block", at, 1);
         break;
       case "tableHead":
-        table = { at, width: units, header: at >= from, rows: 0, rowLine: true };
+        table = {
+          at,
+          width: units,
+          header: at >= from,
+          rows: 0,
+          rowLine: true,
+          bodyRows: 0,
+          written: units,
+        };
         break;
       case "tableRow":
         if (table === undefined) break;
         if (at >= from) table.rows++;
+        table.bodyRows++;
+        table.written += Math.min(units, table.width);
         table.rowLine = true;
         break;
       case "flowEnd":

@@ -224,17 +224,18 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	// with the bytes the server wrote ahead of the caller's markdown weighing nothing.
 	counting := options.budget != nil && options.budget.elements.limit > 0
 	if counting || options.measure {
-		remaining, limit, nodes := measuredElements, measuredElements, 0
+		remaining, limit, nodes, padding := measuredElements, measuredElements, 0, measuredElements
 		if counting {
 			remaining = options.budget.elements.limit - options.budget.elements.made
 			limit = options.budget.elements.limit
 			nodes = options.budget.elements.nodes
+			padding = options.budget.limit - options.budget.cells
 		}
 		server := options.at.server
 		if inserted >= 0 && server > inserted {
 			server++
 		}
-		policy.Elements = &mdengine.ElementBudget{Remaining: remaining, Server: server, Limit: limit, Nodes: nodes}
+		policy.Elements = &mdengine.ElementBudget{Remaining: remaining, Server: server, Limit: limit, Nodes: nodes, Padding: padding}
 	}
 	e, err := engine()
 	if err != nil {
@@ -486,16 +487,18 @@ type tableShape struct {
 
 // chargeTablePadding spends budget on the cells padding each table's short rows would add, every
 // table's in document order, so a table past the budget is refused (ErrTablePadding) before this
-// package builds the tree or pads one row. A table with no body row holds the one empty row the
-// engine reads it with, which no budget pays for.
+// package builds the tree or pads one row. Every later table is past the budget too, and the
+// refusal answered is the last one's, whose count of tables and cells holds all of them. A table
+// with no body row holds the one empty row the engine reads it with, which no budget pays for.
 func chargeTablePadding(node *tableShape, budget *WriteBudget) error {
 	if node.Type != "table" {
+		var refused error
 		for index := range node.Content {
 			if err := chargeTablePadding(&node.Content[index], budget); err != nil {
-				return err
+				refused = err
 			}
 		}
-		return nil
+		return refused
 	}
 	if len(node.Content) == 0 {
 		return nil

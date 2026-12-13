@@ -140,12 +140,16 @@ type ReadPolicy struct {
 
 // ElementBudget is how many elements a read may make, how many bytes its Markdown opens with that
 // the server wrote ahead of the caller's text (which make none), the write's whole element limit,
-// and how many nodes the write's earlier parses already counted against the parse guard.
+// how many nodes the write's earlier parses already counted against the parse guard, and how many
+// empty cells the write's tables may still add to their short rows. A table whose padding passes
+// Padding counts nothing toward the guard, so pmdoc's padding refusal names it unless the guard
+// stops the parse elsewhere.
 type ElementBudget struct {
 	Remaining int `json:"remaining"`
 	Server    int `json:"server"`
 	Limit     int `json:"limit"`
 	Nodes     int `json:"nodes"`
+	Padding   int `json:"padding"`
 }
 
 // BlockSpan is where the block at Path, the child indices from the document down to it, stands

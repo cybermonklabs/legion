@@ -850,7 +850,7 @@ async function serviceAnswers(changed: Document[]): Promise<Map<string, string>>
     typedBlocks: "strict",
     mintIds: false,
     // MaxDocumentElements in packages/envoy/internal/dispatch/pmdoc/elements.go: one write's.
-    elements: { remaining: 65_536, server: 0, limit: 65_536, nodes: 0 },
+    elements: { remaining: 65_536, server: 0, limit: 65_536, nodes: 0, padding: 10_000 },
   } as const;
   const answers = new Map<string, string>();
   for (const { label, body } of changed) {
