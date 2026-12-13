@@ -39,21 +39,16 @@ Profile and measured-placement gates still apply.
 The quality report's tools write the tree they read: on a change that reaches the dashboard's
 composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans
 and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs
-`bun install --frozen-lockfile` and builds packages/contracts.
-In the job's checkout, which
+`bun install --frozen-lockfile` and builds packages/contracts. In the job's checkout, which
 `tools/quality/cmd/quality/report.go#headTree` takes for the head side when HEAD is the head, as on
 a pull request, those writes would race the pooled required checks and the Bazel steps that read
 the checkout: the Bazel graph's `glob(["**"])` of each package's `all_files` reads every file under
-`packages/dispatch`, `packages/dispatch/.tsbuild/` among them once it exists.
-So the plain step
+`packages/dispatch`, `packages/dispatch/.tsbuild/` among them once it exists. So the plain step
 `quality-head` makes a worktree of HEAD under `$RUNNER_TEMP/quality-head` before the report is
-queued, and the report reads it through `--repo`.
-The report takes the worktree for the head, since
+queued, and the report reads it through `--repo`. The report takes the worktree for the head, since
 its HEAD is the head, and reads its base, the head's first parent, from the object store the two
-trees share.
-The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
-reads.
-The cost is the worktree's checkout of the tree, in that step, and, when tsc,
+trees share. The step writes the worktree and `.git/worktrees/quality-head`, which no pooled command
+reads. The cost is the worktree's checkout of the tree, in that step, and, when tsc,
 dependency-cruiser or Knip run, an install into the worktree, in the report's pool.
 When tsc runs, it also copies each prepared side, including installed dependencies, into a sibling
 twin (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`).
