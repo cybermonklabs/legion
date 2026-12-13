@@ -8,7 +8,14 @@ Missing groups, labels, terminal results or run/head identity refuse the proof; 
 The same artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
 The retained `test.log` and `test.xml` of a reused result describe the earlier execution, not work done by this job.
 Only Go results executed in this invocation become test2json `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, beside `cpu/` in the CPU record jobs.
-Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000.
+This is the execution stream, which the job's `go-test-events-<job id>` artifact carries where the job uploads one.
+The CPU record reads it where the job keeps one.
+A reused Go result is converted from its retained `test.log` in the same way, into a file of the same name under `$RUNNER_TEMP/go-test-reused/`, outside that stream and outside the artifact.
+The job's `.github/actions/dispatch-results` step reads both directories, since a build tool's reuse of an unchanged run counts as a run of its test at the commit, so the checks of a reused test get their results.
+Each result goes to only one directory, so the step reads no run twice.
+A reused result whose `test.log` is not on disk prints a warning and gets no file, and then the results step writes no result for the checks of its test.
+A leg with no Go test target writes no `*.jsonl`.
+Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000, or test2json's own for a reused result whose BEP gives no duration.
 Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.
 The CPU wrapper does not run on a cache hit, so a reused pass contributes no execution events and no CPU seconds to this run.
 Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU record jobs, and any standalone `go test` script), those files hold one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
@@ -42,7 +49,6 @@ Otherwise it keeps the record in a directory it names at the end.
 `.github/scripts/go_cpu_record.py` reads only the artifact's top-level `*.jsonl` files, so it does not count these samples as additional job runs.
 `bazel/coverage-list.py` walks subdirectories with `rglob("*.jsonl")`, so `--from-run` sees the samples under `quoted-path-control/samples/`.
 Do not flatten these records into the top level: the three forcing samples repeat the job's unit tests, which `.github/scripts/go_cpu_record.py` must not count again.
-`.github/scripts/ci_workflow_rules.py` (rule 18 of `check-workflow-files.sh`) checks the `go test` lines of any job that runs the results action.
 The `gotestsum` and `gotestsum-aarch64` rows of `.github/ci-tools.yaml` pin gotestsum, installed by `.github/actions/install-gotestsum`, which the tool-fallback jobs run (`.github/workflows/ci-job-tool-fallback.yaml` and `ci-job-tool-fallback-arm.yaml`).
 On a Linux workstation, download the release tarball from `primary` in the row for your architecture: `gotestsum` for x86_64 or `gotestsum-aarch64` for arm64.
 Run `sha256sum` on the entire tarball and compare its output with the row's `digest`.

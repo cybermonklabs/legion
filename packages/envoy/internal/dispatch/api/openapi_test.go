@@ -239,11 +239,13 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 	})
 }
 
-// A status that answers a richer refusal (routeShape.Refusals) is answered with writeError's plain
-// body too, by the same handler: an issue PATCH answers 409 ISSUE_CHANGED and ISSUE_CLOSED beside
-// 409 FOREIGN_CHILD_OPEN. The default answer covers only the statuses the document does not name,
-// so such a status must name the plain body itself, beside the rich one, and must not require a
-// body to match exactly one of them, since the rich body carries code and error as well.
+// A status that answers a richer refusal (apiRoute.richRefusals: routeShape.Refusals, the
+// decoder's 400 of an undeclared query key and the 409 ID_AMBIGUOUS of an id written short) is
+// answered with writeError's plain body too, by the same handler: an issue PATCH answers 409
+// ISSUE_CHANGED and ISSUE_CLOSED beside 409 FOREIGN_CHILD_OPEN. The default answer covers only the
+// statuses the document does not name, so such a status must name the plain body itself, beside
+// the rich one, and must not require a body to match exactly one of them, since the rich body
+// carries code and error as well.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	// Each version's routes are read in its own document.
@@ -257,7 +259,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		paths := documents[route.Version]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
-		for _, refusal := range shape.Refusals {
+		for _, refusal := range route.richRefusals(shape) {
 			status := fmt.Sprint(refusal.Status)
 			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
 			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)

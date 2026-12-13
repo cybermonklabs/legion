@@ -631,6 +631,29 @@ export const DOCUMENT_TEXT_GLUE = {
   refusal: namedRefusal("document-text glue"),
 } as const satisfies Glue;
 
+/** The mounted route's repeated-query policy: call the checkout's own middleware with its
+ *  selected route and decoder, or refuse nothing where that checkout declares no policy. */
+export const REPEATED_QUERY_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_repeated_query.go",
+  declarations: {
+    "server.refuseRepeatedQueryKeys": linesOf(
+      /^func \((?:[^\s*()]+ )?\*?server\) refuseRepeatedQueryKeys\(.*$/gm
+    ),
+  },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-repeated-query.go",
+      declares: {
+        "server.refuseRepeatedQueryKeys":
+          /^func \(\w+ \*server\) refuseRepeatedQueryKeys\(\w+ apiRoute, \w+ \*v2Decoder, \w+ http\.HandlerFunc\) http\.HandlerFunc/,
+      },
+    },
+    undeclared: { source: "dispatch-blocks-api-without-repeated-query.go", declares: {} },
+  },
+  refusal: namedRefusal("repeated-query glue"),
+} as const satisfies Glue;
+
 /** The block-id glue, the program's read and write of a node's block id
  *  (pmdoc.SkillScenariosBlockID and SkillScenariosSetBlockID, which dispatch-blocks.go and
  *  dispatch-blocks-docs.go call), by how a commit's pmdoc package declares Attrs:
@@ -715,6 +738,7 @@ type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
+type RepeatedQueryGlue = SourceOf<typeof REPEATED_QUERY_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
 
@@ -798,6 +822,15 @@ export function documentTextGlue(
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
 }
 
+/** The repeated-query glue form chosen by the served api package's declarations. */
+export function repeatedQueryGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module))
+): RepeatedQueryGlue {
+  return formSource(REPEATED_QUERY_GLUE, module, commit, api);
+}
+
 /** The form of the block-id glue (BLOCK_ID_GLUE) `module` at `commit` takes, whose pmdoc
  *  package's code is `pmdoc`. */
 export function blockIdGlue(
@@ -832,6 +865,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
   DOCUMENT_TEXT_GLUE,
+  REPEATED_QUERY_GLUE,
   BLOCK_ID_GLUE,
   COVERAGE_GLUE,
 ];
@@ -854,6 +888,7 @@ export type ParserBuildForms = {
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
   documentTextGlue: DocumentTextGlue;
+  repeatedQueryGlue: RepeatedQueryGlue;
   blockIdGlue: BlockIdGlue;
   coverageGlue: CoverageGlue;
 };
@@ -899,6 +934,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
       blankUploadGlue: blankUploadGlue(module, commit, code.api),
       documentTextGlue: documentTextGlue(module, commit, code.api),
+      repeatedQueryGlue: repeatedQueryGlue(module, commit, code.api),
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
     },
@@ -930,6 +966,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
+    placed(REPEATED_QUERY_GLUE.placed, forms.repeatedQueryGlue),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
   ]);

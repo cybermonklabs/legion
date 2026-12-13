@@ -141,6 +141,9 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read and created from 16", name, attribute, declared, kind)
 		}
 	}
+	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != 18 {
+		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 18", issue, declared)
+	}
 
 	types := map[string][]storeAttributeRead{}
 	for _, typ := range read.StoreTypes {

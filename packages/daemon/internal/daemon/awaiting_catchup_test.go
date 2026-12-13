@@ -641,7 +641,8 @@ func TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch(t *testing.T) {
 }
 
 // boundedCatchUpEvents holds event-window reads until their contexts end, after the independent
-// approval read has returned its configured refusal. arrived observes each held read.
+// approval read has returned its configured refusal, and so each page read of the catch-up of check
+// states (EventsPage). arrived observes each held read.
 type boundedCatchUpEvents struct {
 	refusingEvents
 	arrived chan struct{}
@@ -669,13 +670,29 @@ func (d *boundedCatchUpEvents) EventsAfter(ctx context.Context, key string, afte
 	return nil, ctx.Err()
 }
 
+// EventsPage holds a page read of the catch-up of check states as EventsAfter holds the event
+// window, and at its end returns refusal, where it is set, as a TLS failure of Dispatch's transport
+// met as the read's deadline passed.
+func (d *boundedCatchUpEvents) EventsPage(ctx context.Context, key string, _ int64) (dispatch.EventPage, error) {
+	select {
+	case d.arrived <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	if d.refusal != nil {
+		return dispatch.EventPage{}, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+	}
+	return dispatch.EventPage{}, ctx.Err()
+}
+
 func (d *boundedCatchUpEvents) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 	d.approvalReads++
 	return d.refusingEvents.Approval(ctx, artifactID)
 }
 
 // boundedCatchUpRig holds one root whose event-window read waits on its context, with a gate
-// whose independent approval read returns approval when it is set.
+// whose independent approval read returns approval when it is set. The catch-up of check states
+// reads the same root's log, and its page read waits on its context too.
 func boundedCatchUpRig(t *testing.T, approval error, log *slog.Logger) (*workflowRuntime, *boundedCatchUpEvents) {
 	t.Helper()
 	client := &boundedCatchUpEvents{arrived: make(chan struct{}, 1)}
@@ -762,6 +779,83 @@ func TestCatchUpAttemptRetriesOnlyItsOwnBound(t *testing.T) {
 			}
 			if held := w.admission.CatchUpHeld(); !slices.Equal(held, []string{"CAPTURE-2"}) {
 				t.Fatalf("roots still held = %v, want CAPTURE-2", held)
+			}
+		})
+	}
+}
+
+// The catch-up of check states classifies its attempt's own bound as the roots' catch-up does
+// (catchUpAttemptOf). It reads the log of the rig's root, which is not done and does not linger,
+// and the stand-in holds that page read until the read's context ends. When the attempt's own
+// deadline passes there while the daemon runs, the attempt fails as transient, a
+// *dispatch.TransientError that dispatch.Unreachable reads as Dispatch not answering, so the boot's
+// readiness retry runs it again and it reads on from the pages it applied. A TLS refusal joined
+// with that deadline is returned unchanged, and refuses the boot; the daemon's own deadline is
+// returned as it is, not transient. Control: with the probe's attempt the bare catchUpCheckStates,
+// as the boot ran it before checkStatesAttempt, the attempt's own bound returns the bare deadline,
+// for which dispatch.Unreachable is false, and readinessAttempt returns it as a refusal that stops
+// the boot.
+func TestCheckStatesAttemptRetriesOnlyItsOwnBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		tls            bool
+		parentDeadline bool
+	}{
+		{name: "its own bound"},
+		{name: "a TLS refusal joined with its own deadline", tls: true},
+		{name: "its parent's bound", parentDeadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client := boundedCatchUpRig(t, nil, quietLogger())
+			if tc.tls {
+				client.refusal = dispatchTLSAlert()
+			}
+			parent := testwait.Context(t)
+			var attempt context.Context
+			var pass func(error)
+			var cancelAttempt context.CancelFunc
+			if tc.parentDeadline {
+				var cancelParent context.CancelFunc
+				parent, pass, cancelParent = testwait.StandInDeadline(parent)
+				defer cancelParent()
+				attempt, cancelAttempt = context.WithCancel(parent)
+			} else {
+				attempt, pass, cancelAttempt = testwait.StandInDeadline(parent)
+			}
+			defer cancelAttempt()
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				select {
+				case <-client.arrived:
+					pass(nil)
+				case <-attempt.Done():
+				}
+			}()
+			err := w.checkStatesAttempt(parent)(attempt)
+			cancelAttempt()
+			<-ended
+			var transient *dispatch.TransientError
+			switch {
+			case tc.parentDeadline:
+				if !errors.Is(parent.Err(), context.DeadlineExceeded) ||
+					!errors.Is(err, context.DeadlineExceeded) || dispatch.Unreachable(err) || errors.As(err, &transient) {
+					t.Fatalf("check-states catch-up error = %v with parent error %v, want the parent's deadline, not a transient", err, parent.Err())
+				}
+			case tc.tls:
+				if !dispatch.TransportRefusal(err) || dispatch.Unreachable(err) || !errors.Is(err, client.refusal) ||
+					!errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transient) {
+					t.Fatalf("check-states catch-up error = %v, want the TLS refusal joined with the deadline, unchanged and not marked transient", err)
+				}
+			default:
+				if !dispatch.Unreachable(err) || !errors.As(err, &transient) || !errors.Is(err, context.DeadlineExceeded) ||
+					!strings.Contains(err.Error(), "the catch-up attempt reached its own bound while the daemon runs") {
+					t.Fatalf("check-states catch-up error = %v, want the attempt's own bound marked transient", err)
+				}
+			}
+			if !tc.parentDeadline && parent.Err() != nil {
+				t.Fatalf("the daemon's context ended: %v", parent.Err())
 			}
 		})
 	}

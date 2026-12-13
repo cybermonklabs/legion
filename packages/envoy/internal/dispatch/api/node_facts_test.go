@@ -258,8 +258,12 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	parentIssue := createSpecIssue(t, handler, "CORE", "Parent spec.\n")
 	child := createChildIssue(t, handler, "CORE", parentIssue.Key, "Child spec paragraph.\n\nSecond paragraph.\n")
 	parentRef, childRef, specRef := "dispatch://"+parentIssue.Key, "dispatch://"+child.Key, "dispatch://"+child.Key+"/spec"
-	ofChild := &model.NodeParent{Kind: "issue", ID: child.Key, Ref: childRef}
-	ofSpec := &model.NodeParent{Kind: "artifact", ID: child.PrimaryArtifactID, Ref: specRef}
+	// An issue's text belongs to no document, so an issue parent names none; a document parent
+	// names itself; an item parent names the document its own text resolves against for alice.
+	namesNone := model.NamedDocumentOf(model.TextScope{Named: true})
+	namesSpec := model.NamedDocumentOf(model.TextScope{Named: true, Document: child.PrimaryArtifactID})
+	ofChild := &model.NodeParent{Kind: "issue", ID: child.Key, Ref: childRef, NamedDocument: namesNone}
+	ofSpec := &model.NodeParent{Kind: "artifact", ID: child.PrimaryArtifactID, Ref: specRef, NamedDocument: namesSpec}
 
 	issueRequest := func(path string, body map[string]any) *httptest.ResponseRecorder {
 		return created(t, "POST "+path, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+child.Key+path, body, "alice"))
@@ -348,8 +352,10 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	specMadeAt := artifactCreatedAt(t, database, child.PrimaryArtifactID)
 	specChangedAt := versionOf(t, database, child.PrimaryArtifactID, specV2.Number).CreatedAt
 	designChangedAt := versionOf(t, database, design.ID, 2).CreatedAt
-	ofHead := &model.NodeParent{Kind: "comment", ID: anchored.ID, Ref: childRef + "/comment/" + anchored.ID}
-	ofDesign := &model.NodeParent{Kind: "artifact", ID: design.ID, Ref: designRef}
+	// The head comment is anchored on the spec, so the spec is its document.
+	ofHead := &model.NodeParent{Kind: "comment", ID: anchored.ID, Ref: childRef + "/comment/" + anchored.ID, NamedDocument: namesSpec}
+	ofDesign := &model.NodeParent{Kind: "artifact", ID: design.ID, Ref: designRef,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: design.ID})}
 	itemRef := func(kind, id string) string { return childRef + "/" + kind + "/" + id }
 	unchanged := func(by []string, at time.Time, parent *model.NodeParent, version *int) nodeFacts {
 		return nodeFacts{MadeBy: by, MadeAt: &at, ChangedBy: by, ChangedAt: &at, Parent: parent, ParentVersion: version}
@@ -363,16 +369,17 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 		want      nodeFacts
 	}{
 		{"issue P", parentRef, unchanged(alice, parentIssue.CreatedAt, nil, nil)},
-		{"issue C", childRef, nodeFacts{MadeBy: alice, MadeAt: &child.CreatedAt, ChangedBy: bob, ChangedAt: &renamedAt, Parent: &model.NodeParent{Kind: "issue", ID: parentIssue.Key, Ref: parentRef}}},
+		{"issue C", childRef, nodeFacts{MadeBy: alice, MadeAt: &child.CreatedAt, ChangedBy: bob, ChangedAt: &renamedAt, Parent: &model.NodeParent{Kind: "issue", ID: parentIssue.Key, Ref: parentRef, NamedDocument: namesNone}}},
 		{"C's spec", specRef, nodeFacts{MadeBy: alice, MadeAt: &specMadeAt, ChangedBy: alice, ChangedAt: &specChangedAt, Parent: ofChild}},
 		{"the anchored comment", itemRef("comment", anchored.ID), unchanged(alice, anchored.CreatedAt, ofSpec, new(1))},
 		{"the reply", itemRef("comment", reply.ID), unchanged(alice, reply.CreatedAt, ofHead, nil)},
 		{"the reply to the reply", itemRef("comment", replyToReply.ID), unchanged(alice, replyToReply.CreatedAt, ofHead, nil)},
 		{"the ask on C", itemRef("ask", ask.ID), unchanged(session, ask.CreatedAt, ofChild, nil)},
-		{"the comment in the ask's thread", itemRef("comment", inThread.ID), unchanged(alice, inThread.CreatedAt, &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: itemRef("ask", ask.ID)}, nil)},
+		// An ask on the issue with no anchor, and a message of the issue, resolve against its spec.
+		{"the comment in the ask's thread", itemRef("comment", inThread.ID), unchanged(alice, inThread.CreatedAt, &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: itemRef("ask", ask.ID), NamedDocument: namesSpec}, nil)},
 		{"the anchored ask", itemRef("ask", anchoredAsk.ID), unchanged(alice, anchoredAsk.CreatedAt, ofSpec, new(1))},
 		{"the message", itemRef("message", message.ID), unchanged(alice, message.CreatedAt, ofChild, nil)},
-		{"the reply message", itemRef("message", replyMessage.ID), unchanged(alice, replyMessage.CreatedAt, &model.NodeParent{Kind: "message", ID: message.ID, Ref: itemRef("message", message.ID)}, nil)},
+		{"the reply message", itemRef("message", replyMessage.ID), unchanged(alice, replyMessage.CreatedAt, &model.NodeParent{Kind: "message", ID: message.ID, Ref: itemRef("message", message.ID), NamedDocument: namesSpec}, nil)},
 		{"the file", childRef + "/artifact/" + file.Slug, nodeFacts{MadeBy: alice, MadeAt: &file.CreatedAt, ChangedBy: alice, ChangedAt: new(versionOf(t, database, file.ID, 1).CreatedAt), Parent: ofChild}},
 		{"the image", childRef + "/artifact/" + image.Slug, nodeFacts{MadeBy: alice, MadeAt: &image.CreatedAt, ChangedBy: alice, ChangedAt: new(versionOf(t, database, image.ID, 1).CreatedAt), Parent: ofChild}},
 		{"the approval request", itemRef("ask", approval.ID), unchanged(session, approval.CreatedAt, ofSpec, new(2))},
@@ -381,11 +388,11 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 		{"the project document's ask", designRef + "/ask/" + designAsk.ID, unchanged(alice, designAsk.CreatedAt, ofDesign, new(2))},
 		{"the conversation's file", "dispatch://agent/" + conversation + "/artifact/photo-png", nodeFacts{
 			MadeBy: []string{"session:" + conversation}, MadeAt: &photoMadeAt, ChangedBy: []string{"session:" + conversation},
-			ChangedAt: new(versionOf(t, database, photoID, 1).CreatedAt), Parent: &model.NodeParent{Kind: "session", ID: conversation},
+			ChangedAt: new(versionOf(t, database, photoID, 1).CreatedAt), Parent: &model.NodeParent{Kind: "session", ID: conversation, NamedDocument: namesNone},
 		}},
 		{"component web", "dispatch://CORE/component/web", nodeFacts{
 			MadeBy: nobody, MadeAt: &webMade, ChangedBy: nobody, ChangedAt: &webChanged,
-			Parent: &model.NodeParent{Kind: "component", ID: "CORE/platform", Ref: "dispatch://CORE/component/platform"},
+			Parent: &model.NodeParent{Kind: "component", ID: "CORE/platform", Ref: "dispatch://CORE/component/platform", NamedDocument: namesNone},
 		}},
 		{"component platform", "dispatch://CORE/component/platform", nodeFacts{MadeBy: nobody, ChangedBy: nobody}},
 		{"component orphan", "dispatch://CORE/component/orphan", nodeFacts{MadeBy: nobody, ChangedBy: nobody}},
@@ -499,8 +506,10 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
 	issueRef, specRef := "dispatch://"+issue.Key, "dispatch://"+issue.Key+"/spec"
 	otherRef := specRef + "#b-" + blockIDsByText(t, handler, issue.PrimaryArtifactID)["Other paragraph."]
-	ofIssue := &model.NodeParent{Kind: "issue", ID: issue.Key, Ref: issueRef}
-	ofSpec := &model.NodeParent{Kind: "artifact", ID: issue.PrimaryArtifactID, Ref: specRef}
+	// An issue parent names no document; the spec names itself.
+	ofIssue := &model.NodeParent{Kind: "issue", ID: issue.Key, Ref: issueRef, NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true})}
+	ofSpec := &model.NodeParent{Kind: "artifact", ID: issue.PrimaryArtifactID, Ref: specRef,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
 
 	// editedAsk opens an ask as the session and rewords it as alice, checking its facts before and
 	// after; it returns the ask's id, the edit's edited_at and the ask's facts after the edit.
@@ -558,7 +567,9 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	// edit, as an edited comment's is, and not the moment it was sent.
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message.\n\nIts second paragraph."}, "alice")
 	messageRef := issueRef + "/message/" + message.ID
-	ofMessage := &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef}
+	// A message of the issue resolves against the issue's spec, so its blocks' parent names it.
+	ofMessage := &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
 	requireMessageFacts(t, "the message as sent", readNode(t, handler, messageRef),
 		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofIssue})
 	// messageBlockRefs is the reference to each current block of the message, by its text.
@@ -718,7 +729,7 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	requireIndexedAt(t, database, spec, 3)
 
 	v2At, v3At := versionOf(t, database, spec, 2).CreatedAt, versionOf(t, database, spec, 3).CreatedAt
-	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: specRef}
+	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: specRef, NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: spec})}
 	ids := blockIDsByText(t, handler, spec)
 	for _, test := range []struct {
 		paragraph string
@@ -754,7 +765,8 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
 	spec := issue.PrimaryArtifactID
-	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: "dispatch://" + issue.Key + "/spec"}
+	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: "dispatch://" + issue.Key + "/spec",
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: spec})}
 	v2 := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it now."}})
 	v1At, v2At := versionOf(t, database, spec, 1).CreatedAt, versionOf(t, database, spec, v2.Number).CreatedAt
 
@@ -841,7 +853,8 @@ func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 	want := func(what string) {
 		t.Helper()
 		node := readNode(t, handler, askRef)
-		if !reflect.DeepEqual(node.Parent, &model.NodeParent{Kind: "artifact", ID: spec, Ref: specRef}) || node.ParentVersion == nil || *node.ParentVersion != added.Number {
+		if !reflect.DeepEqual(node.Parent, &model.NodeParent{Kind: "artifact", ID: spec, Ref: specRef,
+			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: spec})}) || node.ParentVersion == nil || *node.ParentVersion != added.Number {
 			t.Fatalf("%s: the block ask's parent = %s, want the spec at version %d", what, factsOf(node), added.Number)
 		}
 	}
