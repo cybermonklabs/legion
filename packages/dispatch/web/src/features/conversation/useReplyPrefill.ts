@@ -16,6 +16,9 @@ interface ReplyPrefillInput {
   readonly previousBody: RefObject<string>;
   readonly previousReplyRef: RefObject<string | undefined>;
   readonly replaceDraft: (draft: Draft) => void;
+  /** The host drew `replyTo` again from a held send as it mounted (`MentionComposer`'s
+   *  `replyKept`): shown, with no focus taken for it. */
+  readonly replyKept: boolean;
   readonly replySeedsRef: RefObject<readonly SeededMention[]>;
   readonly replyTo: ReplyTarget | null;
   readonly standing: boolean;
@@ -31,6 +34,7 @@ export function useReplyPrefill({
   previousBody,
   previousReplyRef,
   replaceDraft,
+  replyKept,
   replySeedsRef,
   replyTo,
   standing,
@@ -49,9 +53,11 @@ export function useReplyPrefill({
     const movedFrom = previousReplyRef.current;
     previousReplyRef.current = replyTo.id;
     // A standing box never takes the focus for its own target: nobody asked for it, and the
-    // Inbox column mounts one for every row the reader steps onto.
+    // Inbox column mounts one for every row the reader steps onto. Nor does a reply its host drew
+    // again from a held send (`replyKept`): the Reply that asked for the focus has ended, and the
+    // module doc of `components/focus-place.ts` states the rule.
     const takeFocus = () => {
-      if (!standing) field.current?.textarea()?.focus();
+      if (!standing && !replyKept) field.current?.textarea()?.focus();
     };
     // A Quote reply that names this reply over what the reader has written keeps that too: its
     // quote goes at the end of it (`useQuoteIntake`, after this hook).
@@ -92,6 +98,7 @@ export function useReplyPrefill({
     previousBody,
     previousReplyRef,
     replaceDraft,
+    replyKept,
     replySeedsRef,
     replyTo,
     standing,

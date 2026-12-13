@@ -35,6 +35,7 @@ import (
 // The tests that read GET /auth/whoami's event_head off a real event log open a database of their
 // own (storetest.Open); the rest of this package's tests hold none.
 func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
 }

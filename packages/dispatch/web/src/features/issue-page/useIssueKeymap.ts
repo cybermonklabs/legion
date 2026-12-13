@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -7,6 +8,7 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
+import { FAILED_READ_RETRY } from "./tree-focus";
 
 /**
  * The parts of the page a chord brings the reader to, by the mark the page draws each one
@@ -56,10 +58,16 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
  * element is not drawn yet either, and a hidden control takes no focus. A page that draws no
  * such part leaves the focus where it was.
  */
-function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
+function reachPart(
+  part: keyof typeof PARTS,
+  landing: AbortController,
+  left = DRAWING_FRAMES
+): void {
+  if (landing.signal.aborted) return;
   const found = document.querySelector<HTMLElement>(PARTS[part]);
   if (found === null || found.closest("[hidden]") !== null) {
-    if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1));
+    if (left > 0) requestAnimationFrame(() => reachPart(part, landing, left - 1));
+    else landing.abort();
     return;
   }
   const inside = TAKES_FOCUS[part];
@@ -67,6 +75,7 @@ function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
   // The focus is taken without scrolling to it, and what the chord opens is then shown from its
   // own top. A part taller than the screen cannot be shown whole, so there the chord shows the
   // control it leaves the reader on instead, in the middle of the screen.
+  landing.abort();
   takes.focus({ preventScroll: true });
   showPart(found, takes);
   keepPartOnScreen(found, takes, SETTLING_FRAMES);
@@ -188,6 +197,7 @@ export const CHORDS: readonly {
  */
 export function useIssueKeymap(issueKey: string): void {
   const navigate = useNavigate();
+  const watch = useDelayedFocus();
   const { hash, pathname, search } = useLocation();
   // The view the address has on, which a view's chord toggles from: the issue's own address is
   // Dashboard's unless it names a node or words, so the whole address is read.
@@ -205,11 +215,22 @@ export function useIssueKeymap(issueKey: string): void {
       keys,
       label,
       run: () => {
+        const landing =
+          part === undefined
+            ? undefined
+            : watch(
+                (into) =>
+                  into instanceof Element &&
+                  (into.matches("main") ||
+                    into.closest(PARTS[part]) !== null ||
+                    into.matches(FAILED_READ_RETRY))
+              );
         navigate(path(issueKey, active));
         // The part is looked for once the address has drawn: the outline is the same element
         // under every view, and a row of the view being left would take the focus and then be
         // unmounted with it - a view draws its rows at another depth than the outline does.
-        if (part !== undefined) requestAnimationFrame(() => reachPart(part));
+        if (part !== undefined && landing !== undefined)
+          requestAnimationFrame(() => reachPart(part, landing));
       },
     }))
   );

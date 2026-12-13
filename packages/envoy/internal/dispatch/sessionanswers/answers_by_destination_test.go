@@ -222,18 +222,20 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 
 // sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered: the
 // same columns, and the same rows in the same order, each column the same bytes the server sent
-// and null only where main's is. The command outcome column has no counterpart in main's
-// query. row_answer, the ask row's own answer beside answer, is held to main's answer before it
-// is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
+// and null only where main's is. The command outcome and targeted columns have no counterpart in
+// main's query. row_answer, the ask row's own answer beside answer, is held to main's answer before
+// it is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
 // through Errorf for each difference, and answers false where no row can be compared.
 func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
 	t.Helper()
-	outcome := got.column("command_outcome")
-	if outcome < 0 {
-		t.Errorf("%s answers no command_outcome column", subject)
-		return false
+	for _, added := range []string{"command_outcome", "targeted"} {
+		index := got.column(added)
+		if index < 0 {
+			t.Errorf("%s answers no %s column", subject, added)
+			return false
+		}
+		got = got.without(index)
 	}
-	got = got.without(outcome)
 	rowAnswer, answer := got.column("row_answer"), want.column("answer")
 	if rowAnswer < 0 || answer < 0 || got.columns[rowAnswer] != "row_"+want.columns[answer] {
 		t.Errorf("%s answers the columns %v, want main's %v with a row_answer of the type of main's answer", subject, got.columns, want.columns)
@@ -341,8 +343,9 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 // TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds both answers reads (query
 // and commandQuery) to reading only the reader's deliveries in the window through destinationsIndex.
 // The plans are the generic plan that a prepared statement settles on
-// (explaintest.AnalyzedGenericPlan) and a plan made for the values of the read, both run and
-// measured, with sequential scans off and no other setting (explaintest.GenericPlan).
+// (explaintest.AnalyzedGenericPlan) and a plan made for the values of the read
+// (explaintest.AnalyzedPlanUnder), both run and measured, with sequential scans off and no other
+// setting.
 //
 // Under each plan, the read must read events through destinationsIndex alone, but for
 // answer_events' read through askPayloadIndex (readsTheSessionsWindow). That Bitmap Index Scan
@@ -356,7 +359,10 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 //
 // The control is main's text, which reads events_person_words_with_declines and filters the
 // array on its rows: the check of the read of events, run on it, must fail under each plan, and
-// the test fails when it passes, since the check would then be one that cannot fail.
+// the test fails when it passes, since the check would then be one that cannot fail. That check
+// reads each node's type, relation, index and index condition, never what a run measured, so the
+// control's two plans are the same plans explained and not run (explaintest.GenericPlan,
+// explainedUnder): a run of main's read filters every person's event in the window.
 func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -390,13 +396,17 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		{"main's answers read", mainQuery, true, 0},
 	}
 	for number, text := range texts {
+		genericPlan, planUnder := explaintest.AnalyzedGenericPlan, explaintest.AnalyzedPlanUnder
+		if text.control {
+			genericPlan, planUnder = explaintest.GenericPlan, explainedUnder
+		}
 		plans := []struct {
 			name string
 			plan json.RawMessage
 		}{
-			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
+			{"the generic plan", genericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
 				text.statement, parameters, literals, "set local enable_seqscan = off")},
-			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
+			{"the plan for its values", planUnder(t, ctx, f.database.Pool, text.statement,
 				[]string{"set local enable_seqscan = off"}, arguments...)},
 		}
 		for _, plan := range plans {
@@ -433,7 +443,30 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}
 }
 
-// readsTheSessionsWindow holds plan, an analyzed plan of an answers read, to its read of events.
+// explainedUnder is explaintest.AnalyzedPlanUnder's plan explained and not run: the plan Postgres
+// makes for statement with the values arguments, under settings, the `set local` statements the
+// caller names, in a transaction of db that it rolls back (EXPLAIN (FORMAT JSON)).
+func explainedUnder(t testing.TB, ctx context.Context, db explaintest.Beginner, statement string, settings []string, arguments ...any) json.RawMessage {
+	t.Helper()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain the statement: %v", err)
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
+// readsTheSessionsWindow holds plan, a plan of an answers read, run or only explained, to its read
+// of events, by each node's type, relation, index and index condition alone.
 // The destination arm is one Bitmap Heap Scan through destinationsIndex, whose Index Cond
 // names both published_destinations and created_at. The other event reads are answer_events'
 // per-ask probes and failed_receipt_ids' scan of the session's failed receipts in the window.

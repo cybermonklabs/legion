@@ -26,7 +26,6 @@ import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS } from "../outline-fixtures";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { EMPTY_STATE_LINES, STATE_LINES } from "../page-words";
-import { FAILED_READ_RETRY } from "../slots/failed-read-line";
 import {
   commentGone,
   drawAtBrowserEntry,
@@ -41,6 +40,7 @@ import {
   stubReads,
 } from "../slots/stage-fixtures";
 import { blockNodeId } from "../statement-rules";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import {
   decisionNode,
   decisionsRead,
@@ -358,12 +358,9 @@ function askRow(id: string): string {
   return `[data-decisions-body] [data-node-row][data-node-id="${id}"]`;
 }
 
-// A key pressed on a row of the view is an act of the following too, but the row that holds the
-// focus leaves the page with the view where the view then draws no node the address names. The
-// outline drawn in the view's place lands as it does where the reader pressed nothing: with the
-// comments read out the view draws the questions, `j` is pressed on the first one's row, and once
-// the comments answer, the outline's line that the issue holds no such comment takes the focus.
-test("`j` on a row of the Decisions view, before it draws the outline's line for a comment the issue holds none of in its place, leaves the focus on that line", async () => {
+// The key ends the address landing before the view is replaced;
+// see the module doc of `components/focus-place.ts`.
+test("`j` on a row of the Decisions view ends the landing before the outline's missing-comment line replaces it", async () => {
   spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
   const commentsOut = Promise.withResolvers<Comment[]>();
   spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
@@ -381,18 +378,18 @@ test("`j` on a row of the Decisions view, before it draws the outline's line for
       `the focus left the first question's row at \`j\` for ${focusedRow() ?? document.activeElement?.tagName}`
     ).toHaveFocus();
     await act(async () => commentsOut.resolve([]));
-    await goneLineTakesFocus(view, "the comments answering after `j`");
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Comment not found" })).toBeDefined()
+    );
+    expect(document.activeElement).toBe(document.body);
   } finally {
     read.mockRestore();
   }
 });
 
-// Enter on the Retry of a read the view draws its own line for is an act of the following too,
-// and it comes before that read answers. Where the view then draws no node the address names,
-// the Retry left the page with its line, and the outline drawn in the view's place lands as it
-// does where the reader pressed nothing: its line that the issue holds no such comment takes the
-// focus.
-test("Enter on the Retry of the Decisions view's refused decisions read, before it draws the outline's line for a comment the issue holds none of in its place, leaves the focus on that line", async () => {
+// Retry does not start the followed address's landing again when the outline replaces the view;
+// see the module doc of `components/focus-place.ts`.
+test("Enter on the Decisions view's Retry does not restart the address landing on the outline's missing-comment line", async () => {
   const decisionsOut = Promise.withResolvers<IssueDecisions>();
   spyOn(api, "getIssueDecisions")
     .mockRejectedValueOnce(REFUSED)
@@ -412,7 +409,10 @@ test("Enter on the Retry of the Decisions view's refused decisions read, before 
     });
     await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
     await act(async () => decisionsOut.resolve(decisionsRead([decision("d1")])));
-    await goneLineTakesFocus(view, "the decisions read answering after Enter on its Retry");
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Comment not found" })).toBeDefined()
+    );
+    expect(document.activeElement).toBe(document.body);
   } finally {
     read.mockRestore();
   }

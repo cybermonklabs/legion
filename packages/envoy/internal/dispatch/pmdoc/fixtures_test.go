@@ -106,6 +106,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"bare-addresses-the-tokenizer-reads-inside-an-address", "bare-person-address-holding-a-dot",
 		"bare-person-address-holding-a-hyphen", "bare-url-trailing-punctuation",
 		"bare-url", "blockquote", "browser-list-spacing", "callout-blocks", "callout-nested", "callout",
+		"carriage-return-references",
 		"code-directive-example", "code-fence", "code-span-line-ends", "code-span-tag-line-in-containers", "code",
 		"definition-callout-holding-an-unclosed-fence",
 		"definition-items-spaced-around-callouts-holding-an-unclosed-fence", "delimiter-rows-on-partly-lazy-lines",

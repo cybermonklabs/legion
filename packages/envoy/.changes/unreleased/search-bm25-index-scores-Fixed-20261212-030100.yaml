@@ -1,0 +1,5 @@
+kind: Fixed
+body: Eligible searches of the present take keyword candidate scores from an ordered index scan rather than re-reading every candidate's text. Other searches and candidates beyond the scan's depth use text rescoring. For unspilled rows, the index uses exact document length while rescoring and spilled rows use a rounded length, so a spill can change ranking without an edit and scores can differ by percent. A plain search also sends two fewer statements.
+time: 2026-12-12T03:01:00Z
+custom:
+    Issue: search-bm25-index-scores

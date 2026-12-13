@@ -174,9 +174,13 @@ func SplitObjects(run Runner, gitDir, base string) Objects {
 	git("repack", "-a", "-d", "-n", "-q")
 	git("multi-pack-index", "write", "--no-progress")
 	objects := Objects{Loose: git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", "-p", base, "-m", "loose", base+"^{tree}")}
-	indexes, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "pack-*.idx"))
-	if err != nil {
-		run.TB.Fatal(err)
+	pack := filepath.Join(gitDir, "objects", "pack")
+	entries, _ := os.ReadDir(pack)
+	var indexes []string
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, "pack-") && strings.HasSuffix(name, ".idx") {
+			indexes = append(indexes, filepath.Join(pack, name))
+		}
 	}
 	if len(indexes) != 1 {
 		run.TB.Fatalf("%s holds the pack indexes %q after git repack -a -d, want one", gitDir, indexes)

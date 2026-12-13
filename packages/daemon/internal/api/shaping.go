@@ -271,8 +271,10 @@ func recordedContractAtOrBelow(n int) int {
 // controller's, below that entry's number (entryNumber(replacesContract)), and the controller's
 // row takes off `watchedWorkflows`, which the watched-workflows entry
 // (contract_20261127193422_watched-workflows.go) added to its answer, below that entry's number
-// (entryNumber(watchedWorkflowsContract)). They follow strip too, and placedByPod places the
-// caller of a registration that carries either key by its pod.
+// (entryNumber(watchedWorkflowsContract)), and `repositorySkills`, which the repository-role entry
+// (contract_20261205222410_repository-role.go) added, below its number
+// (entryNumber(repositoryRoleContract)). They follow strip too, and placedByPod places the caller
+// of a registration that carries any of these keys by its pod.
 //
 // The agent actions' row takes off `phaseNotRestarted`, the one key the claim start entry
 // (contract_20261127094305_claim-start.go) added to the controller's agent actions' answer, below
@@ -368,6 +370,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		if strip < entryNumber(watchedWorkflowsContract) {
 			registration.WatchedWorkflows = nil
+		}
+		if strip < entryNumber(repositoryRoleContract) {
+			registration.RepositorySkills = nil
 		}
 		return registration, took
 	case AnswerAgentAction:
@@ -691,6 +696,12 @@ type stateNarrowing struct {
 // `{role, token}` object (withoutStartWaitTokens). Each finds the list the source answered whichever
 // runs first, so each reports its move and writes its line, and a caller below both is served no
 // `startWaitsForPod` (MarshalJSON reads the flag).
+//
+// workingHolderTimesContract's band is of the assignments pair's kind: it takes `working.oldest`
+// from inside `admission.slots`, which slotsReadingContract's band drops whole. A caller below both
+// is served no `admission.slots` whichever runs first. Run after it, as this table runs them, the
+// second finds no reading and writes no line, so a caller below slotsReadingContract is told of the
+// reading and not of its working holders' oldest time (narrowingsExpected holds that line back).
 //
 // The value strips are no rows of this table: they follow restore rather than strip, and take a
 // value rather than a key a contract added, which are questions this table's one number cannot
@@ -1348,6 +1359,20 @@ func withoutSlotsReading(state State) (State, bool) {
 	moved := state.Admission.Slots != nil
 	state.Admission.Slots = nil
 	return state, moved
+}
+
+// withoutWorkingOldest is state whose slots reading has no `working.oldest`, the one key
+// workingHolderTimesContract added. The reading is the source's, behind a pointer, so it is copied
+// before the time is cleared, and only where it carries one.
+func withoutWorkingOldest(state State) (State, bool) {
+	reading := state.Admission.Slots
+	if reading == nil || reading.Working.Oldest == nil {
+		return state, false
+	}
+	cleared := *reading
+	cleared.Working.Oldest = nil
+	state.Admission.Slots = &cleared
+	return state, true
 }
 
 // withoutRanksAndSlotStates is the issue with no `rank`, no `rootRank`, and a slot with no
@@ -2697,11 +2722,12 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // placedByPod is whether the answer id, written as body, places a caller that states no contract
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
-// `replaces`, for the controller's registration that carries `watchedWorkflows`, and for an agent
-// action's answer that carries `phaseNotRestarted`, and false for every other answer. Those
-// answers' shapes moved at pauseContract, at OwnerPlanContract, at the replaces entry, at the
-// claim start entry and at the watched-workflows entry, and their writers answer from no
-// snapshot of their own, so writeAnswer reads the claims for them (placingClaims). A registration
+// `replaces`, for the controller's registration that carries `watchedWorkflows` or
+// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted`, and false
+// for every other answer. Those answers' shapes moved at pauseContract, at OwnerPlanContract, at
+// the replaces entry, at the claim start entry, at the watched-workflows entry and at the
+// repository-role entry, and their writers answer from no snapshot of their own, so writeAnswer
+// reads the claims for them (placingClaims). A registration
 // that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
 // claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
@@ -2724,7 +2750,7 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && registration.Replaces != ""
 	case AnswerRegisterController:
 		registration, isRegistration := body.(ControllerRegisterResponse)
-		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0)
+		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
 		return isAction && action.PhaseNotRestarted != ""

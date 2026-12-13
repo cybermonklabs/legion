@@ -908,8 +908,10 @@ type roleClaimWrite struct {
 	writes func(claim RoleClaim) bool
 	// send sends the write itself, conditional on the revision claim was read at, and answers
 	// the revision the record stands at after it, as the bucket's writes do; a delete answers
-	// none and its caller reads the revision it deleted off claim.
-	send func(claim RoleClaim) (uint64, error)
+	// none and its caller reads the revision it deleted off claim. ctx is the context the write's
+	// caller gives up at (writeRoleClaim's), which the write is sent under through the bucket
+	// handle's method of its kind (bus.KeyValue.UpdateWithin, DeleteWithin).
+	send func(ctx context.Context, claim RoleClaim) (uint64, error)
 	// landed moves this registry's own copy of the role's holder to what the write left
 	// (setOwnRoleHolder, forgetRoleHolder), over the claim the write was made at, the revision
 	// it answered and the epoch of the handle it was sent through, read before the write.
@@ -943,9 +945,10 @@ const (
 // writeRoleClaim sends w over claim, the record its caller read, conditional on the revision
 // that read returned, and sends it again over a re-read of the record while the write loses
 // that condition and w allows another attempt. Each bucket call waits no longer than ctx
-// (bus.BoundedOn); a call ctx abandoned may still land after this answer, and it is conditional on
-// the revision it was sent at, so it touches no record written since - each caller says what
-// that costs it.
+// (bus.BoundedOn), and w's write is sent under it (roleClaimWrite.send), so no part of it is sent
+// once ctx has ended, while the lag of a deadline's timer stays under 100 ms; a call ctx abandoned
+// once sent may still land after this answer, and it is conditional on the revision it was sent
+// at, so it touches no record written since - each caller says what that costs it.
 //
 // It answers what became of the record (roleClaimWriteOutcome), the claim it stopped at, and the
 // error of a call that failed. The claim is the caller's own when nothing was re-read, and the
@@ -958,7 +961,7 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		}
 		at := claim
 		epoch := r.roleViewEpoch()
-		revision, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return w.send(at) })
+		revision, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return w.send(ctx, at) })
 		switch {
 		case !answered:
 			return roleClaimWriteFailed, claim, err
@@ -1148,14 +1151,31 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 }
 
 // roleClaimToWrite is RoleClaim for the claim SetRoleWithPrevious is about to write over the
-// record it reads, with the revision that write is conditional on. The key is read with
-// bus.KeyValue.GetLatest, so that revision is the claim's own where a claim record stands, the
-// revision of the delete or purge marker that ended the last claim where none does, and 0 where
-// the key holds no entry at all, and the conditional write lands only over that very entry. The
-// claim hides the marker, as RoleClaim does: its zero Revision is what a caller reading the role
-// compares (IfClaimRevision).
-func (r *Registry) roleClaimToWrite(ctx context.Context, role string) (RoleClaim, uint64, error) {
+// record it reads, with the revision that write is conditional on. A leader read is used when
+// fromLeader is set. Both paths retain a delete marker's revision for the conditional write,
+// while the claim itself reports revision zero for an unheld role.
+func (r *Registry) roleClaimToWrite(ctx context.Context, role string, fromLeader bool) (RoleClaim, uint64, error) {
 	roles := r.roles()
+	if fromLeader {
+		leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) {
+			return roles.ReadFromLeader(ctx, role)
+		})
+		if !answered || err != nil {
+			return RoleClaim{}, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+		}
+		switch leader.Kind {
+		case bus.LeaderAbsent, bus.LeaderMarker:
+			return RoleClaim{}, leader.Revision, nil
+		case bus.LeaderServerWritten:
+			return RoleClaim{}, 0, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, role)
+		}
+		claim, err := DecodeRoleClaim(leader.Value)
+		if err != nil {
+			return RoleClaim{}, 0, err
+		}
+		claim.Revision = leader.Revision
+		return claim, leader.Revision, nil
+	}
 	read, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LatestEntry, error) { return roles.GetLatest(role) })
 	if !answered {
 		return RoleClaim{}, 0, fmt.Errorf("read role %s's claim: %w", role, err)

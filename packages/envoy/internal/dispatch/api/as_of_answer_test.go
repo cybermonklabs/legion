@@ -169,6 +169,47 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	})
 }
 
+// TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode drives serveAtCut with its real
+// reporter in server mode. A misnamed member must refuse the whole handler answer, not panic.
+func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
+	// Not parallel: it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
+	saved := misnamedAbsentPanics
+	misnamedAbsentPanics = false
+	defer func() { misnamedAbsentPanics = saved }()
+
+	const (
+		route    = "GET /api/v1/issues/{key}"
+		present  = "the route as it stands now"
+		internal = `{"code":"INTERNAL","error":"internal server error"}` + "\n"
+	)
+	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil)
+	func() {
+		defer func() {
+			if panicked := recover(); panicked != nil {
+				t.Fatalf("server mode panicked: %v", panicked)
+			}
+		}()
+		serveAtCut(response, request, route, cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+			leaveOut(r.Context(), "/route_status", "/title")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", `"the present answer"`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"route_status":"` + present + `","title":"Name the cut"}`))
+		})
+	}()
+	body := response.Body.String()
+	if response.Code != http.StatusInternalServerError || body != internal {
+		t.Errorf("the answer is %d %q, want 500 %q with none of the handler's body", response.Code, body, internal)
+	}
+	for _, header := range []string{contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader, "ETag"} {
+		if value := response.Header().Get(header); value != "" {
+			t.Errorf("the 500 carries %s %q, which describes the refused answer", header, value)
+		}
+	}
+}
+
 // TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed drives the writer of a past-time
 // answer as a server runs it, where misnamedAbsent logs and does not panic: the test replaces the
 // writer's report of a misnamed member (pastAnswer.misnamed) with one that records each problem.

@@ -19,7 +19,10 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 // issue holding the rule, `dispatch issues --json`, and a comment of Dispatch's system actor read
 // back. One fake Dispatch serves the whole file, as in `priorities-command.test.ts`, and answers
 // the route with the answers the real server wrote (`TestStatusChangeAnswersMatchTheirFixtures`
-// in packages/envoy/internal/dispatch/api), read from there rather than copied.
+// in packages/envoy/internal/dispatch/api), read from there rather than copied. Each 200 answer
+// carries the write_recipients that server answered, which the command prints after the issues
+// (`withWriteRecipients`): the dry run's known empty audience, and the call's unknown one, since
+// that test's server resolves no destination.
 
 interface Recorded {
   readonly method: string;
@@ -367,6 +370,7 @@ describe("dispatch issue-update with an option of the status change", () => {
         "ACME-6: status in_progress -> backlog",
         "ACME-5: status todo -> backlog",
         "ACME-4: status in_progress -> backlog",
+        "Recipients: nobody.",
         "",
       ].join("\n")
     );
@@ -500,7 +504,12 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(Object.keys(body).sort()).toEqual(["actor", "status", "unlink_children"]);
     expect(body).toMatchObject({ status: "in_progress", unlink_children: true });
     expect(stdout).toBe(
-      ["ACME-3: unlinked from ACME-2", "ACME-2: status todo -> in_progress", ""].join("\n")
+      [
+        "ACME-3: unlinked from ACME-2",
+        "ACME-2: status todo -> in_progress",
+        "Recipients: unknown.",
+        "",
+      ].join("\n")
     );
 
     // The fixture's own call, both options, prints each issue it changed in the order its steps
@@ -523,6 +532,7 @@ describe("dispatch issue-update with an option of the status change", () => {
         "ACME-1: status backlog -> in_progress",
         "ACME-3: unlinked from ACME-2",
         "ACME-2: status todo -> in_progress",
+        "Recipients: unknown.",
         "",
       ].join("\n")
     );
@@ -554,7 +564,12 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(Object.keys(body).sort()).toEqual(["actor", "include_parent", "status"]);
     expect(body).toMatchObject({ status: "in_progress", include_parent: true });
     expect(stdout).toBe(
-      ["ACME-1: status backlog -> in_progress", "ACME-2: status todo -> in_progress", ""].join("\n")
+      [
+        "ACME-1: status backlog -> in_progress",
+        "ACME-2: status todo -> in_progress",
+        "Recipients: unknown.",
+        "",
+      ].join("\n")
     );
   });
 

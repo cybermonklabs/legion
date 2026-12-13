@@ -52,6 +52,14 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	markedRefresh := r.pacedWake(304, "plugin refresh moved to First after the charged launch", own,
 		false, supervise.WakePluginRefresh, r.stale)
 
+	// The four idle boot refreshes leave credit for this claim when its held turn ends.
+	// Until then it takes no refresh place, regardless of the boot's join order.
+	heldRefresh := r.stale(305, r.key(305))
+	heldRefresh.State = supervise.StateWorking
+	heldBootToken := "the-turn-of-" + string(heldRefresh.Token)
+	heldRefresh.BootTokenHash = supervise.HashBootToken(heldBootToken)
+	r.root(305, ordinary, heldRefresh)
+
 	// Only actual process deaths charge a relaunch. Displaced processes instead join Second.
 	live := map[int]supervise.Claim{}
 	for i, n := range []int{401, 402, 403, 404, 405, 406, 501, 502} {
@@ -65,6 +73,8 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	burst := r.expect("the sole burst catch-up", r.architectKey(second[len(second)-1].issue),
 		second[len(second)-1].issue, pacingSecond, row)
 	r.boot()
+	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
+	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
 	burstTurn := r.burstOut(burst)
 	r.lineOf(burstTurn)
 	bootEstimates := r.checkpoint("the full line before controller actions")
@@ -112,6 +122,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	// A running child's todo opens its next run. Its architect's real start raises a new held
 	// catch-up after the boot, unlike seeded held rows, which boot restores before any launch.
 	laterCatch := r.laterCatchUp(catchChild, r.key(601))
+	laterRefresh := r.laterPluginRefresh(heldRefresh, refreshTurn)
 	var afterStopped, afterFresh, afterOperator []*pacingWake
 	for _, w := range append(append(slices.Clone(second), operatorStopped), refreshes...) {
 		if bootEstimates[w.key].After(bootEstimates[stopped.key]) {
@@ -149,9 +160,9 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	if bootEstimates[fresh.key].After(bootEstimates[operatorStopped.key]) {
 		afterOperator = append(afterOperator, freshRestart)
 	}
-	afterStopped = append(afterStopped, laterSecond, laterCatch)
-	afterFresh = append(afterFresh, laterSecond, laterCatch)
-	afterOperator = append(afterOperator, laterSecond, laterCatch)
+	afterStopped = append(afterStopped, laterSecond, laterCatch, laterRefresh)
+	afterFresh = append(afterFresh, laterSecond, laterCatch, laterRefresh)
+	afterOperator = append(afterOperator, laterSecond, laterCatch, laterRefresh)
 
 	// The operator restarts a stopped phase worker at its old place. Retrying a launch that
 	// still waits instead runs it immediately, without moving the clock or consuming a turn.

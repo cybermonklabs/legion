@@ -877,6 +877,13 @@ func (d *destinations) workingSessionHold(sessionID string) copyHold {
 	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), true)
 }
 
+type mentionAction struct {
+	outcomes    mentionOutcomes
+	key         string
+	destination string
+	state       mentionState
+}
+
 // leftTo reports what becomes of the copy of the comment at destination, which key's attempts
 // decide. A destination a fallback row owns is the fallback pass's, so the copy is skipped. A
 // mention that reached the session delivered the comment, so the copy is skipped. A
@@ -935,14 +942,9 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 	}
 	state := holds.state(key)
 	if state == mentionAbandoned {
-		settled, err := d.comment.settleAbandoned(holds.outcomes.kind, key)
-		if err != nil {
-			d.failed = append(d.failed, err)
-			holds.outcomes.states[key] = mentionSending
-			return copyLeftToTheMention
-		}
-		state = settled
-		holds.outcomes.states[key] = settled
+		d.planMention(mentionAction{outcomes: holds.outcomes, key: key, state: state})
+		d.mentionPending = true
+		return copyLeftToTheMention
 	}
 	if unnamed && state > mentionSending && holds.liveUnnamed() {
 		// An attempt whose role this read could name no holder for is live, and nothing here
@@ -963,11 +965,9 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		if _, ok := d.delivered[destination]; ok {
 			return copyLeftToTheMention
 		}
-		if err := d.comment.holdFallbackCopy(holds.outcomes.kind, key, destination); err != nil {
-			d.failed = append(d.failed, err)
-			return copyLeftToTheMention
-		}
-		d.mentions.held[destination] = struct{}{}
+		d.planMention(mentionAction{
+			outcomes: holds.outcomes, key: key, destination: destination, state: state,
+		})
 		return copyLeftToTheMention
 	}
 	return copyGoes
@@ -2006,4 +2006,18 @@ func fallbackDelivered(records []fallbackRecord, at time.Time) graphWrite {
 		}
 	}
 	return write
+}
+
+func (action mentionAction) same(other mentionAction) bool {
+	return action.outcomes.kind == other.outcomes.kind && action.key == other.key &&
+		action.destination == other.destination && action.state == other.state
+}
+
+func (d *destinations) planMention(action mentionAction) {
+	for _, prior := range d.actions {
+		if action.same(prior) {
+			return
+		}
+	}
+	d.actions = append(d.actions, action)
 }

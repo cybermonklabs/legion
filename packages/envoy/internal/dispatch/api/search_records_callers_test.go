@@ -96,6 +96,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
 	if _, err := served.runSearch(context.Background(), searchorigin.ForAnswerRun(asking), searchParameters{
 		text: "lighthouse keeper", project: "CALLERS", limit: searchDefaultLimit, keywordsOnly: true, who: model.Actor{Kind: "user", ID: "alice"},
+		viewer: everyProjectViewer,
 	}); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
 	}

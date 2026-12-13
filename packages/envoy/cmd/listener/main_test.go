@@ -241,6 +241,16 @@ func TestFullMux_StartingState(t *testing.T) {
 			}
 		})
 	}
+	for _, path := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
+		t.Run("POST "+path+" reports no claim written", func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, nil))
+			var answer listenerwire.APIError
+			if err := json.Unmarshal(rr.Body.Bytes(), &answer); err != nil || rr.Code != http.StatusServiceUnavailable || answer.Code != listenerwire.CodeRoleClaimNotWritten {
+				t.Fatalf("status %d body %s, want a 503 marking no claim written: %v", rr.Code, rr.Body.String(), err)
+			}
+		})
+	}
 }
 
 func TestPublishHandler_RejectsAgentTopics(t *testing.T) {
@@ -886,7 +896,7 @@ func TestPublishHandler_SourceFieldWithNATS(t *testing.T) {
 func TestSendHandler_RejectsUnknownTarget(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	state := &listenerDeps{registry: registry, sessions: sessions}
+	state := &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions}
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(
@@ -5345,12 +5355,6 @@ func setupTestNATS(t *testing.T) *bus.Client {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const listenerTestParallelism = 8
 
-// listenerTestAccounts is how many accounts the package's shared NATS server declares when it
-// starts (TestMain, testmain_test.go). A run asks for about 600, one for each test and subtest that
-// calls testnats.URL; a server that starts with fewer declares more by a reload, which holds every
-// client of the server for up to 1.7 s while parallel tests run beside it (testnats.Accounts).
-const listenerTestAccounts = 1024
-
 // openInterestRegistryAlone opens the interest registry, as the listener opens it, on a connection
 // of its own to client's server, and waits for its cache. Its KV watchers read through that
 // connection alone, so closing it ends them while client stays connected
@@ -5713,13 +5717,15 @@ func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGon
 
 // The listener keeps no last-seen memory of its own: it opens the session registry on
 // session.LastSeenMemory, the package's own value, which must outlast both deadlines the
-// listener reads a departed session's last heartbeat for. The interest reaper can hold a dead
-// session's row unchanged until store.InterestReapAllowance after its last write, and
-// /v1/interests/ gives that row's session its real last heartbeat; and a refusal for a session
-// past the gone horizon says when it last registered. A retention shorter than either leaves
-// an unstopped row listed with no heartbeat to give and a gone session's refusal unable to say
-// when it was last seen. A row the reaper has stopped can outlast this memory and keeps its
-// own last write as updated_at.
+// listener reads a departed session's last heartbeat for. The interest reaper holds a dead
+// session's row unchanged until store.InterestReapAllowance after the later of its last write and
+// that heartbeat, which it reads for the grace (sessionLastHeartbeat), and /v1/interests/ gives
+// that row's session its real last heartbeat; and a refusal for a session past the gone horizon
+// says when it last registered. A retention shorter than either leaves an unstopped row listed
+// with no heartbeat to give, its grace counted from its last write alone, and a gone session's
+// refusal unable to say when it was last seen. A row the reaper has stopped can outlast this
+// memory: its updated_at is the time the stop wrote, the later of its last write and that
+// heartbeat, or the stop's own time where the listener knew no heartbeat.
 func TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor(t *testing.T) {
 	t.Parallel()
 	if allowance := store.InterestReapAllowance(store.InterestReapGrace); session.LastSeenMemory <= allowance {

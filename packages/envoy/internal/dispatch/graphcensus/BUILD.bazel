@@ -57,6 +57,7 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "backfill_address_bound_test.go",
+        "backfill_ask_event_reads_plan_test.go",
         "backfill_backoff_test.go",
         "backfill_block_rows_materialized_test.go",
         "backfill_comment_cause_test.go",
@@ -67,6 +68,7 @@ go_test(
         "backfill_marked_test.go",
         "backfill_preventions_test.go",
         "backfill_projects_test.go",
+        "backfill_references_published_test.go",
         "backfill_roles_test.go",
         "backfill_runs_test.go",
         "backfill_sessions_test.go",
@@ -83,6 +85,7 @@ go_test(
         "imported_ask_drives_test.go",
         "imported_drives_test.go",
         "issue_resolved_test.go",
+        "misnamed_absent_test.go",
         "object_pass_owed_test.go",
         "orphans_test.go",
         "priority_members_deploy_stops_test.go",

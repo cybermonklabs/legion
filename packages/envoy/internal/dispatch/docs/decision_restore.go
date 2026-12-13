@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -135,6 +136,17 @@ type DecisionSupersededApproval struct {
 	Approval model.SupersededApproval
 	Asks     []string
 	Nodes    []string
+}
+
+// CarriesVersionText is the carried version in the restore's report and log, or "null"
+// where the superseded approval is no carry.
+//
+// kept for one release: decisions-step
+func (approval *DecisionSupersededApproval) CarriesVersionText() string {
+	if approval.Approval.CarriesVersion == nil {
+		return "null"
+	}
+	return strconv.Itoa(*approval.Approval.CarriesVersion)
 }
 
 // issueDocument is one document of an issue the phase writes: its id, its ref_key (the store's
@@ -800,7 +812,8 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 // null version, or this build's mark (refs.OwedMarkListed); a row already current is left as it
 // is. It indexes that rendering with the block index's own write steps (indexStoredVersion), in
 // the restore's transaction under the issue's owner lock, where each write runs at once
-// (joinAtOnce), so the rows the pass reads next are that version's.
+// (joinAtOnce), so the rows the pass reads next are that version's. Any publication event joins
+// the restore's ledger and is published only after its commit.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
@@ -815,9 +828,13 @@ func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocum
 		return nil
 	}
 	held := written.held
-	if err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree); err != nil {
+	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
+		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree)
+	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
+	}
+	if published.ID != 0 {
+		eventSink(ctx)(published)
 	}
 	return nil
 }

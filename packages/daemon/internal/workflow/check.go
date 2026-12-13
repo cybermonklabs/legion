@@ -332,11 +332,10 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // lookChecksOf is each check a look runs (D5), from read, the issue's newest read of its checks:
-// each check block of its answer whose `when` is after_merge or default_branch and that names no
-// ci_check. unread is "" for an answer that decodes, whether it lists such a check or none, and
-// otherwise its cause (noReadCause, readFailedCause or undecodedReadCause). The store holds no read
-// with neither an answer nor a failure (record.Postgres.PutCheckRead), so an empty answer does not
-// decode.
+// each check block of its answer that the look runs (lookRunsCheck). unread is "" for an answer
+// that decodes, whether it lists such a check or none, and otherwise its cause (noReadCause,
+// readFailedCause or undecodedReadCause). The store holds no read with neither an answer nor a
+// failure (record.Postgres.PutCheckRead), so an empty answer does not decode.
 func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread string, answer record.CheckReadAnswer) {
 	switch {
 	case read == nil:
@@ -348,11 +347,17 @@ func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread 
 		return nil, undecodedReadCause, record.CheckReadAnswer{}
 	}
 	for _, block := range answer.Results.Checks {
-		if (block.When == dispatch.CheckAfterMerge || block.When == dispatch.CheckDefaultBranch) && block.CICheck == "" {
+		if lookRunsCheck(&block) {
 			checks = append(checks, block)
 		}
 	}
 	return checks, "", answer
+}
+
+// lookRunsCheck says whether block is a check a production look runs: its when is after_merge or
+// default_branch and it names no ci_check.
+func lookRunsCheck(block *dispatch.CheckBlock) bool {
+	return (block.When == dispatch.CheckAfterMerge || block.When == dispatch.CheckDefaultBranch) && block.CICheck == ""
 }
 
 // giveLookID gives check's current look a look id of its own (record.ProductionCheck.LookID:
@@ -405,10 +410,9 @@ const checkTaskLead = "Production check of "
 // only of a decoded read that lists none. Then the three verdicts: a pass once each of those
 // checks passes, a fail for a requirement observed as not met, which starts the next change of
 // the issue and goes to no controller (fact 11), and a pending for a requirement still unobserved
-// (fact 10), which on the last look closes the check as not run. It says nothing of a closed
-// issue. Each sentence the task writes itself holds at most 25 words and no semicolon: the bound
-// does not hold for what it quotes verbatim, the issue's title, a wake's detail or a failed read's
-// diagnostic.
+// (fact 10), which on the last look closes the check as not run. It says nothing of a closed issue.
+// Each sentence the task writes itself holds at most 25 words and no semicolon: the bound does not
+// hold for what it quotes verbatim, the issue's title, a wake's detail or a failed read's diagnostic.
 //
 // target is the merge production must carry and the after_merge result basis; "" keeps the
 // recorded merge. default_branch results still use the recorded merge. The production check's
@@ -451,7 +455,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		fmt.Fprintf(&text, " Record a production or graph check's result at %s.", resultCommit(dispatch.CheckBlock{Subject: dispatch.CheckSubjectProduction}, merge))
 		fmt.Fprintf(&text, " Record any other check's result at %s.", resultCommit(dispatch.CheckBlock{}, merge))
 	case len(checks) == 0:
-		text.WriteString("\nThe newest read of the Verification document names no check for this look to run.")
+		text.WriteString("\nThe newest read of the Verification document names no check for this look to run. Record no result, and name the gap.")
 	default:
 		text.WriteString("\nRun each check below in production, and record each result with dispatch result.")
 	}
@@ -463,19 +467,30 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		fmt.Fprintf(&text, "\nCheck %s, when %s: record its result at %s.", block.BlockID, block.When, resultCommit(block, basis))
 	}
 	text.WriteString("\nDo what the deployment instructions say to reach production and read whether production carries the merge. " +
+		"A production or graph check reads the current program deploy shown by dispatch results. " +
+		"Its newest eligible observation decides, including fail after pass. " +
+		"Keep earlier valid observations: supersession needs no retraction. Correct false evidence with a retraction. " +
+		"A new deployment or changed observation input needs a new live observation. " +
+		"A failed live result for missing deploy evidence reads not known. The look can still be pending. " +
+		"Do not invent a behaviour failure that nobody observed. " +
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
 		"Report pass once each check you run has a result that passes at its commit. " +
 		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. " +
+		"A production or graph check's fail goes at the merge commit where dispatch results names no deploy of its program. " +
+		"It goes there too where that deploy does not hold the merge. " +
+		"Dispatch then reads that check as not known, and your report carries the fail. " +
 		"A fail starts the next change of this issue, so send it to no controller. " +
-		"A defect outside this issue still goes as skill://legion-worker/references/findings.md says. " +
+		"A defect outside this issue goes as your role prompt says for a defect outside the change. " +
 		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
 	if last {
-		text.WriteString(" Report pending for a requirement still unobserved, with no result recorded. " +
+		text.WriteString(" Report pending for a requirement still unobserved. " +
+			"Keep a failed live result for missing deploy evidence, but record no invented behaviour result. " +
 			"This last look's pending carries no wake_at and closes the check as not run. " +
 			"Before reporting it, write on the pull request why the check did not run within the bound.")
 	} else {
 		text.WriteString(" Report pending when production does not carry the merge yet, or a requirement is still unobserved. " +
-			"Name what is missing in the summary, and record no result. " +
+			"Name what is missing in the summary. " +
+			"Keep a failed live result for missing deploy evidence, but record no invented behaviour result. " +
 			"A pending report also carries wake_at, an RFC 3339 time: when you want your next look. " +
 			"Besides it, only the look at the check's bound and the retry of a look nobody reported start one. " +
 			"A time less than a minute ahead is moved out to a minute. " +
@@ -487,13 +502,10 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	return text.String()
 }
 
-// resultCommit is where a check's result is recorded (D5, fact 8): a check of the code, at a commit
-// of the merge's branch that holds the merge, and a check of production or of the graph, at the
-// commit of the build the live system runs, which holds the merge.
 func resultCommit(block dispatch.CheckBlock, merge string) string {
 	switch block.Subject {
 	case dispatch.CheckSubjectProduction, dispatch.CheckSubjectGraph:
-		return "the commit of the build the live system runs, which holds merge commit " + merge
+		return "the commit dispatch results names as its program's deploy, which must hold merge commit " + merge
 	default:
 		return "a commit of the merge's branch that holds merge commit " + merge
 	}

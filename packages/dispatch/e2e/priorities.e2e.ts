@@ -38,7 +38,9 @@ import {
 } from "./api";
 import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
 import { barAction, controlRow } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
+import { onBody } from "./keyboard-issue";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
 import { spendPageClock } from "./round-trips";
@@ -2060,6 +2062,64 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
         `at ${size.width} px the keyboard focus is still on New priority or its More trigger once the added priority is listed`
       ).toBeFocused();
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// The priorities bar hands the focus to More as it narrows only where the focus is on the action
+// that moves there (`ControlRow`). Here the focus left New priority for the second
+// priority's title in the table, and bob's delete of that priority over the API, which the page
+// reads from its live feed as it reads any other session's change, took the row and its title
+// away and left the focus on the page's body. The window then narrows to 600 px, which narrows
+// the bar below 640 px and moves New priority into More: the focus stays on the body, and nothing
+// scrolls.
+// SLOW(>=2s): two priorities written, the page loaded, a delete read from the live feed, and the
+// window narrowed.
+test("a focus a live update left on the page's body stays there as a narrower window moves the priorities bar's New priority into More", async ({
+  browser,
+}) => {
+  const first = await createPriority({ owner: "alice", title: "Ship the daemon everywhere" });
+  const second = await createPriority({ owner: "bob", title: "Cut the review queue" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(WIDE);
+    await page.goto(PRIORITIES_PATH);
+    const table = page.getByRole("table", { exact: true, name: "Priorities table" });
+    await expectRowOrder(table, [`#1 ${first.title}`, `#2 ${second.title}`]);
+    const bar = controlRow(section(page, "Priorities"));
+    const newPriority = bar.getByRole("button", { exact: true, name: "New priority" });
+    const more = bar.getByRole("button", { exact: true, name: "More" });
+    // The wide bar draws New priority in its line, and no More.
+    await expect(newPriority).toBeVisible();
+    await expect(more).toHaveCount(0);
+
+    // The reader is on New priority, then on the second priority's title, outside the bar.
+    await newPriority.focus();
+    await expect(newPriority).toBeFocused();
+    const title = table.getByRole("link", { exact: true, name: second.title });
+    await title.focus();
+    await expect(title).toBeFocused();
+    // Bob deletes that priority. The page reads the delete from its live feed, and the row leaves
+    // the table with the title, which leaves the focus on the page's body.
+    await endPriority(second.id, { login: "bob" });
+    await expectRowOrder(table, [`#1 ${first.title}`]);
+    await expect(title).toHaveCount(0);
+    await expect
+      .poll(() => onBody(page), "the title went and the focus did not fall to the body")
+      .toBe(true);
+
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    await page.setViewportSize({ height: WIDE.height, width: 600 });
+    // The bar narrowed below 640 px: New priority left its line, and More is drawn.
+    await expect(more).toBeVisible();
+    await expect(newPriority).toHaveCount(0);
+    await expectStillOnBody(page, offsets, before, "the bar narrowed");
+    // New priority is an item of More now.
+    await more.click();
+    await expect(page.getByRole("menuitem", { exact: true, name: "New priority" })).toBeVisible();
   } finally {
     await context.close();
   }

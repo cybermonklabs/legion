@@ -7,8 +7,8 @@
 against. They are fixtures of separate-pod's control, not guidance: do not edit them.
 `../patches/README.md` names their blobs, their sha256 and the command that made the patch.
 
-rig.test.ts's row of the separate-pod manifest builds a repository of one commit from them, so the
-row reads no network and no ref that moves. A change of either file on `main` also needs the patch
+These copies keep the patch's source fixed without a network read or a moving ref.
+A change of either file on `main` also needs the patch
 made again from the new head, these copies taken again, and the blob list of `../patches/README.md`
 changed: until then the patch does not apply at a label that carries the change, and a Job of
 separate-pod's group `controls` stops at the label tree, naming the manifest's line.
