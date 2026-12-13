@@ -318,8 +318,9 @@ func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
 	failed, executed := read("failed.zip"), read("executed.zip")
 	var listing struct {
 		Artifacts []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
+			ID     int64  `json:"id"`
+			Name   string `json:"name"`
+			Digest string `json:"digest"`
 		} `json:"artifacts"`
 	}
 	if err := json.Unmarshal(artifacts, &listing); err != nil {
@@ -327,11 +328,25 @@ func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
 	}
 	archives := make(map[string][]byte)
 	for _, a := range listing.Artifacts {
-		switch {
-		case strings.HasPrefix(a.Name, mergebot.FailedTargetsArtifactPrefix):
-			archives[fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID)] = failed
-		case strings.HasPrefix(a.Name, mergebot.ExecutedTargetsArtifactPrefix):
-			archives[fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID)] = executed
+		if !strings.HasPrefix(a.Name, mergebot.FailedTargetsArtifactPrefix) &&
+			!strings.HasPrefix(a.Name, mergebot.ExecutedTargetsArtifactPrefix) {
+			continue
+		}
+		var data []byte
+		switch a.Digest {
+		case fmt.Sprintf("sha256:%x", sha256.Sum256(failed)):
+			data = failed
+		case fmt.Sprintf("sha256:%x", sha256.Sum256(executed)):
+			data = executed
+		default:
+			var err error
+			data, err = os.ReadFile(filepath.Join(dir, fmt.Sprintf("artifact-%d.zip", a.ID)))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+		if data != nil {
+			archives[fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID)] = data
 		}
 	}
 	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -411,15 +426,17 @@ func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
 	dir := t.TempDir()
 	failed := stagingZip(t, "failed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/x.go"]}]}`))
 	executed := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("a", 64)+`","cache_hit":false}]}]}`))
-	jobs := []byte(`{"total_count":1,"jobs":[{"name":"test-arm64 (1)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/501","status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure"}]}]}`)
-	artifacts, err := json.Marshal(map[string]any{"total_count": 2, "artifacts": []any{
+	otherExecuted := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:y_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("b", 64)+`","cache_hit":true}]}]}`))
+	jobs := []byte(`{"total_count":2,"jobs":[{"name":"test-arm64 (1)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/501","status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure"}]},{"name":"test-x86_64 (2)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","status":"completed","conclusion":"success","steps":[{"name":"Judge this leg","status":"completed","conclusion":"success"}]}]}`)
+	artifacts, err := json.Marshal(map[string]any{"total_count": 3, "artifacts": []any{
 		map[string]any{"id": 1, "name": "bazel-failed-501", "size_in_bytes": len(failed), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(failed))},
 		map[string]any{"id": 2, "name": "bazel-executed-501", "size_in_bytes": len(executed), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(executed))},
+		map[string]any{"id": 3, "name": "bazel-executed-502", "size_in_bytes": len(otherExecuted), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(otherExecuted))},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string][]byte{"jobs.json": jobs, "artifacts.json": artifacts, "failed.zip": failed, "executed.zip": executed} {
+	for name, data := range map[string][]byte{"jobs.json": jobs, "artifacts.json": artifacts, "failed.zip": failed, "executed.zip": executed, "artifact-3.zip": otherExecuted} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -430,7 +447,7 @@ func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
 		t.Fatalf("failed-target replay = %+v, %v", failures, err)
 	}
 	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
-	if err != nil || len(targets) != 1 || len(targets[0].Spawns) != 1 {
+	if err != nil || len(targets) != 2 || len(targets[0].Spawns) != 1 || len(targets[1].Spawns) != 1 {
 		t.Fatalf("executed-target replay = %+v, %v", targets, err)
 	}
 }
