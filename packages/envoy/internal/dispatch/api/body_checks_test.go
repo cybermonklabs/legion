@@ -25,6 +25,7 @@ func TestTheBodyCheckAnswersAsTheCommentAndMessageRoutes(t *testing.T) {
 		{"an ask block", "Lead text.\n\n" + theDecisionBlock + "\n"},
 		{"an ask block under the outbox's marker", "Lead text.\n\n" + theDecisionBlock + "\n\n<!-- legion-outbox:9223372036854775807 -->"},
 		{"an open code fence one unit past the block bound", "see log\n\n```\n" + strings.Repeat("y", contracts.DispatchBlockUnits)},
+		{"a paragraph of CRLF lines past the block bound only with its carriage returns", strings.Repeat(strings.Repeat("a", 99)+"\r\n", contracts.DispatchBlockUnits/100-1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := countCommentRows(t, handler, issue.Key)

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -15,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-// durableTreeAnswer is the body the durable-tree hook answers.
-type durableTreeAnswer struct {
-	Tree        json.RawMessage `json:"tree"`
-	Connections int             `json:"connections"`
-	Resident    bool            `json:"resident"`
-	Source      string          `json:"source"`
-}
 
 // durableTreeHookPaths are the durable-tree hook's two paths for artifactID: its /api/v1
 // declaration and the /api/v2/_test path the router serves it at too.
