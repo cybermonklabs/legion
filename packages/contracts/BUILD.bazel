@@ -394,6 +394,8 @@ exports_files(
         "fixtures/envoy-native/budgets.json",
         "fixtures/envoy-native/context.json",
         "fixtures/envoy-native/context-records.json",
+        "fixtures/envoy-native/dead-letter.json",
+        "fixtures/envoy-native/envelope.json",
         "fixtures/envoy-native/digest.json",
         "fixtures/envoy-native/frames.json",
         "fixtures/envoy-native/inherited-read.json",

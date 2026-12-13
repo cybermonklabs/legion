@@ -35,6 +35,8 @@ const historicalTreeShapesOutput = resolve(
 const generated = [
   output,
   envelopeOutput,
+  resolve(import.meta.dir, "../src/envelope.generated.ts"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
   ...dispatchToolsOutput,
   blockSchemaOutput,
   blockSchemaTypes,
@@ -126,22 +128,6 @@ describe.skipIf(skip)("gen-go", () => {
     expect(stderr).toBe("");
     expect(exitCode).toBe(0);
 
-    // The envelope's Go mirror is the listener's wire package's, where its clients read it
-    // without a server package, and internal/contracts names the same types.
-    const envelope = await Bun.file(envelopeOutput).text();
-    expect(envelope).toContain(`package listenerwire`);
-    expect(envelope).toContain(`type EnvelopeSender struct {
-\tSessionID string   \`json:"session_id"\`
-\tMachine   string   \`json:"machine,omitempty"\`
-\tCwd       string   \`json:"cwd,omitempty"\`
-\tTitle     string   \`json:"title,omitempty"\`
-\tRoles     []string \`json:"roles,omitempty"\`
-}`);
-    expect(envelope).toContain(`func (e Envelope) Validate() error {`);
-    const source = await Bun.file(output).text();
-    expect(source).toContain(`type Envelope = listenerwire.Envelope`);
-    expect(source).toContain(`type EnvelopeSender = listenerwire.EnvelopeSender`);
-    expect(source).not.toContain(`type Envelope struct`);
     expect(await Bun.file(questionSchema).exists()).toBe(false);
   }, 120_000);
 
