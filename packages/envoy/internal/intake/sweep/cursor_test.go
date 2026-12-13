@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -72,6 +73,38 @@ func (p *recordProbe) Update(key string, data []byte, last uint64) (uint64, erro
 	}
 	return p.KeyValue.Update(key, data, last)
 }
+
+// watching wraps inner, the records bucket's jetstream handle, so that the writes the sweep sends
+// under its caller's context through it (bus.KeyValue.CreateWithin, UpdateWithin, PutWithin) take
+// the probe's check as its legacy writes do: probedSweeper installs both.
+func (p *recordProbe) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return recordProbeJS{KeyValue: inner, probe: p}
+}
+
+// recordProbeJS is recordProbe's jetstream twin.
+type recordProbeJS struct {
+	jetstream.KeyValue
+	probe *recordProbe
+}
+
+func (j recordProbeJS) Put(ctx context.Context, key string, data []byte) (uint64, error) {
+	if err := j.probe.check("put", key); err != nil {
+		return 0, err
+	}
+	return j.KeyValue.Put(ctx, key, data)
+}
+func (j recordProbeJS) Create(ctx context.Context, key string, data []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if err := j.probe.check("create", key); err != nil {
+		return 0, err
+	}
+	return j.KeyValue.Create(ctx, key, data, opts...)
+}
+func (j recordProbeJS) Update(ctx context.Context, key string, data []byte, last uint64) (uint64, error) {
+	if err := j.probe.check("update", key); err != nil {
+		return 0, err
+	}
+	return j.KeyValue.Update(ctx, key, data, last)
+}
 func (p *recordProbe) reset() { p.mu.Lock(); defer p.mu.Unlock(); p.reads = nil }
 func (p *recordProbe) examined(attempts []logAttempt) []int64 {
 	p.mu.Lock()
@@ -98,7 +131,7 @@ func probedSweeper(t *testing.T, rig *sweepRig, holder string, probe *recordProb
 		hook.Installations = map[string]int64{"example-account": 123}
 	}
 	s, err := sweep.New(sweep.Config{Hook: hook, GitHub: rig.proxy, APIBase: rig.apiBase, Lease: rig.lease(t, holder), State: rig.state,
-		Records: bus.NewKeyValue(probe, rig.records.WatchHandle(), rig.records.Streams()), Clock: rig.clock, Logger: slog.New(slog.NewJSONHandler(rig.logs, nil))})
+		Records: bus.NewKeyValue(probe, probe.watching(rig.records.WatchHandle()), rig.records.Streams()), Clock: rig.clock, Logger: slog.New(slog.NewJSONHandler(rig.logs, nil))})
 	require.NoError(t, err)
 	return s
 }

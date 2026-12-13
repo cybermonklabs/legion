@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -249,6 +250,8 @@ func TestARecordWriteAtRevisionZeroIsRefusedWhereTheRecordExists(t *testing.T) {
 // answerLost is a bucket handle whose writes of FrontierKey land and answer as a connection that
 // lost their answer does, while lose is set; land false writes nothing and answers the same, a
 // write the server never stored. after, when set, runs once the write is made, before it answers.
+// The store sends its commit under its caller's context (bus.KeyValue.UpdateWithin), through the
+// bucket's jetstream handle, so useKV installs the twin there too (Watching).
 type answerLost struct {
 	natsgo.KeyValue
 	lose  atomic.Bool
@@ -257,11 +260,16 @@ type answerLost struct {
 }
 
 func (kv *answerLost) Update(key string, value []byte, revision uint64) (uint64, error) {
+	return kv.update(key, func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
+}
+
+// update is a write of key through either handle, which write sends to the bucket.
+func (kv *answerLost) update(key string, write func() (uint64, error)) (uint64, error) {
 	if key != FrontierKey || !kv.lose.Load() {
-		return kv.KeyValue.Update(key, value, revision)
+		return write()
 	}
 	if kv.land.Load() {
-		if _, err := kv.KeyValue.Update(key, value, revision); err != nil {
+		if _, err := write(); err != nil {
 			return 0, err
 		}
 	}
@@ -269,6 +277,22 @@ func (kv *answerLost) Update(key string, value []byte, revision uint64) (uint64,
 		kv.after()
 	}
 	return 0, natsgo.ErrTimeout
+}
+
+// Watching wraps inner, the bucket's jetstream handle, so that its writes of FrontierKey lose
+// their answers as the legacy handle's do.
+func (kv *answerLost) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return answerLostJS{KeyValue: inner, lost: kv}
+}
+
+// answerLostJS is answerLost's jetstream twin.
+type answerLostJS struct {
+	jetstream.KeyValue
+	lost *answerLost
+}
+
+func (j answerLostJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	return j.lost.update(key, func() (uint64, error) { return j.KeyValue.Update(ctx, key, value, revision) })
 }
 
 // A commit whose answer was lost is read back from the bucket's leader by its nonce. A baseline

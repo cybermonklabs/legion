@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -360,7 +361,7 @@ func TestStaleNotFoundPreservesNewerHeldScheduling(t *testing.T) {
 				deletePaused:  make(chan struct{}),
 				releaseDelete: make(chan struct{}),
 			}
-			store, err := Open(bus.NewKeyValue(barrier, kv.WatchHandle(), kv.Streams()), clk)
+			store, err := Open(bus.NewKeyValue(barrier, barrier.watching(kv.WatchHandle()), kv.Streams()), clk)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -775,19 +776,60 @@ func (b *heldOperationBarrier) pausePut(ctx context.Context, entry nats.KeyValue
 }
 
 func (b *heldOperationBarrier) Update(key string, value []byte, last uint64) (uint64, error) {
-	if key == b.key && b.pauseUpdate.Load() && b.pausedUpdate.CompareAndSwap(false, true) {
-		close(b.updatePaused)
-		<-b.releaseUpdate
-	}
+	b.holdUpdate(context.Background(), key)
 	return b.KeyValue.Update(key, value, last)
 }
 
 func (b *heldOperationBarrier) Delete(key string, opts ...nats.DeleteOpt) error {
+	b.holdDelete(context.Background(), key)
+	return b.KeyValue.Delete(key, opts...)
+}
+
+// holdUpdate holds the first update of the barrier's key, through either handle, once pauseUpdate
+// is set, until releaseUpdate or ctx's end.
+func (b *heldOperationBarrier) holdUpdate(ctx context.Context, key string) {
+	if key == b.key && b.pauseUpdate.Load() && b.pausedUpdate.CompareAndSwap(false, true) {
+		close(b.updatePaused)
+		select {
+		case <-b.releaseUpdate:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// holdDelete holds the first delete of the barrier's key, through either handle, once pauseDelete
+// is set, until releaseDelete or ctx's end.
+func (b *heldOperationBarrier) holdDelete(ctx context.Context, key string) {
 	if key == b.key && b.pauseDelete.Load() && b.pausedDelete.CompareAndSwap(false, true) {
 		close(b.deletePaused)
-		<-b.releaseDelete
+		select {
+		case <-b.releaseDelete:
+		case <-ctx.Done():
+		}
 	}
-	return b.KeyValue.Delete(key, opts...)
+}
+
+// watching wraps inner, the bucket's jetstream handle, so that the store's writes, which it sends
+// under its caller's context (bus.KeyValue.UpdateWithin, DeleteExactWithin) through that handle,
+// pause as the legacy handle's do: a row installs both.
+func (b *heldOperationBarrier) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return heldOperationBarrierJS{KeyValue: inner, barrier: b}
+}
+
+// heldOperationBarrierJS is heldOperationBarrier's jetstream twin.
+type heldOperationBarrierJS struct {
+	jetstream.KeyValue
+	barrier *heldOperationBarrier
+}
+
+func (j heldOperationBarrierJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	j.barrier.holdUpdate(ctx, key)
+	return j.KeyValue.Update(ctx, key, value, last)
+}
+
+func (j heldOperationBarrierJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	j.barrier.holdDelete(ctx, key)
+	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
 type heldConcurrencyBarrier struct {
