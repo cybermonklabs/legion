@@ -662,7 +662,7 @@ func TestStoredCompatSpellingAloneKeepsVersion(t *testing.T) {
 	builds := storedCompatBuilds(t)
 	previous := builds.startPrevious(t, referenceEnv())
 	previous.createProject(t, "SCS", "Spelling-only version")
-	_, id := createDocument(t, previous, "SCS", "One spelling change", compatSpellings[0].old)
+	issue, id := createDocument(t, previous, "SCS", "One spelling change", compatSpellings[0].old)
 	waitForSettled(t, builds, id)
 	before := compatVersionCount(t, builds, id)
 	current := builds.startCurrent(t, referenceEnv())
@@ -671,6 +671,10 @@ func TestStoredCompatSpellingAloneKeepsVersion(t *testing.T) {
 		t.Fatal("the spelling-only control needs different B and H bytes")
 	}
 	compatEdit(t, current, id, read.Token, compatSpellings[0].oldQuote, compatSpellings[0].oldQuote)
+	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonBody(t, map[string]any{
+		"body":   "Pin an anchor without changing document content.",
+		"anchor": map[string]string{"artifact": id, "quote": "for details."},
+	}), http.StatusCreated)
 	waitForSettled(t, builds, id)
 	if got := compatVersionCount(t, builds, id); got != before {
 		t.Errorf("step (5): spelling alone wrote a version: before=%d after=%d", before, got)
