@@ -17,9 +17,8 @@ import (
 // that commits exclusive after a fallback from its shared first attempt counts once, a shared
 // commit, an exclusive fact that rolls back and an exclusive write that is no fact count nothing,
 // and the next minute reads {}.
-//
-// Not parallel: the minute reading is process-wide, and a parallel test's commit would count in it.
 func TestAFactCountsByItsTypeOnceWhenItCommitsExclusive(t *testing.T) {
+	// Not parallel: the minute reading is process-wide, and a parallel test's commit would count in it.
 	pool := migratedStore(t).Pool()
 	pool.UseProject("project")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
