@@ -562,6 +562,11 @@ const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
  * reading gives every block changes none of its answers while `bodies` is false. A reading with
  * `bodies: true` collects the lines of each block it names `ask` (AskBlockLines.body), so it must
  * not reuse that name.
+ *
+ * `markdown` is a whole text, a version or a live text read from its start, so one byte order mark
+ * it starts with is dropped before its first line is read, as pmdoc's parse of a whole text drops
+ * it (BlockReading.wholeText): a typed block opened behind the mark opens, and front matter behind
+ * it is front matter. A second mark is the first line's text.
  */
 export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
   const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
@@ -572,9 +577,12 @@ export function typedBlockOpeners(markdown: string): { type: string; opener: str
       ? undefined
       : { colons: colons.length, name: "ask", type };
   };
-  return readAskBlocks(lines, { frontMatter: true, bodies: false, typedOpener }).map(
-    ({ opener, frame }) => ({ type: frame.type, opener })
-  );
+  return readAskBlocks(lines, {
+    frontMatter: true,
+    wholeText: true,
+    bodies: false,
+    typedOpener,
+  }).map(({ opener, frame }) => ({ type: frame.type, opener }));
 }
 
 /**
@@ -588,7 +596,7 @@ export function typedBlockOpeners(markdown: string): { type: string; opener: str
  * It keeps a block by the type typedBlockOpeners keeps beside the name, never by that name, which
  * typedBlockOpeners gives every block as `ask`: the name changes none of its answers while
  * typedBlockOpeners reads with `bodies: false`, and a reading with `bodies: true` must not reuse
- * that name.
+ * that name. Like typedBlockOpeners, it drops one byte order mark that `markdown` starts with.
  *
  * The web's reader of a live text of the release before, and the CLI's reader of a live text and
  * its check of a version for open ask blocks before an approval request, all read openers here.

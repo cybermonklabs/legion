@@ -81,6 +81,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
 
+## [leading-mark-reads.sh](docs/leading-mark-reads.md)
+
 ## [dispatch-browser-timing/drive.sh](docs/dispatch-browser-timing.md)
 
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
