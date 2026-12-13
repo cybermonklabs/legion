@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def go_environment(go):
@@ -60,6 +61,10 @@ def remove_scratch(scratch):
 
 
 def materialize(go, workspace, output, goproxy):
+    started = time.monotonic_ns()
+    download_ns = None
+    counts = {".info": 0, ".mod": 0, ".zip": 0}
+    protocol_bytes = 0
     if output.exists():
         raise ValueError(f"refusing to overwrite an existing proxy: {output}")
     inputs = workspace_inputs(go, workspace)
@@ -88,7 +93,9 @@ def materialize(go, workspace, output, goproxy):
         # A fresh cache makes Go authenticate every ZIP and go.mod against the
         # staged committed sums. `all` also loads unselected versions' go.mod
         # files, which a later graph load needs even when no ZIP is selected.
+        download_started = time.monotonic_ns()
         subprocess.run([str(go), "mod", "download", "all"], cwd=staged, env=env, check=True)
+        download_ns = time.monotonic_ns() - download_started
         changed = []
         for name, original in before.items():
             path = staged / name
@@ -115,6 +122,14 @@ def materialize(go, workspace, output, goproxy):
                 continue
             target = proxy / relative
             target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                size = source.stat().st_size
+            except OSError:
+                protocol_bytes = None
+            else:
+                if protocol_bytes is not None:
+                    protocol_bytes += size
+            counts[source.suffix] += 1
             source.rename(target)
             files.append(relative.as_posix())
         (proxy / "ROOT").write_text("".join(name + "\n" for name in files), encoding="utf-8")
@@ -122,6 +137,17 @@ def materialize(go, workspace, output, goproxy):
         proxy.rename(output)
     finally:
         remove_scratch(scratch)
+    print("STALL_DIAGNOSTIC " + json.dumps({
+        "schema": 1,
+        "diagnostic": True,
+        "kind": "offline-proxy-materialization",
+        "elapsed_ns": time.monotonic_ns() - started,
+        "download_verify_extract_ns": download_ns,
+        "info_files": counts[".info"],
+        "mod_files": counts[".mod"],
+        "zip_files": counts[".zip"],
+        "protocol_bytes": protocol_bytes,
+    }, separators=(",", ":")), file=sys.stderr)
 
 
 def main():

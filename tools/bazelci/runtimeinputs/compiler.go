@@ -15,11 +15,13 @@ import (
 
 // compiler hashes named support files, the ordered include roots and the driver's selected link inputs.
 func (r *runner) compiler(gcc string) (any, error) {
+	defer DiagnosticTiming("compiler_total_inclusive")()
 	if gcc == "" {
 		return nil, nil
 	}
 	inputs := map[string]any{}
 	var support []string
+	supportDone := DiagnosticTiming("compiler_named_support")
 	for _, files := range compilerFiles {
 		for _, name := range files.names {
 			found, err := output(gcc, files.option+name)
@@ -42,6 +44,7 @@ func (r *runner) compiler(gcc string) (any, error) {
 			support = append(support, found)
 		}
 	}
+	supportDone()
 	probe := func(args ...string) (string, error) {
 		_, stderr, err := command("", environmentWith("LC_ALL", "C"), gcc, args...)
 		if err != nil {
@@ -111,6 +114,7 @@ const (
 var errByteLimit = errors.New("byte limit exceeded")
 
 func (r *runner) compilerHeaders(paths []string) ([]any, error) {
+	defer DiagnosticTiming("compiler_header_walk_inclusive")()
 	return r.compilerHeadersWithin(paths, compilerHeaderEntries, compilerHeaderBytes)
 }
 
@@ -324,6 +328,7 @@ var linkerUnsupported = regexp.MustCompile(`\b(?:INCLUDE|SEARCH_DIR)\b`)
 var linkerFile = regexp.MustCompile(`\.(?:o|a|so(?:\.[0-9]+)*)$`)
 
 func (r *runner) compilerLinks(gcc string, selected, support []string) (map[string]any, error) {
+	defer DiagnosticTiming("compiler_link_closure_inclusive")()
 	inputs := map[string]any{}
 	visiting := map[string]bool{}
 	lookups := map[string]string{}

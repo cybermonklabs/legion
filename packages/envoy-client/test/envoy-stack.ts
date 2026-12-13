@@ -137,9 +137,22 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
     throw new Error(`the ${build.stack} stack needs go on PATH to build ${build.binaries}`);
   }
   const module = build.module ?? ENVOY_MODULE;
-  // An -o ending in a separator names a directory: each main package's binary goes in it, named
-  // after the package's directory.
-  const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {
+  const { LEGION_STALL_DIAGNOSTIC, TEST_TARGET } = build.env ?? process.env;
+  const diagnostic =
+    LEGION_STALL_DIAGNOSTIC === "true" &&
+    TEST_TARGET === "//packages/envoy-client:bun_test_comment_mention";
+  const command = ["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages];
+  if (diagnostic) {
+    command.unshift(
+      "python3",
+      path.resolve(import.meta.dir, "../../../.github/scripts/stall_diagnostic.py"),
+      "go",
+      "--scope",
+      "comment-mention",
+      "--"
+    );
+  }
+  const spawned = Bun.spawn(command, {
     cwd: module,
     ...(build.env === undefined ? {} : { env: { ...build.env } }),
     stdout: "pipe",
@@ -148,7 +161,11 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
     // SIGINT, not SIGTERM: cmd/go handles it, waiting for its compile and link and removing $WORK.
     ...(build.signal === undefined ? {} : { signal: build.signal, killSignal: "SIGINT" }),
   });
+  const observation = diagnostic
+    ? new Response(spawned.stdout).text().then((summary) => process.stderr.write(summary))
+    : Promise.resolve();
   const [stderr, code] = await Promise.all([new Response(spawned.stderr).text(), spawned.exited]);
+  await observation;
   if (build.signal?.aborted === true) {
     throw new Error(`go build ${build.packages.join(" ")} was stopped: its start was stopped`);
   }

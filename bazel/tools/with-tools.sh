@@ -53,6 +53,10 @@ fi
 if [ -n "$go_workspace_proxy" ]; then
   [ "$declared_go" = true ] || { echo "with-tools.sh: go_workspace requires the declared Go SDK" >&2; exit 2; }
   [ -n "${TEST_TMPDIR:-}" ] || { echo "with-tools.sh: go_workspace requires TEST_TMPDIR" >&2; exit 2; }
+  if [ "${LEGION_STALL_DIAGNOSTIC:-false}" = true ] && [ "${TEST_TARGET:-}" = '//packages/envoy-client:bun_test_comment_mention' ]; then
+    export LEGION_STALL_OUTER_GOCACHE="${GOCACHE:-}" LEGION_STALL_OUTER_GOMODCACHE="${GOMODCACHE:-}"
+    export LEGION_STALL_CACHE_BRANCH=retained
+  fi
   # Never reuse an ambient module cache. Each invocation populates its writable
   # cache solely from declared protocol runfiles, outside any real checkout.
   go_state=$(mktemp -d "$TEST_TMPDIR/go-workspace.XXXXXX")
@@ -66,6 +70,9 @@ if [ -n "$go_workspace_proxy" ]; then
   # An existing writable action cache is derived state, not module authority.
   if [ -z "${GOCACHE:-}" ] || [ ! -d "$GOCACHE" ] || [ ! -w "$GOCACHE" ]; then
     export GOCACHE="$go_state/buildcache"
+    if [ "${LEGION_STALL_DIAGNOSTIC:-false}" = true ] && [ "${TEST_TARGET:-}" = '//packages/envoy-client:bun_test_comment_mention' ]; then
+      export LEGION_STALL_CACHE_BRANCH=private_fallback
+    fi
   fi
 fi
 

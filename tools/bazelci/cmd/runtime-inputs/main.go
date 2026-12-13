@@ -253,7 +253,9 @@ func identities(opts options) (string, error) {
 		if err := runtimeinputs.Require(value, opts.require); err != nil {
 			return "", err
 		}
+		encodingDone := runtimeinputs.DiagnosticTiming("runner_canonical_encoding")
 		id, err := inputidentity.Identity(value)
+		encodingDone()
 		if err != nil {
 			return "", err
 		}
@@ -278,11 +280,15 @@ func identities(opts options) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	imagesEncodingDone := runtimeinputs.DiagnosticTiming("service_images_canonical_encoding")
 	imageID, err := inputidentity.Identity(images)
+	imagesEncodingDone()
 	if err != nil {
 		return "", err
 	}
+	settingsEncodingDone := runtimeinputs.DiagnosticTiming("service_settings_canonical_encoding")
 	settingsID, err := inputidentity.Identity(settings)
+	settingsEncodingDone()
 	if err != nil {
 		return "", err
 	}

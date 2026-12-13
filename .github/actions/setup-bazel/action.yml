@@ -221,7 +221,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: /tmp/legion-bazel/repository-cache
-        key: infra-8856-stall-YeowTe-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        key: infra-8856-stall-YeowTe-h-41b5a2eb64a4331ed2bc994b3f2bb0f90175c25c-repository-${{ runner.os }}-${{ runner.arch }}-${{ env.LEGION_STALL_DIAGNOSTIC == 'true' && '1a4408bcd30a082d654239ad016f148b52cfcb51' || github.sha }}
         fail-on-cache-miss: ${{ env.INFRA_8856_STALL_WARM_UP != 'true' }}
     - name: Require the scratch archive's exact restore outcome
       shell: bash
@@ -333,18 +333,28 @@ runs:
         if [ "$PUBLISH_BUN_CHECKOUT" = true ]; then
           bazel run --config=ci //bazel/tools:publish_bun_checkout
         fi
+        phase() {
+          local component=$1 began status=0
+          shift
+          began=$(date +%s%N)
+          "$@" || status=$?
+          if [ "${LEGION_STALL_DIAGNOSTIC:-false}" = true ]; then
+            printf 'STALL_DIAGNOSTIC {"schema":1,"diagnostic":true,"kind":"runtime-setup","component":"%s","elapsed_ms":%s,"status":%s,"scope":"exclusive sequential command wall time"}\n' "$component" "$(( ($(date +%s%N) - began) / 1000000 ))" "$status" >&2
+          fi
+          return "$status"
+        }
         started=$(date +%s%N)
-        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
-        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
-        execution_root=$(bazel info --config=ci execution_root)
-        mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
-        cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        phase bazel_build bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+        binary=$(phase bazel_cquery bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
+        execution_root=$(phase bazel_info bazel info --config=ci execution_root)
+        phase copy_directory mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
+        phase binary_copy cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
         runner_args=(runner)
         read -r -a required_tools <<< "$REQUIRE_TOOLS"
         for tool in "${required_tools[@]}"; do
           runner_args+=(--require "$tool")
         done
-        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" "${runner_args[@]}" >> "$GITHUB_ENV"
+        phase copied_runner_inclusive "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" "${runner_args[@]}" >> "$GITHUB_ENV"
         if [ "$EXPORT_CHECKOUT_STATE" = true ]; then
           "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" checkout --root "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
         fi

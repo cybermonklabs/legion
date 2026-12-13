@@ -250,9 +250,9 @@ bun_test(
         data = _TEST_DATA + [
             stack,
             "//:go_work",
-        ],
+        ] + (["//.github/scripts:stall_diagnostic.py"] if lane == "comment_mention" else []),
         env = _STALL_ENV,
-        env_inherit = ["GOFLAGS"],
+        env_inherit = ["GOFLAGS"] + (["LEGION_STALL_DIAGNOSTIC"] if lane == "comment_mention" else []),
         script = None,
         service_aliases = {"DISPATCH_TEST_DATABASE_URL": "postgres"},
         services = ["postgres"],

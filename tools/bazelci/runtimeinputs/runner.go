@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // runnerTools are the programs whose bytes the runner's value holds, by the name each is run by.
@@ -101,6 +102,8 @@ func CurrentHost() (Host, error) {
 // directory or a GCC file that is not there is null. A tool's bytes and its libraries come from
 // its real path, every symlink resolved; a library ldd cannot resolve is an error.
 func Runner(host Host) (map[string]any, error) {
+	defer DiagnosticTiming("runner_collection_inclusive")()
+	otherDone := DiagnosticTiming("other_runner_prefix")
 	r := newRunner(host)
 	browser := slices.Contains(host.Required, "browser_runtime")
 	if browser {
@@ -137,14 +140,19 @@ func Runner(host Host) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	otherDone()
 	compiler, err := r.compiler(lookPath("gcc", host.Path))
 	if err != nil {
 		return nil, err
 	}
+	pythonDone := DiagnosticTiming("python_inclusive")
 	python, err := r.python(lookPath("python3", host.Path))
+	pythonDone()
 	if err != nil {
 		return nil, err
 	}
+	otherTailDone := DiagnosticTiming("other_runner_tail")
+	defer otherTailDone()
 	daemon, err := r.dockerDaemon(lookPath("docker", host.Path))
 	if err != nil {
 		return nil, err
@@ -468,4 +476,14 @@ func output(name string, args ...string) (string, error) {
 		return "", inspectionError(err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+func DiagnosticTiming(component string) func() {
+	if os.Getenv("LEGION_STALL_DIAGNOSTIC") != "true" {
+		return func() {}
+	}
+	started := time.Now()
+	return func() {
+		fmt.Fprintf(os.Stderr, "STALL_DIAGNOSTIC {\"schema\":1,\"diagnostic\":true,\"kind\":\"runtime-component\",\"component\":%q,\"elapsed_ns\":%d,\"scope\":\"wall time; inclusive only where named; failure may leave a partial span\"}\n", component, time.Since(started).Nanoseconds())
+	}
 }

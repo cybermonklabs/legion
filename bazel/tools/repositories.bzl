@@ -72,6 +72,17 @@ def _go_workspace_proxy_impl(rctx):
     )
     if result.return_code != 0:
         fail("go_workspace_proxy: cannot materialize verified module files: " + result.stderr)
+    prefix = "STALL_DIAGNOSTIC "
+    records = [line[len(prefix):] for line in result.stderr[-4096:].splitlines() if line.startswith(prefix) and len(line) <= 2048]
+    fields = ["schema", "diagnostic", "kind", "elapsed_ns", "download_verify_extract_ns", "info_files", "mod_files", "zip_files", "protocol_bytes"]
+    if len(records) == 1:
+        record = json.decode(records[0], default = None)
+        if type(record) == "dict" and sorted(record.keys()) == sorted(fields) and record["schema"] == 1 and type(record["diagnostic"]) == "bool" and record["diagnostic"] == True and record["kind"] == "offline-proxy-materialization" and all([type(record[field]) == "int" and record[field] >= 0 and record[field] <= 9007199254740991 for field in fields if field not in ["diagnostic", "kind"]]):
+            print(prefix + json.encode({field: record[field] for field in fields}))
+        else:
+            print(prefix + '{"schema":1,"diagnostic":true,"kind":"offline-proxy-observation","observation":"invalid"}')
+    else:
+        print(prefix + '{"schema":1,"diagnostic":true,"kind":"offline-proxy-observation","observation":"missing-or-truncated"}')
     # ROOT is only the directory anchor. The actual protocol bytes are all
     # declared runfiles, not a directory proxy represented by a go.mod marker.
     rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])

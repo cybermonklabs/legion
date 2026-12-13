@@ -1397,3 +1397,8 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+exports_files(
+    ["stall_diagnostic.py"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
