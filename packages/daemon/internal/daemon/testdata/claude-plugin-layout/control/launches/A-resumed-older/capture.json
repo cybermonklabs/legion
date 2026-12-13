@@ -1,0 +1,60 @@
+{
+  "name": "A-resumed-older",
+  "claim": "legion-cl2f5063-cl2f5063-1-implementer",
+  "generation": 3,
+  "session": "f7b4d56d-831e-4199-ac24-40ac342d2a92",
+  "configuredImage": "ghcr.io/cybermonklabs/legion-worker@sha256:2151f185fb85fe3bb477a6e644a76a5fd966275013ba1a4f34a0f6ccb29733a9",
+  "pod": {
+    "name": "legion-cl2f5063-cl2f5063-1",
+    "uid": "675266a9-849d-4cdf-91e8-f671bb2a5b87",
+    "created": "2026-12-12T18:01:46Z",
+    "phase": "Running",
+    "runtimeClass": "gvisor",
+    "image": "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632",
+    "imageID": "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632",
+    "restarts": 0
+  },
+  "taskMarker": "claude-layout-A-resumed-older-B328D6EFFD79",
+  "deliveredAt": "2026-12-12T18:03:20.186121523Z",
+  "markerRequests": 1,
+  "lastTurnStart": "2026-12-12T18:03:20.190553863Z",
+  "lastTurnEnd": "2026-12-12T18:03:21.158661384Z",
+  "claimState": "idle",
+  "api": [
+    {
+      "at": "2026-12-12T18:03:05.272942254Z",
+      "route": "/legion/v1/claims/register",
+      "method": "POST",
+      "status": 200,
+      "claim": "legion-cl2f5063-cl2f5063-1-implementer",
+      "session": "f7b4d56d-831e-4199-ac24-40ac342d2a92",
+      "generation": 3,
+      "generationSource": "registration-response",
+      "pluginContract": 330
+    },
+    {
+      "at": "2026-12-12T18:03:05.2928413Z",
+      "route": "/legion/v1/claims/ready",
+      "method": "POST",
+      "status": 204,
+      "claim": "legion-cl2f5063-cl2f5063-1-implementer",
+      "session": "f7b4d56d-831e-4199-ac24-40ac342d2a92",
+      "generation": 3,
+      "requestGeneration": 3,
+      "generationSource": "request"
+    }
+  ],
+  "activity": {
+    "readAt": "2026-12-12T18:03:21.600814473Z",
+    "found": false,
+    "report": {
+      "At": "0001-01-01T00:00:00Z",
+      "Background": false,
+      "Kinds": null
+    }
+  },
+  "podLogBeforeBytes": 13372,
+  "podLogBeforeSHA256": "7c0f06209fb575f9d317eb9bbb311f6dfac9bc1f7bcbf23bce1413801d8b3cfe",
+  "capturedAt": "2026-12-12T18:03:21.600817081Z",
+  "complete": true
+}

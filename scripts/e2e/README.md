@@ -65,6 +65,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [role-profile-kind.sh](docs/role-profile-kind.md)
 
+## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
+
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)

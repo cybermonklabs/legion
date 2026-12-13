@@ -411,10 +411,11 @@ func claudeCodeBlock(stateHome string, generation uint64, lockWait int) string {
 // deployment names a setup command, or any of them: for a Claude launch the one `mkdir -p` of the
 // Claude Code configuration directory and then the install of Claude Code itself
 // (claudeCodeBlock), then the plugin install (installBlock) when plugins is set, then the setup
-// command (setupBlock), then `exec "$@"` into the agent's real command, only once everything
-// before it has succeeded, so the shim's child is the harness itself from then on. lockWait is
-// the installs' flock bound in seconds (installLockWait), which only a Claude launch's block and
-// an installing launch's render.
+// command (setupBlock), then `exec "$@"` into the agent's command, only once everything before it
+// has succeeded. A Claude command first selects the image's plugin layout (claudePluginSelector)
+// and execs the bridge, so the shim's child is the harness itself from then on. lockWait is the
+// installs' flock bound in seconds (installLockWait), which only a Claude launch's block and an
+// installing launch's render.
 //
 // claudeDir is the launch's CLAUDE_CONFIG_DIR (claudeConfigDir), "" for an Oh My Pi launch, which
 // therefore never renders claudeCodeBlock. It is made here and nowhere else: it is on the issue's

@@ -1,0 +1,14 @@
+[
+  "kubectl",
+  "--kubeconfig",
+  "/tmp/legion-claude-plugin-layout.JxiWELBa/kubeconfig-internal",
+  "--context",
+  "kind-legion-claude-layout-3075",
+  "-n",
+  "legion",
+  "logs",
+  "legion-cl47a69f-cl47a69f-3",
+  "-c",
+  "roles",
+  "--timestamps=true"
+]
