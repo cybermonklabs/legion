@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -245,7 +246,9 @@ func TestBootBudgetAFailingReadOfHeldCatchUpsStillFailsTheBoot(t *testing.T) {
 	}
 	unlock()
 
-	err := testwait.Receive(t, "the daemon to exit", done)
+	bound := testwait.Bounded(t, programbound.Of(&bootTimeout)+stopBudget, time.Second)
+	err := testwait.ReceiveWithin(t, bound, "the daemon to exit after its held-catch-up read failed",
+		"boot continued after its restore of the held catch-ups failed", done)
 	if err == nil || !strings.Contains(err.Error(), "list waiting notices: ") || !strings.Contains(err.Error(), "canceling statement due to user request") {
 		t.Fatalf("run = %v, want the boot failed by the cancelled read of the held catch-ups; log:\n%s", err, logs)
 	}

@@ -501,25 +501,9 @@ func listedEventWaits() []listedEventWait {
 	}
 }
 
-func TestEventWaitListed(t *testing.T) {
+func TestEventWaitListedAndLogged(t *testing.T) {
 	t.Parallel()
-	runListedEventWaits(t, false)
-}
-
-// R4 (R6): every listed event wait, using the same rigs and assertions as TestEventWaitListed,
-// logs only its start (and its one 30-minute line if reached) while it waits through at least
-// three attempts. dueAtItsEvent also checks the wait's one end line where that run ends the row.
-func TestEventWaitLoggedOnlyAtItsStartAndEndForEachListedWait(t *testing.T) {
-	t.Parallel()
-	runListedEventWaits(t, true)
-}
-
-func runListedEventWaits(t *testing.T, eventsOnly bool) {
-	t.Helper()
 	for _, row := range listedEventWaits() {
-		if eventsOnly && !strings.HasPrefix(row.name, "E") {
-			continue
-		}
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			row.test(t)
@@ -1433,8 +1417,10 @@ func (h *eventWaitHarness) toldTheReviewer(reviewer claim.Token, landed record.M
 		h.t.Fatalf("the row still waits for %q at step %d once its reviewer can take it, want it published and ended", got.key, got.step)
 	}
 	published := h.runner.notices.(*outboxPublisher).publishes()
+	pull := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets", Number: 86,
+		Branch: "legion/LEGION-208", HeadSHA: "sha-2", Base: "main"}
 	if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(reviewer) ||
-		published[0].message != landed.Message("LEGION-208", "acme/widgets") || published[0].key != record.OutboxKey(told.id) {
+		published[0].message != landed.Message("LEGION-208", pull) || published[0].key != record.OutboxKey(told.id) {
 		h.t.Fatalf("the row published %+v, want the landed once to the reviewer's topic under its row's key", published)
 	}
 }
@@ -1554,9 +1540,25 @@ func eventWaitReviewerLaunchWaits(t *testing.T) {
 // launchWaitsSpecs builds every launch as outboxSpecs does, but while waits holds its read has not
 // caught up (supervise.ErrLaunchWaits), as a reviewer's read of its pull request has not while
 // GitHub does not answer.
-type launchWaitsSpecs struct{ waits atomic.Bool }
+type launchWaitsSpecs struct {
+	waits atomic.Bool
+	hold  atomic.Pointer[heldSpecRead]
+}
+
+type heldSpecRead struct {
+	entered chan struct{}
+	release <-chan struct{}
+}
 
 func (s *launchWaitsSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	if held := s.hold.Swap(nil); held != nil {
+		close(held.entered)
+		select {
+		case <-ctx.Done():
+			return runtime.SpawnSpec{}, ctx.Err()
+		case <-held.release:
+		}
+	}
 	if s.waits.Load() {
 		return runtime.SpawnSpec{}, errors.Join(errors.New("read pull request #86: GitHub did not answer"), supervise.ErrLaunchWaits)
 	}
@@ -1767,6 +1769,120 @@ func eventWaitStartLaunchWaits(t *testing.T) {
 	}
 	if pending := machine.Claim().Pending; pending == nil || pending.Task != startLaunchWaitsTask {
 		t.Fatalf("the launched reviewer holds %+v pending, want the start's task", pending)
+	}
+}
+
+func TestEventWaitStartFinishesWhileAnOrdinaryRetryWaits(t *testing.T) {
+	t.Parallel()
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.sup.deps.Clock = h.clock
+	h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	machine, _, err := h.sup.Create(h.ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+		Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatalf("create the implementer: %v", err)
+	}
+	if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:40", Task: "Implement it.",
+		Phase: phase.Implementing, Generation: 1}); err != nil {
+		t.Fatalf("queue the kept task: %v", err)
+	}
+	// A launcher's words may name the spec wait without being that wait.
+	failure := errors.New(supervise.ErrLaunchWaits.Error())
+	h.rt.ScriptSpawn(fake.SpawnResult{Err: failure}, fake.SpawnResult{Err: failure})
+	_ = machine.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
+	if got := machine.Claim(); got.State != supervise.StateFailed || got.LastStartFailure == "" {
+		t.Fatalf("after the runtime's refusals the claim is %+v, want it failed with the last refusal recorded", got)
+	}
+	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Implementing, Task: "Carry on implementing.", ResumeTask: true}, h.clock.Now())
+
+	start.run()
+	if got := start.state(); got.queued {
+		t.Fatalf("the start still waits for %q at step %d, want it finished with the kept task pending", got.key, got.step)
+	}
+	held := machine.Claim()
+	if held.State != supervise.StateLaunching || held.Locator != nil || held.LaunchWaitsForReads ||
+		held.Pending == nil || held.Pending.ID != "outbox:40" || held.Pending.Task != "Implement it." {
+		t.Fatalf("after its retry the claim is %+v, want an ordinary launch holding outbox:40 alone", held)
+	}
+	if wake := machine.View().WakeWaiting; wake == nil || wake.Kind != supervise.WakeLaunchHeld {
+		t.Fatalf("the ordinary retry's wake is %+v, want the launch held for its failed launches", wake)
+	}
+}
+
+func TestEventWaitStartSeesTheLaunchWaitRecordedInItsRun(t *testing.T) {
+	t.Parallel()
+	h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
+	key := record.WaitForClaim(reviewer)
+
+	start.waitsOn(key, 1)
+	if held := machine.Claim(); !held.LaunchWaitsForReads || held.Pending != nil {
+		t.Fatalf("the start's first run left %+v, want its spec-read wait recorded before any task is queued", held)
+	}
+	if !machine.View().LaunchWaitsForReads {
+		t.Fatal("the start returned before the machine published its spec-read wait")
+	}
+	stored, found, err := h.trees.ReadClaim(h.ctx, reviewer)
+	if err != nil || !found {
+		t.Fatalf("read the waiting claim: found %t, error %v", found, err)
+	}
+	if stored.LaunchWaitsForReads || supervise.StoredClaim(machine.Claim()).LaunchWaitsForReads {
+		t.Fatal("the machine's spec-read wait reached the stored claim")
+	}
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open)
+	held := &heldSpecRead{entered: make(chan struct{}), release: release}
+	specs.hold.Store(held)
+	fired := make(chan int, 1)
+	go func() { fired <- h.clock.fire(h.sup.deps.Timeouts.Probe) }()
+	testwait.Receive(t, "the probe retry's spec read to begin", held.entered)
+	// The probe has written launching but has not yet recorded its spec's answer. A start
+	// reading only that published snapshot could finish while the same launch still waits.
+	if view := machine.Published(); view.LaunchWaitsForReads || view.Locator != nil {
+		t.Fatalf("the held probe publishes %+v, want its process and spec's answer still pending", view)
+	}
+	h.clock.advance(start.state().due.Sub(h.clock.Now()))
+	ran := make(chan error, 1)
+	go func() { ran <- h.runner.RunOnce(h.ctx) }()
+	testwait.Eventually(t, "the start to lease its row during the probe", func() bool {
+		var leased bool
+		if err := h.pool.QueryRow(h.ctx, "select lease_token <> '' from outbox where id = $1", start.id).Scan(&leased); err != nil {
+			t.Fatalf("read the start's lease: %v", err)
+		}
+		return leased
+	})
+	open()
+	if got := testwait.Receive(t, "the probe retry to end", fired); got != 1 {
+		t.Fatalf("fired %d probe retries, want one", got)
+	}
+	if err := testwait.Receive(t, "the start waiting on the probe to end", ran); err != nil {
+		t.Fatalf("drain the start during the probe: %v", err)
+	}
+	if got := start.state(); !got.queued || got.key != key || got.step != 2 || got.attempts != 2 {
+		t.Fatalf("the start after the probe is %+v, want its second run waiting on the claim key at step 2", got)
+	}
+	if !machine.Claim().LaunchWaitsForReads {
+		t.Fatal("the probe's spec-read wait was not recorded before the start finished its run")
+	}
+
+	start.forget()
+	launchAnswers(t, h, machine, specs)
+	start.release()
+	if got := start.state(); !got.queued || got.key != key || got.step != 0 || got.due.After(h.clock.Now()) {
+		t.Fatalf("after the launch the start is %+v, want it due at once on the claim key at step 0", got)
+	}
+	if held := machine.Claim(); held.LaunchWaitsForReads || held.Locator == nil || held.LastStartFailure == "" {
+		t.Fatalf("the successful retry left %+v, want a process and no wait despite its retained failure text", held)
+	}
+	start.drain()
+	if got := start.state(); got.queued {
+		t.Fatalf("the start still waits for %q after its launch, want it finished", got.key)
+	}
+	if pending := machine.Claim().Pending; pending == nil || pending.Task != startLaunchWaitsTask {
+		t.Fatalf("the launched reviewer holds %+v, want the waiting start's task", pending)
 	}
 }
 
