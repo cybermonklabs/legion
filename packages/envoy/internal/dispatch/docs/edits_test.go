@@ -1472,14 +1472,16 @@ func TestApplyOperationsUnresolvedQuoteErrorsNameTheQuoteNotThePackage(t *testin
 
 // Whether HTML opens a block depends on where the replacement lands, so the refusal is decided on
 // the document the replace produces: a replacement whose markdown the parser then refuses is
-// refused. These land where HTML starts a block - the whole of a paragraph, a list item's start.
+// refused. These land where HTML starts a block - the whole of a paragraph, a list item's start -
+// and a line feed inside the HTML's first tag or comment has the writer write it as it is, so its
+// first line opens a block of HTML. HTML of one line there is kept behind an empty link
+// (TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands).
 func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ document, find, with string }{
-		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<div>x</div>"},
-		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<!-- note -->"},
-		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<br>"},
-		{document: "- Body.\n", find: "Body.", with: "<div>x</div>"},
+		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<div\nclass=\"x\">x</div>"},
+		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<!-- a\nnote -->"},
+		{document: "- Body.\n", find: "Body.", with: "<div\nclass=\"x\">x</div>"},
 	} {
 		t.Run(test.document+test.with, func(t *testing.T) {
 			tree, err := parseInput(test.document)
@@ -1500,7 +1502,10 @@ func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.
 
 // The positive control for that refusal: the same HTML where it opens no block - inside a line, in
 // a table cell, in a heading, or on the line a hard break opens, which the writer writes four
-// columns in - is kept, and the document reads back as written.
+// columns in - is kept, and the document reads back as written. So is HTML of one line that opens a
+// paragraph or a list item's text where it would open a block: the writer writes the empty link
+// `[]()` right before it, which both readers read as nothing, and a line that opens with a link
+// opens no block.
 func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	const paragraph, cell, heading = "Intro.\n\nfoo Body. bar\n", "| h |\n| --- |\n| Body. |\n", "# Body.\n"
@@ -1508,6 +1513,10 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 		{document: "Intro.\n\nBody.\n", with: "before <b>x</b> after"},
 		{document: "Intro.\n\nBody.\n", with: `<span class="x">text</span>`},
 		{document: "Intro.\n\nBody.\n", with: "<br>after"},
+		{document: "Intro.\n\nBody.\n", with: "<div>x</div>", writes: "[]()<div>x</div>"},
+		{document: "Intro.\n\nBody.\n", with: "<!-- note -->", writes: "[]()<!-- note -->"},
+		{document: "Intro.\n\nBody.\n", with: "<br>", writes: "[]()<br>"},
+		{document: "- Body.\n", with: "<div>x</div>", writes: "- []()<div>x</div>"},
 		{document: paragraph, with: "<div>x</div>"},
 		{document: paragraph, with: "<br>"},
 		{document: paragraph, with: "<br/>"},

@@ -40,17 +40,20 @@ func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.
 	}
 }
 
-// The exact stored text is judged on both edit paths. Deleting the lead before inline HTML
-// leaves refused block HTML, and emptying a task item loses its checkbox on read-back. Neither
-// refusal changes the live document or its stored version.
+// The exact stored text is judged on both edit paths. Deleting the lead before inline HTML whose
+// tag holds a line feed leaves refused block HTML, and emptying a task item loses its checkbox on
+// read-back. Neither refusal changes the live document or its stored version.
 func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown, field, reason string
 		op                            model.EditOp
+		// refused is what the parser's refusal of the text the edit leaves holds, where the
+		// parser refuses that text.
+		refused string
 	}{
-		{"block HTML", "Intro.\n\nfoo <div>x</div> bar\n", "find", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}},
-		{"emptied task", "- [ ] Done\n\nBody.\n", "with", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}},
+		{"block HTML", "Intro.\n\nfoo <div\nclass=\"x\">x</div> bar\n", "find", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}, "block HTML"},
+		{"emptied task", "- [ ] Done\n\nBody.\n", "with", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}, ""},
 	} {
 		for _, conditional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
@@ -60,6 +63,12 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 				before := documentText(t, service, artifactID)
 				if _, err := pmdoc.ParseForWrite(before, nil); err != nil {
 					t.Fatalf("the initial text %q is refused as an upload: %v", before, err)
+				}
+				if test.refused != "" {
+					left := strings.Replace(before, test.op.Find, test.op.With, 1)
+					if _, err := pmdoc.ParseForWrite(left, nil); err == nil || !strings.Contains(err.Error(), test.refused) {
+						t.Fatalf("the text the edit leaves, %q, returned %v, want its %s refusal", left, err, test.refused)
+					}
 				}
 				storedBefore := latestVersionMarkdown(t, service, artifactID)
 				var precondition *model.EditPrecondition
@@ -101,11 +110,20 @@ func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
 				_, serviceLogger := testLogger(slog.LevelWarn)
 				service, artifactID := newTestServiceTo(t, serviceLogger)
 				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div>x</div> bar\n\nBody.\n\n- [ ] Done\n")
+				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div\nclass=\"x\">x</div> bar\n\nBody.\n\n- [ ] Done\n")
 				if test.damaged {
 					editLiveTree(t, service, artifactID, deleteRun("foo "))
 				}
 				before := documentText(t, service, artifactID)
+				// The old block HTML the edit is judged beside, or the block HTML the direct
+				// refusal's delete leaves, is refused as an upload of it is.
+				refused := before
+				if !test.damaged {
+					refused = strings.Replace(before, test.op.Find, test.op.With, 1)
+				}
+				if _, err := pmdoc.ParseForWrite(refused, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+					t.Fatalf("the text %q returned %v, want its block-HTML refusal", refused, err)
+				}
 				var precondition *model.EditPrecondition
 				if conditional {
 					precondition = liveDocumentToken(t, service, artifactID)
@@ -183,14 +201,14 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
 				service, artifactID := newTestService(t)
 				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div>x</div> bar\n\nqux <p>y</p> end\n")
+				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div\nclass=\"x\">x</div> bar\n\nqux <p\nclass=\"y\">y</p> end\n")
 				browserSpreadsSecondItem(t, service, artifactID)
 				for _, damage := range test.damage {
 					editLiveTree(t, service, artifactID, damage)
 				}
 				before := documentText(t, service, artifactID)
-				if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
-					t.Fatalf("the browser's text %q has no refused block", before)
+				if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+					t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
 				}
 				tree := liveTree(t, service, artifactID)
 				var precondition *model.EditPrecondition
@@ -204,7 +222,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: tree.Children[1].ID()}}, editingSession, precondition); err != nil {
 					t.Fatalf("the delete of the old unreadable block returned %v, want it stored", err)
 				}
-				want := strings.Replace(before, "<div>x</div> bar\n\n", "", 1)
+				want := strings.Replace(before, "<div\nclass=\"x\">x</div> bar\n\n", "", 1)
 				if got := documentText(t, service, artifactID); want == before || got != want {
 					t.Fatalf("the delete stored %q, want %q", got, want)
 				}

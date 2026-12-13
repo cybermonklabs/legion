@@ -86,7 +86,7 @@ func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Unreadable block", "Intro.\n\nfoo <div>x</div> bar\n\nOther text.\n\nqux <p>y</p> end\n")
+	issue := createInteractionIssue(t, handler, "TEST", "Unreadable block", "Intro.\n\nfoo <div\nclass=\"x\">x</div> bar\n\nOther text.\n\nqux <p\nclass=\"y\">y</p> end\n")
 	edit := func(op map[string]any) *httptest.ResponseRecorder {
 		return editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": []map[string]any{op}})
 	}
@@ -103,6 +103,13 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 	}
 	refusedAsBlockHTML("delete leaving block HTML", edit(map[string]any{"op": "delete", "find": "foo "}))
 	replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
+	before, err := documentService.Text(context.Background(), issue.PrimaryArtifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+		t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
+	}
 	for _, op := range []map[string]any{
 		{"op": "replace", "find": "Other text.", "with": "Changed."},
 		{"op": "replace", "find": "bar", "with": "baz"},
@@ -120,15 +127,18 @@ func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown string
+		// refused is what the parser's refusal of the document holding the damaged block holds,
+		// where the parser refuses it.
+		refused string
 		// damage leaves the parsed block reading back otherwise, as a browser edit can.
 		damage func(*testing.T, *pmdoc.Node)
 	}{
-		{"block HTML", "foo <div>x</div> bar\n", func(t *testing.T, added *pmdoc.Node) {
+		{"block HTML", "foo <div\nclass=\"x\">x</div> bar\n", "block HTML", func(t *testing.T, added *pmdoc.Node) {
 			if !replaceInTextRun(added, "foo ", "") {
 				t.Fatal("the browser's paragraph has no lead to remove")
 			}
 		}},
-		{"stale spread", "- one\n- two\n", func(_ *testing.T, added *pmdoc.Node) {
+		{"stale spread", "- one\n- two\n", "", func(_ *testing.T, added *pmdoc.Node) {
 			item := added.Children[0].Children[1]
 			attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
 			attrs.Spread = pmdoc.Some(true)
@@ -166,6 +176,11 @@ func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if test.refused != "" {
+					if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), test.refused) {
+						t.Fatalf("the browser's text %q returned %v, want its %s refusal", before, err, test.refused)
+					}
+				}
 				if verdict, err := pmdoc.RefuseMisreadStored(nil, "", browserTree, before); err != nil || verdict.Refusal == nil {
 					t.Fatalf("the browser block has no stored-text mismatch to excuse: verdict=%+v error=%v", verdict, err)
 				}
@@ -191,11 +206,14 @@ func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 	for _, conditional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
 			documentService, handler, _ := browserDocumentService(t)
-			issue := createInteractionIssue(t, handler, "TEST", "Old refusal and new mismatch", "Intro.\n\nfoo <div>x</div> bar\n\n- [ ] Done\n")
+			issue := createInteractionIssue(t, handler, "TEST", "Old refusal and new mismatch", "Intro.\n\nfoo <div\nclass=\"x\">x</div> bar\n\n- [ ] Done\n")
 			replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
 			before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+				t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
 			}
 			body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Done", "with": ""}}}
 			if conditional {
@@ -213,21 +231,22 @@ func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 
 // An old block-HTML refusal inside a list excuses only the textblock the parser refuses alone:
 // every other part of the list is judged, on both edit paths. Emptying a task item of that list is
-// refused as reading back otherwise, deleting the lead of a third item's inline HTML is refused as
-// a new unreadable block, and an edit that leaves the list reading back as written is stored.
+// refused as reading back otherwise, deleting the lead of a third item's inline HTML, whose tag
+// holds a line feed, is refused as a new unreadable block, and an edit that leaves the list reading
+// back as written is stored.
 func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
 			documentService, handler, _ := browserDocumentService(t)
-			issue := createInteractionIssue(t, handler, "TEST", "Old refusal inside a list", "Intro.\n\n- foo <div>x</div> bar\n- [ ] Done\n- baz <p>y</p> end\n")
+			issue := createInteractionIssue(t, handler, "TEST", "Old refusal inside a list", "Intro.\n\n- foo <div\nclass=\"x\">x</div> bar\n- [ ] Done\n- baz <p\nclass=\"y\">y</p> end\n")
 			replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
 			before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
-				t.Fatalf("the browser's text %q has no refused block", before)
+			if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+				t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
 			}
 			edit := func(op map[string]any) *httptest.ResponseRecorder {
 				body := map[string]any{"ops": []map[string]any{op}}
@@ -326,8 +345,8 @@ func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T)
 	for _, test := range []struct {
 		name, markdown string
 	}{
-		{"list", "Intro.\n\n- foo <div>x</div> bar\n\n  | Key | Value |\n  | --- | --- |\n  | A | Cell. |\n"},
-		{"quote", "Intro.\n\n> foo <div>x</div> bar\n>\n> | Key | Value |\n> | --- | --- |\n> | A | Cell. |\n"},
+		{"list", "Intro.\n\n- foo <div\nclass=\"x\">x</div> bar\n\n  | Key | Value |\n  | --- | --- |\n  | A | Cell. |\n"},
+		{"quote", "Intro.\n\n> foo <div\nclass=\"x\">x</div> bar\n>\n> | Key | Value |\n> | --- | --- |\n> | A | Cell. |\n"},
 	} {
 		for _, target := range []string{"Key", "Cell."} {
 			for _, conditional := range []bool{false, true} {
@@ -361,13 +380,16 @@ func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T)
 }
 
 // A replace that leaves its block unreadable is refused with advice for its cause: HTML that
-// opens a block keeps to a line. The refusal names no Go type.
+// opens a block keeps to a line. A line feed inside the HTML's first tag has the writer write it
+// as it is, so its first line, `<div`, opens a block of HTML over a whole paragraph, where HTML of
+// one line is kept behind the empty link `[]()` the writer writes before it. The refusal names no
+// Go type.
 func TestDocumentEditsRefuseBlockHTMLWithAdviceToKeepItInsideALine(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TA", "block HTML", "Intro.\n\nBody.\n")
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "<div>x</div>"}},
+		"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "<div\nclass=\"x\">x</div>"}},
 	}, "alice")
 	body := response.Body.String()
 	if response.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"INVALID_OP"`) {
