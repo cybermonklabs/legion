@@ -14,7 +14,7 @@ It must fail TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition:
 +	if today := true; today {
 +		fresh := func(project string) bool {
 +			state, ok := p.state.Authority[project]
-+			return ok && state.PassSeq != nil && within(state.PassAt, src.StoredAt)
++			return ok && state.PassSeq != nil && p.within(state.PassAt, src.StoredAt)
 +		}
 +		admitted, reason, marked := p.authorityFor(p.held.context, src, p.setInForce(item.cls.Key), fresh)
 +		return githubDecision{admitted: admitted, reason: reason, marked: marked}, true

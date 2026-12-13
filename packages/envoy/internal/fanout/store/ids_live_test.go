@@ -495,20 +495,22 @@ func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testin
 // once, by its stream position. A source carries a Nats-Msg-Id that is not UTF-8: its copy is
 // stored at once, with the digest of its stream position as a publication id of the position kind;
 // its copy into a second mailbox and its first copy stored again leave the count at one, and a
-// second such source raises it to two. An owner that takes the partition over and stores both
-// copies of the first source again, as a rebuild does, computes the same digest and copy ids, finds
-// the copies stored, and counts the source once.
+// second such source raises it to two. A third such source's body is no supported envelope but
+// names sender.session_id, a body of the shared stated-sender vectors: its digest takes the stated
+// sender the shared rule reads, none, and the count is three. An owner that takes the partition
+// over and stores both copies of the first source again, as a rebuild does, computes the same
+// digest and copy ids, finds the copies stored, and counts the source once.
 func TestAMessageIdTheDigestRefusesCountsAsNoMessageId(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
 	a, _, _ := w.acquire(t, 0, config(p, holderA))
 	aw := writerOf(t, a, 0)
 	const sender = "ses_stated_sender"
-	refused := func(msgID string) protocol.Source {
+	refused := func(msgID string, body []byte) protocol.Source {
 		t.Helper()
 		header := natsgo.Header{}
 		header.Set(jetstream.MsgIDHeader, msgID)
-		src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: sourceSubjectOf(p), Header: header, Data: envelope(sender)}))
+		src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: sourceSubjectOf(p), Header: header, Data: body}))
 		if got := natsgo.Header(src.Header).Get(jetstream.MsgIDHeader); got != msgID {
 			t.Fatalf("the stored source carries Nats-Msg-Id %q, want the one it was published with, %q", got, msgID)
 		}
@@ -524,7 +526,7 @@ func TestAMessageIdTheDigestRefusesCountsAsNoMessageId(t *testing.T) {
 		}
 	}
 
-	src := refused("refused-\xff\xfe-id")
+	src := refused("refused-\xff\xfe-id", envelope(sender))
 	writes := []protocol.Write{copyTo(src, sid(p), ctxN(1)), copyTo(src, "ses_refused_second", ctxN(1))}
 	want := digestOf(t, sender, native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
 	seqs := make([]uint64, len(writes))
@@ -538,9 +540,16 @@ func TestAMessageIdTheDigestRefusesCountsAsNoMessageId(t *testing.T) {
 		t.Fatalf("the first copy stored again is at %d, want the one at %d", again, seqs[0])
 	}
 	requireRefused(aw, "after two copies of the source and one stored again", 1)
-	second := refused("refused-\xc0-second")
+	second := refused("refused-\xc0-second", envelope(sender))
 	storeOne(t, aw, copyTo(second, "ses_refused_third", ctxN(1)), second)
 	requireRefused(aw, "after the copy of a second such source", 2)
+	unsupported := []byte(`{"sender":{"session_id":"ses_a"}}`)
+	third := refused("refused-\xfe-third", unsupported)
+	thirdWrite := copyTo(third, "ses_refused_fourth", ctxN(1))
+	thirdWant := digestOf(t, native.StatedSender(unsupported), native.PositionPublicationID(third.StreamID, third.Seq), third.Subject)
+	thirdCopy := w.requireOneMessage(t, thirdWrite.Mailbox, storeOne(t, aw, thirdWrite, third))
+	requireHeader(t, "the copy of a source whose body is no supported envelope", thirdCopy, native.HeaderPublicationDigest, thirdWant.String())
+	requireRefused(aw, "after the copy of a third such source", 3)
 
 	b, _, _ := w.acquire(t, 1, config(p, holderB))
 	bw := writerOf(t, b, 0)

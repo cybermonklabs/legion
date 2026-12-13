@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -40,7 +39,7 @@ type WriterConfig struct {
 	TTL time.Duration
 	// Records reads the chains of recovery records of fan-out's streams, which the writer reads at
 	// its owner's activation and after each writer hold, before ENVOY_MAILBOXES' identity; nil
-	// reads them from each stream's configuration through the owner's storage connection
+	// reads them from each stream's status through the owner's storage connection
 	// (StreamRecords).
 	Records RecoveryRecords
 }
@@ -62,17 +61,19 @@ type WriterConfig struct {
 // the owner (ErrRestored) before any later copy: the replica that acquires the partition next
 // recovers from the restore at its activation (Recover, Rebuild). A copy's position publication id
 // names the identity of the stream that first stored its source, through ENVOY_NOTIFICATIONS'
-// chain (Chain.FirstStored), so a copy rebuilt after a restore has the copy id it had before.
+// chain (listenerwire.RecoveryChain.FirstStored), so a copy rebuilt after a restore has the copy
+// id it had before.
 //
 // A store answered as a duplicate counts as stored only once a read at the stream's leader of the
 // answered sequence finds the write's own mailbox subject and its digest or marker identity.
 // Otherwise the writer records a 128-bit nonce in its own key of envoy_fanout, which it creates
 // first (nonce.go), stores the write again under its id and that nonce, and counts the event
-// (ForeignDuplicates). A source's Nats-Msg-Id the digest function refuses counts as no id: the copy
-// takes the source's stream position as its publication id, and the writer counts the source once,
-// by that position (MsgIDRefused). A store refused for a passing cause (a full stream, no leader, no
-// acknowledgement) answers its error, and its caller stores the same write again, under the same
-// id, its source unsettled meanwhile. Its stores are serialized.
+// (ForeignDuplicates). A source's Nats-Msg-Id that native.SourcePublicationID refuses, one that is
+// not UTF-8, counts as no id: the copy takes the source's stream position as its publication id,
+// and the writer counts the source once, by that position (MsgIDRefused). A store refused for a
+// passing cause (a full stream, no leader, no acknowledgement) answers its error, and its caller
+// stores the same write again, under the same id, its source unsettled meanwhile. Its stores are
+// serialized.
 //
 // Each store is admitted first through the owner's admission of ENVOY_MAILBOXES
 // (Config.Mailboxes), by its stored size: a copy, a marker and a store again under a nonce as an
@@ -131,7 +132,7 @@ func (o *Owner) CopyWriter(ctx context.Context, cfg WriterConfig) (*CopyWriter, 
 	}
 	w := &CopyWriter{owner: o, js: o.h.js, client: o.h.client, conn: o.h.js.Conn(), cfg: cfg, records: cfg.Records}
 	if w.records == nil {
-		w.records = StreamRecords(o.h.js)
+		w.records = StreamRecords(o.h.client)
 	}
 	if cfg.TTL != 0 && cfg.TTL != CopyTTL {
 		w.ttl = cfg.TTL.String()
@@ -158,10 +159,10 @@ func (w *CopyWriter) MailboxStreamID(ctx context.Context) (string, error) {
 // that is not their own, each of which it stored again under a nonce.
 func (w *CopyWriter) ForeignDuplicates() uint64 { return w.foreignDuplicates.Load() }
 
-// MsgIDRefused is how many sources whose Nats-Msg-Id the digest function refuses the writer built
-// copies of, each taking the source's stream position as its publication id: the count the series'
-// msg_id_refused reads. A source counts once, by its position, however many copies of it the
-// writer builds and stores again (countRefused).
+// MsgIDRefused is how many sources whose Nats-Msg-Id native.SourcePublicationID refuses the writer
+// built copies of, each taking the source's stream position as its publication id: the count the
+// series' msg_id_refused reads. A source counts once, by its position, however many copies of it
+// the writer builds and stores again (countRefused).
 func (w *CopyWriter) MsgIDRefused() uint64 { return w.msgIDRefused.Load() }
 
 // countRefused counts the source at position in MsgIDRefused unless the writer counted it already.
@@ -180,10 +181,10 @@ func (w *CopyWriter) countRefused(position protocol.Position) {
 // Store stores write, a copy or marker the protocol core owed, into its session mailbox, and
 // answers the sequence of ENVOY_MAILBOXES that holds it. A copy copies src, the source at
 // write.Source, whose stored subject is write.OriginSubject: its publication digest is computed
-// from src's stated sender (statedSender), its publication id (publicationID) of its position in
-// the stream that first stored it (firstStored) and that subject, read for the digest alone. A
-// marker is write's registration or repository_withheld marker. A stopped owner stores nothing and
-// answers its stop.
+// from src's stated sender (native.StatedSender), its publication id (native.SourcePublicationID)
+// of its position in the stream that first stored it (firstStored) and that subject, read for the
+// digest alone. A marker is write's registration or repository_withheld marker. A stopped owner
+// stores nothing and answers its stop.
 func (w *CopyWriter) Store(ctx context.Context, write protocol.Write, src protocol.Source) (uint64, error) {
 	switch write.Kind {
 	case protocol.WriteCopy:
@@ -283,9 +284,9 @@ type mailboxWrite struct {
 }
 
 // copyOf is the copy write owes of src. Its position publication id names the identity of the
-// stream that first stored src (firstStored). A Nats-Msg-Id of src's that the digest function
-// refuses counts as none: the copy takes src's stream position as its publication id, and the
-// writer counts src once (countRefused).
+// stream that first stored src (firstStored). A Nats-Msg-Id of src's that
+// native.SourcePublicationID refuses counts as none: the copy takes src's stream position as its
+// publication id, and the writer counts src once (countRefused).
 func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src protocol.Source) (mailboxWrite, error) {
 	if src.Seq != write.Source.Seq {
 		return mailboxWrite{}, fmt.Errorf("store: a copy of the source at %d is given the source at %d", write.Source.Seq, src.Seq)
@@ -294,12 +295,13 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src proto
 	if err != nil {
 		return mailboxWrite{}, err
 	}
+	publication, refused := native.SourcePublicationID(nats.Header(src.Header).Get(jetstream.MsgIDHeader), first.StreamID, first.Seq)
 	in := native.FanoutCopy{
 		SourceSubject:   write.OriginSubject,
 		SourceStreamID:  write.Source.StreamID,
 		SourceSeq:       write.Source.Seq,
-		Sender:          statedSender(src.Data),
-		PublicationID:   publicationID(first, src.Header),
+		Sender:          native.StatedSender(src.Data),
+		PublicationID:   publication,
 		OriginProject:   write.OriginProject,
 		MailboxSubject:  write.Mailbox,
 		SessionContexts: write.SessionContexts,
@@ -307,15 +309,11 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src proto
 		FencePartition:  uint64(w.owner.cfg.Partition),
 	}
 	digest, err := native.ComputePublicationDigest(in.Sender, in.PublicationID, in.SourceSubject)
-	if err != nil && in.PublicationID.Kind == native.PublicationIDKindMsgID {
-		position := native.PositionPublicationID(first.StreamID, first.Seq)
-		if digest, err = native.ComputePublicationDigest(in.Sender, position, in.SourceSubject); err == nil {
-			in.PublicationID = position
-			w.countRefused(write.Source)
-		}
-	}
 	if err != nil {
 		return mailboxWrite{}, fmt.Errorf("store: the publication digest of the source at %d: %w", write.Source.Seq, err)
+	}
+	if refused {
+		w.countRefused(write.Source)
 	}
 	copyID, err := native.CopyID(digest, in.MailboxSubject)
 	if err != nil {
@@ -339,32 +337,6 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src proto
 			return nats.Header(msg.Header).Get(native.HeaderPublicationDigest) == digest.String()
 		},
 	}, nil
-}
-
-// statedSender is a source's stated sender, read for its publication digest alone, never for
-// routing or authority: the envelope's sender.session_id, empty where data is no envelope or the
-// envelope names no sender.
-func statedSender(data []byte) string {
-	var envelope struct {
-		Sender *struct {
-			SessionID string `json:"session_id"`
-		} `json:"sender"`
-	}
-	if json.Unmarshal(data, &envelope) != nil || envelope.Sender == nil {
-		return ""
-	}
-	return envelope.Sender.SessionID
-}
-
-// publicationID is the publication id of the source at position, whose stored header is header,
-// read for its digest alone: its Nats-Msg-Id, or, where it carries none, its stream position, a
-// publication id of its own kind, which the digest encodes, so no message id equals a position.
-// position's stream identity is that of the stream that first stored the source.
-func publicationID(position protocol.Position, header map[string][]string) native.PublicationID {
-	if msgID := nats.Header(header).Get(jetstream.MsgIDHeader); msgID != "" {
-		return native.MsgIDPublicationID(msgID)
-	}
-	return native.PositionPublicationID(position.StreamID, position.Seq)
 }
 
 // store stores mw: under its id, or under its id and the nonce a key of the partition holds for
@@ -487,16 +459,16 @@ func (w *CopyWriter) holdMarks() (uint64, error) {
 }
 
 // firstStored is position, a source's, in the identity of the stream that first stored the source,
-// through ENVOY_NOTIFICATIONS' chain of recovery records (Chain.FirstStored), read again first
-// where a writer hold may have come since the last read: the position the source's position
-// publication id names.
+// through ENVOY_NOTIFICATIONS' chain of recovery records (listenerwire.RecoveryChain.FirstStored),
+// read again first where a writer hold may have come since the last read: the position the
+// source's position publication id names.
 func (w *CopyWriter) firstStored(ctx context.Context, position protocol.Position) (protocol.Position, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.readAfterHold(ctx); err != nil {
 		return protocol.Position{}, err
 	}
-	return w.streams.notifications.FirstStored(position), nil
+	return protocol.Position{StreamID: w.streams.notifications.FirstStored(position.StreamID, position.Seq), Seq: position.Seq}, nil
 }
 
 // readMailboxIdentity reads ENVOY_MAILBOXES' identity from its metadata

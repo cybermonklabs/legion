@@ -635,7 +635,7 @@ func TestACommittedRegistrationIsConfirmedAtTheSoftLimitThenApplied(t *testing.T
 	if confirmationSize > headStoredMaxBytes {
 		t.Fatalf("the confirmation's head takes %d bytes in %s, past the %d a reservation holds", confirmationSize, bus.Stream, headStoredMaxBytes)
 	}
-	catchup, err := softlimit.New(bus.Stream, adapterSettings, store.LeaderBytes(w.operator, bus.Stream))
+	catchup, err := softlimit.New(bus.Stream, adapterSettings, statusBytes(w.leader, bus.Stream))
 	if err != nil {
 		t.Fatalf("catch-up's writer of %s: %v", bus.Stream, err)
 	}

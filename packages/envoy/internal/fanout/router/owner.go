@@ -63,31 +63,104 @@ type waiter struct {
 
 // ActivateOwner acquires partition of cfg on conn, a connection as fan-out's storage user, and
 // recovers it as the scan arm's owner does, with no durable and no tail reader
-// (scan.ActivateRouted), and subscribes to the routes of its partition, which Run serves.
+// (scan.ActivateRouted), and subscribes to the routes of its partition, which Run serves: it takes
+// every step of an acquisition in order (ContendOwner, the acquisition's TakeOwnerKey,
+// InstallCopyFence, InstallMailboxFence and Activate), each step of the rebuild
+// (Owner.RebuildStep), and Owner.Start.
 func ActivateOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Owner, error) {
-	if err := cfg.check(); err != nil {
-		return nil, err
-	}
-	p, err := scan.ActivateRouted(ctx, conn, cfg.Config, partition)
+	a, err := ContendOwner(ctx, conn, cfg, partition)
 	if err != nil {
 		return nil, err
 	}
-	o := &Owner{
-		p: p, cfg: cfg, partition: partition, conn: conn, client: &bus.Client{Conn: conn}, clock: cfg.clock(),
-		log:    cfg.logger().With("partition", partition, "holder", cfg.Holder, "term", p.Term()),
-		routes: make(chan *nats.Msg, 64), done: make(chan struct{}),
+	o, err := a.activate(ctx)
+	if err != nil {
+		a.Close()
+		return nil, err
 	}
-	if o.sub, err = conn.Subscribe(RouteSubject(partition), o.handle); err != nil {
-		p.Close()
-		return nil, fmt.Errorf("router: subscribe to partition %d's routes: %w", partition, err)
+	return o, nil
+}
+
+// OwnerAcquisition is one partition's acquisition by an owner of this arm: the scan arm's
+// acquisition of a routed owner (scan.ContendRouted), whose TakeOwnerKey, InstallCopyFence and
+// InstallMailboxFence it takes as they are, and whose Activate makes this arm's Owner.
+type OwnerAcquisition struct {
+	*scan.Acquisition
+	cfg       Config
+	conn      *nats.Conn
+	partition uint32
+}
+
+// ContendOwner begins an acquisition of partition of cfg on conn, a connection as fan-out's
+// storage user, as scan.ContendRouted does. It writes nothing.
+func ContendOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*OwnerAcquisition, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
+	a, err := scan.ContendRouted(ctx, conn, cfg.Config, partition)
+	if err != nil {
+		return nil, err
+	}
+	return &OwnerAcquisition{Acquisition: a, cfg: cfg, conn: conn, partition: partition}, nil
+}
+
+// activate takes the acquisition's every step, then the rebuild's, then Start.
+func (a *OwnerAcquisition) activate(ctx context.Context) (*Owner, error) {
+	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence} {
+		if err := step(ctx); err != nil {
+			return nil, err
+		}
+	}
+	o, err := a.Activate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for done := false; !done; {
+		if done, err = o.RebuildStep(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := o.Start(ctx); err != nil {
+		o.Close()
+		return nil, err
+	}
+	return o, nil
+}
+
+// Activate is the acquisition's last step (scan.Acquisition.Activate): it answers the partition's
+// owner, whose rebuild RebuildStep goes on with.
+func (a *OwnerAcquisition) Activate(ctx context.Context) (*Owner, error) {
+	p, err := a.Acquisition.Activate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &Owner{
+		p: p, cfg: a.cfg, partition: a.partition, conn: a.conn, client: &bus.Client{Conn: a.conn}, clock: a.cfg.clock(),
+		log:    a.cfg.logger().With("partition", a.partition, "holder", a.cfg.Holder, "term", p.Term()),
+		routes: make(chan *nats.Msg, 64), done: make(chan struct{}),
+	}, nil
+}
+
+// RebuildStep takes the rebuild's next step, and reports whether the rebuild has ended
+// (scan.Partition.RebuildStep).
+func (o *Owner) RebuildStep(ctx context.Context) (bool, error) { return o.p.RebuildStep(ctx) }
+
+// Start ends the owner's activation once its rebuild has ended: it starts the scan arm's owner
+// (scan.Partition.Start), which commits its first checkpoint, and subscribes to the routes of its
+// partition, which Run serves.
+func (o *Owner) Start(ctx context.Context) error {
+	if err := o.p.Start(ctx); err != nil {
+		return err
+	}
+	var err error
+	if o.sub, err = o.conn.Subscribe(RouteSubject(o.partition), o.handle); err != nil {
+		return fmt.Errorf("router: subscribe to partition %d's routes: %w", o.partition, err)
 	}
 	flush, cancel := o.clock.WithTimeout(ctx, o.cfg.routeWait())
 	defer cancel()
-	if err := conn.FlushWithContext(flush); err != nil {
-		o.Close()
-		return nil, fmt.Errorf("router: subscribe to partition %d's routes: %w", partition, err)
+	if err := o.conn.FlushWithContext(flush); err != nil {
+		return fmt.Errorf("router: subscribe to partition %d's routes: %w", o.partition, err)
 	}
-	return o, nil
+	return nil
 }
 
 // Partition is the owner's partition.

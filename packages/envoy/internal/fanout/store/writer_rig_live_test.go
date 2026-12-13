@@ -96,9 +96,10 @@ func (w *world) publishMsg(t *testing.T, msg *natsgo.Msg) uint64 {
 	return ack.Sequence
 }
 
-// envelope is an envelope body whose sender is sender, the stated sender a digest reads.
+// envelope is a supported envelope body, the shared stated-sender vectors' base body, whose sender
+// is sender: the shared rule reads a stated sender only from a supported envelope.
 func envelope(sender string) []byte {
-	return fmt.Appendf(nil, `{"event_id":"evt-1","source":"test","topic":"test","sender":{"session_id":%q}}`, sender)
+	return fmt.Appendf(nil, `{"event_id":"event","source":"agent","source_event_id":"source","topic":"notifications.agent.INFRA.ses_b","dedupe_key":"dedupe","issued_at":1,"payload_summary":"message","trace_id":"trace","sender":{"session_id":%q}}`, sender)
 }
 
 // storedSource is the source at seq of ENVOY_NOTIFICATIONS as an owner's arm hands it to the core

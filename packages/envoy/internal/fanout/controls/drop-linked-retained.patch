@@ -7,14 +7,16 @@ It must fail TestALinkedRestoreRebuildsARetainedFamilySourceAboveTheCut too, the
 
 --- a/packages/envoy/internal/fanout/protocol/agentinput.go
 +++ b/packages/envoy/internal/fanout/protocol/agentinput.go
-@@ -36,7 +36,9 @@
- 		if !ok || link.To != id {
- 			return Position{}, false
- 		}
--		seq = min(seq, link.RestoredThrough)
-+		// Control drop-linked-retained: after a linked restore, every family source at or below the
-+		// restored tail is taken as delivered, a retained one above the cut included.
-+		seq = max(seq, link.RestoredThrough)
- 		id = link.From
+@@ -19,5 +19,12 @@
+ 	if !ok {
+ 		return Position{}, false
  	}
++	// Control drop-linked-retained: after a linked restore, every family source at or below the
++	// restored tail is taken as delivered, a retained one above the cut included.
++	seq = cut.Seq
++	links, _ := chain.Path(cut.StreamID)
++	for _, link := range links {
++		seq = max(seq, link.RestoredThrough)
++	}
  	return Position{StreamID: identity, Seq: seq}, true
+ }

@@ -3,15 +3,12 @@ package store
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,202 +19,30 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// RecoveryMetadataPrefix is the start of the stream-configuration metadata key under which a
-// restore records itself in the stream it restored: RecoveryMetadataPrefix and the identity it gave
-// the stream (bus.StreamIDMetadataKey), which it writes beside it, whose value is the record as a
-// JSON object of recovery_id, previous_stream_id (the identity the restored snapshot held, empty
-// where it held none), stream_id (the new identity) and restored_through (the restored stream's
-// last sequence before any writer resumed). A stream restored from a snapshot of a stream that was
-// itself restored keeps the records the snapshot's configuration held beside its own, so the
-// stream's records are its chain of restores, one link for each.
-const RecoveryMetadataPrefix = "envoy_recovery."
-
 // RecoveryRecords reads the chain of recovery records of one of the streams fan-out recovers from:
 // ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout's stream. A restore writes its record into
 // the restored stream's configuration with the stream's new identity, and reads it back before it
-// releases the stream's writers. The record's stored form is a pending agreement with the stores'
-// owner, so fan-out reads it through this interface, whose reader now is the stream
-// configuration's (StreamRecords).
+// releases the stream's writers (listenerwire.CatchupRecoveryRecord).
 type RecoveryRecords interface {
 	// Read is stream's identity and its chain of recovery records, as they stand now.
-	Read(ctx context.Context, stream string) (Chain, error)
+	Read(ctx context.Context, stream string) (listenerwire.RecoveryChain, error)
 }
 
-// Chain is one stream's identity and the recovery records of the restores that led to it, each a
-// protocol.RecoveryLink: a restore that replaced the stream of identity From with the stream of
-// identity To, which keeps each message at or below RestoredThrough at its sequence. It is the
-// core's chain of recovery records (protocol.Config.Recovery), through which the core maps the
-// agent-input cut.
-type Chain struct {
-	// Stream is the stream the chain is of, and Identity its identity now, "" where it names none.
-	Stream   string
-	Identity string
-	// links are the chain's links by the identity each restore gave the stream.
-	links map[string]protocol.RecoveryLink
-}
+// StreamRecords is the RecoveryRecords that reads each stream's chain through client: the
+// stream's identity and configuration metadata from one answer of its leader
+// (bus.Client.StreamStatus), decoded by listenerwire.DecodeRecoveryChain. A record that does not
+// decode, or whose key names another identity than its stream_id, refuses the read, so no writer
+// resumes on a chain it cannot weigh.
+func StreamRecords(client *bus.Client) RecoveryRecords { return streamRecords{client: client} }
 
-// NewChain is stream's chain at identity, of links. It refuses a link that names no recovery id of
-// at most listenerwire.FanoutRecoveryIDMaxBytes printable characters, a To that is no stream
-// identity, a From that is neither a stream identity nor empty (a snapshot that held no identity),
-// a link from an identity to itself, two links to one identity, and links where the stream names no
-// identity of its own.
-func NewChain(stream, identity string, links ...protocol.RecoveryLink) (Chain, error) {
-	c := Chain{Stream: stream, Identity: identity}
-	if len(links) == 0 {
-		return c, nil
-	}
-	if !native.ValidStreamID(identity) {
-		return Chain{}, fmt.Errorf("store: %s holds recovery records and names no identity of its own, but %q", stream, identity)
-	}
-	c.links = make(map[string]protocol.RecoveryLink, len(links))
-	for _, link := range links {
-		switch {
-		case !validRecoveryID(link.RecoveryID):
-			return Chain{}, fmt.Errorf("store: %s's recovery record of %q names the recovery id %q, which is no word of at most %d printable bytes", stream, link.To, link.RecoveryID, listenerwire.FanoutRecoveryIDMaxBytes)
-		case !native.ValidStreamID(link.To):
-			return Chain{}, fmt.Errorf("store: %s's recovery record %s names %q, which is no stream identity", stream, link.RecoveryID, link.To)
-		case link.From != "" && !native.ValidStreamID(link.From):
-			return Chain{}, fmt.Errorf("store: %s's recovery record %s names the previous identity %q, which is no stream identity", stream, link.RecoveryID, link.From)
-		case link.From == link.To:
-			return Chain{}, fmt.Errorf("store: %s's recovery record %s replaces %q with itself", stream, link.RecoveryID, link.To)
-		}
-		if _, ok := c.links[link.To]; ok {
-			return Chain{}, fmt.Errorf("store: %s holds two recovery records of %q", stream, link.To)
-		}
-		c.links[link.To] = link
-	}
-	return c, nil
-}
+type streamRecords struct{ client *bus.Client }
 
-// validRecoveryID reports whether id is a recovery id a rebuild_complete marker names and a
-// checkpoint keeps: one word of characters that print, with no white space, of at most
-// listenerwire.FanoutRecoveryIDMaxBytes bytes.
-func validRecoveryID(id string) bool {
-	return id != "" && len(id) <= listenerwire.FanoutRecoveryIDMaxBytes && utf8.ValidString(id) &&
-		!strings.ContainsFunc(id, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsGraphic(r) })
-}
-
-// LinkTo is the recovery record whose restore gave the stream identity, and false where none did.
-func (c Chain) LinkTo(identity string) (protocol.RecoveryLink, bool) {
-	link, ok := c.links[identity]
-	return link, ok
-}
-
-// Restore is the recovery record of the restore that gave the stream its identity now, and false
-// where no restore did.
-func (c Chain) Restore() (protocol.RecoveryLink, bool) {
-	return c.LinkTo(c.Identity)
-}
-
-// restores is the record of the restore that gave the stream its identity now, alone, or none.
-func (c Chain) restores() []protocol.RecoveryLink {
-	if link, ok := c.Restore(); ok {
-		return []protocol.RecoveryLink{link}
-	}
-	return nil
-}
-
-// Map is p, a position under an identity of the stream before its restores, mapped to the stream's
-// identity now: at the lower of its sequence and each link's restored_through on the way, since the
-// restored stream reuses the sequences above it (protocol.MapCut). It is false where no chain of
-// records links p's identity to the stream's.
-func (c Chain) Map(p protocol.Position) (protocol.Position, bool) {
-	return protocol.MapCut(p, c.Identity, c)
-}
-
-// FirstStored is the position p, of a message of the stream, names in the identity of the stream
-// that first stored that message: a sequence at or below a restore's restored_through keeps the
-// identity it held before that restore, link by link, as far as the chain leads. A position
-// publication id names it, so a rebuild computes the digest and copy id the copy had before.
-func (c Chain) FirstStored(p protocol.Position) protocol.Position {
-	for range len(c.links) {
-		link, ok := c.links[p.StreamID]
-		if !ok || p.Seq > link.RestoredThrough || link.From == "" {
-			return p
-		}
-		p.StreamID = link.From
-	}
-	return p
-}
-
-// path is each restore that led from identity from to the stream's identity now, newest first, and
-// the lowest restored_through among them; false where no chain of records leads from it.
-func (c Chain) path(from string) ([]protocol.RecoveryLink, uint64, bool) {
-	var links []protocol.RecoveryLink
-	through := uint64(math.MaxUint64)
-	id := c.Identity
-	for range len(c.links) + 1 {
-		if id == from {
-			return links, through, true
-		}
-		link, ok := c.links[id]
-		if !ok {
-			return nil, 0, false
-		}
-		links = append(links, link)
-		through = min(through, link.RestoredThrough)
-		id = link.From
-	}
-	return nil, 0, false
-}
-
-// newSince is a link of c that before, the same stream's chain as read earlier, does not hold: a
-// restore since that read. It is false where there is none.
-func (c Chain) newSince(before Chain) (protocol.RecoveryLink, bool) {
-	for _, to := range slices.Sorted(maps.Keys(c.links)) {
-		if held, ok := before.links[to]; !ok || held != c.links[to] {
-			return c.links[to], true
-		}
-	}
-	return protocol.RecoveryLink{}, false
-}
-
-// StreamRecords is the RecoveryRecords that reads each stream's chain from the stream's
-// configuration through js: one stream information request, which the stream's leader answers, of
-// the stream's identity (bus.StreamIDMetadataKey) and each record under RecoveryMetadataPrefix. A
-// record that does not decode, or whose key names another identity than its stream_id, refuses the
-// read, so no writer resumes on a chain it cannot weigh.
-func StreamRecords(js jetstream.JetStream) RecoveryRecords { return streamRecords{js: js} }
-
-type streamRecords struct{ js jetstream.JetStream }
-
-// recoveryRecord is a recovery record as a stream's configuration holds it.
-type recoveryRecord struct {
-	RecoveryID       string  `json:"recovery_id"`
-	PreviousStreamID string  `json:"previous_stream_id"`
-	StreamID         string  `json:"stream_id"`
-	RestoredThrough  *uint64 `json:"restored_through"`
-}
-
-func (r streamRecords) Read(ctx context.Context, stream string) (Chain, error) {
-	ctx, cancel := bounded(ctx, r.js)
-	defer cancel()
-	s, err := r.js.Stream(ctx, stream)
+func (r streamRecords) Read(ctx context.Context, stream string) (listenerwire.RecoveryChain, error) {
+	status, err := r.client.StreamStatus(ctx, stream, "")
 	if err != nil {
-		return Chain{}, fmt.Errorf("store: read %s's recovery records: %w", stream, bus.Reconnecting(err))
+		return listenerwire.RecoveryChain{}, fmt.Errorf("store: read %s's recovery records: %w", stream, err)
 	}
-	metadata := s.CachedInfo().Config.Metadata
-	var links []protocol.RecoveryLink
-	for _, key := range slices.Sorted(maps.Keys(metadata)) {
-		identity, ok := strings.CutPrefix(key, RecoveryMetadataPrefix)
-		if !ok {
-			continue
-		}
-		var record recoveryRecord
-		if err := json.Unmarshal([]byte(metadata[key]), &record); err != nil {
-			return Chain{}, fmt.Errorf("store: %s's recovery record %s: %w", stream, key, err)
-		}
-		if record.StreamID != identity || record.RestoredThrough == nil {
-			return Chain{}, fmt.Errorf("store: %s's recovery record %s names the identity %q and restored_through %v, want %q and a sequence", stream, key, record.StreamID, record.RestoredThrough, identity)
-		}
-		links = append(links, protocol.RecoveryLink{
-			RecoveryID:      record.RecoveryID,
-			From:            record.PreviousStreamID,
-			To:              record.StreamID,
-			RestoredThrough: *record.RestoredThrough,
-		})
-	}
-	return NewChain(stream, metadata[bus.StreamIDMetadataKey], links...)
+	return listenerwire.DecodeRecoveryChain(stream, status.ID, status.Metadata)
 }
 
 // recoveryStreams are the chains a copy writer reads at its owner's activation and after each
@@ -226,7 +51,7 @@ func (r streamRecords) Read(ctx context.Context, stream string) (Chain, error) {
 // takes the partition's checkpoint back.
 type recoveryStreams struct {
 	read                            bool
-	notifications, mailboxes, state Chain
+	notifications, mailboxes, state listenerwire.RecoveryChain
 }
 
 // readRecoveryStreams reads each of recoveryStreams' chains through records.
@@ -234,7 +59,7 @@ func readRecoveryStreams(ctx context.Context, records RecoveryRecords) (recovery
 	out := recoveryStreams{read: true}
 	for _, read := range []struct {
 		stream string
-		chain  *Chain
+		chain  *listenerwire.RecoveryChain
 	}{{bus.Stream, &out.notifications}, {native.MailboxStream, &out.mailboxes}, {stateStream, &out.state}} {
 		chain, err := records.Read(ctx, read.stream)
 		if err != nil {
@@ -245,14 +70,37 @@ func readRecoveryStreams(ctx context.Context, records RecoveryRecords) (recovery
 	return out, nil
 }
 
-// newSince is a restore of one of the streams since before, as newSince says of each chain.
-func (s recoveryStreams) newSince(before recoveryStreams) (string, protocol.RecoveryLink, bool) {
-	for _, pair := range [][2]Chain{{s.notifications, before.notifications}, {s.mailboxes, before.mailboxes}, {s.state, before.state}} {
-		if link, ok := pair[0].newSince(pair[1]); ok {
-			return pair[0].Stream, link, true
+// newSince is a restore of one of the streams since before, the same streams' chains as read
+// earlier: a recorded restore, connected to the stream's identity or not, that the earlier chain of
+// its stream does not hold as it is now. It is false where there is none.
+func (s recoveryStreams) newSince(before recoveryStreams) (string, listenerwire.RecoveryLink, bool) {
+	for _, pair := range [][2]listenerwire.RecoveryChain{{s.notifications, before.notifications}, {s.mailboxes, before.mailboxes}, {s.state, before.state}} {
+		for _, link := range pair[0].Links() {
+			if held, ok := pair[1].LinkTo(link.To); !ok || held != link {
+				return pair[0].Stream, link, true
+			}
 		}
 	}
-	return "", protocol.RecoveryLink{}, false
+	return "", listenerwire.RecoveryLink{}, false
+}
+
+// restores is the restore that gave chain's stream its identity now, alone, or none: the restore
+// a rebuild recovers from where no chain of records leads from the checkpoint's identity.
+func restores(chain listenerwire.RecoveryChain) []listenerwire.RecoveryLink {
+	if link, ok := chain.Restore(); ok {
+		return []listenerwire.RecoveryLink{link}
+	}
+	return nil
+}
+
+// lowestRestoredThrough is the lowest restored_through of links, the restores on one path: at and
+// below it every message of the path's first identity kept its sequence.
+func lowestRestoredThrough(links []listenerwire.RecoveryLink) uint64 {
+	through := uint64(math.MaxUint64)
+	for _, link := range links {
+		through = min(through, link.RestoredThrough)
+	}
+	return through
 }
 
 // Recovery is a partition's recovery at its owner's activation (CopyWriter.Recover): where its
@@ -265,8 +113,8 @@ func (s recoveryStreams) newSince(before recoveryStreams) (string, protocol.Reco
 type Recovery struct {
 	// Chain is ENVOY_NOTIFICATIONS' chain of recovery records, as the writer read it before writers
 	// resumed: the core maps the agent-input cut through it, as the writer maps each position
-	// publication id (Chain.FirstStored).
-	Chain Chain
+	// publication id (listenerwire.RecoveryChain.FirstStored).
+	Chain listenerwire.RecoveryChain
 	// Checkpoint is the partition's checkpoint as envoy_fanout's leader holds it, nil before any.
 	Checkpoint *listenerwire.FanoutCheckpoint
 	// After is the source position the rebuild starts after, under Chain.Identity: at or before the
@@ -279,7 +127,7 @@ type Recovery struct {
 	Through uint64
 	// Restores are the recovery records of the restores the rebuild recovers from, each recovery id
 	// a rebuild_complete marker's once the rebuild passes Through.
-	Restores []protocol.RecoveryLink
+	Restores []listenerwire.RecoveryLink
 	// Gaps are the gap markers owed in each registered mailbox of the partition before any later
 	// copy, each with no mailbox, in order: a stream_replaced marker naming ENVOY_MAILBOXES' new
 	// identity at the first sequence past its restored tail; a stream_replaced marker naming a
@@ -324,11 +172,11 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	if err != nil {
 		return nil, err
 	}
-	tail, err := streamState(ctx, w.js, bus.Stream)
+	tail, err := w.client.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return nil, err
 	}
-	floor := tail.FirstSeq
+	floor := tail.FirstSequence
 	if floor > 0 {
 		floor--
 	}
@@ -350,7 +198,7 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	}
 	rec.Through = rec.After.Seq
 	if restored {
-		rec.Through = max(tail.LastSeq, rec.After.Seq)
+		rec.Through = max(tail.LastSequence, rec.After.Seq)
 	}
 	return rec, nil
 }
@@ -369,13 +217,14 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 	if checkpoint.SourceStreamID != source.Identity {
 		restored = true
 		gap := Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: checkpoint.SourceStreamID, Seq: checkpoint.SourceSeq + 1}}
-		links, through, linked := source.path(checkpoint.SourceStreamID)
+		links, linked := source.Path(checkpoint.SourceStreamID)
 		if linked {
+			through := lowestRestoredThrough(links)
 			after = min(checkpoint.SourceSeq, through)
 			gap.Gap.Seq = max(checkpoint.SourceSeq, through) + 1
 		} else {
 			after = floor
-			links = source.restores()
+			links = restores(source)
 		}
 		rec.Restores = append(rec.Restores, links...)
 		sourceGap = &gap
@@ -384,9 +233,10 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 		restored = true
 		gap := Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: mailboxes.Identity, Seq: 1}}
 		start := floor
-		links, through, linked := mailboxes.path(checkpoint.MailboxStreamID)
+		links, linked := mailboxes.Path(checkpoint.MailboxStreamID)
+		through := lowestRestoredThrough(links)
 		if !linked {
-			links = mailboxes.restores()
+			links = restores(mailboxes)
 			if len(links) > 0 {
 				through, linked = links[0].RestoredThrough, true
 			}
@@ -397,8 +247,8 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 			if err != nil {
 				return false, err
 			}
-			if mapped, ok := source.Map(newest); found && ok && mapped.Seq > 0 {
-				start = mapped.Seq - 1
+			if mapped, ok := source.Map(newest.StreamID, newest.Seq); found && ok && mapped > 0 {
+				start = mapped - 1
 				rec.held = held
 			}
 		}
@@ -526,17 +376,6 @@ func readCheckpoint(ctx context.Context, client *bus.Client, partition uint32) (
 		return nil, 0, fmt.Errorf("store: partition %d's checkpoint at %d: %w", partition, msg.Sequence, err)
 	}
 	return &checkpoint, msg.Sequence, nil
-}
-
-// streamState is stream's state, read with its information at its leader.
-func streamState(ctx context.Context, js jetstream.JetStream, stream string) (jetstream.StreamState, error) {
-	ctx, cancel := bounded(ctx, js)
-	defer cancel()
-	s, err := js.Stream(ctx, stream)
-	if err != nil {
-		return jetstream.StreamState{}, fmt.Errorf("store: read %s's state: %w", stream, bus.Reconnecting(err))
-	}
-	return s.CachedInfo().State, nil
 }
 
 // newestCopyWindow is how many sequences of ENVOY_MAILBOXES newestCopy reads first below the

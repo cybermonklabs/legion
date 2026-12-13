@@ -1,43 +1,23 @@
 package protocol
 
-// RecoveryLink is one recovery record of the source stream: a restore that replaced the stream of
-// identity From with the stream of identity To, whose last sequence before writers resumed was
-// RestoredThrough.
-type RecoveryLink struct {
-	RecoveryID      string
-	From, To        string
-	RestoredThrough uint64
-}
+import "github.com/sjawhar/envoy/listenerwire"
 
-// RecoveryChain is the source stream's recovery records, which the owner reads before writers
-// resume. The recovery record's stored form is a pending agreement, so the core reads the chain
-// through this interface, which the store fills from the stored records once a restore writes
-// them.
-type RecoveryChain interface {
-	// LinkTo is the recovery record whose restore produced the stream of identity, and false when
-	// no record did.
-	LinkTo(identity string) (RecoveryLink, bool)
-}
-
-// MapCut is the agent-input cut under the source stream of identity: the cut mapped through each
-// recovery record from the cut's identity to identity, at the lower of its sequence and each
-// link's restored_through, so a retained family source above the cut is rebuilt in order and a new
-// one above the restored tail is routed. It is false when no chain of records links identity to
-// the cut's, and then no family source of identity is routed until a new cut.
-func MapCut(cut Position, identity string, chain RecoveryChain) (Position, bool) {
-	seq := cut.Seq
-	seen := map[string]bool{}
-	for id := identity; id != cut.StreamID; {
-		if chain == nil || seen[id] {
-			return Position{}, false
-		}
-		seen[id] = true
-		link, ok := chain.LinkTo(id)
-		if !ok || link.To != id {
-			return Position{}, false
-		}
-		seq = min(seq, link.RestoredThrough)
-		id = link.From
+// mapCut is the agent-input cut under the source stream of identity: the cut itself under its own
+// identity, and under chain's identity the cut mapped through chain's recovery records
+// (listenerwire.RecoveryChain.Map), at the lower of its sequence and each restored_through on the
+// way, so a retained family source above the cut is rebuilt in order and a new one above the
+// restored tail is routed. It is false for any other identity, or when no chain of records links
+// chain's identity to the cut's, and then no family source of identity is routed until a new cut.
+func mapCut(cut Position, identity string, chain listenerwire.RecoveryChain) (Position, bool) {
+	if identity == cut.StreamID {
+		return cut, true
+	}
+	if identity != chain.Identity {
+		return Position{}, false
+	}
+	seq, ok := chain.Map(cut.StreamID, cut.Seq)
+	if !ok {
+		return Position{}, false
 	}
 	return Position{StreamID: identity, Seq: seq}, true
 }
@@ -49,7 +29,7 @@ func (p *Partition) aboveCut(src Source) bool {
 	if p.cfg.AgentInputAfter == nil {
 		return false
 	}
-	cut, ok := MapCut(*p.cfg.AgentInputAfter, src.StreamID, p.cfg.Recovery)
+	cut, ok := mapCut(*p.cfg.AgentInputAfter, src.StreamID, p.cfg.Recovery)
 	if !ok {
 		p.state.Cut = nil
 		return false

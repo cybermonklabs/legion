@@ -136,7 +136,10 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 			r.Close()
 		}
 	}()
-	writer, err := softlimit.New(bus.Stream, cfg.Notifications, store.LeaderBytes(js, bus.Stream))
+	writer, err := softlimit.New(bus.Stream, cfg.Notifications, func(ctx context.Context) (uint64, error) {
+		status, err := r.client.StreamStatus(ctx, bus.Stream, "")
+		return status.Bytes, err
+	})
 	if err != nil {
 		return nil, err
 	}

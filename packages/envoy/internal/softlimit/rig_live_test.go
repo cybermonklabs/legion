@@ -101,6 +101,15 @@ func (w *world) streamBytes(t *testing.T, stream string) uint64 {
 	return leaderBytes(t, w.operator, stream)
 }
 
+// statusBytes is the softlimit.Reader of stream's stored bytes through client: the Bytes of the
+// stream's status, which its leader answers.
+func statusBytes(client *bus.Client, stream string) softlimit.Reader {
+	return func(ctx context.Context) (uint64, error) {
+		status, err := client.StreamStatus(ctx, stream, "")
+		return status.Bytes, err
+	}
+}
+
 // owner is a partition owner as an arm runs it: the store's owner of partition, its copy writer,
 // and the replica it runs on, with its running writer of each stream.
 type owner struct {
@@ -121,13 +130,13 @@ type replica struct {
 func (w *world) replica(t *testing.T, member int, settings softlimit.Settings) *replica {
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member)
-	js := jetStream(t, conn)
+	client := &bus.Client{Conn: conn}
 	r := &replica{conn: conn, proxy: proxy}
 	for _, admission := range []struct {
 		writer **softlimit.Writer
 		stream string
 	}{{&r.mailboxes, native.MailboxStream}, {&r.notifications, bus.Stream}} {
-		writer, err := softlimit.New(admission.stream, settings, store.LeaderBytes(js, admission.stream))
+		writer, err := softlimit.New(admission.stream, settings, statusBytes(client, admission.stream))
 		if err != nil {
 			t.Fatalf("a writer of %s: %v", admission.stream, err)
 		}

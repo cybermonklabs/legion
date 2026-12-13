@@ -6,14 +6,15 @@ It must fail TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds (case 3)
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -310,7 +310,9 @@ func publicationID(position protocol.Position, header map[string][]string) nativ
- 	if msgID := nats.Header(header).Get(jetstream.MsgIDHeader); msgID != "" {
- 		return native.MsgIDPublicationID(msgID)
+@@ -295,6 +295,11 @@
+ 		return mailboxWrite{}, err
  	}
--	return native.PositionPublicationID(position.StreamID, position.Seq)
+ 	publication, refused := native.SourcePublicationID(nats.Header(src.Header).Get(jetstream.MsgIDHeader), first.StreamID, first.Seq)
 +	// Control kindless-digest: the digest takes a stream position as a publication id of the
 +	// message id's kind, so the publication id's kind no longer reaches the digest.
-+	return native.MsgIDPublicationID(native.PositionPublicationID(position.StreamID, position.Seq).Text)
- }
- 
- // store stores mw: under its id, or under its id and the nonce a key of the partition holds for
++	if publication.Kind == native.PublicationIDKindPosition {
++		publication = native.MsgIDPublicationID(publication.Text)
++	}
+ 	in := native.FanoutCopy{
+ 		SourceSubject:   write.OriginSubject,
+ 		SourceStreamID:  write.Source.StreamID,

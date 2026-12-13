@@ -7,14 +7,12 @@ It must fail TestARestoredThroughBelowTheCutRoutesOnlyNewFamilySources too, the 
 
 --- a/packages/envoy/internal/fanout/protocol/agentinput.go
 +++ b/packages/envoy/internal/fanout/protocol/agentinput.go
-@@ -36,7 +36,9 @@
- 		if !ok || link.To != id {
- 			return Position{}, false
- 		}
--		seq = min(seq, link.RestoredThrough)
-+		// Control keep-cut-above-restored-through: the cut keeps its sequence under a restore whose
-+		// restored_through is below it.
-+		_ = link.RestoredThrough
- 		id = link.From
+@@ -19,5 +19,8 @@
+ 	if !ok {
+ 		return Position{}, false
  	}
++	// Control keep-cut-above-restored-through: the cut keeps its sequence under a restore whose
++	// restored_through is below it.
++	seq = cut.Seq
  	return Position{StreamID: identity, Seq: seq}, true
+ }

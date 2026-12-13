@@ -8,10 +8,10 @@
 // Each restore is JetStream's own stream restore of a snapshot the test takes, both made as the
 // operator: a deployment's restore is the operator's, and fan-out's storage user is granted neither
 // a snapshot nor a restore. Everything fan-out does, before and after, it does as its storage user.
-// No restore writes recovery records yet, so each record here is test-written: the test writes it
-// into the restored stream's configuration with the stream's new identity, in the shape of the
-// recovery record's pending agreement (store.RecoveryMetadataPrefix), before any writer resumes, as
-// a restore will.
+// Each recovery record here is test-written: the test writes it into the restored stream's
+// configuration with the stream's new identity, in the shared form (listenerwire.EncodeCatchup of a
+// listenerwire.CatchupRecoveryRecord under listenerwire.CatchupRecoveryMetadataPrefix), before any
+// writer resumes, as a restore does.
 //
 // The rebuild's core decides each rebuilt source by the state it holds: the state as of the
 // checkpoint its owner recovered. No context of these tests follows or unfollows a topic between a
@@ -23,7 +23,6 @@ package store_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -103,9 +102,9 @@ func (r *restoreRig) owner(t *testing.T, member int, holder string) (*store.Owne
 	return owner, writerOf(t, owner, 0)
 }
 
-// arm is the arm of cw's owner with a core of state that maps the rig's cut through chain, nil for
-// none.
-func (r *restoreRig) arm(t *testing.T, cw *store.CopyWriter, chain protocol.RecoveryChain, state protocol.State) *partitionArm {
+// arm is the arm of cw's owner with a core of state that maps the rig's cut through chain, the zero
+// chain for none.
+func (r *restoreRig) arm(t *testing.T, cw *store.CopyWriter, chain listenerwire.RecoveryChain, state protocol.State) *partitionArm {
 	t.Helper()
 	core, err := protocol.New(protocol.Config{
 		Partition: 0, Partitions: 1, AgentInputAfter: r.cut, Recovery: chain,
@@ -190,11 +189,11 @@ func (r *restoreRig) snapshot(t *testing.T, stream string) testnats.StreamSnapsh
 // restore deletes stream and restores snap in its place with JetStream's stream restore, as the
 // operator, which keeps the snapshot's messages at their sequences and its configuration; then,
 // before any writer resumes, writes the restore's recovery record into the restored stream's
-// configuration with the identity it gives it, identity, as a restore will: test-written, in the
-// shape of the recovery record's pending agreement, naming recoveryID, the identity the snapshot
-// held as the previous one ("" where it held none) and the restored stream's last sequence as
-// restored_through. It returns the record as a link of the stream's chain.
-func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSnapshot, identity, recoveryID string) protocol.RecoveryLink {
+// configuration with the identity it gives it, identity, as a restore does: test-written, in the
+// shared form, naming recoveryID, the identity the snapshot held as the previous one ("" where it
+// held none) and the restored stream's last sequence as restored_through. It returns the record as
+// a link of the stream's chain.
+func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSnapshot, identity, recoveryID string) listenerwire.RecoveryLink {
 	t.Helper()
 	if err := r.operator.DeleteStream(testnats.Context(t), stream); err != nil {
 		t.Fatalf("delete %s before its restore: %v", stream, err)
@@ -212,17 +211,17 @@ func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSn
 		t.Fatalf("read the restored %s: %v", stream, err)
 	}
 	info := s.CachedInfo()
-	link := protocol.RecoveryLink{
+	link := listenerwire.RecoveryLink{
 		RecoveryID:      recoveryID,
 		From:            info.Config.Metadata[bus.StreamIDMetadataKey],
 		To:              identity,
 		RestoredThrough: info.State.LastSeq,
 	}
-	record, err := json.Marshal(map[string]any{
-		"recovery_id":        link.RecoveryID,
-		"previous_stream_id": link.From,
-		"stream_id":          link.To,
-		"restored_through":   link.RestoredThrough,
+	record, err := listenerwire.EncodeCatchup(listenerwire.CatchupRecoveryRecord{
+		RecoveryID:       link.RecoveryID,
+		PreviousStreamID: link.From,
+		StreamID:         link.To,
+		RestoredThrough:  link.RestoredThrough,
 	})
 	if err != nil {
 		t.Fatalf("encode the test-written recovery record: %v", err)
@@ -233,7 +232,7 @@ func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSn
 		metadata[key] = value
 	}
 	metadata[bus.StreamIDMetadataKey] = identity
-	metadata[store.RecoveryMetadataPrefix+identity] = string(record)
+	metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(record)
 	cfg.Metadata = metadata
 	if _, err := r.operator.UpdateStream(testnats.Context(t), cfg); err != nil {
 		t.Fatalf("write the test-written recovery record into %s's configuration: %v", stream, err)
@@ -320,7 +319,7 @@ func (r *restoreRig) requireMarkerID(t *testing.T, mailbox string, m native.Fano
 func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
-	aArm := r.arm(t, aw, nil, protocol.State{})
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1, c2 := ctxN(1), ctxN(2)
 	r.register(t, aArm, c1, restoreTopic)
 	r.register(t, aArm, c2, restoreTopic)
@@ -380,7 +379,7 @@ func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuil
 func TestASourceStreamRestoreRebuildsFromTheMappedPosition(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
-	aArm := r.arm(t, aw, nil, protocol.State{})
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1 := ctxN(1)
 	mailbox := mailboxOf(t, sid(0), c1)
 	r.register(t, aArm, c1, restoreTopic)
@@ -431,7 +430,7 @@ func TestASourceStreamRestoreRebuildsFromTheMappedPosition(t *testing.T) {
 func TestAnEnvoyFanoutRestoreRebuildsFromTheRestoredCheckpoint(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
-	aArm := r.arm(t, aw, nil, protocol.State{})
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1, c2 := ctxN(1), ctxN(2)
 	r.register(t, aArm, c1, restoreTopic)
 	r.register(t, aArm, c2, restoreTopic)
@@ -546,7 +545,7 @@ func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing
 func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
-	aArm := r.arm(t, aw, nil, protocol.State{})
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1 := ctxN(1)
 	mailbox := mailboxOf(t, sid(0), c1)
 	r.register(t, aArm, c1)
@@ -594,7 +593,7 @@ func TestANewMailboxIdentityPutsStreamReplacedBeforeLaterCopies(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aConn, aProxy := r.acquireReconnecting(t, 0, config(0, holderA))
 	aw := writerOf(t, a, 0)
-	aArm := r.arm(t, aw, nil, protocol.State{})
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1, c2 := ctxN(1), ctxN(2)
 	r.register(t, aArm, c1, restoreTopic)
 	r.register(t, aArm, c2, restoreTopic)
@@ -646,7 +645,7 @@ func TestANewMailboxIdentityPutsStreamReplacedBeforeLaterCopies(t *testing.T) {
 func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
-	aArm := r.arm(t, aw, nil, protocol.State{})
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1, c2 := ctxN(1), ctxN(2)
 	r.register(t, aArm, c1, restoreTopic)
 	r.register(t, aArm, c2, restoreTopic)
@@ -695,7 +694,7 @@ func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
 func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
-	aArm := r.arm(t, aw, nil, protocol.State{})
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1, c2 := ctxN(1), ctxN(2)
 	r.register(t, aArm, c1, restoreTopic)
 	r.register(t, aArm, c2, restoreTopic)
@@ -757,7 +756,7 @@ func TestALinkedRestoreRebuildsARetainedFamilySourceAboveTheCut(t *testing.T) {
 	f0 := r.publish(t, family, bus.Stream)
 	r.cut = &protocol.Position{StreamID: r.streamID(t, bus.Stream), Seq: f0}
 	a, aw := r.owner(t, 0, holderA)
-	aArm := r.arm(t, aw, nil, protocol.State{})
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1 := ctxN(1)
 	mailbox := mailboxOf(t, sid(0), c1)
 	r.register(t, aArm, c1)
@@ -792,7 +791,7 @@ func TestARestoredThroughBelowTheCutRoutesOnlyNewFamilySources(t *testing.T) {
 	r := startRestoreRig(t)
 	family := familySubject(t)
 	a, aw := r.owner(t, 0, holderA)
-	aArm := r.arm(t, aw, nil, protocol.State{})
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1 := ctxN(1)
 	mailbox := mailboxOf(t, sid(0), c1)
 	r.register(t, aArm, c1)

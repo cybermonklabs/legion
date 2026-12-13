@@ -2,8 +2,7 @@
 
 // The daemon's agent-input family: direct mail of the session it addresses, above the cut by source
 // identity and sequence alone, mapped through the recovery chain after a restore. The recovery
-// chains here are test-written, in the shape of the recovery record's pending agreement, since no
-// restore writes recovery records yet.
+// chains here are shared chains (listenerwire.RecoveryChain) of recovery records the test writes.
 
 package protocol_test
 
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -62,7 +62,7 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 	rows := []struct {
 		name  string
 		cut   *protocol.Position
-		chain testWrittenChain
+		chain []listenerwire.RecoveryLink
 		// earlier are family sources stored before the decided one, and decided is the row's source.
 		earlier []src
 		decided src
@@ -114,7 +114,7 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 		{
 			name:       "cut (S1, 100), S1 to S2 restored through 120: S2 seq 150 routed, the cut becomes (S2, 100)",
 			cut:        cut,
-			chain:      testWrittenChain{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120}},
+			chain:      []listenerwire.RecoveryLink{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120}},
 			decided:    src{idS2, 150, at(150)},
 			wantCopied: true,
 			wantCut:    &protocol.Position{StreamID: idS2, Seq: 100},
@@ -122,7 +122,7 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 		{
 			name:        "cut (S1, 100), S1 to S2 restored through 120: S2 seq 90 is agent_input_before_cut",
 			cut:         cut,
-			chain:       testWrittenChain{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120}},
+			chain:       []listenerwire.RecoveryLink{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120}},
 			decided:     src{idS2, 90, at(90)},
 			wantOutcome: protocol.AgentInputBeforeCut,
 			wantCut:     &protocol.Position{StreamID: idS2, Seq: 100},
@@ -130,7 +130,7 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 		{
 			name:       "cut (S1, 100), S1 to S2 restored through 120: S2 seq 110, a retained source above the cut, is routed and so rebuilt in order",
 			cut:        cut,
-			chain:      testWrittenChain{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120}},
+			chain:      []listenerwire.RecoveryLink{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120}},
 			decided:    src{idS2, 110, at(110)},
 			wantCopied: true,
 			wantCut:    &protocol.Position{StreamID: idS2, Seq: 100},
@@ -138,7 +138,7 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 		{
 			name:        "cut (S1, 100), S1 to S2 restored through 80: S2 seq 75 at or below restored_through, agent_input_before_cut under the cut (S2, 80)",
 			cut:         cut,
-			chain:       testWrittenChain{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 80}},
+			chain:       []listenerwire.RecoveryLink{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 80}},
 			decided:     src{idS2, 75, at(75)},
 			wantOutcome: protocol.AgentInputBeforeCut,
 			wantCut:     &protocol.Position{StreamID: idS2, Seq: 80},
@@ -146,7 +146,7 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 		{
 			name:       "cut (S1, 100), S1 to S2 restored through 80: S2 seq 81 is a new source above the restored tail, routed",
 			cut:        cut,
-			chain:      testWrittenChain{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 80}},
+			chain:      []listenerwire.RecoveryLink{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 80}},
 			decided:    src{idS2, 81, at(81)},
 			wantCopied: true,
 			wantCut:    &protocol.Position{StreamID: idS2, Seq: 80},
@@ -154,7 +154,7 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 		{
 			name: "cut (S1, 100), S1 to S2 through 120 and S2 to S3 through 110: S3 seq 200 routed, the cut becomes (S3, 100)",
 			cut:  cut,
-			chain: testWrittenChain{
+			chain: []listenerwire.RecoveryLink{
 				{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120},
 				{RecoveryID: "r2", From: idS2, To: idS3, RestoredThrough: 110},
 			},
@@ -165,7 +165,7 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 		{
 			name:        "cut (S1, 100), no chain from S1 to S9: S9 seq 500 is agent_input_before_cut until a new cut",
 			cut:         cut,
-			chain:       testWrittenChain{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120}},
+			chain:       []listenerwire.RecoveryLink{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120}},
 			decided:     src{idS9, 500, at(500)},
 			wantOutcome: protocol.AgentInputBeforeCut,
 		},
@@ -224,9 +224,9 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 					subjects = []string{family}
 				}
 				for _, subject := range subjects {
-					var chain protocol.RecoveryChain
+					var chain listenerwire.RecoveryChain
 					if row.chain != nil {
-						chain = row.chain
+						chain = testWrittenChain(t, row.decided.stream, row.chain...)
 					}
 					p := onePartition(t, protocol.Config{AgentInputAfter: row.cut, Recovery: chain})
 					names := map[string]string{ctxID(1): "infra", ctxID(2): "legion", ctxID(3): "follower"}

@@ -127,9 +127,12 @@ func (w *world) identity(stream string) string {
 
 func (w *world) config(conn *natsgo.Conn, partition uint32, holder string) store.Config {
 	w.t.Helper()
-	js := jetStream(w.t, conn)
+	client := &bus.Client{Conn: conn}
 	admit := func(stream string) *softlimit.Writer {
-		writer, err := softlimit.New(stream, unbounded, store.LeaderBytes(js, stream))
+		writer, err := softlimit.New(stream, unbounded, func(ctx context.Context) (uint64, error) {
+			status, err := client.StreamStatus(ctx, stream, "")
+			return status.Bytes, err
+		})
 		if err != nil {
 			w.t.Fatal(err)
 		}

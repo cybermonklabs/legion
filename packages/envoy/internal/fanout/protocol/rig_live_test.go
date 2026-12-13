@@ -444,15 +444,13 @@ func agentInput(t *testing.T, token, sid string) string {
 	return subject
 }
 
-// testWrittenChain is a recovery chain the test writes, in the shape the recovery record's pending
-// agreement gives it, since no restore writes recovery records yet.
-type testWrittenChain []protocol.RecoveryLink
-
-func (c testWrittenChain) LinkTo(identity string) (protocol.RecoveryLink, bool) {
-	for _, link := range c {
-		if link.To == identity {
-			return link, true
-		}
+// testWrittenChain is ENVOY_NOTIFICATIONS' chain at identity of links, the recovery records the
+// test writes.
+func testWrittenChain(t *testing.T, identity string, links ...listenerwire.RecoveryLink) listenerwire.RecoveryChain {
+	t.Helper()
+	chain, err := listenerwire.NewRecoveryChain("ENVOY_NOTIFICATIONS", identity, links...)
+	if err != nil {
+		t.Fatalf("the test-written chain at %s: %v", identity, err)
 	}
-	return protocol.RecoveryLink{}, false
+	return chain
 }

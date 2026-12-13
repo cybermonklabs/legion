@@ -8,6 +8,7 @@
 package store_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -99,6 +100,7 @@ var unboundedAdmission = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: 24 *
 // storage user, before the first write: that one reading stands for the whole test.
 func admitted(t *testing.T, js jetstream.JetStream, cfg store.Config) store.Config {
 	t.Helper()
+	client := &bus.Client{Conn: js.Conn()}
 	for _, admission := range []struct {
 		writer **softlimit.Writer
 		stream string
@@ -106,7 +108,10 @@ func admitted(t *testing.T, js jetstream.JetStream, cfg store.Config) store.Conf
 		if *admission.writer != nil {
 			continue
 		}
-		w, err := softlimit.New(admission.stream, unboundedAdmission, store.LeaderBytes(js, admission.stream))
+		w, err := softlimit.New(admission.stream, unboundedAdmission, func(ctx context.Context) (uint64, error) {
+			status, err := client.StreamStatus(ctx, admission.stream, "")
+			return status.Bytes, err
+		})
 		if err != nil {
 			t.Fatalf("a writer of %s: %v", admission.stream, err)
 		}

@@ -1,0 +1,485 @@
+//go:build natslive
+
+package replay_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// The model's names, as the replay gives them to the arms. Contexts O and N are session s1's,
+// R is session s2's; N's scope is wider than O's. Topic A and B are plain topics, D is direct mail
+// to s1, and G is a repository's events, whose authority in force maps the repository to project
+// P, R's scope.
+const (
+	project  = "INFRA"
+	projectN = "INFRAN"
+	projectP = "PROJP"
+	topicA   = "notifications.team.alpha"
+	topicB   = "notifications.team.beta"
+	// subjectG is the subject of the repository acme/widget's events, which G names.
+	subjectG = "notifications.github.acme.widget.push"
+	topicG   = "notifications.github.acme.widget.>"
+	repoG    = "acme/widget"
+)
+
+// sessionOf is the session of each model context.
+var sessionOf = map[string]string{"O": "ses_s1", "N": "ses_s1", "R": "ses_s2"}
+
+// projectsOf are the projects of each model context's scope: N's names one more than O's.
+var projectsOf = map[string][]string{"O": {project}, "N": {project, projectN}, "R": {projectP}}
+
+// modelContexts are the model's contexts in its COPY_ORDER.
+var modelContexts = []string{"O", "N", "R"}
+
+// subjectOf is the arm's subject of a model topic, and topicOf the topic a context follows for it.
+func subjectOf(topic string) string {
+	switch topic {
+	case "A":
+		return topicA
+	case "B":
+		return topicB
+	case "G":
+		return subjectG
+	case "D":
+		return contracts.AgentSubject(project, sessionOf["O"])
+	}
+	return ""
+}
+
+func topicOf(topic string) string {
+	if topic == "G" {
+		return topicG
+	}
+	return subjectOf(topic)
+}
+
+// contextID is the id of model context c.
+func contextID(t testing.TB, c string) string {
+	t.Helper()
+	ctx, err := native.ContextID(sessionOf[c], native.ProjectScopePerson, false, projectsOf[c])
+	if err != nil {
+		t.Fatalf("the id of context %s: %v", c, err)
+	}
+	return ctx
+}
+
+// mailboxOf is model context c's session mailbox subject.
+func mailboxOf(t testing.TB, c string) string {
+	t.Helper()
+	subject, err := native.SessionMailboxSubject(sessionOf[c], contextID(t, c))
+	if err != nil {
+		t.Fatalf("the mailbox of context %s: %v", c, err)
+	}
+	return subject
+}
+
+// world is one trace's rig: a cluster with fan-out's stores, envoy_context_records and its source,
+// the arm's durable as provisioning makes it, the catch-up stand-in that writes contexts' heads,
+// the test writer of sources and a stand-in of Cipher.
+type world struct {
+	t   *testing.T
+	rig *fanouttest.Rig
+	// operatorConn and operator may ask anything of JetStream; leader makes reads at each stream's
+	// leader on the operator's connection.
+	operatorConn *natsgo.Conn
+	operator     jetstream.JetStream
+	leader       *bus.Client
+	writer       jetstream.JetStream
+	heads        *fanouttest.Heads
+	// contexts are the catch-up stand-in's writers of each model context's head, made at its first
+	// registration.
+	contexts map[string]*fanouttest.HeadContext
+	cipher   *cipherStandIn
+	// durable is the arm's durable on ENVOY_NOTIFICATIONS, which a restore of the stream brings
+	// back as provisioning made it.
+	durable jetstream.ConsumerConfig
+}
+
+// startWorld starts a trace's rig for an arm whose durable is durable.
+func startWorld(t *testing.T, durable jetstream.ConsumerConfig) *world {
+	t.Helper()
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{durable.Durable}})
+	operatorConn := rig.Connect(t, 0, rig.Operator)
+	fanouttest.Stores(t, operatorConn, fanouttest.Options{})
+	w := &world{
+		t: t, rig: rig, operatorConn: operatorConn, operator: jetStream(t, operatorConn),
+		leader: &bus.Client{Conn: operatorConn}, writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
+		heads: fanouttest.ContextHeads(t, operatorConn), contexts: map[string]*fanouttest.HeadContext{},
+		cipher: startCipher(t), durable: durable,
+	}
+	if _, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, durable); err != nil {
+		t.Fatalf("create the arm's durable %s: %v", durable.Durable, err)
+	}
+	return w
+}
+
+func jetStream(t testing.TB, conn *natsgo.Conn) jetstream.JetStream {
+	t.Helper()
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	return js
+}
+
+// headsOf is the catch-up stand-in's writer of context c's head.
+func (w *world) headsOf(c string) *fanouttest.HeadContext {
+	if h, ok := w.contexts[c]; ok {
+		return h
+	}
+	h := w.heads.Context(sessionOf[c], native.ProjectScopePerson, false, projectsOf[c]...)
+	w.contexts[c] = h
+	return h
+}
+
+// register commits, as catch-up does, a registration of context c following the model's topics,
+// and returns the sequence at which the bucket's source stored the commit.
+func (w *world) register(c string, topics []string) uint64 {
+	var follows []string
+	for _, topic := range topics {
+		follows = append(follows, topicOf(topic))
+	}
+	return w.headsOf(c).Register(follows...)
+}
+
+// publish stores, as the test writer, a source of model topic on its subject and returns its
+// sequence.
+func (w *world) publish(topic string) uint64 {
+	w.t.Helper()
+	subject := subjectOf(topic)
+	ack, err := w.writer.Publish(testnats.Context(w.t), subject, []byte(`{"test":"replay"}`))
+	if err != nil || ack.Stream != bus.Stream {
+		w.t.Fatalf("store a source on %s: %+v, %v; want it in %s", subject, ack, err, bus.Stream)
+	}
+	return ack.Sequence
+}
+
+// messagesOn is every message stream holds on subject, oldest first, read at the stream's leader.
+func (w *world) messagesOn(stream, subject string) []bus.SubjectMessage {
+	w.t.Helper()
+	var out []bus.SubjectMessage
+	for next := uint64(0); ; {
+		msg, err := w.leader.NextBySubject(testnats.Context(w.t), stream, subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return out
+		}
+		if err != nil {
+			w.t.Fatalf("read %s on %s at the leader: %v", stream, subject, err)
+		}
+		out = append(out, msg)
+		next = msg.Sequence + 1
+	}
+}
+
+// last is the newest message stream holds on subject, read at the stream's leader; false with none.
+func (w *world) last(stream, subject string) (bus.SubjectMessage, bool) {
+	w.t.Helper()
+	msg, err := w.leader.LastBySubject(testnats.Context(w.t), stream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return bus.SubjectMessage{}, false
+	}
+	if err != nil {
+		w.t.Fatalf("read the newest message of %s on %s at the leader: %v", stream, subject, err)
+	}
+	return msg, true
+}
+
+// stateStream is envoy_fanout's stream.
+const stateStream = "KV_" + topology.FanoutStateBucket
+
+// stateKey is the newest value of key of envoy_fanout and its revision, read at the leader; false
+// where the key holds none.
+func (w *world) stateKey(key string) ([]byte, uint64, bool) {
+	msg, ok := w.last(stateStream, "$KV."+topology.FanoutStateBucket+"."+key)
+	if !ok || natsgo.Header(msg.Header).Get("KV-Operation") != "" {
+		return nil, 0, false
+	}
+	return msg.Data, msg.Sequence, true
+}
+
+// streamState is stream's state, read with its information at its leader.
+func (w *world) streamInfo(stream string) *jetstream.StreamInfo {
+	w.t.Helper()
+	s, err := w.operator.Stream(testnats.Context(w.t), stream)
+	if err != nil {
+		w.t.Fatalf("read %s: %v", stream, err)
+	}
+	return s.CachedInfo()
+}
+
+// identity is stream's identity, from its metadata.
+func (w *world) identity(stream string) string {
+	return w.streamInfo(stream).Config.Metadata[bus.StreamIDMetadataKey]
+}
+
+// ackFloor is the stream sequence of the arm's durable's acknowledgement floor.
+func (w *world) ackFloor() uint64 {
+	w.t.Helper()
+	c, err := w.operator.Consumer(testnats.Context(w.t), bus.Stream, w.durable.Durable)
+	if err != nil {
+		w.t.Fatalf("read the arm's durable %s: %v", w.durable.Durable, err)
+	}
+	info, err := c.Info(testnats.Context(w.t))
+	if err != nil {
+		w.t.Fatalf("read the arm's durable %s: %v", w.durable.Durable, err)
+	}
+	return info.AckFloor.Stream
+}
+
+// expire deletes the mailbox message at seq, as its Nats-TTL expires it.
+func (w *world) expire(seq uint64) {
+	w.t.Helper()
+	s, err := w.operator.Stream(testnats.Context(w.t), native.MailboxStream)
+	if err != nil {
+		w.t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
+	if err := s.DeleteMsg(testnats.Context(w.t), seq); err != nil {
+		w.t.Fatalf("expire the mailbox message at %d: %v", seq, err)
+	}
+}
+
+// commitRetirement is catch-up's answer to the owner's retirement request at seq: it commits the
+// retirement of the request's context only while the context's head key still holds the
+// revision the request names, and returns the sequence its sourced head landed at, or false where
+// the head key moved.
+func (w *world) commitRetirement(seq uint64, c string) (uint64, bool) {
+	w.t.Helper()
+	msg, err := w.leader.Get(testnats.Context(w.t), bus.Stream, seq)
+	if err != nil {
+		w.t.Fatalf("read the retirement request at %d: %v", seq, err)
+	}
+	request, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](msg.Data)
+	if err != nil {
+		w.t.Fatalf("decode the retirement request at %d: %v", seq, err)
+	}
+	subject, err := native.ContextHeadKeySubject(request.SessionID, request.ContextID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	head, ok := w.last(store.ContextRecordsStream, subject)
+	if !ok || head.Sequence != request.Revision || request.SessionID != sessionOf[c] || request.ContextID != contextID(w.t, c) {
+		return 0, false
+	}
+	return w.headsOf(c).Retire(), true
+}
+
+// snapshot is a snapshot of stream, taken as the operator.
+func (w *world) snapshot(stream string) testnats.StreamSnapshot {
+	w.t.Helper()
+	snap, err := testnats.SnapshotStream(testnats.Context(w.t), w.operatorConn, stream)
+	if err != nil {
+		w.t.Fatalf("snapshot %s: %v", stream, err)
+	}
+	return snap
+}
+
+// restore deletes stream and restores snap in its place with JetStream's stream restore, which
+// keeps the snapshot's messages at their sequences and its configuration, then, before any writer
+// resumes, writes the restore's recovery record into the restored stream's configuration with a
+// new identity, as a restore does, in the shared form (listenerwire.CatchupRecoveryRecord). The
+// restore of ENVOY_NOTIFICATIONS makes the arm's durable again as provisioning makes it. It
+// returns the record as a link of the stream's chain (listenerwire.RecoveryLink).
+func (w *world) restore(stream string, snap testnats.StreamSnapshot, recoveryID string) listenerwire.RecoveryLink {
+	w.t.Helper()
+	ctx := testnats.Context(w.t)
+	if err := w.operator.DeleteStream(ctx, stream); err != nil {
+		w.t.Fatalf("delete %s before its restore: %v", stream, err)
+	}
+	if err := testnats.RestoreStream(ctx, w.operatorConn, stream, snap); err != nil {
+		w.t.Fatalf("restore %s: %v", stream, err)
+	}
+	legacy, err := w.operatorConn.JetStream(testnats.MaxWait(w.t))
+	if err != nil {
+		w.t.Fatalf("open JetStream: %v", err)
+	}
+	testnats.AwaitStreamCopies(w.t, legacy, stream, 3)
+	info := w.streamInfo(stream)
+	link := listenerwire.RecoveryLink{
+		RecoveryID: recoveryID, From: info.Config.Metadata[bus.StreamIDMetadataKey],
+		To: "restored-" + recoveryID, RestoredThrough: info.State.LastSeq,
+	}
+	record, err := listenerwire.EncodeCatchup(listenerwire.CatchupRecoveryRecord{
+		RecoveryID: link.RecoveryID, PreviousStreamID: link.From, StreamID: link.To, RestoredThrough: link.RestoredThrough,
+	})
+	if err != nil {
+		w.t.Fatalf("encode the recovery record: %v", err)
+	}
+	cfg := info.Config
+	metadata := map[string]string{}
+	for key, value := range cfg.Metadata {
+		metadata[key] = value
+	}
+	metadata[bus.StreamIDMetadataKey] = link.To
+	metadata[listenerwire.CatchupRecoveryMetadataPrefix+link.To] = string(record)
+	cfg.Metadata = metadata
+	if _, err := w.operator.UpdateStream(ctx, cfg); err != nil {
+		w.t.Fatalf("write the recovery record into %s's configuration: %v", stream, err)
+	}
+	if _, err := listenerwire.DecodeRecoveryChain(stream, link.To, metadata); err != nil {
+		w.t.Fatalf("the restored %s's recovery records do not read as a chain: %v", stream, err)
+	}
+	if stream == bus.Stream {
+		if _, err := w.operator.CreateConsumer(ctx, bus.Stream, w.durable); err != nil {
+			w.t.Fatalf("make the arm's durable again after the restore: %v", err)
+		}
+	}
+	return link
+}
+
+// cipherStandIn stands in for Cipher's GET /v1/project-repositories, answering project P's
+// repositories, G's alone, while its reads succeed, and refusing every read while they fail, so a
+// pass names P read or failed as the model's writerPass does.
+type cipherStandIn struct {
+	url string
+	mu  sync.Mutex
+	ok  bool
+}
+
+func startCipher(t *testing.T) *cipherStandIn {
+	t.Helper()
+	c := &cipherStandIn{ok: true}
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		ok := c.ok
+		c.mu.Unlock()
+		if r.URL.Path != "/v1/project-repositories" || !ok {
+			http.Error(rw, "the stand-in refuses the read", http.StatusServiceUnavailable)
+			return
+		}
+		project := r.URL.Query().Get("project")
+		repositories := []string{}
+		if project == projectP {
+			repositories = []string{repoG}
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(rw).Encode(wire.ProjectRepositoriesResponse{Project: project, Repositories: repositories})
+	}))
+	t.Cleanup(server.Close)
+	c.url = server.URL
+	return c
+}
+
+// answer has the stand-in's reads succeed where ok, and fail otherwise.
+func (c *cipherStandIn) answer(ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ok = ok
+}
+
+// bearer is fan-out's account as the stand-in of Cipher takes it: any token.
+type bearer string
+
+func (b bearer) Read() (string, error) { return string(b), nil }
+
+// privateProjects is the project visibility reader the arms take: every project private.
+type privateProjects struct{}
+
+func (privateProjects) Visibility(string) native.ProjectVisibility {
+	return native.ProjectVisibilityPrivate
+}
+
+// mailboxMessage is one message of a model context's mailbox as the comparison reads it.
+type mailboxMessage struct {
+	seq  uint64
+	kind string
+	// source is a copy's source position, or a registration or repository_withheld marker's.
+	sourceStream string
+	sourceSeq    uint64
+}
+
+// mailbox is every message of model context c's mailbox, oldest first, at the leader.
+func (w *world) mailbox(c string) []mailboxMessage {
+	var out []mailboxMessage
+	for _, msg := range w.messagesOn(native.MailboxStream, mailboxOf(w.t, c)) {
+		header := natsgo.Header(msg.Header)
+		m := mailboxMessage{seq: msg.Sequence, kind: "copy", sourceStream: header.Get(native.HeaderSourceStreamID)}
+		switch marker := header.Get(native.HeaderMarker); {
+		case marker == native.MarkerRegistration:
+			m.kind = "register"
+		case marker == native.MarkerRebuildComplete:
+			m.kind = "rebuild_complete"
+		case marker != "":
+			m.kind = header.Get(native.HeaderGapKind)
+		}
+		if seq := header.Get(native.HeaderSourceSeq); seq != "" {
+			n, err := strconv.ParseUint(seq, 10, 64)
+			if err != nil {
+				w.t.Fatalf("a message of %s's mailbox names the source %q: %v", c, seq, err)
+			}
+			m.sourceSeq = n
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// awaitStored waits until stream holds a message on subject past after, and returns the first.
+func (w *world) awaitStored(what, stream, subject string, after uint64) bus.SubjectMessage {
+	w.t.Helper()
+	return testwait.Until(w.t, what, func() (bus.SubjectMessage, bool) {
+		for _, msg := range w.messagesOn(stream, subject) {
+			if msg.Sequence > after {
+				return msg, true
+			}
+		}
+		return bus.SubjectMessage{}, false
+	})
+}
+
+// waitPast sleeps on the wall clock until window has passed since at, so a record stored after it
+// is outside the freshness window of every record stored by at.
+func waitPast(at time.Time, window time.Duration) {
+	if d := time.Until(at.Add(window)); d > 0 {
+		time.Sleep(d)
+	}
+}
+
+// storedAt is the stored time of the message of ENVOY_NOTIFICATIONS at seq.
+func (w *world) storedAt(seq uint64) time.Time {
+	w.t.Helper()
+	msg, err := w.leader.Get(testnats.Context(w.t), bus.Stream, seq)
+	if err != nil {
+		w.t.Fatalf("read the source at %d: %v", seq, err)
+	}
+	return msg.Time
+}
+
+// streamLast is stream's last sequence.
+func (w *world) streamLast(stream string) uint64 { return w.streamInfo(stream).State.LastSeq }
+
+// contextsOf is each model context the catch-up stand-in has made a head of, in COPY_ORDER.
+func (w *world) contextsMade() []string {
+	var out []string
+	for _, c := range modelContexts {
+		if _, ok := w.contexts[c]; ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+var _ = slices.Contains[[]string]
+var _ = fmt.Sprint

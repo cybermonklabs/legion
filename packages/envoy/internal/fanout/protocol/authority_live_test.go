@@ -302,3 +302,55 @@ func TestARecoveredPartitionDecidesFreshnessAsItsOwnerDid(t *testing.T) {
 		}
 	})
 }
+
+// A core given a freshness window decides by it in place of the spec's 60 s, both whether a pass
+// was stored in the window before a source and whether a project's last successful pass was.
+func TestAGivenFreshnessWindowDecidesFreshness(t *testing.T) {
+	const push = "notifications.github.acme.widget.push"
+	rows := []struct {
+		name   string
+		window time.Duration
+		// failedAt is the stored second of a pass naming P failed after the pass that read it at
+		// t=0, none where it is negative.
+		failedAt   int
+		wantHeld   bool
+		wantMarked bool
+	}{
+		{name: "the spec's window: a pass reading P at t=0, a source at t=3, copied", failedAt: -1},
+		{name: "a 2 s window: a pass reading P at t=0, a source at t=3, held for the next pass", window: 2 * time.Second, failedAt: -1, wantHeld: true},
+		{name: "a 2 s window: P read at t=0 and failed at t=2, a source at t=3, withheld as stale", window: 2 * time.Second, failedAt: 2, wantMarked: true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := onePartition(t, protocol.Config{FreshnessWindow: row.window})
+				step(t, p, registration(t, 1, "ses_a", ctxID(1), scope(projectP), "notifications.github.>"))
+				step(t, p, authorityChange(t, 2, at(0), "acme", "widget", projectP))
+				step(t, p, passRecord(t, 3, at(0), []string{projectP}, nil))
+				seq := uint64(4)
+				if row.failedAt >= 0 {
+					step(t, p, passRecord(t, seq, at(row.failedAt), nil, []string{projectP}))
+					seq++
+				}
+				result := step(t, p, source(seq, push, at(3)))
+				if held := result.Pending != nil; held != row.wantHeld {
+					t.Fatalf("the source is held: %t, want %t", held, row.wantHeld)
+				}
+				if row.wantHeld {
+					return
+				}
+				names := map[string]string{ctxID(1): "c1"}
+				copied, marked := copiedTo(result.Writes, names), markersIn(result.Writes, names)
+				if row.wantMarked {
+					if len(copied) != 0 || !slices.Equal(marked, []string{native.GapKindRepositoryWithheld + "@ses_a/c1"}) {
+						t.Fatalf("copied to %q with markers %q, want no copy and repository_withheld in c1", copied, marked)
+					}
+					return
+				}
+				if !slices.Equal(copied, []string{"ses_a/c1"}) || len(marked) != 0 {
+					t.Fatalf("copied to %q with markers %q, want a copy in c1 alone", copied, marked)
+				}
+			})
+		})
+	}
+}

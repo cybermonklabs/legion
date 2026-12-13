@@ -5,18 +5,23 @@
 //
 // # One partition's owner
 //
-// A partition's owner acquires the partition through the store (store.Acquire), with a
+// A partition's owner acquires the partition in the store's ordered steps (Contend, then the
+// Acquisition's TakeOwnerKey, InstallCopyFence, InstallMailboxFence and Activate), with a
 // soft-limit writer of each stream of its own: each partition owner is one declared writer of
 // ENVOY_MAILBOXES and of ENVOY_NOTIFICATIONS (internal/softlimit). It then recovers: the copy
-// writer reads where the partition's rebuild starts (store.CopyWriter.Recover), the owner reads
-// the partition's state from envoy_fanout as of its checkpoint, and the writer hands it each source
-// of the rebuild (store.CopyWriter.Rebuild), the Partition being the rebuild's arm
-// (store.RebuildArm). From then on it processes its durable's sources serially, in stream order,
-// through the protocol core (protocol.Partition) and the store, admission included. The owner of
-// partition 0 also runs the authority writer (store.AuthorityWriter), and counts each source once
-// in the stored series (Arm.Stored). Each owner runs its presence and positions tail readers and
-// the backfill executor. No owner keeps a connection, consumer or durable for any recipient: one
-// storage connection serves every partition of a replica, and one durable each partition.
+// writer reads where the partition's rebuild starts and ends (store.CopyWriter.Recover), the owner
+// reads the partition's state from envoy_fanout as of its checkpoint, and the writer hands it each
+// source of the rebuild (Partition.RebuildStep), the Partition being the rebuild's arm
+// (store.RebuildArm); Start then opens its durable and readers. From then on it processes its
+// durable's sources serially, in stream order, through the protocol core (protocol.Partition) and
+// the store, admission included. A writer hold that comes with a restore has the live owner
+// recover in place under its own term while both fences still name it (Partition.RecoverAfterHold),
+// rebuilding to the source it had reached. The owner of partition 0 also runs the authority writer
+// (store.AuthorityWriter), and counts each source once in the stored series (Arm.Stored). Each owner
+// runs its presence and positions tail readers, the backfill executor and its absence checks, which
+// request the retirement of each context absent past the limit. No owner keeps a connection,
+// consumer or durable for any recipient: one storage connection serves every partition of a
+// replica, and one durable each partition.
 //
 // # A source's two steps
 //
@@ -141,6 +146,9 @@ type Config struct {
 	// AgentInputAfter is the agent-input cut, above which the daemon's agent-input family is
 	// routed; nil routes none.
 	AgentInputAfter *protocol.Position
+	// FreshnessWindow is the core's freshness window (protocol.Config.FreshnessWindow), zero for the
+	// spec's 60 s.
+	FreshnessWindow time.Duration
 	// Authority is partition 0's authority writer's configuration: its projects, Cipher and
 	// account, required, and its intervals. The arm fills its Stored from the state partition 0's
 	// owner recovers, and runs a pass at once on taking the partition and each PassEvery after.

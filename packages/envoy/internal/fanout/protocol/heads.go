@@ -327,7 +327,7 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 			result.AgentInput = AgentInputBeforeCut
 			break
 		}
-		if cut, ok := MapCut(*p.cfg.AgentInputAfter, src.StreamID, p.cfg.Recovery); !ok || src.Seq <= cut.Seq {
+		if cut, ok := mapCut(*p.cfg.AgentInputAfter, src.StreamID, p.cfg.Recovery); !ok || src.Seq <= cut.Seq {
 			result.AgentInput = AgentInputBeforeCut
 			break
 		}
