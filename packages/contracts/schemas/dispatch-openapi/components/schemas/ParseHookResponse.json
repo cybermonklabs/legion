@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "doc": {}
+  },
+  "required": [
+    "doc"
+  ],
+  "type": "object"
+}
