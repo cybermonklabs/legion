@@ -187,14 +187,17 @@ const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
 
 /** The scopes `held` as the token list shows them: one short label each, on one line, in the
  *  contract's order, or "No scope" for a token that holds none. `subject` names the list.
- *  Narrow cards leave the pills' horizontal padding to the gaps between them, keeping every
- *  writable scope and the token prefix on the same line without reducing the text size. */
+ *  `tight` leaves the pills' horizontal padding to the gaps between them, for a card whose line
+ *  does not hold the padded pills beside the token prefix (`useTightLine`), so every writable
+ *  scope still fits there without reducing the text size. */
 export function ScopeLabels({
   held,
   subject,
+  tight = false,
 }: {
   held: readonly DispatchTokenScope[];
   subject: string;
+  tight?: boolean;
 }): ReactNode {
   if (held.length === 0) {
     return <span className={`text-xs ${textMutedOnSurface}`}>No scope</span>;
@@ -203,7 +206,7 @@ export function ScopeLabels({
     <ul aria-label={`Scopes of ${subject}`} className="flex shrink-0 gap-1">
       {held.map((scope) => (
         <li className="flex" key={scope}>
-          <Pill className="@max-[22.25rem]/token-cards:px-0!">{SCOPE_LABELS[scope]}</Pill>
+          <Pill className={tight ? "px-0!" : undefined}>{SCOPE_LABELS[scope]}</Pill>
         </li>
       ))}
     </ul>

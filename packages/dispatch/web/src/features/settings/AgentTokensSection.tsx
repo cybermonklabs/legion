@@ -9,7 +9,12 @@ import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
-import { successText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import {
+  focusWithinRing,
+  successText,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -99,7 +104,9 @@ export function AgentTokensSection(): ReactNode {
   // that draws the value, and gives the focus back to New token in its passive cleanup
   // (`useDialog`); React runs every cleanup of a commit before any of its effects, so this
   // effect's focus lands after that one. A mint from a lost mint's offer opens no dialog, and its
-  // value takes the focus all the same.
+  // value takes the focus all the same. The panel draws the focus as a ring round itself while the
+  // focus is anywhere inside it: its first line draws none of its own, and a script's focus
+  // matches no `:focus-visible` after a press of Create token with the pointer.
   useEffect(() => {
     if (shownToken !== undefined) shownHeading.current?.focus();
   }, [shownToken]);
@@ -293,7 +300,10 @@ export function AgentTokensSection(): ReactNode {
       </div>
 
       {shownToken === undefined ? null : (
-        <div className={`mt-6 rounded-xl border p-4 ${card}`} role="status">
+        <div
+          className={`mt-6 rounded-xl border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
+          role="status"
+        >
           <h3
             className={`font-medium outline-none ${textPrimaryOnSurface}`}
             ref={shownHeading}

@@ -305,9 +305,7 @@ test("Settings mints Create issues and saves its removal and addition on a token
     ).toBe(id);
     await expect(
       page.getByRole("list", { exact: true, name: `Scopes of ${label}` }).getByRole("listitem")
-    ).toHaveText(
-      checked ? ["Act as you", "Approve", "Create issues"] : ["Act as you", "Approve"]
-    );
+    ).toHaveText(checked ? ["Act as you", "Approve", "Create issues"] : ["Act as you", "Approve"]);
   }
   await page.reload();
   expect(await savedScopes(withCreation, made.expires_at), "reload keeps the same token").toBe(id);
@@ -971,6 +969,22 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   expect(widths.lineScroll, "the second line cut nowhere").toBeLessThanOrEqual(
     Math.ceil(widths.line)
   );
+  // A card whose line holds its pills with their padding keeps it, as the approved pictures draw
+  // them; only a card whose line they would run past, here the every-scope one, draws them
+  // without it.
+  for (const [name, padded] of [
+    ["Six days left", true],
+    ["Every scope", false],
+  ] as const) {
+    const pill = tokenCard(page, name)
+      .getByRole("list", { exact: true, name: `Scopes of ${name}` })
+      .getByRole("listitem")
+      .first()
+      .locator("span")
+      .first();
+    const side = await pill.evaluate((label) => getComputedStyle(label).paddingLeft);
+    expect(side !== "0px", `${name}'s pills keep their side padding (${side})`).toBe(padded);
+  }
   const warning = await colourOf(page, inlineWarningText);
   const sixDays = tokenCard(page, "Six days left").getByText("in 6d", { exact: true });
   expect(await sixDays.evaluate((time) => getComputedStyle(time).color)).toBe(warning);
@@ -1302,7 +1316,7 @@ test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps
 
 /** After Create token made `made`: the panel with its one-time value stands in the viewport,
  *  above the token list, whichever form the list takes, and the panel's first line holds the
- *  focus. */
+ *  focus, which the panel draws as a 2 px ring round itself, as the after-create picture does. */
 async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<void> {
   const panel = page.getByRole("status").filter({ hasText: "Copy this token now." });
   const value = panel.locator("code").first();
@@ -1311,6 +1325,10 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
     panel.getByRole("heading", { name: "Copy this token now. It will not be shown again." }),
     "the panel's first line holds the focus"
   ).toBeFocused();
+  const shadow = await panel.evaluate((box) => getComputedStyle(box).boxShadow);
+  const ring = /([a-z]+\([^)]*\)) 0px 0px 0px 2px/.exec(shadow);
+  expect(ring?.[1], `the panel's focus ring (box-shadow ${shadow})`).toBeDefined();
+  expect(ring?.[1], "the ring's colour").not.toBe("rgba(0, 0, 0, 0)");
   await expect(value, "the one-time value in the viewport").toBeInViewport({ ratio: 1 });
   // The value awaited in the viewport above stands inside the panel, so the panel has its box.
   const panelBox = await panel.boundingBox();

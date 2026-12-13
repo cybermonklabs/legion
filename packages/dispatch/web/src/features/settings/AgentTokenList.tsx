@@ -329,8 +329,9 @@ function TokenRow({
  *    floor (`styles.css`), a phone among those widths, each is a 44 px square and the line is
  *    44 px tall; from `xl`, at desktop width, each is its words alone, and the card keeps 12 px
  *    above the line and 8 px under it.
- * 2. The prefix, then the scopes' short labels. Narrow cards tighten this line's letter spacing
- *    so the full writable set fits beside the prefix at the same 12 px text size.
+ * 2. The prefix, then the scopes' short labels. A card whose line does not hold them with the
+ *    pills' padding takes the line's tight form (`useTightLine`): the pills without their side
+ *    padding and the letters closer, at the same 12 px text, so the full writable set still fits.
  * 3. When it was made and last used, and when it expires or how it ended (`CardFacts`).
  *
  * An ended token's card is muted, and its name opens its dialog too, which holds the whole name.
@@ -347,6 +348,9 @@ function TokenCard({
   now: number;
   token: AgentToken;
 }): ReactNode {
+  const line = useRef<HTMLDivElement>(null);
+  const held = heldScopes(token.scopes);
+  const tight = useTightLine(line, `${tokenPrefix(token)} ${held.join(" ")}`);
   return (
     <li className={`border-b px-3 pb-3 last:border-0 xl:pt-3 ${borderDefault}`}>
       <div className="flex items-center gap-1">
@@ -365,16 +369,67 @@ function TokenCard({
         <TokenButtons actions={actions} live={live} size="px-1" token={token} />
       </div>
       <div
-        className="flex min-w-0 items-center gap-2 text-xs @max-[22.25rem]/token-cards:tracking-tighter xl:mt-2"
+        className={`flex min-w-0 items-center gap-2 text-xs xl:mt-2 ${tight ? "tracking-tighter" : ""}`}
+        ref={line}
       >
         <span className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
           {tokenPrefix(token)}
         </span>
-        <ScopeLabels held={heldScopes(token.scopes)} subject={token.name} />
+        <ScopeLabels held={held} subject={token.name} tight={tight} />
       </div>
       <CardFacts live={live} now={now} token={token} />
     </li>
   );
+}
+
+/** What a card's second line needs, read off its padded form, and the content it was read for. */
+interface LineNeedRead {
+  readonly content: string;
+  readonly width: number;
+}
+
+/**
+ * Whether a card's second line, its prefix and its scopes' short labels, takes the tight form: a
+ * line that holds its pills with their padding keeps them, as the approved pictures draw them,
+ * and only a line they would run past takes the tight form.
+ *
+ * Both widths are read in the browser, before it paints, as `TokenList` reads its own. The line's
+ * need is its padded form's width, from its left edge to its last box's right edge: the padded
+ * form is drawn in the commit that brings `content` (the prefix and the scopes) or a typeface
+ * (`loadingdone`) it has not been read for, read in that commit's layout phase, and drawn tight
+ * in the next commit where it needs to be, before the browser paints. The room is the line's own
+ * width, read as it mounts and by a ResizeObserver each time it resizes, so a change of width
+ * alone compares the need already read with the new room and draws no padded form again.
+ */
+function useTightLine(line: RefObject<HTMLDivElement | null>, content: string): boolean {
+  const [faces, setFaces] = useState(0);
+  const [need, setNeed] = useState<LineNeedRead>();
+  const [room, setRoom] = useState<number>();
+  const key = `${faces} ${content}`;
+  const width = need?.content === key ? need.width : undefined;
+  useLayoutEffect(() => {
+    const drawn = line.current;
+    if (width !== undefined || drawn === null) return;
+    const last = drawn.lastElementChild;
+    const left = drawn.getBoundingClientRect().left;
+    setNeed({ content: key, width: last === null ? 0 : last.getBoundingClientRect().right - left });
+  }, [key, line, width]);
+  useLayoutEffect(() => {
+    const drawn = line.current;
+    if (drawn === null) return;
+    const measure = () => setRoom(drawn.getBoundingClientRect().width);
+    measure();
+    const fonts = typeof document === "undefined" ? undefined : document.fonts;
+    const arrived = () => setFaces((count) => count + 1);
+    fonts?.addEventListener("loadingdone", arrived);
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    sizes?.observe(drawn);
+    return () => {
+      sizes?.disconnect();
+      fonts?.removeEventListener("loadingdone", arrived);
+    };
+  }, [line]);
+  return width !== undefined && room !== undefined && width > room;
 }
 
 /** The table's head. `fill` gives Name every pixel the other columns leave, as the table drawn on
