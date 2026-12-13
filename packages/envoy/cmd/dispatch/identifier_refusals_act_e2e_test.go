@@ -38,6 +38,11 @@ func init() {
 		env["DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT"] = "stand-in-rewrite-define"
 		env["DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE"] = "1000000"
 	})
+	registerIdentifierGitHubEntries(
+		"r02-delete-api-v1-projects-key-spec-sources-owner-repo-q-session-person-token",
+		"r02-delete-api-v1-projects-key-spec-sources-owner-repo-q-session-broker-own-session",
+		"r02-delete-api-v1-projects-key-spec-sources-owner-repo-q-session-broker-other-session",
+	)
 }
 
 const (
