@@ -400,7 +400,7 @@ func copiedSourceInsertSQL(table string, second bool) string {
 	case "going_requests":
 		return `insert into going_requests(id,author,project,words,ends_at) values ('` + id + `','{}','ACME','late',now()+interval '1 hour')`
 	case "document_blocks":
-		return `insert into document_blocks(artifact_id,block_id,node_id,type,text_sha256,excerpt,position,changed_version,changed_at) values ('` + copiedFixtureArtifact + `','` + suffix + `','ACME-1/fixture#` + suffix + `','paragraph','digest','late',1,1,now())`
+		return `insert into document_blocks(artifact_id,block_id,node_id,type,text_sha256,excerpt,changed_version,changed_at) values ('` + copiedFixtureArtifact + `','` + suffix + `','ACME-1/fixture#` + suffix + `','paragraph','digest','late',1,now())`
 	case "pull_request_heads":
 		return `insert into pull_request_heads(repo,number,head_sha,state,issue_key) values ('acme/` + suffix + `',1,repeat('0',40),'open','ACME-1')`
 	case "workflow_nodes":

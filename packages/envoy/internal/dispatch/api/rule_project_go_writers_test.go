@@ -124,18 +124,28 @@ func testRuleProjectGoWriters(t *testing.T) {
 				return nil
 			}
 			visited = true
+			rows, err := database.Pool.Query(ctx, `select block_id from document_blocks where artifact_id = $1::uuid`, issue.PrimaryArtifactID)
+			if err != nil {
+				return err
+			}
+			existing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
 			answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "A newly indexed block."}},
 			}, "alice")
 			if answer.Code != http.StatusOK {
 				return fmt.Errorf("write the child while reading is off: %d %s", answer.Code, answer.Body.String())
 			}
-			var wrong int
-			if err := database.Pool.QueryRow(ctx, `select count(*) from document_blocks where artifact_id = $1::uuid and rule_project is distinct from 'BETA'`, issue.PrimaryArtifactID).Scan(&wrong); err != nil {
+			var written, wrong int
+			if err := database.Pool.QueryRow(ctx, `select count(*), count(*) filter (where rule_project is distinct from 'BETA')
+				from document_blocks where artifact_id = $1::uuid and not (block_id = any($2::text[]))`,
+				issue.PrimaryArtifactID, existing).Scan(&written, &wrong); err != nil {
 				return err
 			}
-			if wrong != 0 {
-				return fmt.Errorf("%d blocks copied the stale parent's ACME rather than its issue's BETA", wrong)
+			if written != 1 || wrong != 0 {
+				return fmt.Errorf("the appended block must copy BETA before its stale parent is filled: written=%d wrong=%d", written, wrong)
 			}
 			return nil
 		}

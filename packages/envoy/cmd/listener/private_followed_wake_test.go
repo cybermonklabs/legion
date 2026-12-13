@@ -259,11 +259,7 @@ func TestFollowedWakeCopiesKeepSourceAndDaemonProjectsSeparate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, err := rig.adminJS.GetMsg(bus.Stream, ack.Sequence)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rig.harness.handler(&natsgo.Msg{Subject: stored.Subject, Data: stored.Data})
+			handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.harness.config), ack.Sequence)
 			var subjects []string
 			for _, message := range rig.storedSince(t, ack.Sequence) {
 				var wake followedWakeOnWire

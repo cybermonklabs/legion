@@ -1131,7 +1131,7 @@ func requireSearchItemsReadThroughTheCount(t testing.TB, name string, plan json.
 		t.Errorf("%s calls no reviewed capped-count function:\n%s", name, explaintest.Outline(t, plan))
 		return
 	}
-	if !planCallsFunction(t, plan, "dispatch_bm25_item_matches") {
+	if !planCallsFunction(t, plan, "dispatch_bm25_item_matches_for_projects") {
 		t.Errorf("%s calls no reviewed unmatched-item keyed function:\n%s", name, explaintest.Outline(t, plan))
 	}
 }

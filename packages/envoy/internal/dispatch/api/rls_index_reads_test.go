@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // indexForm is how a request read keeps an index whose expressions, predicate or operator class
@@ -4258,7 +4259,7 @@ func (database *indexReadDatabase) begin(t *testing.T, fixture []string, viewer 
 		if fixtures == nil {
 			fixtures = make(map[string]*store.Store)
 			database.fixtures[t] = fixtures
-			t.Cleanup(func() { delete(database.fixtures, t) })
+			testcleanup.Add(t, func() { delete(database.fixtures, t) })
 		}
 		var ok bool
 		target, ok = fixtures[filled.Key]

@@ -29,7 +29,7 @@ func priorityProjectDriveExec(t *testing.T, db *store.Store, sql string, args ..
 
 func seedPriorityProjectDrive(t *testing.T, db *store.Store) {
 	t.Helper()
-	priorityProjectDriveExec(t, db, `insert into projects(key,name) values ('ACME','ACME'),('BETA','BETA');
+	priorityProjectDriveExec(t, db, `insert into projects(key,name,default_assignee) values ('ACME','ACME','owner@example.com'),('BETA','BETA','owner@example.com');
 		insert into issues(key,project_key,number,title,parent_key,created_by,rank) values
 		('ACME-1','ACME',1,'Root',null,'{"kind":"user","id":"reader"}','a0'),
 		('BETA-1','BETA',1,'Leaf','ACME-1','{"kind":"user","id":"reader"}','a0'),

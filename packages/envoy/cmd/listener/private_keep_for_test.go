@@ -119,7 +119,10 @@ func TestAKeepTimeAskedForAPrivateProjectsRoleStaysInThePrivateForm(t *testing.T
 	timed := contracts.PrivateSubject(privateKeepPrivate, bus.KeptRoleForSubject(privateKeepFor, role))
 	timedCursor := contracts.PrivateSubject(privateKeepPrivate, bus.KeptRoleForCursorSubject(privateKeepFor, role))
 	privateDefault := contracts.PrivateSubject(privateKeepPrivate, bus.KeptRoleSubject(role))
-	privateWake := contracts.PrivateSubject(privateKeepPrivate, bus.LegionWakeTopic)
+	privateWakes := []string{
+		contracts.PrivateSubject(privateKeepPrivate, bus.LegionWakeTopic),
+		"private.PRIV.notifications.legion.priv.wake",
+	}
 	wakePayload := `"kind":"role_message","role":"` + role + `"`
 
 	// The holder claims the role while it sees PRIV and then registers on a token listing PUB
@@ -149,7 +152,7 @@ func TestAKeepTimeAskedForAPrivateProjectsRoleStaysInThePrivateForm(t *testing.T
 		t.Fatalf("kept_until = %d, want %d (the copy's store time plus three hours)", first.KeptUntil, want)
 	}
 	requireNothingPublic(t, rig, before, "the copy kept for three hours", first.EventID)
-	requireWakeStoredOnce(t, rig, before, "the route's wake of "+role, wakePayload, privateWake, "private.PRIV.notifications.legion.priv.wake")
+	requireWakeStoredOnce(t, rig, before, "the route's wake of "+role, wakePayload, privateWakes...)
 
 	lanes, err := keptRoleLanes(ctx, cfg(), role)
 	if want := []keptLane{{role: role}, lane}; err != nil || !slices.Equal(lanes, want) {
@@ -176,8 +179,8 @@ func TestAKeepTimeAskedForAPrivateProjectsRoleStaysInThePrivateForm(t *testing.T
 	requireNoForward(t, rig, before, "the copy kept for three hours, while its holder does not see PRIV", first.EventID)
 	swept := rig.lastSeq(t)
 	sweepAgain(t, cfg(), newKeptRoleSweep())
-	if subjects := rig.subjectsOf(t, swept, func(item contracts.Envelope) bool { return strings.Contains(item.Payload, wakePayload) }); !slices.Equal(subjects, []string{privateWake}) {
-		t.Fatalf("the sweep raised %s's wake on %v, want once on %s", role, subjects, privateWake)
+	if subjects := rig.subjectsOf(t, swept, func(item contracts.Envelope) bool { return strings.Contains(item.Payload, wakePayload) }); !slices.Equal(subjects, privateWakes) {
+		t.Fatalf("the sweep raised %s's wake on %v, want once on each of %v", role, subjects, privateWakes)
 	}
 
 	fields["keep_for"] = "30m"

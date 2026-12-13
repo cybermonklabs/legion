@@ -294,3 +294,9 @@ func priorityAdditionalSender() {
 		q.QueryRow(ctx, inheritedConsumerIdentity(priorityReadQuery)+``)
 	}
 }
+
+const aliasedInsertTable = "project_rank_orders as rank_setting"
+
+func aliasedInsert() {
+	_ = `insert into ` + aliasedInsertTable + ` (project_key) values ($1)`
+}

@@ -481,7 +481,7 @@ func rulePlantNaturalHead(t *testing.T, database *store.Store) string {
 	handler, _, stop := newStoppableTestServer(t, testServerOptions{store: database, documentClock: clocktest.Held()})
 	defer stop()
 	persist := docs.NewPgVersioned(database)
-	var durable, readable, loadable, canonical, changes int64
+	var durable, readable, loadable, withBlocks, canonical, changes int64
 	chosen := ""
 	for _, document := range documents {
 		stamp, err := persist.DocumentStamp(ctx, document)
@@ -508,11 +508,21 @@ func rulePlantNaturalHead(t *testing.T, database *store.Store) string {
 		if loaded.Doc == nil || loaded.Stamp != stamp {
 			t.Fatalf("plant head moved while checking eligibility: artifact=%s before=%+v loaded=%+v", document, stamp, loaded.Stamp)
 		}
-		if _, err := pmdoc.Read(loaded.Doc.GetXmlFragment("prosemirror")); err != nil {
+		tree, err := pmdoc.Read(loaded.Doc.GetXmlFragment("prosemirror"))
+		if err != nil {
 			t.Logf("plant head has no readable document tree: artifact=%s error=%v", document, err)
 			continue
 		}
 		loadable++
+		_, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+		if err != nil {
+			t.Logf("plant head cannot render its blocks: artifact=%s error=%v", document, err)
+			continue
+		}
+		if len(offsets) == 0 {
+			continue
+		}
+		withBlocks++
 		head := rulePlantReadHead(t, database, document)
 		if head.stamp != stamp {
 			t.Fatalf("plant head moved while checking its copy: artifact=%s before=%+v after=%+v", document, stamp, head.stamp)
@@ -529,8 +539,8 @@ func rulePlantNaturalHead(t *testing.T, database *store.Store) string {
 			chosen = document
 		}
 	}
-	fmt.Printf("c-plant4-aux: natural-eligibility: documents=%d histories=%d durable_effective_head=%d readable=%d loadable=%d canonical_project=%d first_fill_changes_copy=%d complete=true cumulative=true selected=%q\n",
-		total, len(documents), durable, readable, loadable, canonical, changes, chosen)
+	fmt.Printf("c-plant4-aux: natural-eligibility: documents=%d histories=%d durable_effective_head=%d readable=%d loadable=%d with_blocks=%d canonical_project=%d first_fill_changes_copy=%d complete=true cumulative=true selected=%q\n",
+		total, len(documents), durable, readable, loadable, withBlocks, canonical, changes, chosen)
 	return chosen
 }
 

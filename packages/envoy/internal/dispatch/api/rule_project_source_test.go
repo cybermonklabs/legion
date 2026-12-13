@@ -2503,6 +2503,7 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 		{"internal/dispatch/api/reviews_mine.go", "readMyReviews", reviewArgument[0], "filters.where", reviews},
 	}
 	matchedBound := make([]bool, len(boundSites))
+	boundCalls := make([]*ast.CallExpr, len(boundSites))
 	for name, review := range inheritedConsumerReviews {
 		t.Logf("reviewed inherited consumer %s requires %s: %s", name, review.gate, review.reason)
 	}
@@ -2537,8 +2538,16 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 								continue
 							}
 							if site.path == path && site.function == name && site.arg == argText && strings.Contains(errText, site.errContains) {
+								if boundCalls[index] != nil && boundCalls[index] != candidate.Call {
+									t.Errorf("%s %s (%s): more than one executable call matches one bound capture", path, name, site.arg)
+									continue
+								}
 								matchedBound[index] = true
-								candidates = append(candidates, site.candidates...)
+								boundCalls[index] = candidate.Call
+								for _, captured := range site.candidates {
+									captured.Call, captured.Arg = candidate.Call, candidate.Arg
+									candidates = append(candidates, captured)
+								}
 								bound = true
 								break
 							}
@@ -2707,7 +2716,6 @@ func producerProblems(class []string, inserts map[string]bool) []string {
 
 // runtimeInsertPrefix matches a literal that ends where an INSERT's table goes.
 var runtimeInsertPrefix = regexp.MustCompile(`(?is)\binsert\s+into\s+(?:public\.)?$`)
-var tableName = regexp.MustCompile(`^(?:public\.)?([a-z_][a-z0-9_]*)$`)
 
 // unresolvedInsertReasons are the files whose INSERT takes its table from its caller alone, none
 // of them a table of Dispatch's schema.
@@ -2786,12 +2794,21 @@ func runtimeInserts(sources []sourcetest.Source, constants map[string]string, re
 				functions[path+" "+fn.Name.Name] = true
 				candidates := resolve(b.Y)
 				for _, candidate := range candidates {
-					if m := tableName.FindStringSubmatch(candidate); m != nil {
-						tables[m[1]] = true
-					} else {
+					tree, err := sourcetest.ParseSQL("insert into " + candidate + " default values")
+					if err != nil || len(tree.GetStmts()) != 1 {
 						candidates = nil
 						break
 					}
+					insert := tree.GetStmts()[0].GetStmt().GetInsertStmt()
+					if insert == nil || insert.GetRelation() == nil {
+						candidates = nil
+						break
+					}
+					if schema := insert.GetRelation().GetSchemaname(); schema != "" && schema != "public" {
+						candidates = nil
+						break
+					}
+					tables[insert.GetRelation().GetRelname()] = true
 				}
 				if len(candidates) == 0 && unresolvedInsertReasons[path] == "" {
 					unresolved = append(unresolved, fmt.Sprintf("%s:%d %s: INSERT into a table named at run time that the inventory cannot resolve", path, source.Positions.Position(b.Pos()).Line, fn.Name.Name))
@@ -2825,6 +2842,15 @@ func everyTableWithoutAProducerIsListed(t *testing.T, i *ruleProjectInventory) {
 	sourcetest.RequireControl(t, "insert into a table its caller names", controlUnresolved)
 	if !controlTables["comment_blocks"] || !controlTables["ask_blocks"] {
 		t.Errorf("the run-time insert control's kind map resolves to %v, want comment_blocks and ask_blocks", controlTables)
+	}
+	aliased := parseRuleProjectFixture(t, "source_controls.go.txt")
+	aliasedConstants, err := sourcetest.StringConstants([]sourcetest.Source{aliased})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasedTables, _, aliasedUnresolved := runtimeInserts([]sourcetest.Source{aliased}, aliasedConstants, ruleProjectPath)
+	if len(aliasedUnresolved) != 0 || !aliasedTables["project_rank_orders"] {
+		t.Errorf("aliased named INSERT resolves to %v, unresolved=%v", aliasedTables, aliasedUnresolved)
 	}
 	relative := func(path string) string {
 		if rel, err := filepath.Rel(g.root, path); err == nil && filepath.IsAbs(path) {

@@ -19,8 +19,8 @@ func testCopiedSecondBlock(t *testing.T) {
 	const second = "00000000-0000-4000-8000-000000000052"
 	copiedProjectExec(t, database.Pool, `insert into artifacts(id,issue_key,project_key,slug,name,kind,created_by)
 		values ($1::uuid,'ACME-1','ACME','address','First','doc','{}')`, first)
-	copiedProjectExec(t, database.Pool, `insert into document_blocks(artifact_id,block_id,node_id,type,text_sha256,excerpt,position,changed_version,changed_at)
-		values ($1::uuid,'block','ACME-1/address#block','paragraph','digest','first',1,1,now())`, first)
+	copiedProjectExec(t, database.Pool, `insert into document_blocks(artifact_id,block_id,node_id,type,text_sha256,excerpt,changed_version,changed_at)
+		values ($1::uuid,'block','ACME-1/address#block','paragraph','digest','first',1,now())`, first)
 	copiedProjectExec(t, database.Pool, `insert into refs(from_kind,from_id,to_kind,to_id) values ('other','held-link','block','ACME-1/address#block')`)
 	copiedProjectExec(t, database.Pool, `update artifacts set issue_key='BETA-1' where id=$1::uuid`, first)
 	if got := copiedProjectValue(t, database.Pool, `select to_rule_project from refs where from_id='held-link'`); got != "BETA" {
@@ -45,8 +45,8 @@ func testCopiedSecondBlock(t *testing.T) {
 	defer writer.Rollback(t.Context())
 	finished := make(chan error, 1)
 	go func() {
-		_, err := writer.Exec(t.Context(), `insert into document_blocks(artifact_id,block_id,node_id,type,text_sha256,excerpt,position,changed_version,changed_at)
-			values ($1::uuid,'block','ACME-1/address#block','paragraph','digest','second',1,1,now())`, second)
+		_, err := writer.Exec(t.Context(), `insert into document_blocks(artifact_id,block_id,node_id,type,text_sha256,excerpt,changed_version,changed_at)
+			values ($1::uuid,'block','ACME-1/address#block','paragraph','digest','second',1,now())`, second)
 		if err == nil {
 			err = writer.Commit(t.Context())
 		}

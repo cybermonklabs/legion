@@ -291,19 +291,14 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 					value.text = left.text + right.text
 					value.known = left.known && right.known
 					if left.kind == token.INT || right.kind == token.INT {
-						value.known = false
-						if left.kind == token.INT && right.kind == token.INT && left.known && right.known {
-							a, errA := strconv.ParseInt(left.text, 10, 64)
-							b, errB := strconv.ParseInt(right.text, 10, 64)
-							if errA == nil && errB == nil && (b <= 0 || a <= int64(1<<63-1)-b) && (b >= 0 || a >= int64(-1<<63)-b) {
-								value.text, value.known, value.kind = strconv.FormatInt(a+b, 10), true, token.INT
-							}
-						}
+						value = sqlIntegerBinary(node.Op, left, right)
 					} else if strings.TrimSpace(left.text) == "" {
 						value.consumer = right.consumer
 					} else if strings.TrimSpace(right.text) == "" {
 						value.consumer = left.consumer
 					}
+				case token.SUB, token.MUL, token.QUO, token.REM:
+					value = sqlIntegerBinary(node.Op, left, right)
 				default:
 					value.err = fmt.Errorf("unresolved string expression %s", types.ExprString(node))
 				}
@@ -342,6 +337,21 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 	case *ast.CallExpr:
 		if value, cached := values[sqlFlowCallKey(node)]; cached {
 			return value
+		}
+		if e.info != nil && e.info.Types[node.Fun].IsType() && len(node.Args) == 1 {
+			target, ok := e.info.TypeOf(node).Underlying().(*types.Basic)
+			source, sourceOK := e.info.TypeOf(node.Args[0]).Underlying().(*types.Basic)
+			if ok && sourceOK && target.Info()&types.IsString != 0 && source.Info()&types.IsString != 0 {
+				return e.evaluate(node.Args[0], pkg, values)
+			}
+			if ok && sourceOK && target.Kind() == types.Int64 && source.Info()&types.IsInteger != 0 {
+				value := e.evaluate(node.Args[0], pkg, values)
+				if value.kind == token.INT && value.known {
+					if _, err := strconv.ParseInt(value.text, 10, 64); err == nil {
+						return value
+					}
+				}
+			}
 		}
 		if identifier, ok := node.Fun.(*ast.Ident); ok && e.info != nil {
 			if builtin, ok := e.info.Uses[identifier].(*types.Builtin); ok {
@@ -466,6 +476,42 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 		return sqlFlowChoiceValue(choices)
 	}
 	return sqlFlowValue{text: literalsWithin(expression), err: fmt.Errorf("unresolved string expression %s", types.ExprString(expression))}
+}
+
+func sqlIntegerBinary(operator token.Token, left, right sqlFlowValue) sqlFlowValue {
+	value := sqlFlowValue{kind: token.INT, err: errors.Join(left.err, right.err)}
+	if !left.known || !right.known || left.kind != token.INT || right.kind != token.INT {
+		value.err = errors.Join(value.err, fmt.Errorf("unresolved integer SQL expression"))
+		return value
+	}
+	a, errA := strconv.ParseInt(left.text, 10, 64)
+	b, errB := strconv.ParseInt(right.text, 10, 64)
+	if errA != nil || errB != nil {
+		value.err = errors.Join(value.err, errA, errB)
+		return value
+	}
+	var result int64
+	exact := true
+	switch operator {
+	case token.ADD, token.SUB, token.MUL:
+		result, exact = constant.Int64Val(constant.BinaryOp(constant.MakeInt64(a), operator, constant.MakeInt64(b)))
+	case token.QUO:
+		exact = b != 0 && !(a == -1<<63 && b == -1)
+		if exact {
+			result = a / b
+		}
+	case token.REM:
+		exact = b != 0
+		if exact {
+			result = a % b
+		}
+	}
+	if !exact {
+		value.err = errors.Join(value.err, fmt.Errorf("integer SQL expression overflows or divides by zero"))
+		return value
+	}
+	value.text, value.known = strconv.FormatInt(result, 10), true
+	return value
 }
 
 func (e *sqlStringEvaluator) boundCall(call *ast.CallExpr, key, pkg string, arguments []sqlFlowValue) (sqlFlowValue, bool) {
@@ -870,9 +916,8 @@ func isFlowTrackedType(t types.Type) bool {
 	return basic.Info()&(types.IsString|types.IsBoolean|types.IsInteger) != 0
 }
 
-// SQLForwardingExecutors discovers functions whose sole treatment of a string parameter at an
-// executor callsite is passing it through unmodified (or through asof.Bind). Callers then own
-// checking that argument, while the helper's own separate queries remain checked inside it.
+// SQLForwardingExecutors discovers unmodified SQL parameters, including captures by transaction
+// callbacks. The caller checks their text; each callback's other executions remain local checks.
 func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int, map[*ast.BlockStmt]string) {
 	if info == nil {
 		return nil, nil
@@ -880,9 +925,10 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 	type candidate struct {
 		name      string
 		body      *ast.BlockStmt
-		params    map[string]int
+		params    map[types.Object]int
 		paramName map[int]string
-		bound     map[string]string
+		bound     map[types.Object]types.Object
+		closures  []*ast.FuncLit
 	}
 	var functions []candidate
 	for _, source := range sources {
@@ -899,11 +945,17 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 			if key == "" {
 				continue
 			}
-			mutated := map[string]bool{}
-			bound := map[string]string{}
+			mutated := map[types.Object]bool{}
+			bound := map[types.Object]types.Object{}
+			var closures []*ast.FuncLit
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				if _, closure := node.(*ast.FuncLit); closure {
-					return false
+				if closure, ok := node.(*ast.FuncLit); ok {
+					closures = append(closures, closure)
+				}
+				if address, ok := node.(*ast.UnaryExpr); ok && address.Op == token.AND {
+					if name, ok := ast.Unparen(address.X).(*ast.Ident); ok {
+						mutated[info.ObjectOf(name)] = true
+					}
 				}
 				assign, ok := node.(*ast.AssignStmt)
 				if !ok {
@@ -911,21 +963,21 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 				}
 				for _, left := range assign.Lhs {
 					if ident, ok := left.(*ast.Ident); ok {
-						mutated[ident.Name] = true
+						mutated[info.ObjectOf(ident)] = true
 					}
 				}
 				if len(assign.Rhs) == 1 && len(assign.Lhs) >= 1 {
 					if call, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr); ok && SQLCallName(call, "", info) == "asof.Bind" && len(call.Args) >= 1 {
 						if lhs, ok := assign.Lhs[0].(*ast.Ident); ok {
 							if arg, ok := ast.Unparen(call.Args[0]).(*ast.Ident); ok {
-								bound[lhs.Name] = arg.Name
+								bound[info.ObjectOf(lhs)] = info.ObjectOf(arg)
 							}
 						}
 					}
 				}
 				return true
 			})
-			params := map[string]int{}
+			params := map[types.Object]int{}
 			paramName := map[int]string{}
 			position := 0
 			for _, field := range fn.Type.Params.List {
@@ -934,12 +986,10 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 					continue
 				}
 				for _, name := range field.Names {
-					if !mutated[name.Name] {
-						if object, ok := info.Defs[name].(*types.Var); ok {
-							if basic, ok := object.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
-								params[name.Name] = position
-								paramName[position] = name.Name
-							}
+					if object, ok := info.Defs[name].(*types.Var); ok && !mutated[object] {
+						if basic, ok := object.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
+							params[object] = position
+							paramName[position] = name.Name
 						}
 					}
 					position++
@@ -948,7 +998,7 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 			if len(params) == 0 {
 				continue
 			}
-			functions = append(functions, candidate{name: key, body: fn.Body, params: params, paramName: paramName, bound: bound})
+			functions = append(functions, candidate{name: key, body: fn.Body, params: params, paramName: paramName, bound: bound, closures: closures})
 		}
 	}
 	forwarders := map[string]int{}
@@ -962,10 +1012,8 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 			}
 			found := -1
 			conflict := false
+			captured := map[*ast.BlockStmt]string{}
 			ast.Inspect(fn.body, func(node ast.Node) bool {
-				if _, closure := node.(*ast.FuncLit); closure {
-					return false
-				}
 				call, ok := node.(*ast.CallExpr)
 				if !ok {
 					return true
@@ -978,7 +1026,7 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 				if !ok {
 					return true
 				}
-				target := ident.Name
+				target := info.ObjectOf(ident)
 				if origin, ok := fn.bound[target]; ok {
 					target = origin
 				}
@@ -990,18 +1038,29 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 					conflict = true
 				}
 				found = paramIdx
+				for _, closure := range fn.closures {
+					if closure.Body.Pos() <= call.Pos() && call.End() <= closure.Body.End() {
+						captured[closure.Body] = fn.paramName[paramIdx]
+					}
+				}
 				return true
 			})
 			if conflict {
 				ambiguous[fn.name] = true
 				delete(forwarders, fn.name)
 				delete(forwardedParams, fn.body)
+				for _, closure := range fn.closures {
+					delete(forwardedParams, closure.Body)
+				}
 				changed = true
 			} else if found >= 0 {
 				if existing, ok := forwarders[fn.name]; !ok || existing != found {
 					forwarders[fn.name] = found
 					forwardedParams[fn.body] = fn.paramName[found]
 					changed = true
+				}
+				for body, parameter := range captured {
+					forwardedParams[body] = parameter
 				}
 			}
 		}
@@ -1085,6 +1144,33 @@ func dedupFlowStates(states []sqlFlowState) []sqlFlowState {
 	return out
 }
 
+func boundSQLFlowStates(states []sqlFlowState) []sqlFlowState {
+	states = dedupFlowStates(states)
+	if len(states) <= maxSQLFlowStates {
+		return states
+	}
+	merged := sqlFlowState{values: maps.Clone(states[0].values)}
+	for _, state := range states[1:] {
+		for name := range state.values {
+			if _, present := merged.values[name]; !present {
+				merged.values[name] = sqlFlowValue{err: fmt.Errorf("exceeded %d alternatives for SQL value %s", maxSQLFlowStates, name)}
+			}
+		}
+		for name, value := range merged.values {
+			other, present := state.values[name]
+			if present && sqlFlowStateKey(sqlFlowState{values: map[string]sqlFlowValue{"": value}}) ==
+				sqlFlowStateKey(sqlFlowState{values: map[string]sqlFlowValue{"": other}}) {
+				continue
+			}
+			merged.values[name] = sqlFlowValue{
+				object: value.object,
+				err:    fmt.Errorf("exceeded %d alternatives for SQL value %s", maxSQLFlowStates, name),
+			}
+		}
+	}
+	return []sqlFlowState{merged}
+}
+
 // SQLDispatches follows assignments and branches before a query is sent. Identical SQL text
 // alone cannot transfer an inherited-reader permission to a different consumer or sending path.
 func SQLDispatches(body *ast.BlockStmt, pkg string, constants map[string]string, builders map[string]StringBuilder, inputs map[string]bool, info *types.Info) []SQLDispatch {
@@ -1134,7 +1220,6 @@ func initialSQLValues(body *ast.BlockStmt, info *types.Info, initial map[string]
 // SQLCandidatesWithFlow keeps caller tuples separate so a column from one invocation cannot
 // acquire the relation or forwarding permission of another.
 func SQLCandidatesWithFlow(body *ast.BlockStmt, pkg string, constants map[string]string, builders map[string]StringBuilder, info *types.Info, forwarders map[string]int, forwardedParam string, initial ...map[string]string) []SQLCandidate {
-	template := isTemplateBody(body, builders)
 	if len(initial) == 0 {
 		initial = []map[string]string{nil}
 	}
@@ -1145,7 +1230,7 @@ func SQLCandidatesWithFlow(body *ast.BlockStmt, pkg string, constants map[string
 			dispatches = append(dispatches, SQLDispatch{SQLCandidate: SQLCandidate{Err: err}})
 			continue
 		}
-		resolved, _ := sqlFlow(body, pkg, constants, builders, nil, info, forwarders, forwardedParam, false, !template, values)
+		resolved, _ := sqlFlow(body, pkg, constants, builders, nil, info, forwarders, forwardedParam, false, false, values)
 		dispatches = append(dispatches, resolved...)
 	}
 	seen := make(map[string]bool, len(dispatches))
@@ -1361,18 +1446,9 @@ func sqlFlow(
 				}
 				advanced = append(advanced, statement(next, state)...)
 			}
-			states = dedupFlowStates(advanced)
-			if len(states) > maxSQLFlowStates {
-				dispatches = append(dispatches, SQLDispatch{
-					SQLCandidate: SQLCandidate{
-						Err: fmt.Errorf("exceeded %d flow states evaluating SQL", maxSQLFlowStates),
-					},
-				})
-				if context != nil {
-					context.err = fmt.Errorf("exceeded %d flow states evaluating SQL helper", maxSQLFlowStates)
-				}
-				states = states[:maxSQLFlowStates]
-			}
+			// A bound on unrelated locals must not hide a later fixed execution.
+			// Differing values fail closed only if the SQL depends on them.
+			states = boundSQLFlowStates(advanced)
 		}
 		return states
 	}

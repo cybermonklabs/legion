@@ -265,7 +265,9 @@ func driveCopiedProjectChild(t *testing.T, database *store.Store, table string, 
 	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef(($1||'('||$2||')')::regprocedure)`, lookup, typ).Scan(&definition); err != nil {
 		t.Fatal(err)
 	}
-	copiedProjectExec(t, database.Pool, strings.Replace(definition, "public."+lookup, "public.copied_probe_original", 1))
+	original := strings.Replace(definition, "public."+lookup, "public.copied_probe_original", 1)
+	original = strings.ReplaceAll(original, lookup+".", "copied_probe_original.")
+	copiedProjectExec(t, database.Pool, original)
 	copiedProjectExec(t, database.Pool, `create sequence copied_probe_calls`)
 	copiedProjectExec(t, database.Pool, fmt.Sprintf(`create or replace function public.%s(%s) returns text language plpgsql volatile security invoker set search_path=pg_catalog,public as $$begin perform nextval('public.copied_probe_calls');return public.copied_probe_original(%s);end$$`, lookup, parameters, arguments))
 	holder, err := database.Pool.Begin(t.Context())

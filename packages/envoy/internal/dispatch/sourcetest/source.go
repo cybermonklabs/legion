@@ -606,7 +606,7 @@ func SQLCandidatesIn(node ast.Node, pkg string, constants map[string]string, bui
 	capture = func(call *ast.CallExpr, index int) {
 		text, err := StringText(call.Args[index], pkg, constants, builders)
 		candidates = append(candidates, SQLCandidate{
-			SQL:  SQLWhitespace.ReplaceAllString(strings.ToLower(text), " "),
+			SQL:  text,
 			Err:  err,
 			Call: call,
 			Arg:  call.Args[index],
@@ -675,7 +675,6 @@ func SQLCandidatesIn(node ast.Node, pkg string, constants map[string]string, bui
 		} else if !known {
 			return true
 		}
-		text = SQLWhitespace.ReplaceAllString(strings.ToLower(text), " ")
 		if !SQLStart.MatchString(text) {
 			return err != nil
 		}
