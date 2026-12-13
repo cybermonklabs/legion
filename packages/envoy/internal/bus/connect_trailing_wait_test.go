@@ -141,7 +141,7 @@ func TestAClientWhoseClockIsHeldStillRetriesAFailedFirstDial(t *testing.T) {
 	if !client.Connection().IsConnected() {
 		t.Fatal("the constructor returned a client whose connection is not connected")
 	}
-	requireConnectedOnTheLastDial(t, "the constructor", drained(dials), client.Connection().LocalAddr())
+	requireConnectedOnTheLastDial(t, "the constructor", drainedDials(dials), client.Connection().LocalAddr())
 }
 
 // The retry after a failed first dial waits on the dial clock (WithDialClock) and on no other: a
@@ -182,7 +182,7 @@ func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	if !client.Connection().IsConnected() {
 		t.Fatal("the constructor returned a client whose connection is not connected")
 	}
-	requireConnectedOnTheLastDial(t, "the constructor", append([]*listenedDial{firstDial}, drained(dials)...), client.Connection().LocalAddr())
+	requireConnectedOnTheLastDial(t, "the constructor", append([]*listenedDial{firstDial}, drainedDials(dials)...), client.Connection().LocalAddr())
 }
 
 // closingDial is the URL of a listener of the row's own, with dials, on which it records each dial
@@ -291,8 +291,7 @@ func describeDials(dials []*listenedDial) string {
 	return strings.Join(described, "; ")
 }
 
-// drained is every dial dials holds now, in order, read without waiting for another.
-func drained(dials chan *listenedDial) []*listenedDial {
+func drainedDials(dials chan *listenedDial) []*listenedDial {
 	var got []*listenedDial
 	for {
 		select {
@@ -455,5 +454,5 @@ func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 		conn := client.Connection()
 		return conn != first && conn != nil && conn.IsConnected()
 	})
-	requireConnectedOnTheLastDial(t, "the replacement", append([]*listenedDial{firstDial}, drained(dials)...), client.Connection().LocalAddr())
+	requireConnectedOnTheLastDial(t, "the replacement", append([]*listenedDial{firstDial}, drainedDials(dials)...), client.Connection().LocalAddr())
 }
