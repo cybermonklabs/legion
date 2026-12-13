@@ -177,7 +177,7 @@ jobs:
           fi
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$DOWNLOAD_RETRY" = true ] && [ "$DOWNLOAD_RETRY_SCOPE" = omp-payload ] && o=true || o=
           if [ -n "$o" ] && [[ $EVERY_JOB == true || -n $t || -n $d ]]; then
-            echo "::error::omp-payload runs the OMP proof alone: dispatch without every-job, two-builds-previous or formal-models-deep" >&2
+            echo "::error::omp-payload runs its download-retry proof alone: dispatch without every-job, two-builds-previous or formal-models-deep" >&2
             exit 1
           fi
           [ -z "$o" ] || echo "omp_payload=true" >> "$GITHUB_OUTPUT"

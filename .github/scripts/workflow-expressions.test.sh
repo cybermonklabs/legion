@@ -412,7 +412,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                          inputs={**proof, **extra})
             self.assertTrue(refused["refused"])
             self.assertEqual(refused["step"], "scope")
-            self.assertIn("::error::omp-payload runs the OMP proof alone", refused["stderr"])
+            self.assertIn("::error::omp-payload runs its download-retry proof alone", refused["stderr"])
 
         # Scope alone is not a proof invocation and does not suppress ordinary native CI.
         for enabled in (False, None):
@@ -425,7 +425,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertEqual(prefix["outputs"]["download_retry"], "false")
             self.assertEqual(prefix["outputs"]["test"], "true")
 
-    def test_omp_payload_child_steps_and_six_worker_legs(self):
+    def test_omp_payload_child_steps_and_image_jobs(self):
         child = yaml.safe_load((REPO / ".github/workflows/ci-job-download-retry.yaml").read_text())
         prefix = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
                                     inputs={"download-retry": True, "download-retry-scope": "omp-payload"})

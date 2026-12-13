@@ -580,11 +580,11 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 				}
 			} else if only == "omp-payload" {
 				if p.Scope != "omp-payload" || p.Event != "workflow_dispatch" || p.CIBaseSHA != testBase || p.Profile != "full" || p.Comparison != nil || len(p.Requested) != 0 || p.Outputs["bazel_units"] != "{}" {
-					t.Fatalf("OMP-only plan lost its scope/history or requested ordinary work: %+v", p)
+					t.Fatalf("omp-payload plan lost its scope/history or requested ordinary work: %+v", p)
 				}
 				for _, e := range p.Entries {
 					if e.Selected || e.Groups[0].Count != 0 || len(e.Groups[0].Labels) != 0 {
-						t.Fatalf("OMP-only scope requested a configured population: %+v", e)
+						t.Fatalf("omp-payload scope requested a configured population: %+v", e)
 					}
 				}
 				path := filepath.Join(t.TempDir(), "configured-plan.json")
@@ -593,7 +593,7 @@ func TestDispatchScopeAndNativeDeepPlan(t *testing.T) {
 				}
 				saved, err := readPlan(path)
 				if err != nil || saved.Scope != "omp-payload" || len(saved.Requested) != 0 {
-					t.Fatalf("OMP-only immutable plan did not round-trip: %+v, %v", saved, err)
+					t.Fatalf("omp-payload immutable plan did not round-trip: %+v, %v", saved, err)
 				}
 			} else if only != "" {
 				if len(p.Requested) != 1 || len(p.Requested["dispatch-two-builds"]) != 1 || p.Outputs["caller"] != "false" || p.Outputs["dispatch_two_builds_go"] != "true" {

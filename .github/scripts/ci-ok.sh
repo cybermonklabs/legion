@@ -230,7 +230,7 @@ fi
 # filter's.
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
-# OMP-only dispatches exclude ordinary always-run jobs, but never excuse a failed planner.
+# omp-payload dispatches exclude ordinary always-run jobs, but never excuse a failed planner.
 (.changes.outputs // {}) as $out
 | ($event == "workflow_dispatch" and $out.download_retry == "true" and $out.download_retry_scope == "omp-payload") as $omp_payload
 | def selection($job): selection($job; $map; $out; $pr; $pr_schedule; $mg; $event);
@@ -263,7 +263,7 @@ include "ci-ok";
       (select(($out.held_back | try (fromjson | type == "object") catch false) != true)
        | ["error", "changes has no valid held-work projection, so this run cannot pass"])
     elif $omp_payload and ($always | any(. == $job)) then
-      ["info", "\($job): \($result) (not selected: omp-payload runs the OMP proof alone)"],
+      ["info", "\($job): \($result) (not selected: omp-payload runs its download-retry proof alone)"],
       (select($result != "success" and $result != "skipped")
        | ["error", "\($job) ended \($result); an ordinary CI job excluded by omp-payload must succeed or be skipped"])
     elif ($always | any(. == $job)) then
