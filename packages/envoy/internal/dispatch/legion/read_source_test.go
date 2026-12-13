@@ -1469,10 +1469,12 @@ func TestAMessageOfTheStoreAnEarlierBuildsDeleteRecordedIsRecordedFromItsSnapsho
 
 	daemons.answer("INFRA", wholeAnswer(t, daemonState("INFRA", 11, inPhase("implementing")), 11, 1))
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	// The message holds the starting read until the minute of the read before it has passed, so
-	// the stream settles only once the clock has moved past it.
-	rig.clock.advance(ReadRetryAfter + time.Second)
-	rig.awaitWholeReadsOf("INFRA", 2)
+	// The message holds the starting read until the minute of the read before it has passed. The
+	// hold's hand-back is armed only once the batch that owes the read commits, which can be after
+	// any fixed move of the clock, so the clock moves to whatever the rig armed, once it is quiet.
+	if !rig.runUntil(func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }, 2*ReadRetryAfter, 30*time.Second) {
+		t.Fatalf("INFRA's message never made its starting read: its whole reads are %v", wholeReadsOf(t, rig.database, "INFRA"))
+	}
 	rig.settled()
 
 	if forgotten := rig.logRecords(forgottenLine); len(forgotten) != 0 {
