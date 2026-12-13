@@ -29,8 +29,10 @@ export type { CommandFlagRow } from "./dispatch-command-help";
 
 /**
  * The `dispatch` command surface: one command per Dispatch tool spec. Most fields become flags
- * derived from the spec's JSON schema. `dispatch config` instead takes its action, setting and
- * value positionally in that order, then `--project`; its other fields have no CLI flags.
+ * derived from the spec's JSON schema; a new field or one-word command needs no edit here. A
+ * command whose name has more than one word takes its words from `MULTI_WORD_COMMANDS`.
+ * `dispatch config` instead takes its action, setting and value positionally in that order, then
+ * `--project`; its other fields have no CLI flags.
  * The commands no spec defines, `dispatch proxy` and `dispatch login`, are `COMMANDS_OUTSIDE_THE_SPECS`:
  * each one's help is its own module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`),
  * and `commandsHelp`, the refusal of an unknown command and the docs generator read them here.
@@ -45,13 +47,19 @@ export type { CommandFlagRow } from "./dispatch-command-help";
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
  * - array of scalars: the singular flag, repeated (`--label a --label b`), and `--clear-<field>`
- *   sends an empty list; in an array of numbers that admits null, `none` or `null` is null; an
+ *   sends an empty list only where the schema admits one (no `minItems` above 0) and the field is
+ *   not nullable; in an array of numbers that admits null, `none` or `null` is null; an
  *   `--image` item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0`
  *   there count as a stdin reader too, while `-` names the local file `-`;
  * - `options`: `--option "Label: description"`, repeated, split at the first ": "; and
- *   `--options-json <json>` for a list whose labels hold ": " themselves, which `commandLine`
- *   writes for such a list so every list round-trips;
+ *   `--options-json <json>` for a list whose labels hold ": " themselves; `--clear-options` as for
+ *   an array of scalars;
  * - any other object or array: `--<field>-json <json>` and `--<field>-json-file <path>`.
+ * `commandLine` writes `--clear-<field>` only for the value that flag sends. It writes
+ * `--options-json` for an options list whose labels hold ": ", and for an options null or empty
+ * list that the field's clear flag does not send, so every options list parses back unchanged. It
+ * throws for a null or an empty list that no flag sends, such as `blocked_by: []` of
+ * `dispatch issue blocker add`.
  * A file's or stdin's text is `io.readText`'s, which the `dispatch` entry reads as bytes that must
  * be UTF-8 (`readFileText`): bytes that are not refuse the command in Dispatch's own words (an
  * `unstorable` parse, which `runDispatchCli` refuses).
@@ -112,6 +120,7 @@ interface JsonSchemaNode {
   readonly properties?: Readonly<Record<string, JsonSchemaNode>>;
   readonly required?: readonly string[];
   readonly description?: string;
+  readonly minItems?: number;
 }
 
 export type ParsedCommand =
@@ -177,9 +186,22 @@ const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
  */
 const LOCAL_PICTURES_FIELD = "images";
 
-/** `dispatch_issue_update` → `issue-update`. */
+/**
+ * Every command whose name is more than one word, by the spec it runs. Every other spec's command
+ * is one word: the spec's name without `dispatch_`, with `-` for each `_` (`commandName`). The one
+ * table of such names: `commandName`, `commandAt` and `commandNamePattern` read it, and through
+ * them the command line, its help and refusals, Codex's command inventory and the scenario scorer.
+ */
+export const MULTI_WORD_COMMANDS: Readonly<Record<string, string>> = {
+  dispatch_issue_blocker_add: "issue blocker add",
+  dispatch_issue_blocker_remove: "issue blocker remove",
+};
+
+/** `dispatch_issue_update` → `issue-update`, `dispatch_issue_blocker_add` → `issue blocker add`. */
 export function commandName(tool: string): string {
-  return tool.replace(/^dispatch_/, "").replaceAll("_", "-");
+  // `Object.hasOwn`, so a name on Object's prototype (`constructor`) is no command of the table.
+  const name = Object.hasOwn(MULTI_WORD_COMMANDS, tool) ? MULTI_WORD_COMMANDS[tool] : undefined;
+  return name ?? tool.replace(/^dispatch_/, "").replaceAll("_", "-");
 }
 
 /** `reply_to_ask` → `reply-to-ask`. */
@@ -210,6 +232,46 @@ const toolsByCommand = new Map(
 /** The spec name a command runs, or undefined for a command no spec defines. */
 export function toolForCommand(command: string): string | undefined {
   return toolsByCommand.get(command);
+}
+
+/** A spec command at the start of an argv, as `commandAt` reads it. */
+export interface CommandAt {
+  readonly tool: string;
+  /** The command's name as `commandName` writes it. */
+  readonly command: string;
+  /** How many words of the argv the name takes. */
+  readonly words: number;
+}
+
+/**
+ * The spec command `argv` (the words after the program) begins with: a name of more than one word
+ * whose every word begins it (`issue blocker add --issue K`), else its first word, so
+ * `issue --project K` and `issue blocker` both name `issue`. Undefined when that first word names
+ * no spec command, a word holding a space among them: a name of more than one word is its words.
+ */
+export function commandAt(argv: readonly (string | undefined)[]): CommandAt | undefined {
+  for (const [tool, command] of Object.entries(MULTI_WORD_COMMANDS)) {
+    const words = command.split(" ");
+    if (words.every((word, index) => argv[index] === word)) {
+      return { tool, command, words: words.length };
+    }
+  }
+  const [first] = argv;
+  if (first === undefined || first.includes(" ")) return undefined;
+  const tool = toolForCommand(first);
+  return tool === undefined ? undefined : { tool, command: first, words: 1 };
+}
+
+/**
+ * The source of a regular expression that matches one command name as the CLI prints it: each
+ * name of more than one word, its words joined by `space` (the source of what may stand between
+ * them) and no letter or `-` after its last word, else one word.
+ */
+export function commandNamePattern(space: string): string {
+  const names = Object.values(MULTI_WORD_COMMANDS).map(
+    (name) => `${name.split(" ").join(space)}(?![a-z-])`
+  );
+  return `(?:${[...names, "[a-z][a-z-]*"].join("|")})`;
 }
 
 /** Every flag spelling the command accepts, `--help` and `--dry-run` included. */
@@ -259,13 +321,19 @@ function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
     const kind = inner === undefined ? "json" : kindOf(field, inner);
     const values = inner?.enum?.map(String);
     const description = node.description ?? inner?.description;
+    const list = typeof kind === "object" || kind === "options";
+    const clears = nullable
+      ? "null"
+      : list && (inner?.minItems ?? 0) === 0
+        ? "empty list"
+        : undefined;
     fields.set(field, {
       kind,
-      nullable,
       required: required.has(field),
       ...(description === undefined ? {} : { description }),
       ...(values === undefined ? {} : { values }),
       shape: inner === undefined ? [] : shapeLines(inner, ""),
+      ...(clears === undefined ? {} : { clears }),
     });
   }
   return fields;
@@ -460,12 +528,9 @@ function flagTable(
         });
       }
     }
-    if (info.nullable || typeof kind === "object" || kind === "options") {
-      add(`--clear-${name}`, {
-        field,
-        action: "clear",
-        text: info.nullable ? `Sends ${field} as null.` : `Sends ${field} as an empty list.`,
-      });
+    if (info.clears !== undefined) {
+      const sent = info.clears === "null" ? "null" : "an empty list";
+      add(`--clear-${name}`, { field, action: "clear", text: `Sends ${field} as ${sent}.` });
     }
   }
   add("--help", { action: "help", text: "Prints this help." });
@@ -476,15 +541,44 @@ function flagTable(
   return flags;
 }
 
+/** Why `dispatch issue-update` takes no blocked-by flag, and the commands that replaced it. */
+const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it replaced the issue's whole list of blocked-by links, and a link left out of the list was dropped. dispatch ${commandName("dispatch_issue_blocker_add")} --issue <KEY> --blocked-by <KEY> adds a link and dispatch ${commandName("dispatch_issue_blocker_remove")} --issue <KEY> --blocked-by <KEY> removes one, and each keeps every other link`;
+
+/**
+ * Flags a command took in an earlier release and takes no more, each with why and what replaced
+ * it, so a caller who learned the old flag is refused with the command to run instead of a bare
+ * `unknown flag`. `takesValue` says whether the flag read the next word, which the refusal then
+ * does not read as an argument of its own. Each spelling the field's flags had is here.
+ */
+const RETIRED_FLAGS: readonly {
+  readonly tool: string;
+  readonly flag: string;
+  readonly takesValue: boolean;
+  readonly why: string;
+}[] = [
+  {
+    tool: "dispatch_issue_update",
+    flag: "--blocked-by",
+    takesValue: true,
+    why: BLOCKED_BY_RETIRED,
+  },
+  {
+    tool: "dispatch_issue_update",
+    flag: "--clear-blocked-by",
+    takesValue: false,
+    why: BLOCKED_BY_RETIRED,
+  },
+];
+
 /** Parses `dispatch` argv (without the program name) into the arguments the tool takes. */
 export function parseCommand(
   argv: readonly string[],
   io: { readText(path: string): string }
 ): ParsedCommand {
-  const [command, ...given] = argv;
+  const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
-  const tool = toolForCommand(command);
-  if (tool === undefined) {
+  const named = commandAt(argv);
+  if (named === undefined) {
     const commands = [
       ...toolsByCommand.keys(),
       ...COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name),
@@ -494,6 +588,8 @@ export function parseCommand(
       problems: [`unknown command ${quoteWord(command)}; the commands are: ${commands}`],
     };
   }
+  const { tool } = named;
+  const given = argv.slice(named.words);
   const surface = surfaceFor(tool);
   let positionalIndex = 0;
   let sawFlag = false;
@@ -629,9 +725,11 @@ export function parseCommand(
     const inline = eq === -1 ? undefined : token.slice(eq + 1);
     const entry = surface.flags.get(flag);
     if (entry === undefined) {
-      problems.push(`unknown flag ${flag}`);
+      const retired = RETIRED_FLAGS.find((old) => old.tool === tool && old.flag === flag);
+      problems.push(retired === undefined ? `unknown flag ${flag}` : `${flag} ${retired.why}`);
       const next = given[index + 1];
-      if (inline === undefined && next !== undefined && !next.startsWith("--")) index++;
+      const readsNext = inline === undefined && (retired?.takesValue ?? true);
+      if (readsNext && next !== undefined && !next.startsWith("--")) index++;
       continue;
     }
     const { field, action } = entry;
@@ -649,7 +747,7 @@ export function parseCommand(
     const info = surface.fields.get(field) as FieldInfo;
     if (action === "clear") {
       if (inline !== undefined) problems.push(`${flag} takes no value`);
-      else if (claim(field, flag, false)) args[field] = info.nullable ? null : [];
+      else if (claim(field, flag, false)) args[field] = info.clears === "null" ? null : [];
       continue;
     }
     let value = inline;
@@ -840,16 +938,24 @@ function scalarText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-function fieldWords(field: string, info: FieldInfo, value: unknown): string[] {
+function fieldWords(command: string, field: string, info: FieldInfo, value: unknown): string[] {
   const name = flagName(field);
   const { kind } = info;
-  if (value === null && info.nullable) return [`--clear-${name}`];
+  const emptyList = Array.isArray(value) && value.length === 0;
+  if ((value === null && info.clears === "null") || (emptyList && info.clears === "empty list")) {
+    return [`--clear-${name}`];
+  }
+  if (kind === "json") return flagWithValue(`--${name}-json`, JSON.stringify(value));
+  if (value === null || emptyList) {
+    if (kind === "options") return flagWithValue(`--${name}-json`, JSON.stringify(value));
+    throw new Error(
+      `No flag of dispatch ${command} sends field ${field} as ${JSON.stringify(value)}.`
+    );
+  }
   if (kind === "boolean" && typeof value === "boolean") {
     return [value ? `--${name}` : `--no-${name}`];
   }
-  if (kind === "json") return flagWithValue(`--${name}-json`, JSON.stringify(value));
   if (Array.isArray(value) && (kind === "options" || typeof kind === "object")) {
-    if (value.length === 0) return [`--clear-${name}`];
     if (kind === "options") {
       const texts = value.map(optionText);
       // A label holding the separator cannot be written as `--option`, whose value splits at it.
@@ -885,7 +991,7 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
   for (const [field, info] of surface.fields) {
     if (surface.positional?.fields.includes(field)) continue;
     const value = args[field];
-    if (value !== undefined) words.push(...fieldWords(field, info, value));
+    if (value !== undefined) words.push(...fieldWords(surface.command, field, info, value));
   }
   for (const [field, value] of Object.entries(args)) {
     if (value !== undefined && !surface.fields.has(field)) {
