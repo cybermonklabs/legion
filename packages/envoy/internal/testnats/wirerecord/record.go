@@ -4,8 +4,8 @@
 // (packages/envoy/scripts/wire-capture). A Recorder records, through each program's own testnats
 // proxy, what the program sends NATS and what it receives; Normalize writes a capture with every
 // run-local token in a placeholder, and Compare answers how two captures differ, less the
-// differences a deltas file declares. Snapshot reads each stream's identity and each durable's
-// position in a store, and CompareSnapshots answers how a later read of the same store differs.
+// differences a deltas file declares. Snapshot preserves each stream's and durable's complete
+// response; CompareStore checks the head restart against a base restart on a copy of the same state.
 package wirerecord
 
 import (
@@ -23,6 +23,7 @@ import (
 // Operation is one operation a program sent NATS or received from it, as a capture holds it: a
 // testnats.ProxyOperation with its header block as lines and its payload as text.
 type Operation struct {
+	Step string `json:"step,omitempty"`
 	// Connection is the number the program's proxy gave the connection the operation crossed.
 	Connection int `json:"connection"`
 	// Direction is "client" for what the program sent and "server" for what it received.
@@ -46,7 +47,8 @@ type Operation struct {
 // proxy handed them over, each naming the connection it crossed. A program whose proxy recorded
 // nothing has an empty list, and a program that was not run is not there.
 type Capture struct {
-	Programs map[string][]Operation `json:"programs"`
+	Programs    map[string][]Operation `json:"programs"`
+	FixedValues []string               `json:"fixed_values,omitempty"`
 }
 
 // credentialFields are the fields of a CONNECT that carry a credential, which the Recorder drops:
@@ -58,6 +60,7 @@ var credentialFields = []string{"user", "pass", "auth_token", "jwt", "nkey", "si
 type Recorder struct {
 	mu       sync.Mutex
 	programs map[string][]Operation
+	step     string
 }
 
 // NewRecorder is a Recorder that has recorded nothing.
@@ -79,6 +82,7 @@ func (r *Recorder) Record(program string) testnats.ProxyOption {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.programs[program] = append(r.programs[program], recorded)
+		r.programs[program][len(r.programs[program])-1].Step = r.step
 	})
 }
 
@@ -91,6 +95,12 @@ func (r *Recorder) Capture() Capture {
 		programs[program] = slices.Clone(operations)
 	}
 	return Capture{Programs: programs}
+}
+
+func (r *Recorder) Step(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.step = name
 }
 
 // Count is how many of program's operations recorded so far match says are what the caller waits
