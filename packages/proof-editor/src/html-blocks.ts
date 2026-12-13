@@ -18,17 +18,15 @@ import type { MdastNode } from "./typed-block-drawing.js";
  * `htmlFlowStrict` from `./html-flow` under `<`, with micromark's own `htmlFlow` disabled by name,
  * since a construct whose name micromark finds in `disable.null` is skipped.
  *
- * micromark opens a block of one complete tag (an HTML block of kind 7) on a paragraph's
- * continuation line when that line is lazy. CommonMark says a type-7 block cannot interrupt a
- * paragraph, and a lazy continuation line still belongs to that paragraph, so `> a` then `<b>` is
- * one quoted paragraph holding `a ` and the inline HTML. Upstream's block exited the containers
- * behind the lazy line, and milkdown, which has no node for a block of HTML there, dropped the
- * block with its container and the container's text, so a reader saw neither the quote nor the
- * word `a`. The copy's changed line in `tagName` keeps that paragraph. Its other change, one line
- * removed and three added with their comment (`./html-flow` says which), keeps a `/` after the
- * first character of an unquoted attribute value in that value, as CommonMark 0.31.2 reads it, so
- * a tag such as `<img src=img/a.png>` alone on its line opens a kind-7 block; every other kind of
- * HTML block, and every other kind-7 block that opens a paragraph of its own, reads as before.
+ * CommonMark forbids a complete tag (an HTML block of kind 7) from interrupting a paragraph,
+ * including on a lazy continuation line: `> a` then `<b>` must remain one quoted paragraph
+ * holding `a ` and inline HTML. Opening a block there instead would end the quote and separate
+ * its text from the tag. The copy's changed line in `tagName` keeps that line inline. Its other
+ * change, one line removed and three added with their comment (`./html-flow` says which), keeps a
+ * `/` after the first character of an unquoted attribute value in that value, as CommonMark 0.31.2
+ * reads it, so a tag such as `<img src=img/a.png>` alone on its line opens a kind-7 block; every
+ * other kind of HTML block, and every other kind-7 block that opens a paragraph of its own, reads
+ * as before.
  */
 export const strictHtmlFlowSyntax: Extension = {
   flow: { [codes.lessThan]: htmlFlowStrict },

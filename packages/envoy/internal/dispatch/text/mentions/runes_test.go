@@ -151,10 +151,12 @@ func TestHeadRefsOfPieceReadsTheLeadingMarkAsText(t *testing.T) {
 // 4 KiB, which holds every cut's window, where a cut that read the whole line would read all 1 MiB
 // of it. Each cut reads its window at least twice over, its walk to the window's end and the head
 // read from it, so a cut whose reads went uncounted, which would read as little on a line of any
-// length, fails too. The first cut of the line of links also proves the window's links were read:
-// a cut inside one moves back to its `[` only where the engine placed it, and an address alone
-// would leave `[x](` before the ellipsis. It stops at the first cut that reads otherwise, so a
-// cut that reads the whole line fails in that cut's time rather than in all fifty's.
+// length, fails too. A window holding a `[` is read for links through the engine
+// (text.ReadSyntax); the first cut of the line of links shows the parser read
+// the window, since a cut inside a link moves back to the link's `[` only where the link was read,
+// and the address alone would leave `[x](` before the ellipsis. It stops at the first cut that
+// reads otherwise, so a cut that reads the whole line fails it in that cut's time rather than in
+// all fifty's.
 func TestHeadRefsCostsTheSameOnABodyOfAnyLength(t *testing.T) {
 	keys := strings.Repeat("CORE-1 ", (1<<20)/len("CORE-1 "))
 	const link = "[x](dispatch://CORE-1)"

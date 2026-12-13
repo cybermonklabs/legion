@@ -7699,7 +7699,7 @@ A row holding text in a cell past the table's width is rejected as `TABLE_WIDTH`
 
 ## Element weights
 
-One write's markdown, and the markdown a document stores, make at most 65,536 elements (`pmdoc.MaxDocumentElements`), weighed node by node over the tree goldmark parses, front matter apart.
+One write's markdown, and the markdown a document stores, make at most 65,536 elements (`pmdoc.MaxDocumentElements`), weighed over the engine's syntax and tokens, front matter apart.
 Every route that takes caller markdown refuses past that with `413 CAP_EXCEEDED`, and its message lists these weights, written once in `pmdoc/elements.go` (`weighed`):
 
 | Node | Weight |

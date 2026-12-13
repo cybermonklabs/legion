@@ -1,44 +1,23 @@
 /**
- * The refusals of the document service's typed-block write rules
- * (packages/envoy/internal/dispatch/pmdoc/refusals.go) that the strict reader mirrors, so that the
- * editor refuses before a save what the service refuses on it, and the place of the service's
- * typed nesting bound among them.
+ * Typed-block refusals shared by the strict reader and the document service's engine read
+ * (./server-checks.ts). The service must reject invalid content before a typed-block drawing
+ * replaces it with display text.
  *
- * A typed block standing directly in the document that its source leaves unclosed
- * (`typedDirectiveRefusal`): micromark ends such a block at the end of the document
- * (./directive-container.ts), where the service refuses it whatever it holds. Go makes a typed
- * block only of an opening line its block parser reads as one (`TYPED_BLOCK_OPENING`), so a
- * container written without braces, a bare `:::name`, is no typed block to it, and Go refuses that
- * line as a malformed directive before any check of its closing: such a container keeps the answer
- * it had. A typed block left unclosed inside a list item, a quote or another typed block ends with
- * what holds it, and every closed typed block reads as it did.
+ * A typed block left unclosed at document level is refused (`unclosedTypedBlock`), even though
+ * the directive tokenizer can end it at the document's end. Only `TYPED_BLOCK_OPENING` counts
+ * as a typed opener here. A bare `:::name` receives the malformed-directive refusal instead.
  *
- * A footnote definition inside a typed block (`typedDefinitionRefusal`): the service refuses such
- * a definition where a list item stands around it, inside the typed block or outside it, and
- * otherwise where it holds a block other than a paragraph: a list, a quote, a code block, a table,
- * a typed block or any other. A definition holding paragraphs alone, with no list item around it,
- * and every definition outside a typed block, read as they did.
+ * A footnote definition inside a typed block is refused when a list item surrounds it, or
+ * when it holds anything other than paragraphs (`firstRefusedTypedDefinition`).
  *
- * Go names the first refusal it meets in document order, a node before its children. So a
- * document whose first refusal is such a definition is refused with the definition's reason: the
- * strict reader judges the other refusals only over what comes before it (`treeBefore`), the
- * typed blocks around it and the blocks before it, never over what it holds or what follows it.
+ * The nesting-bound check precedes the other refusals (`typedNestingBoundRefusal`). The
+ * paragraph-line pass searches for its own bound reason, skipping other refused lines.
+ * Four-colon openings receive the malformed-directive reason in that pass, and setext headings
+ * are not paragraphs, so neither is selected by this search.
  *
- * Go refuses a typed block's opening inside `maxDirectiveNesting` typed blocks
- * (./directive-container.ts) before all of these, wherever that opening stands: it refuses the
- * opening while goldmark parses (`nestingGuard` and `nestingRefusal` in
- * packages/envoy/internal/dispatch/pmdoc/nesting.go), before it walks the tree for any refusal of
- * refusals.go. The strict reader's paragraph-line pass judges only what comes before an unclosed
- * typed block or a refused definition, so where either stands the strict reader first searches
- * the whole document for a paragraph line that pass refuses for the bound
- * (`typedNestingBoundRefusal`) and gives that refusal before any other. The search finds only a
- * three-colon opening read as a paragraph line. An opening of four or more colons gets the pass's
- * malformed-directive reason, so the search passes over it; an opening that micromark reads as a
- * setext heading, with a `---` line under it, is no paragraph, so the search never reads it. With
- * either of those openings and an unclosed typed block or a refused definition, the strict reader
- * can give that block's or that definition's refusal where Go gives the bound's. The search leaves
- * both cases so because the two readers read those lines differently even in a document that
- * holds neither an unclosed typed block nor a refused definition.
+ * Other refusals follow document order, a node before its children. `treeBefore` excludes a
+ * refused definition and everything after it, so an earlier refusal wins without inspecting
+ * the definition's content.
  */
 
 import { unsupportedDirectiveReason } from "./block-schema.js";
@@ -113,12 +92,9 @@ interface RefusedTypedDefinition {
 }
 
 /**
- * The first footnote definition of `tree`, in document order, that stands inside a typed block (a
- * container directive) and that a list item stands around or that holds a block other than a
- * paragraph, with Go's reason for it, or undefined where the service refuses none. The strict
- * reader looks for it before the content-rule step draws any typed block as its lines, so a
- * definition is judged inside the typed block it was written in, as Go judges the tree goldmark
- * read.
+ * A definition must be checked inside its enclosing typed block before the content-rule step
+ * can replace that block with its source lines for display. The walk keeps its ancestor state
+ * and visits children in document order, so the first refusal has the same order as the tree.
  */
 export function firstRefusedTypedDefinition(tree: MdastNode): RefusedTypedDefinition | undefined {
   const path: number[] = [];

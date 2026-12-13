@@ -300,28 +300,22 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://role/reviewer"],
   },
-  // A setext heading's underline ends the paragraph above it, so the indented line under the
-  // underline opens a code block. goldmark, the browser editor's parser and the server's own
-  // pmdoc each read this body that way (measured 2026-11-11): a party written there
-  // is named to no reader of the record, so it is delivered to nobody.
+  // A setext underline ends the heading, so the next indented line opens a code block.
+  // A party inside that code is delivered to nobody.
   {
     body: "Where to ask\n============\n    dispatch://role/reviewer\n",
     refs: ["dispatch://role/reviewer"],
     links: [],
     inCode: ["dispatch://role/reviewer"],
   },
-  // A footnote definition is a container whose content stands four columns in, so the indented
-  // line under it is the note's own text and not a code block. goldmark, the browser editor's
-  // parser and pmdoc each read this body that way (measured 2026-11-11): every
-  // reader of the record sees the party named there, so it is delivered to.
+  // A footnote definition's later blocks start four columns in. That indentation belongs to
+  // the definition, not a code block, so the party stands in prose and is delivered to.
   {
     body: "[^who]: who to ask\n\n    dispatch://role/reviewer\n",
     refs: ["dispatch://role/reviewer"],
   },
-  // Those four columns are counted from where the definition's own container's content begins,
-  // not from its marker, so a definition the writer indented one to three spaces holds its
-  // note's lines as text too. goldmark with its footnote extension and remark with
-  // gfm-footnote both read it that way (measured 2026-11-12).
+  // Indenting the definition's opening line one to three spaces does not add to the four
+  // columns needed by its later blocks, so the party still stands in prose.
   {
     // Four spaces, not six: four is where this fix moves the note's content column to, so the
     // line is code under the old reading (a definition two spaces in put its content at column
@@ -384,10 +378,8 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
   // So a reference after that escaped closer stands in prose: the backslash escapes nothing in a
   // span, and the backtick after the reference opens one nothing closes.
   { body: "Run `grep \\` dispatch://CORE-1` now.", refs: ["dispatch://CORE-1"] },
-  // Inline raw HTML hides what it holds, as CommonMark reads it: a backtick inside an HTML
-  // comment opens no span, so the party written after the comment is delivered to, and a span
-  // written after it is read from its own backtick. goldmark, the browser editor's parser and
-  // pmdoc's display read each read these bodies that way.
+  // An HTML comment consumes its backtick as comment text, not a code-span opener.
+  // The following party stays in prose, and a following code span starts at its own backtick.
   {
     body: "Note <!-- ` --> dispatch://CORE-1 and ` here.",
     refs: ["dispatch://CORE-1"],
