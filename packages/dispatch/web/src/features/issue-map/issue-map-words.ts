@@ -81,7 +81,6 @@ export function issueMapWords(
   return words;
 }
 
-/** The words of an outside issue's line before its status: "Waits on <key> <title> · ". */
 export function waitsOnLead(issue: IssueMapOutside): string {
   return `Waits on ${issue.key} ${issue.title} · `;
 }

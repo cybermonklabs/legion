@@ -136,6 +136,8 @@ function fixture(ledger = false): Fixture {
         `export const Surface = () => <div ${exceptionOf(table, file).elements[0].text}/>;\n`;
     files["features/ask-body/EarlierApproval.tsx"] =
       `export const Approval = () => ${exceptionOf(table, "features/ask-body/EarlierApproval.tsx").elements[0].text}date</time>;\n`;
+    files["features/artifacts/DeletedDocument.tsx"] =
+      `export const Deleted = () => ${exceptionOf(table, "features/artifacts/DeletedDocument.tsx").elements[0].text}date</time>;\n`;
     files["features/steps/StepsTab.tsx"] =
       "export function Time({at}) { if (!at) return <time>{at}</time>; return <time dateTime={at} title={date.toLocaleString()}>date</time>; }\n";
     files["components/list/holder.tsx"] +=
