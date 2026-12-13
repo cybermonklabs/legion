@@ -172,7 +172,7 @@ git -C "$root" archive --format=tar "$commit" | tar -x -C "$work/src"
 unset DATABASE_URL DISPATCH_TEST_DATABASE_URL
 export GOMAXPROCS=6 GOGC=60 GOFLAGS=-p=4
 FAILED=0
-run_check() {
+vlf_step() {
   local name=$1; shift
   local rc=0
   "$@" > "$OUT/$name.log" 2>&1 || rc=$?
@@ -190,8 +190,8 @@ LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$OUT/pg.log" LEGION_TEST_PG_D
 db="dispatch_tcr_$(date +%s)"
 createdb -h 127.0.0.1 -p "$port" -U legion_vlf "$db"
 export DATABASE_URL="$pg_url/$db?sslmode=disable"
-run_check install sh -c "cd '$work/src' && bun install --frozen-lockfile"
-run_check build sh -c "cd '$work/src/packages/envoy' && go build -o '$work/dispatch-e2e' ./cmd/dispatch"
+vlf_step install bun install --cwd "$work/src" --frozen-lockfile
+vlf_step build go -C "$work/src/packages/envoy" build -o "$work/dispatch-e2e" ./cmd/dispatch
 [ "$FAILED" = 0 ] || fail "setup: a step failed; see $OUT/statuses"
 cd "$work/src/packages/dispatch"
 export DISPATCH_E2E_SERVER_BIN="$work/dispatch-e2e" DISPATCH_E2E_REAL_BROKER=0
@@ -205,12 +205,11 @@ done
 grep -q 'DISPATCH_E2E_REUSE_SERVERS=1' "$OUT/exports.sh" ||
   fail "harness: harness-up.ts exited, or printed no exports within 600 s; see $OUT/harness.log"
 grep -v 'DATABASE_URL' "$OUT/exports.sh" > "$OUT/ports.txt" || true
-# shellcheck disable=SC1091 # the harness writes this file at run time
-. "$OUT/exports.sh"
-run_check route python3 - "http://127.0.0.1:$DISPATCH_E2E_PORT" "$DATABASE_URL" "$OUT/answers.json" <<'PYTHON_PROBE_END'
+vlf_step route python3 - "$OUT/exports.sh" "$OUT/answers.json" <<'PYTHON_PROBE_END'
 """The probe of scripts/e2e/version-line-feeds-reads.sh, against a running Dispatch with a private
-database. The driver feeds it to python3 on standard input, with three arguments: the server's
-base URL, the database URL and the path answers.json is written to.
+database. The driver feeds it to python3 on standard input, with two arguments: the harness's
+exports file, whose shell-quoted DISPATCH_E2E_PORT and DATABASE_URL it reads as data, and the path
+answers.json is written to.
 
 Seeds, by a direct write to artifact_versions after an upload, pairs of documents on one issue
 (and one pair on the project): each pair is one version stored with carriage returns and the same
@@ -225,6 +224,7 @@ exception); 2 when only a PROBE fails.
 import hashlib
 import json
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -234,7 +234,27 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-BASE, DATABASE_URL, OUT_JSON = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3]
+
+def read_harness_exports(path):
+    values = {}
+    with open(path) as exports:
+        for number, line in enumerate(exports, 1):
+            words = shlex.split(line, comments=True)
+            if not words:
+                continue
+            if len(words) != 2 or words[0] != "export" or "=" not in words[1]:
+                raise SystemExit(f"harness exports line {number} is not one export assignment")
+            name, value = words[1].split("=", 1)
+            values[name] = value
+    missing = [name for name in ("DISPATCH_E2E_PORT", "DATABASE_URL") if not values.get(name)]
+    if missing:
+        raise SystemExit(f"harness exports name no {', '.join(missing)}")
+    return values
+
+
+HARNESS = read_harness_exports(sys.argv[1])
+BASE = f"http://127.0.0.1:{HARNESS['DISPATCH_E2E_PORT']}"
+DATABASE_URL, OUT_JSON = HARNESS["DATABASE_URL"], sys.argv[2]
 NS = uuid.UUID("3bd9c1cc-463e-4926-b80f-547a64560898")  # docs.versionBlockIDNamespace
 UUIDRE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 NAMED = {"k1", "go"}
