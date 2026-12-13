@@ -2,6 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/components/Button";
 import {
   CardHeader,
+  type CardHeaderAction,
   type CardHeaderIssue,
   type CardHeaderRichTitle,
 } from "@legion/design/components/CardHeader";
@@ -11,6 +12,7 @@ import {
   type MouseEventHandler,
   type ReactNode,
   useContext,
+  useEffect,
   useState,
 } from "react";
 import { Link, UNSAFE_LocationContext, UNSAFE_NavigationContext } from "react-router-dom";
@@ -266,13 +268,7 @@ function StatementLink({
 }
 
 /**
- * The decision card: one agent decision, or a person's, on every surface that draws one. Its
- * parts, in order: the first line - a bullet, the heading, the kind, the author where the setting
- * is on, and the time; the text whole, through the caller's renderer; the level of uncertainty and
- * its reason; the statements it shaped, each by its first line as a link, with "Changed since" and
- * "out of date" where they apply; "The ask it answers" for each ask a person's decision answers;
- * the state word; and Keep and Change on a decision that waits for review. Its root carries
- * `data-decision-card`.
+ * The host's text renderer and Change form stay in the body so neither can take a header place.
  *
  * It writes nothing of its own: Keep and Change call the acts its caller hands it, so a caller
  * hands it another write with no change of the card. It reads nothing of its own: a statement's
@@ -351,17 +347,24 @@ export function DecisionCard({
             headingLevel: 3,
             dataAttributes: marks?.authorText,
           };
-  // holds one, which a host that hands `marks` draws inside the mark of a value.
   const state = decision.replaced
     ? { words: DECISION_STATE_WORDS.replaced }
     : authorLine && decision.change !== undefined
-      ? { name: agentText.author(decision.change.author), words: DECISION_STATE_WORDS.changed_by }
+      ? { actor: decision.change.author, words: DECISION_STATE_WORDS.changed_by }
       : decision.waiting_review
         ? { words: DECISION_STATE_WORDS.waiting_review }
         : decision.kept_by === undefined
           ? undefined
-          : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
+          : { actor: decision.kept_by, words: DECISION_STATE_WORDS.kept_by };
   const acts = decision.waiting_review && !decision.replaced;
+  const decisionActs = useDecisionActs({
+    active: acts,
+    change,
+    issueKey,
+    keep,
+    marks,
+    name: heading.words,
+  });
   return (
     // The bullet hangs left of the heading, and everything under it stands at the heading's left
     // edge: an 18 px column, its 7 px dot centred on the first line.
@@ -403,6 +406,28 @@ export function DecisionCard({
                   dataAttributes: marks?.authorText,
                 }
           }
+          status={{
+            record:
+              state === undefined
+                ? undefined
+                : {
+                    word: state.words,
+                    attribution:
+                      state.actor === undefined
+                        ? undefined
+                        : {
+                            person: {
+                              ...personValue({
+                                kind: state.actor.kind,
+                                name: agentText.author(state.actor),
+                              }),
+                              dataAttributes: marks?.authorText,
+                            },
+                          },
+                    dataAttributes: { ...marks?.pageChrome, "data-decision-state": "" },
+                  },
+          }}
+          actions={acts ? decisionActs.actions : undefined}
         />
         <div className="space-y-2" data-decision-text="">
           {children}
@@ -444,46 +469,21 @@ export function DecisionCard({
             {DECISION_LINK_WORDS.the_ask}
           </Link>
         ))}
-        {state === undefined ? null : (
-          <p
-            className={`type-meta font-semibold ${tones.meta}`}
-            data-decision-state=""
-            {...marks?.pageChrome}
-          >
-            {state.name === undefined ? (
-              state.words
-            ) : marks === undefined ? (
-              `${state.words} ${state.name}`
-            ) : (
-              <>
-                {`${state.words} `}
-                <span {...marks.authorText}>{state.name}</span>
-              </>
-            )}
-          </p>
-        )}
-        {acts && (keep !== undefined || change !== undefined) ? (
-          <DecisionActs
-            change={change}
-            issueKey={issueKey}
-            keep={keep}
-            marks={marks}
-            name={heading.words}
-          />
-        ) : null}
+        {acts && (keep !== undefined || change !== undefined) ? decisionActs.content : null}
       </div>
     </div>
   );
 }
 
-/** Keep and Change, and the form Change opens. */
-function DecisionActs({
+function useDecisionActs({
+  active,
   change,
   issueKey,
   keep,
   marks,
   name,
 }: {
+  active: boolean;
   change: CardChangeAct | undefined;
   issueKey: string | undefined;
   keep: CardKeepAct | undefined;
@@ -491,135 +491,153 @@ function DecisionActs({
   /** The decision's heading as plain words, which a stopped Keep and the Change form are named
    *  after (`decision-heading-words`). */
   name: string;
-}): ReactNode {
+}): { readonly actions: readonly CardHeaderAction[]; readonly content: ReactNode } {
   const [changing, setChanging] = useState(false);
-  // The form's words, which the card's Sends write as well as the reader (`ChangeField`).
   const field = useChangeField("");
   const { stopped } = DECISION_ACT_WORDS;
-  // Closes the form, and its words go with it, as a form drawn anew holds none.
   const close = () => {
     field.write("");
     setChanging(false);
   };
+  useEffect(() => {
+    if (!active) {
+      field.write("");
+      setChanging(false);
+    }
+  }, [active, field.write]);
   // A Change that ends without landing opens the form, which says how it ended, with its words
   // in the field (`fieldAfterChangeError`), as well where the reader closed it while it was out.
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
-  return (
-    <div className="space-y-2">
-      <div className="flex gap-2">
-        {keep === undefined ? null : (
-          <Button disabled={keep.pending} onClick={keep.keep} type="button" {...marks?.pageChrome}>
-            {DECISION_ACT_WORDS.keep}
-          </Button>
-        )}
-        {change === undefined ? null : (
-          <Button
-            aria-expanded={changing}
-            onClick={() => (changing ? close() : setChanging(true))}
-            type="button"
-            {...marks?.pageChrome}
-          >
-            {DECISION_ACT_WORDS.change}
-          </Button>
-        )}
-      </div>
-      {keep === undefined || keep.error === null ? null : (
-        <p className={`type-body ${tones.failed}`} role="alert" {...marks?.pageChrome}>
-          {/* A Keep the reader stopped may have been made, and Keep is a press of its own,
-              under a key of its own. */}
-          {keep.error instanceof SendStoppedError
-            ? stoppedWriteNote(
-                `${stopped.keep.before}${name}${stopped.keep.after}`,
-                stopped.keep_done,
-                { anew: stopped.keep_anew }
-              )
-            : keep.error.message}
-        </p>
-      )}
-      {/* A Change a reload kept is the decision's, whether or not its form is open. One that
-          was not sent offers Retry under its own key, since nothing of it went out, held while
-          any write of the decision is out; where Dispatch refused that Retry, the line says
-          Dispatch's words of why (`keptNote`), and its Retry goes under a new key. One Dispatch
-          has not confirmed may have been posted, so its Send is a new comment, as the form's is
-          (`useChangeSend`), and the form opens to show how that send goes. Its Discard holds as
-          its Send does. */}
-      {change?.kept === undefined ? null : (
-        <div className="flex flex-wrap items-center gap-3">
-          {change.kept.refusal instanceof SendInterruptedError ? (
-            <QueryError
-              alert={change.kept.alert}
-              message={keptNote(change.kept, stopped.change, stopped.change_done)}
-              onRetry={change.kept.retry}
-              retrying={change.pending}
-            />
-          ) : (
-            <>
-              <QueryError
-                alert={change.kept.alert}
-                message={stoppedWriteNote(stopped.change, stopped.change_done, {
-                  anew: stopped.change_anew,
-                  stopped: change.kept.refusal,
-                })}
-              />
-              {change.kept.body === undefined ? null : (
-                <Button
-                  disabled={change.pending}
-                  onClick={() => {
-                    const kept = change.kept;
-                    if (kept?.body === undefined) return;
-                    const opened = !changing;
-                    setChanging(true);
-                    const takeBack = writeKeptWords(field, kept.body);
-                    change.change(
-                      kept.body,
-                      () => {
-                        if (takeBack?.()) setChanging(false);
-                      },
-                      {
-                        dropped: () => {
-                          if (takeBack?.() && opened) setChanging(false);
-                        },
-                        refused,
-                        replacing: kept,
-                      }
-                    );
-                  }}
-                  type="button"
-                  variant="primary"
-                  {...marks?.pageChrome}
-                >
-                  {DECISION_ACT_WORDS.send_change}
-                </Button>
-              )}
-            </>
+  return {
+    actions: [
+      ...(keep === undefined
+        ? []
+        : [
+            {
+              kind: "button" as const,
+              id: "keep",
+              label: DECISION_ACT_WORDS.keep,
+              variant: "secondary" as const,
+              disabled: keep.pending,
+              onPress: keep.keep,
+              dataAttributes: marks?.pageChrome,
+            },
+          ]),
+      ...(change === undefined
+        ? []
+        : [
+            {
+              kind: "button" as const,
+              id: "change",
+              label: DECISION_ACT_WORDS.change,
+              variant: "secondary" as const,
+              expanded: changing,
+              onPress: () => (changing ? close() : setChanging(true)),
+              dataAttributes: marks?.pageChrome,
+            },
+          ]),
+    ],
+    content:
+      keep?.error != null || change?.kept !== undefined || changing ? (
+        <div className="space-y-2">
+          {keep === undefined || keep.error === null ? null : (
+            <p className={`type-body ${tones.failed}`} role="alert" {...marks?.pageChrome}>
+              {/* A Keep the reader stopped may have been made, and Keep is a press of its own,
+                  under a key of its own. */}
+              {keep.error instanceof SendStoppedError
+                ? stoppedWriteNote(
+                    `${stopped.keep.before}${name}${stopped.keep.after}`,
+                    stopped.keep_done,
+                    { anew: stopped.keep_anew }
+                  )
+                : keep.error.message}
+            </p>
           )}
-          <Button
-            disabled={change.pending}
-            onClick={change.kept.discard}
-            type="button"
-            {...marks?.pageChrome}
-          >
-            {DISCARD_LABEL}
-          </Button>
+          {/* A Change a reload kept is the decision's, whether or not its form is open. One that
+              was not sent offers Retry under its own key, since nothing of it went out, held while
+              any write of the decision is out; where Dispatch refused that Retry, the line says
+              Dispatch's words of why (`keptNote`), and its Retry goes under a new key. One Dispatch
+              has not confirmed may have been posted, so its Send is a new comment, as the form's is
+              (`useChangeSend`), and the form opens to show how that send goes. Its Discard holds as
+              its Send does. */}
+          {change?.kept === undefined ? null : (
+            <div className="flex flex-wrap items-center gap-3">
+              {change.kept.refusal instanceof SendInterruptedError ? (
+                <QueryError
+                  alert={change.kept.alert}
+                  message={keptNote(change.kept, stopped.change, stopped.change_done)}
+                  onRetry={change.kept.retry}
+                  retrying={change.pending}
+                />
+              ) : (
+                <>
+                  <QueryError
+                    alert={change.kept.alert}
+                    message={stoppedWriteNote(stopped.change, stopped.change_done, {
+                      anew: stopped.change_anew,
+                      stopped: change.kept.refusal,
+                    })}
+                  />
+                  {change.kept.body === undefined ? null : (
+                    <Button
+                      disabled={change.pending}
+                      onClick={() => {
+                        const kept = change.kept;
+                        if (kept?.body === undefined) return;
+                        const opened = !changing;
+                        setChanging(true);
+                        const takeBack = writeKeptWords(field, kept.body);
+                        change.change(
+                          kept.body,
+                          () => {
+                            if (takeBack?.()) setChanging(false);
+                          },
+                          {
+                            dropped: () => {
+                              if (takeBack?.() && opened) setChanging(false);
+                            },
+                            refused,
+                            replacing: kept,
+                          }
+                        );
+                      }}
+                      type="button"
+                      variant="primary"
+                      {...marks?.pageChrome}
+                    >
+                      {DECISION_ACT_WORDS.send_change}
+                    </Button>
+                  )}
+                </>
+              )}
+              <Button
+                disabled={change.pending}
+                onClick={change.kept.discard}
+                type="button"
+                {...marks?.pageChrome}
+              >
+                {DISCARD_LABEL}
+              </Button>
+            </div>
+          )}
+          {changing && change !== undefined ? (
+            <ChangeForm
+              body={field.words}
+              change={change}
+              issueKey={issueKey}
+              marks={marks}
+              name={name}
+              onBody={field.write}
+              onDone={close}
+              onSend={() => change.change(field.words, close, { refused })}
+            />
+          ) : null}
         </div>
-      )}
-      {changing && change !== undefined ? (
-        <ChangeForm
-          body={field.words}
-          change={change}
-          issueKey={issueKey}
-          marks={marks}
-          name={name}
-          onBody={field.write}
-          onDone={close}
-          onSend={() => change.change(field.words, close, { refused })}
-        />
-      ) : null}
-    </div>
-  );
+      ) : null,
+  };
 }
 
 /** The change itself: the words it is anchored on, the reader's own, and Send change. The

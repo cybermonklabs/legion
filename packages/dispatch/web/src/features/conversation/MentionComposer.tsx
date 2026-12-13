@@ -206,7 +206,7 @@ export function DiscardDraftPrompt({
       role="alert"
     >
       <span>Discard draft?</span>
-      <Button onClick={onDiscard} variant="danger">
+      <Button onClick={onDiscard} variant="ghost">
         Discard
       </Button>
       <Button onClick={onKeep} variant="ghost">
@@ -2130,7 +2130,7 @@ function renderComposerAskOptionRow(
       <Button
         aria-label={`Remove option ${index + 1}`}
         className="self-start"
-        variant="danger"
+        variant="ghost"
         onClick={() =>
           askFields.setAskOptions((current) =>
             current.filter((_option, currentIndex) => currentIndex !== index)

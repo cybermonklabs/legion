@@ -1,5 +1,6 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { Checkbox, Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { quoteAccentBorder, quoteBodyText, textMutedOnCanvas } from "@legion/design/theme/classes";
 import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
@@ -161,6 +162,7 @@ export function CredentialRecordFacts({
   record: RecordResponse;
   ticked: readonly string[];
 }): ReactNode {
+  const tooltips = useTooltips();
   // A record with no identifier at all is one the broker sends an empty list for; the facts read
   // the same way they do for any other, with nothing where the machine's name would be.
   const identifiers = record.identifiers ?? [];
@@ -183,7 +185,13 @@ export function CredentialRecordFacts({
             {thumbprint == null ? null : (
               <Fact label="Box key">
                 <Tooltip content={thumbprint}>
-                  <span className="font-mono">key {shortThumbprint(thumbprint)}</span>
+                  {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the complete thumbprint has no existing keyboard owner. */}
+                  <span
+                    className="font-mono"
+                    tabIndex={tooltips && thumbprint.trim() !== "" ? 0 : undefined}
+                  >
+                    key {shortThumbprint(thumbprint)}
+                  </span>
                 </Tooltip>
               </Fact>
             )}
@@ -195,10 +203,10 @@ export function CredentialRecordFacts({
           </>
         )}
         <Fact label="Requested">
-          <Timestamp at={record.requested_at} />
+          <Timestamp at={record.requested_at} ownStop />
         </Fact>
         <Fact label="Expires">
-          <Timestamp at={record.expires_at} />
+          <Timestamp at={record.expires_at} ownStop />
         </Fact>
         {boxApprove ? null : <Fact label="Policy version">{record.rules_version}</Fact>}
         <Fact label="Approver">

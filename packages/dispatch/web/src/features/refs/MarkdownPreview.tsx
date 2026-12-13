@@ -1,11 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { Tooltip } from "@legion/design";
-import { type ReactNode, useCallback, useRef } from "react";
+import { useTooltips } from "@legion/design/components/surface";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { markdownClassName } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
+import { useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TextSource } from "./text-references";
@@ -103,6 +105,9 @@ export function MarkdownPreview({
    *  Dispatch does not store (`MarkdownBody`). */
   tree?: DisplayTree;
 }): ReactNode {
+  const tooltips = useTooltips();
+  const host = useReferenceHost();
+  const [ownStop, setOwnStop] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
   const decorate = useCallback<DecorateMarkdown>(
     (element) => {
@@ -144,6 +149,21 @@ export function MarkdownPreview({
     fullTitle ? markdown : undefined,
     { source, surface }
   );
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null) return;
+    // A linked preview belongs to the real link, including links its rendered references draw.
+    const control =
+      'a[href], button, input, textarea, select, summary, [role="option"], [role="menuitem"], [role="tab"], [contenteditable="true"]';
+    setOwnStop(
+      tooltips &&
+        host !== "control" &&
+        title?.text !== undefined &&
+        title.text.trim() !== "" &&
+        element.parentElement?.closest(control) == null &&
+        element.querySelector(control) === null
+    );
+  });
 
   return (
     <Tooltip content={title?.text} keepTrigger>
@@ -153,6 +173,7 @@ export function MarkdownPreview({
         data-markdown-pending={isPending || undefined}
         data-markdown-preview=""
         ref={root}
+        tabIndex={ownStop && tooltips ? 0 : undefined}
       >
         {reads}
         {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}

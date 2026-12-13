@@ -64,9 +64,8 @@ import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useAgentPerson } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
-import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
-import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { POST_MARK_WORDS, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -162,12 +161,19 @@ function ThreadTurnView({
           full: at.toLocaleString(),
           dateTime: turn.created_at,
         }}
-        status={unread ? { record: { word: "New" } } : undefined}
+        status={{
+          record: unread ? { word: "New" } : undefined,
+          wording:
+            turn.edited !== null && !turn.deleted
+              ? { word: `· ${POST_MARK_WORDS.edited}` }
+              : undefined,
+        }}
       />
-      <div className={`mb-1 type-meta ${textMutedOnSurfaceMuted}`}>
-        <ThreadOn owner={threadOn} />
-        <EditedMark at={turn.edited} deleted={turn.deleted} />
-      </div>
+      {threadOn !== null ? (
+        <div className={`mb-1 type-meta ${textMutedOnSurfaceMuted}`} data-inbox-thread-on="">
+          <ThreadOn owner={threadOn} />
+        </div>
+      ) : null}
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
           deleted={turn.deleted}

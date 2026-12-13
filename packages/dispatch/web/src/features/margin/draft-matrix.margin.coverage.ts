@@ -30,6 +30,7 @@ const REASONS = {
   18: "18. A thread whose root its author deleted takes no reply: Dispatch refuses one (409 POST_DELETED), so the card draws its reply only while the root stands (`ThreadCard`'s `rootDeleted`). A delete that lands while the reply is open unmounts it as opening another thread does, and what it held stays under the thread's reply send name, as the closed card says (`keptReply`). The delete is its author's, not a move of the margin's or the reader's, and Dispatch takes no reply to a deleted root, so no row makes it.",
   19: "19. A thread whose suggestion was accepted or rejected takes no new reply, so the card draws its reply composer only while no decided suggestion stands with no send of the reply held (`ThreadCard`'s `decidedWithNoSend`). A decision that lands while a reply is typed and never sent unmounts the composer, and the card draws that reply's words with Discard my draft, open or closed (`KeptReplyToDecided`), which `ThreadCard.test.tsx`'s 'unsent work' rows prove; a reply whose send is out or refused keeps its composer.",
   20: "20. `MarginColumn` starts the address's reader-act watch before the margin loads and passes it as `addressActs`: from the reader's first act it ends what of the address's landing and of the margin's arrival would take the focus - the linked thread's expansion, a held compose's reveal, a held reply's thread, and the opening of Details or of the phone's review panel - and leaves the landing's scroll of its card and its quote, a composer's address and its draft as they were. No mount ends, as (12) and (15) say.",
+  21: "21. `DialogPopup` resolves `initialFocus` by calling a function target, returning a boolean/default, or reading a ref. `MarginSheet` supplies the phone thread's opening-focus target through this prop. The function and boolean/default early returns select focus only; they neither render nor remove the retained margin body, change a composer address, or replace a draft/send name. The popup's separate open and keepMounted lifetime branches remain covered.",
 } as const;
 
 /** The rows that end a newer compose offering the earlier compose's draft beside its field. */
@@ -529,5 +530,12 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(
     'useMarginContent | - | form | if (!open || host.closest("[inert], [hidden]") !== null) return …',
     { reason: REASONS[12] }
+  ),
+  ...answers('DialogPopup | - | form | if (typeof target === "function") return …', {
+    reason: REASONS[21],
+  }),
+  ...answers(
+    'DialogPopup | - | form | if (target === undefined || typeof target === "boolean") return …',
+    { reason: REASONS[21] }
   ),
 ];

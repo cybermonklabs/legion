@@ -8,15 +8,18 @@ import {
 import { useTooltips } from "@legion/design/components/surface";
 import { badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
 import { badgeBlocking, surfaceBg } from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
-import type { Ask, AskRead, AskResolution, AskUrgency } from "../../api/types";
-import { priorityValue } from "../../components/form-adapters";
+import { issueQuery } from "../../api/queries";
+import type { Ask, AskRead, AskResolution, AskUrgency, IssueDetails } from "../../api/types";
+import { issueStatusValue, priorityValue } from "../../components/form-adapters";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askUrgency } from "../inbox/ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
+import { issuePriority } from "../issue/issue-priority";
 import { useAgentPerson, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
-import { CopyRefButton } from "../refs/CopyRefButton";
+import { buildIssuePath } from "../refs/page-routes";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useRelativeTimeTick } from "../refs/Timestamp";
@@ -61,6 +64,8 @@ export interface AskHeaderProps {
   recordLine?: { readonly text: string; readonly at?: string };
   rewriteBadge?: AskRewrite["badge"];
 }
+
+type HeaderContentProps = AskHeaderProps & { readonly issue?: IssueDetails };
 
 const URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
   blocking: badgeBlocking.text,
@@ -113,6 +118,21 @@ export function AskUrgencyNotch({
 
 /** A block without an asker needs no query provider or agent-registry subscription. */
 export function AskHeader(props: AskHeaderProps): ReactNode {
+  const issueKey = props.place === "card" && !props.inBlock ? props.ask?.issue_key : undefined;
+  return issueKey == null ? (
+    <AskHeaderContent {...props} />
+  ) : (
+    <IssueAskHeader {...props} issueKey={issueKey} />
+  );
+}
+
+function IssueAskHeader(props: AskHeaderProps & { readonly issueKey: string }): ReactNode {
+  // Subscribe to the host page's issue query without initiating an unsolicited fetch from a card header.
+  const { data: issue } = useQuery({ ...issueQuery(props.issueKey), enabled: false });
+  return <AskHeaderContent {...props} issue={issue} />;
+}
+
+function AskHeaderContent(props: HeaderContentProps): ReactNode {
   const { ask, carded = false } = props;
   return ask !== undefined && !carded && (ask.author.kind === "session" || ask.author.id !== "") ? (
     <NamedAskHeader {...props} ask={ask} />
@@ -121,7 +141,7 @@ export function AskHeader(props: AskHeaderProps): ReactNode {
   );
 }
 
-function NamedAskHeader(props: AskHeaderProps & { ask: Ask }): ReactNode {
+function NamedAskHeader(props: HeaderContentProps & { ask: Ask }): ReactNode {
   const live = props.agentNames !== "cache";
   // On the card the asker's name opens its popover (`AskAsker`), and a session's live
   // conversation is the separate link after its attribution.
@@ -175,7 +195,11 @@ function rewriteMessage(
 ): CardHeaderStatusMessage | undefined {
   if (badge === undefined) return undefined;
   if (badge.running || badge.rewrite?.state === "rewriting") {
-    return { word: "Rewriting…", dataAttributes: { "data-ask-rewrite": "rewriting" } };
+    return {
+      word: "Rewriting…",
+      role: "status",
+      dataAttributes: { "data-ask-rewrite": "rewriting" },
+    };
   }
   if (badge.rewrite?.state === "failed") {
     const reason = badge.rewrite.reason ?? "Dispatch did not apply the rewrite.";
@@ -229,7 +253,7 @@ function askWho(
   return { author: asker, afterAuthor: `\u00a0·\u00a0${ASK_RECORD_WORDS.asked}` };
 }
 
-/** Groups, in order: the foundation's seven header places, then the copy control. On the card the
+/** Groups, in order: the foundation's seven header places, with Copy in `actions`. On the card the
  * asker's name in `who` is the trigger of the asker's popover (`AskAsker`), whose root holds the
  * header. Records put their anchor and content before that header; open asks put their question
  * after it. The fixed status subplaces reserve rewrite room before a rewrite starts. */
@@ -241,6 +265,7 @@ function DrawnAskHeader({
   carded = false,
   children,
   inBlock = false,
+  issue,
   kindWords = false,
   marks,
   owner,
@@ -248,7 +273,7 @@ function DrawnAskHeader({
   place,
   recordLine,
   rewriteBadge,
-}: AskHeaderProps & { asker: PersonValue | undefined }): ReactNode {
+}: HeaderContentProps & { asker: PersonValue | undefined }): ReactNode {
   useRelativeTimeTick(ask !== undefined && !carded);
   const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);
   const provenance = ask !== undefined && !carded;
@@ -261,25 +286,35 @@ function DrawnAskHeader({
   const wording = rewriteMessage(rewriteBadge);
   const record = place === "answered" || place === "resolved";
   const urgent = urgency === "blocking" || urgency === "high";
-  const showUrgency = !block?.malformed && (block !== undefined || (kindWords && urgent));
+  const priority = issue === undefined ? undefined : issuePriority(issue);
+  const showUrgency =
+    !block?.malformed && (issue !== undefined || block !== undefined || (kindWords && urgent));
   const header = (
     <div data-quote-skip="">
       <CardHeader
         issue={
-          place === "block"
-            ? { kind: "item", title: "Decision", dataAttributes: marks?.pageChrome }
-            : kindWords && ask?.kind === "approval"
-              ? {
-                  kind: "item",
-                  title: ASK_APPROVAL_WORDS.requested,
-                  dataAttributes: marks?.pageChrome,
-                }
-              : undefined
+          issue !== undefined
+            ? {
+                kind: "issue",
+                issueKey: issue.key,
+                title: issue.title,
+                status: issueStatusValue(issue.status),
+                href: buildIssuePath({ kind: "issue", key: issue.key }),
+              }
+            : place === "block"
+              ? { kind: "item", title: "Decision", dataAttributes: marks?.pageChrome }
+              : kindWords && ask?.kind === "approval"
+                ? {
+                    kind: "item",
+                    title: ASK_APPROVAL_WORDS.requested,
+                    dataAttributes: marks?.pageChrome,
+                  }
+                : undefined
         }
         urgency={
           showUrgency
             ? {
-                ...priorityValue(null, undefined, urgency),
+                ...priorityValue(priority?.level, priority?.from ?? undefined, urgency),
                 urgencyDataAttributes:
                   place === "block" && urgency !== undefined
                     ? { "data-dispatch-ask-pill": urgency, ...marks?.pageChrome }
@@ -289,7 +324,14 @@ function DrawnAskHeader({
         }
         kind={
           place === "card" && !inBlock
-            ? { kind: "question", word: ASK_LINE_WORDS.kind, dataAttributes: marks?.pageChrome }
+            ? {
+                kind: ask?.kind === "approval" ? "approval" : "question",
+                word:
+                  issue !== undefined && kindWords && ask?.kind === "approval"
+                    ? `${ASK_APPROVAL_WORDS.requested} ${ASK_LINE_WORDS.kind}`
+                    : ASK_LINE_WORDS.kind,
+                dataAttributes: marks?.pageChrome,
+              }
             : undefined
         }
         who={provenance ? askWho(place, asker, marks) : undefined}
@@ -318,17 +360,22 @@ function DrawnAskHeader({
               : undefined,
           wording,
         }}
+        actions={
+          route === undefined
+            ? undefined
+            : [
+                {
+                  kind: "copy",
+                  id: "copy-reference",
+                  value: buildDispatchReference(route),
+                  what: "reference",
+                  copiedMark: true,
+                  failureIn,
+                  dataAttributes: { "data-copy-ref": "" },
+                },
+              ]
+        }
       />
-      {wording?.word === "Rewriting…" ? (
-        <span className="sr-only" role="status">
-          Rewriting…
-        </span>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2" data-quote-skip="">
-        {route === undefined ? null : (
-          <CopyRefButton copiedMark failureIn={failureIn} route={route} />
-        )}
-      </div>
       {route === undefined ? null : (
         <div
           className="type-meta whitespace-normal break-words empty:hidden"

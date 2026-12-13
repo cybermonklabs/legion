@@ -2530,6 +2530,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "option.label",
   },
   {
+    file: "packages/dispatch/web/src/components/CardHeader.tsx",
+    holds:
+      "the copy action's visible control words, separate from the value copied; AgentsPage's two copy actions supply the fixed labels ID and title",
+    written: "action.text",
+  },
+  {
     file: "packages/dispatch/web/src/components/Row.tsx",
     holds:
       "the generic RowContextLine.text slot in design/src/components/Row.tsx, currently unused by Dispatch; it is an unconstrained host string, not guaranteed UI metadata, so imported Row and ItemRow contextLines are also checked at their consumers",
@@ -2729,18 +2735,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "Define's name of the block a citation names (`citationLabel`): the block's own label, or the heading it stands under, as a reference's name is drawn (`RefLink`'s `named`)",
     written: "citationLabel(text.markdown, text.blocks ?? [], blockId)",
-  },
-  {
-    file: `${FEATURES}/inbox/RewriteBadge.tsx`,
-    holds:
-      "the server's own reason a rewrite failed or was not applied (`TextRewrite.reason`), which Dispatch writes, or the badge's own words",
-    written: "reason",
-  },
-  {
-    file: `${FEATURES}/inbox/RewriteBadge.tsx`,
-    holds:
-      "the tooltip-free accessible description's tip: TextRewrite.reason, its fallback and retry wording, or local original/rewrite instructions; useAskRewrite supplies the API rewrite diagnostic or rewriting.error.message, not an authored resolution reason",
-    written: "tip",
   },
   {
     file: `${FEATURES}/threads/selection-markdown.ts`,
@@ -4662,6 +4656,11 @@ describe("a stored text drawn as its characters is read from the syntax tree", (
       "export const View = () => <span>{line.text}</span>;",
     ],
     [
+      "packages/dispatch/web/src/components/CardHeader.tsx",
+      "action.text",
+      "export const View = () => <span>{action.text}</span>;",
+    ],
+    [
       "packages/dispatch/web/src/components/forms/Person.tsx",
       "value.attribution.text",
       "export const View = () => <span>{value.attribution.text}</span>;",
@@ -4681,16 +4680,6 @@ describe("a stored text drawn as its characters is read from the syntax tree", (
       "asker.attribution?.text",
       // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture's source holds a template literal
       'export const View = () => <span data-ask-asker={`${asker.attribution?.text ?? ""}`} />;',
-    ],
-    [
-      `${FEATURES}/inbox/RewriteBadge.tsx`,
-      "reason",
-      "const reason = rewrite.reason; export const View = () => <span>{reason}</span>;",
-    ],
-    [
-      `${FEATURES}/inbox/RewriteBadge.tsx`,
-      "tip",
-      'const reason = rewrite.reason; const tip = failed ? reason : "Show original"; export const View = () => <span>{tip}</span>;',
     ],
   ] as const;
   test.each(reviewedMetadata)(

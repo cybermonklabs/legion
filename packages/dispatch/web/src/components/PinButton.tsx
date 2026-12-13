@@ -1,8 +1,10 @@
-import { Button, Tooltip } from "@legion/design";
+import { Button, RowBody, Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import type { ReactNode } from "react";
+import { usePageWords } from "./tooltips";
 
 /** The one pin glyph: an outline that fills with `currentColor` once pinned. */
-function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
+export function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
   return (
     <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
       <path
@@ -23,6 +25,7 @@ function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
  *  Markdown body (`ViewportAnchor` compensates React commits, not that later DOM swap). */
 export function PinButton({
   className,
+  describedBy,
   disabled = false,
   label,
   onClick,
@@ -31,6 +34,7 @@ export function PinButton({
   title,
 }: {
   className?: string;
+  describedBy?: string;
   disabled?: boolean;
   label: string;
   onClick: () => void;
@@ -40,9 +44,11 @@ export function PinButton({
    *  a surface that offers tooltips (`components/tooltips.tsx`). */
   title?: string;
 }): ReactNode {
+  const tooltips = useTooltips();
   return (
     <Tooltip content={title ?? label}>
       <Button
+        aria-describedby={tooltips ? undefined : describedBy}
         aria-label={label}
         aria-pressed={pinned}
         className={`flex min-h-[var(--size-touch-target)] min-w-[var(--size-touch-target)] shrink-0 items-center justify-center rounded-control disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -56,5 +62,31 @@ export function PinButton({
         <PinIcon pinned={pinned} />
       </Button>
     </Tooltip>
+  );
+}
+
+export function PinFact({
+  id,
+  label,
+  title,
+}: {
+  id: string;
+  label: string;
+  title?: string;
+}): ReactNode {
+  const tooltips = useTooltips();
+  const page = usePageWords();
+  if (tooltips) return null;
+  return (
+    <RowBody className="basis-full">
+      <p
+        className="min-w-0 type-meta [overflow-wrap:anywhere] text-text-muted"
+        data-pin-fact={id}
+        id={id}
+        {...page?.pageChrome}
+      >
+        {title ?? label}
+      </p>
+    </RowBody>
   );
 }

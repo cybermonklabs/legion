@@ -33,7 +33,7 @@ export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
 
 /** The look of Show more, under a list's entries and under the history's (`IssueHistory.tsx`). */
 export const SHOW_MORE_CONTROL =
-  "dispatch-inline-link min-h-0! px-0 py-0 type-meta font-medium underline text-text-muted";
+  "dispatch-inline-link min-h-0! px-0 py-0 type-meta font-normal underline text-text-muted";
 
 /** The rows of each section that a control elsewhere on the page opens Details at
  *  (`DetailsRow`), each where it is drawn: the section opens for a request of one of them.

@@ -22,7 +22,6 @@ import { FEATURE_COLORS, FEATURE_TINTS } from "../../theme/classes";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
-import { RewriteBadge } from "../inbox/RewriteBadge";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { MarginProvider } from "../margin/margin-context";
@@ -425,39 +424,6 @@ export const minutesFromNow = (minutes: number) =>
 
 /** The instant the claims of a case were made at. */
 export const CLAIMED_AT = "2026-09-24T06:00:00Z";
-
-/** Why the failed rewrite `rewriteBadges` draws was not applied, as Dispatch says it. */
-export const REWRITE_FAILED_REASON = "The rewrite left out a fact the question needs.";
-
-/** The ask card's rewrite badge (`RewriteBadge`) in each state it draws, as the card draws it
- *  with its key `w`: a rewrite running, one in place, the original wording shown in its place,
- *  and one Dispatch did not apply, which a press tries again. */
-export function rewriteBadges(): ReactNode {
-  const none = () => undefined;
-  return (
-    <>
-      <RewriteBadge onToggle={none} rewrite={{ state: "rewriting" }} showingOriginal={false} />
-      <RewriteBadge
-        onToggle={none}
-        rewrite={{ state: "rewritten" }}
-        showingOriginal={false}
-        toggleKey="w"
-      />
-      <RewriteBadge
-        onToggle={none}
-        rewrite={{ state: "rewritten" }}
-        showingOriginal
-        toggleKey="w"
-      />
-      <RewriteBadge
-        onRetry={none}
-        onToggle={none}
-        rewrite={{ reason: REWRITE_FAILED_REASON, state: "failed" }}
-        showingOriginal={false}
-      />
-    </>
-  );
-}
 
 /** The ask card's hand-on picker (`components/PeoplePicker.tsx`), open under an anchor of its own as the card
  *  opens it under its split button: the people `GET /api/v1/users` lists, the issue's assignee

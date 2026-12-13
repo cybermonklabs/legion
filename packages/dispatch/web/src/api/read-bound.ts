@@ -261,7 +261,7 @@ export type ListReadHold = (
  * that says why that read has not settled on the row whose press made it: the expired requests of
  * the Inbox's Credential requests section (`CredentialRequestsSection`), and the documents of an
  * issue, each of whose Remove takes the hold of the issue's one document list, on its row of the
- * Artifacts tab and in a document page's header alike (`RemoveDocument`). `holdThrough` takes the
+ * Artifacts tab and in a document page's header alike (`useRemoveDocument`). `holdThrough` takes the
  * row whose press made the read with the read (`ListReadHold`). Each press begins a new read of
  * the same list, so it forgets why an earlier read had not settled, whichever row's press made
  * that one. `unsettledOf` answers that reason for the row whose press made the latest read, and

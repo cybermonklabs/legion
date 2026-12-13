@@ -212,7 +212,7 @@ function ShortcutSection({
   );
 }
 
-const kbdClass = `rounded-control px-1 py-0 font-mono type-meta font-medium ${kbdHint}`;
+const kbdClass = `rounded-control px-1 py-0 font-mono type-meta ${kbdHint}`;
 
 /**
  * The keys that run a binding, as `?` and the palette both show them: `["1", …, "9"]` collapses

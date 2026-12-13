@@ -1,4 +1,5 @@
 import { Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { MouseEvent, ReactNode } from "react";
@@ -91,6 +92,7 @@ export function ThreadTitle({
   onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
   thread: MyReplyRow;
 }): ReactNode {
+  const tooltips = useTooltips();
   const agentText = useAgentText();
   const openInPlace =
     onOpen === undefined
@@ -131,7 +133,9 @@ export function ThreadTitle({
     <>
       {href === undefined ? (
         <Tooltip content={deletedWords}>
-          <span className={text}>{line}</span>
+          <span className={text} tabIndex={tooltips && deletedWords !== undefined ? 0 : undefined}>
+            {line}
+          </span>
         </Tooltip>
       ) : (
         // The title is the link the row's `o` follows, so a reference in the subject reads as a

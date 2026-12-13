@@ -210,7 +210,7 @@ export function SnoozeControl({
           "Snoozed until you clear it"
         ) : (
           <>
-            Back <Timestamp at={snoozedUntil} />
+            Back <Timestamp at={snoozedUntil} ownStop />
           </>
         )}
       </span>

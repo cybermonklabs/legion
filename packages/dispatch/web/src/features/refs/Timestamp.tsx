@@ -1,6 +1,14 @@
-import { Tooltip } from "@legion/design";
+import { Time, Tooltip } from "@legion/design";
+import { RowBody } from "@legion/design/components/Row";
 import { useTooltips } from "@legion/design/components/surface";
-import { type ReactNode, useEffect, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { usePageWords } from "../../components/tooltips";
 import { relativeTimeLabel } from "./relative-time";
 
@@ -70,6 +78,49 @@ export function exactTimeLabel(at: Date): string {
   return at.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
 
+export function fullTimeLabel(at: Date): string {
+  return at.toLocaleString();
+}
+
+export function TimestampFact({
+  at,
+  id,
+}: {
+  at: string | null | undefined;
+  id: string;
+}): ReactNode {
+  const tooltips = useTooltips();
+  const page = usePageWords();
+  if (tooltips || at === null || at === undefined) return null;
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  const full = fullTimeLabel(date);
+  return (
+    <RowBody className="min-w-0 basis-full">
+      <dl
+        className="flex min-w-0 flex-wrap items-baseline gap-x-2 type-body"
+        data-timestamp-fact={at}
+        id={id}
+      >
+        <dt className="text-text-muted" {...page?.pageChrome}>
+          {page?.PROPERTY_LABELS.time ?? "Time"}
+        </dt>{" "}
+        <dd className="min-w-0 max-w-full [overflow-wrap:anywhere]">
+          <Time
+            focusableWhenNoTooltips={false}
+            value={{
+              dateTime: at,
+              full,
+              relative: full,
+              ...(page === null ? {} : { dataAttributes: page.authorText }),
+            }}
+          />
+        </dd>
+      </dl>
+    </RowBody>
+  );
+}
+
 /** The containers a `<Timestamp>` can draw its short form under (`TimestampProps.shortUnder`),
  *  each with the classes that show one form and take the other out of the page - `hidden` is
  *  `display: none`, so a screen reader reads the drawn form alone. Written whole, since Tailwind
@@ -85,11 +136,20 @@ const SHORT_FORM_UNDER = {
 export interface TimestampProps {
   at: string;
   className?: string;
+  /** The ordinary visible full-time fact on this tooltip-free host. */
+  describedBy?: string;
+  /** Chromium attributes the text paint to the time, not to a wrapping element. */
+  elementTiming?: string;
   /** Inside `NoTooltips`, draws the instant itself in brackets after the relative age, for a
    *  time whose clock time a reader weighs (a claim's age decides whether it is stale). Where a
    *  tooltip carries the instant it is not drawn as well: the two say the same thing, and the
    *  drawn one would widen a chip a narrow host - a Board card, a List row - has no room for. */
   exact?: boolean;
+  /** The host's existing focus target, where it is not a native ancestor control. */
+  keyboardOwner?: HTMLElement | RefObject<HTMLElement | null> | null;
+  /** A recorded ordinary-flow host may opt its live tooltip into a stop of its own.
+   *  Existing controls and composites retain their own focus route. */
+  ownStop?: boolean;
   /** The clock reading the relative words are measured from, for a host that draws the same
    *  relative time as text of its own beside them (`RefPickerList.tsx`'s `RefRowDetail`): the
    *  host follows the tick (`useRelativeTimeTick`) and hands each render's reading to both, so the
@@ -106,13 +166,33 @@ export interface TimestampProps {
  *  On tooltip-free surfaces, `exact` also draws that instant in words. */
 export function Timestamp({
   at,
+  describedBy,
+  elementTiming,
   className,
   exact = false,
+  keyboardOwner,
   now,
+  ownStop = false,
   shortUnder,
 }: TimestampProps): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
+  const trigger = useRef<HTMLTimeElement>(null);
+  // The stop depends on the controls drawn around the time. Writing it onto the element, rather
+  // than holding it in state, keeps each commit from scheduling a second render of the time.
+  useLayoutEffect(() => {
+    const element = trigger.current;
+    if (element === null) return;
+    const stop =
+      tooltips &&
+      ownStop &&
+      keyboardOwner === undefined &&
+      element.parentElement?.closest(
+        'a[href], button, input, textarea, select, summary, [role="button"], [role="link"], [role="tree"], [role="treeitem"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"], [role="tablist"], [role="tab"], [role="combobox"], [contenteditable="true"]'
+      ) == null;
+    if (!stop) element.removeAttribute("tabindex");
+    else if (element.getAttribute("tabindex") !== "0") element.setAttribute("tabindex", "0");
+  });
   useRelativeTimeTick(now === undefined);
   // Inside `NoTooltips` an instant is a value the page draws whole, so it keeps `max-w-full` and
   // breaks anywhere, as every value there does; outside it keeps the host's class alone.
@@ -124,7 +204,7 @@ export function Timestamp({
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) {
     return (
-      <time className={shownClassName} {...page?.authorText}>
+      <time className={shownClassName} {...{ elementtiming: elementTiming }} {...page?.authorText}>
         {at}
       </time>
     );
@@ -133,8 +213,20 @@ export function Timestamp({
   const long = relativeTimeLabel(date, reading);
   const short = shortUnder === undefined ? long : relativeTimeLabel(date, reading, "short");
   return (
-    <Tooltip content={date.toLocaleString()} keepTrigger>
-      <time className={shownClassName} dateTime={at} {...page?.authorText}>
+    <Tooltip
+      content={fullTimeLabel(date)}
+      contributorId="features/refs/Timestamp.tsx::Timestamp"
+      keepTrigger
+      keyboardOwner={keyboardOwner}
+    >
+      <time
+        className={shownClassName}
+        aria-describedby={tooltips ? undefined : describedBy}
+        dateTime={at}
+        {...{ elementtiming: elementTiming }}
+        ref={trigger}
+        {...page?.authorText}
+      >
         {shortUnder === undefined || short === long ? (
           long
         ) : (

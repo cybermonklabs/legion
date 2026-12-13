@@ -896,7 +896,7 @@ test("j, k, x and Enter act on the work rows, the one table the page draws", asy
   await within(work).findByRole("row", { name: "CORE-4 Work CORE-4" });
   await description();
   const focused = () => document.activeElement?.getAttribute("data-issue-row");
-  first.focus();
+  await act(async () => first.focus());
   await user.keyboard("j");
   expect(focused()).toBe("CORE-4");
   await user.keyboard("k");

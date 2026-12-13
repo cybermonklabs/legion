@@ -1,4 +1,4 @@
-import { Row } from "@legion/design";
+import { Row, RowGrid, RowState, RowWords } from "@legion/design";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { borderDefault, card, textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
@@ -21,12 +21,14 @@ export function MachineList({ machines }: { machines: readonly MachineSummary[] 
         >
           <Row>
             <Link className="flex w-full flex-col px-3 py-2" to={buildMachinePath(machine.host)}>
-              <span className={`min-w-0 break-words font-medium ${textPrimaryOnCanvas}`}>
-                {machine.host}
-              </span>
-              <span className={`type-meta ${textMutedOnCanvas}`}>
-                {sessionCountSentence(machine)}
-              </span>
+              <RowGrid>
+                <RowWords className={`break-words font-medium ${textPrimaryOnCanvas}`}>
+                  {machine.host}
+                </RowWords>
+                <RowState className={`type-meta ${textMutedOnCanvas}`}>
+                  {sessionCountSentence(machine)}
+                </RowState>
+              </RowGrid>
             </Link>
           </Row>
         </li>

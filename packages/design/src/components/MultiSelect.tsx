@@ -169,6 +169,8 @@ interface SharedProps {
    *  name: words the trigger does not show, as the priority's "P0, from ACME-1" for a level it
    *  inherits, whose badge shows P0 alone (`PriorityControl.tsx`). */
   readonly triggerDescribedBy?: string;
+  /** A description fallback while no tooltip supplies `aria-describedby`. */
+  readonly triggerDescription?: string;
   /** Classes for the element that holds the trigger's text, beside the chevron: where a trigger
    *  stands in a `<select>`'s place and has to take its box, the text's line is the place to
    *  say so (`features/settings/classes.ts`, `settingsListText`). */
@@ -267,6 +269,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     triggerAriaLabel,
     triggerClassName,
     triggerDescribedBy,
+    triggerDescription,
     triggerTextClassName = "",
     triggerTitle,
   } = props;
@@ -819,6 +822,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       <PopoverTrigger
         aria-controls={open ? panelId : undefined}
         aria-describedby={triggerDescribedBy}
+        aria-description={triggerDescription}
         aria-disabled={ariaDisabled || undefined}
         aria-expanded={open}
         aria-haspopup="listbox"

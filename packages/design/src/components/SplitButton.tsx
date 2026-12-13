@@ -239,7 +239,7 @@ export function SplitButton({
                       title={tooltips ? item.refused : undefined}
                     >
                       <span {...wordsMark}>{item.label}</span>
-                      <kbd className="min-w-5 rounded-control bg-surface-hover px-1 text-center font-mono type-meta font-medium text-text-muted group-aria-disabled:opacity-50">
+                      <kbd className="min-w-5 rounded-control bg-surface-hover px-1 text-center font-mono type-meta text-text-muted group-aria-disabled:opacity-50">
                         {item.hotkey}
                       </kbd>
                       {described ? (

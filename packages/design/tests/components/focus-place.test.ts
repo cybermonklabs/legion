@@ -1997,3 +1997,27 @@ test("a control the bar's action holds in a marked row the bar's root names, wit
     "the view's held Snooze, its row selected, no checkbox drawn in it": true,
   });
 });
+
+test("an auxiliary form input cannot attribute its press to an unrelated preceding action", () => {
+  const view = render(
+    createElement(
+      "section",
+      ARM_ON_PRESS,
+      createElement("button", { type: "button" }, "Ordinary action"),
+      createElement("input", { type: "checkbox", "aria-hidden": "true", tabIndex: -1 })
+    )
+  );
+  try {
+    const input = view.container.querySelector("input");
+    if (input === null) throw new Error("Missing auxiliary form input");
+    act(() => {
+      fireEvent.click(input);
+    });
+    expect(causedByReader(view.getByRole("button", { name: "Ordinary action" }))).toBe(false);
+  } finally {
+    act(() => {
+      disarm();
+    });
+    view.unmount();
+  }
+});

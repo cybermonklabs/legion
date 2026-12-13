@@ -51,7 +51,7 @@ export function AskHitStatus({
       className={`mt-1 min-w-0 type-meta ${muted ? textMutedOnSelectedCard : textSecondaryOnSurface}`}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <span className={`rounded-full px-2 py-0 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`rounded-full px-2 py-0 ${badgeLow.bg} ${badgeLow.text}`}>
           {askStateLabel(ask)}
         </span>
         {ask.state === "resolved" && resolution !== undefined ? (

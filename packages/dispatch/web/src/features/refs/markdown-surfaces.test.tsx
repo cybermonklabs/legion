@@ -516,7 +516,7 @@ test("the unfurl card under a bare reference renders the target's text formatted
       );
       try {
         const card = await within(titled.container).findByRole("link", { name: /^Heading Bold/ });
-        const title = card.firstElementChild?.textContent ?? "";
+        const title = card.querySelector('[data-row-part="words"]')?.textContent ?? "";
         // Each check names the answer it read, so a failure says which of the two it was.
         expect({ answer, title }).toEqual({
           answer,

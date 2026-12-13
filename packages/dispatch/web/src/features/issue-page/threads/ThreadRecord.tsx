@@ -1,4 +1,4 @@
-import { Button, Row } from "@legion/design";
+import { Button, Row, RowGrid, RowMetadata } from "@legion/design";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { takesText } from "@legion/design/shell/keymap";
 import { placeInView } from "@legion/design/shell/readers-place";
@@ -302,9 +302,13 @@ export function OpenedRecord({
       ref={article}
     >
       <Row>
-        <h2 className="type-body font-semibold text-text" {...pageChrome}>
-          <KindWords text={threadRow(record, names)} />
-        </h2>
+        <RowGrid>
+          <RowMetadata>
+            <h2 className="type-body font-semibold text-text" {...pageChrome}>
+              <KindWords text={threadRow(record, names)} />
+            </h2>
+          </RowMetadata>
+        </RowGrid>
       </Row>
       {record.onText && record.quote !== undefined ? (
         <blockquote

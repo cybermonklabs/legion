@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/components/Button";
 import { Chip } from "@legion/design/components/Chip";
-import { Row } from "@legion/design/components/Row";
+import { Row, RowGrid, RowMetadata, RowState, RowWords } from "@legion/design/components/Row";
 import {
   TREE_ITEM,
   TreeItem,
@@ -1013,7 +1013,7 @@ function Chips({
             <span {...pageChrome}>
               {state === undefined ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]}
             </span>{" "}
-            <span className="type-meta font-medium" {...authorText}>
+            <span className="type-meta" {...authorText}>
               {state === undefined ? total : counts[state]}
             </span>
           </Chip>
@@ -1351,7 +1351,7 @@ function Check({
           // click then opens the facts and not the earlier results this line opens in place.
           <Button
             aria-expanded={earlierShown}
-            className="dispatch-inline-link mt-1 type-meta font-medium text-text-muted underline decoration-border underline-offset-2"
+            className="dispatch-inline-link mt-1 type-meta font-normal text-text-muted underline decoration-border underline-offset-2"
             data-verification-earlier=""
             onClick={() => setEarlierShown(!earlierShown)}
             onMouseDown={(event) => event.preventDefault()}
@@ -1439,30 +1439,35 @@ function LatestResult({
       data-result-stands={stands ? "" : undefined}
       data-verification-result=""
     >
-      <p className="min-w-0 type-meta text-text-muted [overflow-wrap:anywhere]">
-        {stands ? (
-          <>
+      <RowGrid>
+        <RowState>
+          {stands ? (
             <span className="font-semibold text-text" {...pageChrome}>
               {VERIFICATION_WORDS.stands}
             </span>
-            <span {...pageChrome}> · </span>
-          </>
-        ) : null}
-        <Author actor={result.author} />
-        {result.at === undefined ? null : (
-          <>
-            <span {...pageChrome}> · </span>
-            <span className="whitespace-nowrap" data-node-time="" {...authorText}>
-              {shortDay(result.at)}
-            </span>
-          </>
-        )}
-      </p>
-      {result.text === "" ? null : (
-        <div className="mt-1 min-w-0 type-body break-words text-text" data-node-words="">
-          <RowText markdown={result.text} tabStops tree={result.tree} />
-        </div>
-      )}
+          ) : null}
+        </RowState>
+        <RowMetadata>
+          <p className="min-w-0 type-meta text-text-muted [overflow-wrap:anywhere]">
+            <Author actor={result.author} />
+            {result.at === undefined ? null : (
+              <>
+                <span {...pageChrome}> · </span>
+                <span className="whitespace-nowrap" data-node-time="" {...authorText}>
+                  {shortDay(result.at)}
+                </span>
+              </>
+            )}
+          </p>
+        </RowMetadata>
+        <RowWords>
+          {result.text === "" ? null : (
+            <div className="mt-1 min-w-0 type-body break-words text-text" data-node-words="">
+              <RowText markdown={result.text} tabStops tree={result.tree} />
+            </div>
+          )}
+        </RowWords>
+      </RowGrid>
       {opened ? (
         <div className={RESULT_FACTS} data-node-body="">
           <NodeFacts facts={result.facts.filter((fact) => fact.name !== "commit")} tabStops />
@@ -1578,22 +1583,28 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
       data-verification-row={node.id}
       tabIndex={tabIndex}
     >
-      <p className="type-meta text-text-muted">
-        <span {...pageChrome}>{NODE_TYPE_NAMES[node.type]}</span>
-        <EditedMark at={node.editedAt} marks={NODE_EDITED_MARKS} />
-      </p>
-      <div className="min-w-0 type-prose text-text" data-node-words="">
-        {deleted === null ? (
-          <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
-        ) : (
-          <p className="break-words" {...authorText}>
-            <DeletedLine deleted={deleted} />
+      <RowGrid>
+        <RowMetadata>
+          <p className="type-meta text-text-muted">
+            <span {...pageChrome}>{NODE_TYPE_NAMES[node.type]}</span>
+            <EditedMark at={node.editedAt} marks={NODE_EDITED_MARKS} />
           </p>
-        )}
-      </div>
-      {node.parentLine === undefined ? null : (
-        <NodeParentLine line={node.parentLine} spaced tabStops />
-      )}
+        </RowMetadata>
+        <RowWords>
+          <div className="min-w-0 type-prose text-text" data-node-words="">
+            {deleted === null ? (
+              <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+            ) : (
+              <p className="break-words" {...authorText}>
+                <DeletedLine deleted={deleted} />
+              </p>
+            )}
+          </div>
+          {node.parentLine === undefined ? null : (
+            <NodeParentLine line={node.parentLine} spaced tabStops />
+          )}
+        </RowWords>
+      </RowGrid>
     </Row>
   );
 }

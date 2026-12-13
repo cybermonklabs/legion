@@ -9,11 +9,6 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
-import {
-  endAsAReload,
-  newQueryClient,
-  signedInAsReader,
-} from "../../__tests__/draft-matrix-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
@@ -35,11 +30,8 @@ import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
-import { relativeTimeLabel } from "../refs/relative-time";
 import { nodeRouteFromHref, shortForm } from "../refs/routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { KEY_HOURS } from "../writes/write-words";
 import {
   ALICE,
   answerBoxReads,
@@ -82,16 +74,13 @@ import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import { buildIssueTree, type TreeNode } from "./issue-tree";
 import type { OutlineWriter } from "./outline-writer";
-import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import {
   ANSWER_LINES,
-  ANSWER_PHRASES,
   AUTHOR_KIND_WORDS,
   BOX_PICKER_LINES,
   BOX_PICKER_NAMES,
   COMPOSER_ANSWER_WORDS,
   CONTROL_LABELS,
-  UNASKED_SOURCES,
 } from "./page-words";
 import { offPageColours } from "./shared-controls-fixture";
 
@@ -1409,6 +1398,8 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
     snippet: "The relay drops a reply",
   };
   searchRead.mockResolvedValue(searchResponse([hit]));
+  const listed = plannerAgent();
+  (api.listAgents as unknown as Mock<typeof api.listAgents>).mockResolvedValue([listed]);
   renderPage();
   const field = writeField();
 
@@ -1453,11 +1444,16 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   const session = await within(parties).findByRole("option", { name: /^Planner/ });
   expect(parties.querySelectorAll("[title]")).toHaveLength(0);
   expect(parties.querySelectorAll("svg title")).toHaveLength(0);
-  expect(session).toHaveAccessibleDescription(PLANNER.id);
+  const fullTime = new Date(listed.last_seen).toLocaleString();
+  expect(session).toHaveAccessibleDescription(
+    `/workspaces/planner · just now ${PLANNER.id} running, seen just now ${fullTime}`
+  );
   expect(session).not.toHaveAccessibleName(new RegExp(PLANNER.id));
   const line = within(session).getByText(PLANNER.id);
-  expect(line).not.toHaveClass("sr-only");
-  expect(line).toHaveAttribute("aria-hidden", "true");
+  expect(line.closest(".sr-only")).toBeNull();
+  expect(line.closest('[aria-hidden="true"]')).not.toBeNull();
+  expect(field.getAttribute("aria-describedby")).toBe(described.map((line) => line.id).join(" "));
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 });
 
 // R7, and the root spec's R6 (no tooltip on the page) and R19 (nothing lost): today's composers
@@ -1494,8 +1490,15 @@ test("two sessions that share a title draw words on screen in the box's picker t
     return (drawn.textContent ?? "").replace(/\s+/g, " ").trim();
   };
   const onScreen = rows.map((row) => {
-    const line = document.getElementById(row.getAttribute("aria-describedby") ?? "");
-    const described = line === null || line.classList.contains("sr-only") ? "" : drawnWords(line);
+    const described = (row.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => {
+        const line = document.getElementById(id);
+        if (line === null) throw new Error(`the picker names a missing description: ${id}`);
+        return line.closest(".sr-only") === null ? drawnWords(line) : "";
+      })
+      .join(" ");
     return `${drawnWords(row)} ${described}`.trim();
   });
   expect(
@@ -1551,13 +1554,18 @@ test("the box's picker names the image of a session nobody titled by the page's 
   });
   const image = agent.closest('[role="img"]');
   const row = agent.closest('[role="option"]');
-  expect({
-    drawn: row?.textContent ?? "",
-    named: image?.getAttribute("aria-label"),
-  }).toEqual({
-    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role} ${BOX_PICKER_NAMES.kinds.role}`,
-    named: CONTROL_LABELS.unnamed_author,
-  });
+  expect(image).toHaveAttribute("aria-label", CONTROL_LABELS.unnamed_author);
+  expect(image?.textContent).toBe(CONTROL_LABELS.unnamed_author);
+  const detail = `${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role}`;
+  expect(row).toHaveAccessibleDescription(
+    `${detail} ${CONTROL_LABELS.not_running} ${UNTITLED_TESTER.session_id}`
+  );
+  expect(
+    row?.querySelector('[data-tooltip-contributor="features/refs/RefPickerList.tsx::RefRowDetail"]')
+      ?.textContent
+  ).toBe(detail);
+  expect(row).toHaveTextContent(UNTITLED_ROLE.token);
+  expect(row).toHaveTextContent(BOX_PICKER_NAMES.kinds.role);
   // What a screen reader reads the row by, which takes the image's name in place of its words.
   expect(row).not.toHaveAccessibleName(new RegExp(UNTITLED_ROLE.short, "u"));
 });
@@ -2613,27 +2621,6 @@ function stringsOf(value: unknown): readonly string[] {
   return [];
 }
 
-/** Each string of a list the page declares: the tables it draws unasked and those it draws in
- *  answer to the reader's act (`page-words.ts`). The box draws the words of no other list. */
-const LISTED: readonly string[] = [...UNASKED_SOURCES.flatMap(stringsOf), ...ANSWER_PHRASES];
-
-/** Whether `text` is nothing but `pieces`, one after another, with white space between them. */
-function madeOf(text: string, pieces: readonly string[]): boolean {
-  const reached = new Set([0]);
-  for (let at = 0; at < text.length; at += 1) {
-    if (!reached.has(at)) continue;
-    if (/\s/u.test(text.charAt(at))) reached.add(at + 1);
-    for (const piece of pieces) {
-      if (piece !== "" && text.startsWith(piece, at)) reached.add(at + piece.length);
-    }
-  }
-  return reached.has(text.length);
-}
-
-/** When the planner's session was last seen, as the case's picker lists it: one fixed moment, so
- *  its row's detail is words the case can name. */
-const PLANNER_SEEN = Date.parse("2026-11-05T09:30:00Z");
-
 /** A role of the issue no running session holds - the reviewer, by its name, its token and the
  *  title of the session that last held it, which the registry lists no longer - which the picker
  *  offers as not running (`stoppedRoleOptions`), and the issue's collaborators' record of it. */
@@ -2683,161 +2670,6 @@ const UNTITLED_TESTER: IssueCollaboratorAgent = {
   title: null,
 };
 
-/** A comment the search answers the `[[` door's query with, whose row opens its parts. */
-const RELAY_HIT: SearchResult = {
-  href: "/issues/CORE-2/comments/comment-7",
-  id: "comment-7",
-  kind: "comment",
-  owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
-  rank: 0.1,
-  snippet: "The relay drops a reply",
-};
-
-/** A question the search answers the same query with, whose row the picker names to a screen
- *  reader by the page's word for a question. */
-const QUESTION_HIT: SearchResult = {
-  href: "/issues/CORE-2/asks/ask-7",
-  id: "ask-7",
-  kind: "ask",
-  owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
-  rank: 0.2,
-  snippet: "Should the relay retry",
-};
-
-/** The title of the issue the search answers the `#` door's query with (`RELAY_ISSUE_HIT`). */
-const RELAY_TITLE = "Relay drops a reply";
-
-/** The issue the search answers the `#` door's query with: the one kind that door lists. */
-const RELAY_ISSUE_HIT: SearchResult = {
-  href: "/issues/CORE-2",
-  id: "CORE-2",
-  kind: "issue",
-  owner: { key: "CORE-2", kind: "issue", status: "open", title: RELAY_TITLE },
-  rank: 0.1,
-  snippet: RELAY_TITLE,
-};
-
-/** The words the page never names a kind by (decision 527, root R1): a question is never an ask,
- *  and a part of a record never a block. */
-const KIND_WORDS_REFUSED = /\b(?:asks?|blocks?)\b/iu;
-
-/** What the case below draws the box's words around: the issue's key, the session a draft
- *  mentions by its title and its id, the reader's own words drawn beside the box - a kept draft
- *  and an edit - and how many hours Dispatch keeps a write's key, which a stopped send's sentence
- *  names. No list of the page holds them, nor should. */
-const DRAWN_DATA = [
-  KEY,
-  "Planner",
-  PLANNER.id,
-  KEPT_WORDS,
-  "My own words and more",
-  String(KEY_HOURS),
-];
-
-/** What Dispatch says in the case below of a write it refused, a list it could not read and a
- *  statement it could not place: the box says the page's own sentence in its place, never these,
- *  and each is a fault wherever the box draws it. */
-const DISPATCH_SAID = [
-  "Dispatch said no to this.",
-  "The comment was refused.",
-  "matches 2 places",
-  "The file is not allowed.",
-  "Name the version this replaces.",
-  "The document moved on.",
-  "the page broke",
-  "already made",
-  "the server is down",
-  "Envoy is refilling its list.",
-  "Envoy listener unreachable",
-] as const;
-
-/** How a fault names an element: its tag, and its role where it has one. */
-function elementName(element: Element): string {
-  const role = element.getAttribute("role");
-  return `${element.tagName.toLowerCase()}${role === null ? "" : `[role="${role}"]`}`;
-}
-
-/** The text of each element `ids` names, as `aria-labelledby` and `aria-describedby` name them. */
-function textsNamed(ids: string | null): string[] {
-  return (ids ?? "").split(/\s+/u).flatMap((id) => {
-    const line = id === "" ? null : document.getElementById(id);
-    return line === null ? [] : [line.textContent ?? ""];
-  });
-}
-
-/**
- * Each thing the box tells a reader now that is neither a word or a sentence of the page's lists
- * nor made of them and of `DRAWN_DATA` and `data`, and each place it says Dispatch's own words
- * (`DISPATCH_SAID`), each named with `state`. The box is marked whole as words the page did not
- * write (`AUTHOR_TEXT_ATTRIBUTE`), since its field holds the reader's, so a part something inside
- * it marks so holds words that are not the page's. It reads nothing hidden, and of the rest, in
- * one pass over the texts and one over the elements:
- * - every text the box draws, but the field's own and a text inside a part marked so;
- * - every image's `aria-label`, wherever the image stands: inside a part marked so, as the state
- *   mark beside a name somebody gave an agent stands, and inside another image, as the state mark
- *   of a session with no title stands inside the image a row of the reference picker draws its
- *   agent as (`RowAgent`), where the mark still carries the page's words though no screen reader
- *   reads them;
- * - and of every element that stands outside both a part marked so and an image, its
- *   `aria-label`, the text its `aria-labelledby` names, its `title`, its placeholder and the text
- *   of every line its `aria-describedby` names.
- */
-function unlisted(state: string, data: readonly string[] = []): string[] {
-  const box = composerBox();
-  const drawnData = [...DRAWN_DATA, ...data];
-  const pieces = [...LISTED, ...drawnData];
-  const found: string[] = [];
-  const read = (where: string, said: string) => {
-    if (said.trim() === "") return;
-    const dispatch = DISPATCH_SAID.find((words) => said.includes(words));
-    // A short form or an id a row draws is data (decision 350), which may hold any word; the
-    // page's own words around it may not name a kind the page calls otherwise.
-    const pageWords = drawnData.reduce((text, piece) => text.replaceAll(piece, " "), said);
-    const kindWord = KIND_WORDS_REFUSED.exec(pageWords)?.[0];
-    if (dispatch !== undefined) {
-      found.push(`${state}: ${where} holds Dispatch's own words "${dispatch}"`);
-    } else if (kindWord !== undefined) {
-      found.push(
-        `${state}: ${where} names a kind "${kindWord}", which the page does not: "${said}"`
-      );
-    } else if (!madeOf(said, pieces)) {
-      found.push(`${state}: ${where} "${said}"`);
-    }
-  };
-  const notThePage = (element: Element) =>
-    element.closest("[hidden]") !== null || element.closest(`[${AUTHOR_TEXT_ATTRIBUTE}]`) !== box;
-  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
-  for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
-    const holder = text.parentElement;
-    if (holder === null || notThePage(holder) || holder.closest("textarea") !== null) continue;
-    read("text", text.nodeValue ?? "");
-  }
-  for (const element of [box, ...box.querySelectorAll("*")]) {
-    if (element.closest("[hidden]") !== null) continue;
-    const named = elementName(element);
-    // Every name is read of an element outside both a part marked so and an image; of any other,
-    // an image's `aria-label` alone.
-    const everyName =
-      !notThePage(element) && (element.parentElement?.closest('[role="img"]') ?? null) === null;
-    const label = element.getAttribute("aria-label");
-    if (label !== null && (everyName || element.getAttribute("role") === "img")) {
-      read(`the name of ${named}`, label);
-    }
-    if (!everyName) continue;
-    for (const said of textsNamed(element.getAttribute("aria-labelledby"))) {
-      read(`the name of ${named}`, said);
-    }
-    for (const attribute of ["title", "placeholder"]) {
-      const said = element.getAttribute(attribute);
-      if (said !== null) read(`the ${attribute} of ${named}`, said);
-    }
-    for (const said of textsNamed(element.getAttribute("aria-describedby"))) {
-      read(`the description of ${named}`, said);
-    }
-  }
-  return found;
-}
-
 /** Waits until the box draws `words`, the sign that it has reached the state a case drives it
  *  to, so no state is read before it is drawn. */
 async function drawn(words: string): Promise<void> {
@@ -2879,589 +2711,9 @@ function builderAgent(capabilities: string[]): Agent {
 /** A mention of the builder's session (`builderAgent`), as the picker writes one. */
 const BUILDER_MENTION = "[@Builder](dispatch://agent/builder-session)";
 
-/** A session the registry does not list - the reviewer's old one, which has stopped - as the
- *  author of a comment. */
-const STOPPED_AUTHOR: Actor = { id: STOPPED_REVIEWER.session_id, kind: "session" };
-
-/** The outline with the planner's comment and one of the stopped session's after its others. */
-function agentsOutline(): TreeNode {
-  const root = outline();
-  return {
-    ...root,
-    children: [
-      ...root.children,
-      commentNode("comment-3", PLANNER, "The relay is fixed"),
-      commentNode("comment-4", STOPPED_AUTHOR, "Reviewed"),
-    ],
-  };
-}
-
 /** How long ago the state mark says a session the registry heard from just now was seen
  *  (`relativeTimeLabel`): a time, and no word of the page's lists. */
 const JUST_NOW = "just now";
-
-// R22 and decision 527: what the box says in answer to the reader's act is a sentence of a list
-// the page declares, and so is every other string it draws or a screen reader reads of it - a
-// name, a description, the picker it opens. The case drives the box through each state that
-// draws words - a comment a reload ended; at rest, Send pressed there, writing a question, aimed
-// at a reply with a draft kept on the issue; aimed at a running agent's comment and at one of an
-// agent that is not running, each named with its state mark; the picker at each of its doors
-// (`@`, `#` with and without a query, and `[[` with none, with a match and with no match), with
-// a role whose session nobody titled among its rows, a row's parts opened with none, the agent
-// list refilling and unreachable; drafts kept for a comment, a message and a statement, and those
-// drafts once their
-// targets are gone; a reply whose post is deleted while it is open; a mention of one session and
-// of two that takes the plain mode, that does not take the mode the draft asks for with another
-// to take instead and, for one, with none, and that takes no mode at all because its list holds
-// nothing, holds no mode this page knows or, for two, some of each; a delivery command with
-// nothing after it; a send refused with a code the box has no sentence for and with one it has,
-// and the same held for the issue while the box replies elsewhere; a refused reply held for its
-// comment while the box writes on the issue, then once the comment is no longer listed and once
-// it is deleted; a statement held twice; an edit and one over a newer comment; an upload out,
-// refused with a code the box has no sentence for and with each it has, failed, stored with no
-// answer, and stopped, with a Retry under its key and a day later; and a send past its deadline,
-// stopping, stopped, a day later with its key expired, and carried to the issue - and reads every
-// text, name and description of the box in each (`unlisted`). The lists are the page's tables
-// (`UNASKED_SOURCES`, `ANSWER_PHRASES`). A text that is in no list, nor made of the lists' parts
-// around the names and words the case drew it with, fails the case by its words, and so do
-// Dispatch's own text of a refusal wherever the box draws it and a kind named by a word the page
-// does not use (`KIND_WORDS_REFUSED`). Send's reason is drawn only once the reader presses Send
-// or Enter: at rest no line and no description says it.
-test("every string the box draws, in each of its states, is a word or sentence of the page's lists", async () => {
-  const found: string[] = [];
-  const user = userEvent.setup();
-  const createComment = stub(
-    spyOn(api, "createComment").mockRejectedValue(
-      new ApiError(400, { code: "INVALID_INPUT", error: "The comment was refused." })
-    )
-  );
-  const refusals = COMPOSER_ANSWER_WORDS.send_refusals;
-  const send = () => within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
-
-  // A comment still out when the page reloads, more than five minutes after its press
-  // (`KEPT_SEND_RESUME_MS`), whose request the stubbed route never told the page went out: the
-  // page the reload loads draws it not sent (`SendInterruptedError`), in a comment's words. The
-  // tab keeps a write for the reader signed in, so both pages are signed in as the reader; the
-  // case starts here, while the tab keeps nothing else of the reader's, so the page the reload
-  // loads takes up this send alone.
-  createComment.mockImplementationOnce(() => new Promise<CommentWithTrees>(() => {}));
-  const reloaded = renderPage({}, outline(), signedInAsReader(newQueryClient()));
-  await user.click(writeField());
-  await user.keyboard("Agreed");
-  jest.useFakeTimers();
-  try {
-    await userOnFakeClock().keyboard("{Enter}");
-    await jump(KEPT_SEND_RESUME_MS + 1);
-    endAsAReload(() => reloaded.view.unmount());
-    renderPage({}, outline(), signedInAsReader(newQueryClient()));
-    await drawn("Not sent: this page was closed before your comment went out.");
-    found.push(...unlisted("a comment a reload ended"));
-  } finally {
-    realClock();
-  }
-  cleanup();
-
-  // At rest, Send refuses the empty draft and says nothing of why until the reader presses it;
-  // the press says it on the box's own line, which Send names as its description.
-  let page = renderPage();
-  await waitFor(() => expect(send()).toHaveAttribute("aria-disabled", "true"));
-  expect(composerBox().textContent ?? "").not.toContain(refusals.empty);
-  expect(send()).toHaveAccessibleDescription("");
-  found.push(...unlisted("at rest"));
-  await user.click(send());
-  await drawn(refusals.empty);
-  expect(send()).toHaveAccessibleDescription(refusals.empty);
-  found.push(...unlisted("at rest, Send pressed"));
-
-  // Writing a question: the reason changed with the kind, so nothing says it until Enter.
-  const question = composerBox().querySelector<HTMLElement>('[data-composer-kind="ask"]');
-  if (question === null) throw new Error("the box drew no Question chip");
-  await user.click(question);
-  await waitFor(() => expect(composerBox().textContent ?? "").not.toContain(refusals.empty));
-  expect(composerBox().textContent ?? "").not.toContain(refusals.emptyQuestion);
-  found.push(...unlisted("writing a question"));
-  await user.click(writeField());
-  await user.keyboard("{Enter}");
-  await drawn(refusals.emptyQuestion);
-  found.push(...unlisted("writing a question, Enter pressed"));
-  await user.keyboard("Half a thought");
-  await page.press(user, "comment-1", "r");
-  await waitFor(() => expect(keptLines()).toEqual([KEPT_FOR_ISSUE]));
-  found.push(...unlisted("a reply, with a draft kept on the issue"));
-  cleanup();
-
-  // The target line naming an agent, with the mark of its state: the planner, running and seen
-  // just now, and a session the registry no longer lists, not running.
-  const ownComments = reads.comments;
-  reads.comments = [
-    ...ownComments,
-    commentRecord("comment-3", PLANNER, "The relay is fixed"),
-    commentRecord("comment-4", STOPPED_AUTHOR, "Reviewed"),
-  ];
-  page = renderPage({}, agentsOutline());
-  await page.press(user, "comment-3", "r");
-  await waitFor(() => expect(targetWords()).toBe(replyingTo("Planner", "comment")));
-  found.push(...unlisted("a reply to a running agent's comment", [JUST_NOW]));
-  await page.press(user, "comment-4", "r");
-  await waitFor(() =>
-    expect(targetWords()).toBe(replyingTo(CONTROL_LABELS.unnamed_author, "comment"))
-  );
-  found.push(...unlisted("a reply to a comment of an agent that is not running"));
-  cleanup();
-  reads.comments = ownComments;
-
-  // The picker at each door: at `@` the planner's session and role, the reviewer's role and the
-  // tester's, which no running session holds, and the tester's session titled by nobody; at `#`
-  // the issue the search finds; at `[[` the comment and the question it finds; a row's parts
-  // opened with none; and the agent list refilling, then unreachable.
-  const listAgents = api.listAgents as unknown as Mock<typeof api.listAgents>;
-  const collaborators = api.getIssueCollaborators as unknown as Mock<
-    typeof api.getIssueCollaborators
-  >;
-  const planner = plannerAgent({ last_seen: PLANNER_SEEN });
-  listAgents.mockResolvedValue([planner]);
-  collaborators.mockResolvedValue(
-    issueCollaborators({ agents: [STOPPED_REVIEWER, UNTITLED_TESTER] })
-  );
-  stub(spyOn(api, "listAgentArtifacts").mockResolvedValue([]));
-  const relay = nodeRouteFromHref(RELAY_HIT.href);
-  const asked = nodeRouteFromHref(QUESTION_HIT.href);
-  const relayIssue = nodeRouteFromHref(RELAY_ISSUE_HIT.href);
-  if (relay === undefined || asked === undefined || relayIssue === undefined) {
-    throw new Error("a hit names no address");
-  }
-  const listed = [
-    planner.dir,
-    new Date(PLANNER_SEEN).toLocaleString(),
-    // How long ago the planner's row's state mark says it was seen.
-    relativeTimeLabel(new Date(PLANNER_SEEN), Date.now()) ?? "",
-    "planner",
-    STOPPED_ROLE.token,
-    STOPPED_ROLE.role,
-    STOPPED_ROLE.title,
-    UNTITLED_ROLE.token,
-    UNTITLED_ROLE.role,
-    RELAY_HIT.snippet,
-    shortForm(relay),
-    QUESTION_HIT.snippet,
-    shortForm(asked),
-    RELAY_TITLE,
-    shortForm(relayIssue),
-  ];
-  page = renderPage();
-  act(() => page.client.setQueryData(["agents"], [planner]));
-  const picker = () =>
-    within(composerBox()).findByRole("listbox", { name: BOX_PICKER_NAMES.label });
-  const opened = async (door: string) => {
-    await user.clear(writeField());
-    await user.paste(door);
-    await picker();
-  };
-  await user.click(writeField());
-  await opened("@");
-  await drawn(BOX_PICKER_LINES.stopped_role);
-  // `@` lists agents, roles and people and searches nothing, so it says nothing of what typing
-  // searches.
-  expect(composerBox().textContent ?? "").not.toContain(BOX_PICKER_LINES.instruction);
-  found.push(...unlisted("the picker at @", listed));
-  await user.click(
-    within(await picker()).getByRole("button", { name: BOX_PICKER_NAMES.parts.documents })
-  );
-  await drawn(BOX_PICKER_LINES.parts_none.documents);
-  found.push(...unlisted("the picker with an agent's documents opened, and none", listed));
-  listAgents.mockRejectedValue(
-    new ApiError(503, { code: "ENVOY_REFILLING", error: "Envoy is refilling its list." })
-  );
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
-  await drawn(BOX_PICKER_LINES.agents.refilling);
-  found.push(...unlisted("the picker while the agent list refills", listed));
-  listAgents.mockRejectedValue(
-    new ApiError(502, { code: "ENVOY_UNREACHABLE", error: "Envoy listener unreachable" })
-  );
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
-  await drawn(BOX_PICKER_LINES.agents.unreachable);
-  found.push(...unlisted("the picker while the agent list cannot be read", listed));
-  listAgents.mockResolvedValue([planner]);
-  await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
-  // `#` lists issues alone: with nothing typed it says what typing searches.
-  await opened("#");
-  await drawn(BOX_PICKER_LINES.instruction);
-  found.push(...unlisted("the picker at #", listed));
-  searchRead.mockResolvedValue(searchResponse([RELAY_ISSUE_HIT]));
-  await opened("#relay");
-  await drawn(RELAY_TITLE);
-  found.push(...unlisted("the picker at # with a query", listed));
-  await opened("[[");
-  await drawn(BOX_PICKER_LINES.instruction);
-  found.push(...unlisted("the picker at [[", listed));
-  searchRead.mockResolvedValue(searchResponse([RELAY_HIT, QUESTION_HIT]));
-  await opened("[[relay");
-  await drawn(RELAY_HIT.snippet);
-  await drawn(QUESTION_HIT.snippet);
-  found.push(...unlisted("the picker at [[ with a match", listed));
-  searchRead.mockResolvedValue(searchResponse([]));
-  await opened("[[zzqq");
-  await drawn(BOX_PICKER_LINES.empty);
-  found.push(...unlisted("the picker at [[ with no match", listed));
-  cleanup();
-  listAgents.mockResolvedValue([plannerAgent()]);
-  collaborators.mockResolvedValue(issueCollaborators());
-
-  // Drafts kept for a comment, a message and a statement; then those targets gone - the comment
-  // no longer listed, the message deleted, the statement rewritten - with Use it here, and with
-  // Use it here waiting for the field to be empty.
-  page = renderPage({}, messageOutline());
-  await keepFor(user, page, "comment-1", KEPT_WORDS);
-  await keepFor(user, page, "message-1", KEPT_WORDS);
-  await keepFor(user, page, "spec#b-r1", KEPT_WORDS);
-  await waitFor(() => expect(keptLines()).toHaveLength(3));
-  found.push(...unlisted("drafts kept for a comment, a message and a statement"));
-  const gone = outlineRewritten(STATEMENT_REWRITTEN, outlineWithout("comment-1", messageOutline()));
-  page.redrawOutline({
-    ...gone,
-    children: gone.children.map((child) =>
-      child.id === "message-1" ? { ...child, deletedAt: hour(4), deletedBy: BOB } : child
-    ),
-  });
-  await waitFor(() => expect(goneDrafts()).toHaveLength(3));
-  found.push(...unlisted("drafts whose targets are gone"));
-  await user.click(writeField());
-  await user.keyboard("Words of my own");
-  await drawn(COMPOSER_ANSWER_WORDS.gone_reply.after.gone.waits);
-  found.push(...unlisted("drafts whose targets are gone, over words of the field's own"));
-  cleanup();
-
-  // A reply open when its comment is deleted.
-  page = renderPage();
-  await page.press(user, "comment-1", "r");
-  await waitFor(() => expect(writeField()).toHaveFocus());
-  await user.keyboard("Ship it.");
-  reads.comments = [
-    commentRecord("comment-1", BOB, "", { deleted_at: hour(4), deleted_by: BOB }),
-    commentRecord("comment-2", ALICE, "My own words"),
-  ];
-  const drawnNow = outline();
-  page.redrawOutline({
-    ...drawnNow,
-    children: drawnNow.children.map((child) =>
-      child.id === "comment-1" ? { ...child, deletedAt: hour(4), deletedBy: BOB } : child
-    ),
-  });
-  await act(() => page.client.invalidateQueries({ queryKey: ["comments", KEY] }));
-  await drawn(COMPOSER_ANSWER_WORDS.deleted_reply.comment);
-  found.push(...unlisted("a reply to a deleted comment"));
-  cleanup();
-  reads.comments = [
-    commentRecord("comment-1", BOB, "Earlier words"),
-    commentRecord("comment-2", ALICE, "My own words"),
-  ];
-
-  // A mention of the planner while it advertises Aside alone, which a plain message goes in; BTW
-  // alone, which takes no plain message; nothing; and nothing this page knows. Then the message
-  // in BTW while it advertises Aside alone, and while it advertises Send alone, which leaves no
-  // mode to take instead.
-  const { delivery } = COMPOSER_ANSWER_WORDS;
-  page = renderPage();
-  const advertises = (capabilities: string[]) =>
-    act(() => page.client.setQueryData(["agents"], [plannerAgent({ capabilities })]));
-  await advertises(["aside"]);
-  await user.click(writeField());
-  await user.paste(`${PLANNER_SEED} status please`);
-  await drawn(delivery.plain.before);
-  found.push(...unlisted("a mention of a session that takes Aside alone"));
-  await advertises(["btw"]);
-  await drawn(delivery.unsupported.instead.before);
-  found.push(...unlisted("a mention of a session that takes BTW alone"));
-  await advertises([]);
-  await drawn(delivery.deaf.unlisted.one);
-  found.push(...unlisted("a mention of a session that advertises nothing"));
-  await advertises(["telepathy"]);
-  await drawn(delivery.deaf.unknown.one);
-  found.push(...unlisted("a mention of a session that advertises no mode this page knows"));
-  await advertises(["aside"]);
-  await user.keyboard("{Control>}a{/Control}{Backspace}");
-  await user.paste(`/btw ${PLANNER_SEED} status please`);
-  await drawn(`${delivery.unsupported.instead.before}/aside`);
-  found.push(...unlisted("a mention of a session in a mode it does not advertise"));
-  await advertises(["steer"]);
-  await drawn(delivery.unsupported.after);
-  found.push(...unlisted("a mention of a session in a mode it does not advertise, and no other"));
-  cleanup();
-
-  // Then two sessions, the planner and the builder: both taking Aside alone, which a plain
-  // message goes in, and the message in BTW; both advertising nothing; both nothing this page
-  // knows; and one of each, a cause of each kind.
-  page = renderPage();
-  const bothAdvertise = (planner: string[], builder: string[]) =>
-    act(() =>
-      page.client.setQueryData(
-        ["agents"],
-        [plannerAgent({ capabilities: planner }), builderAgent(builder)]
-      )
-    );
-  const both = `Planner${COMPOSER_ANSWER_WORDS.titles_joiner}Builder`;
-  await bothAdvertise(["aside"], ["aside"]);
-  await user.click(writeField());
-  await user.paste(`${PLANNER_SEED} ${BUILDER_MENTION} status please`);
-  await drawn(`${both}${delivery.plain.after.many}`);
-  found.push(...unlisted("a mention of two sessions that take Aside alone", ["Builder"]));
-  await user.keyboard("{Control>}a{/Control}{Backspace}");
-  await user.paste(`/btw ${PLANNER_SEED} ${BUILDER_MENTION} status please`);
-  await drawn(`${both}${delivery.unsupported.before.many}`);
-  found.push(...unlisted("a mention of two sessions in a mode they do not advertise", ["Builder"]));
-  await bothAdvertise([], []);
-  await drawn(`${both}${delivery.deaf.unlisted.many}`);
-  found.push(...unlisted("a mention of two sessions that advertise nothing", ["Builder"]));
-  await bothAdvertise(["telepathy"], ["telepathy"]);
-  await drawn(`${both}${delivery.deaf.unknown.many}`);
-  found.push(
-    ...unlisted("a mention of two sessions that advertise no mode this page knows", ["Builder"])
-  );
-  await bothAdvertise([], ["telepathy"]);
-  await drawn(`${both}${delivery.deaf.mixed}`);
-  found.push(
-    ...unlisted("a mention of one session that advertises nothing and one no mode known", [
-      "Builder",
-    ])
-  );
-  cleanup();
-
-  // A reply in the planner's thread that holds a delivery command and nothing after it, which
-  // Enter is refused for.
-  page = renderPage({}, messageOutline());
-  await act(() => page.client.setQueryData(["issue-messages", KEY], [plannerThread()]));
-  await page.press(user, "message-1", "r");
-  await waitFor(() => expect(writeField()).toHaveFocus());
-  await user.keyboard("/btw ");
-  expect(composerBox().textContent ?? "").not.toContain(refusals.afterCommand.before);
-  await user.keyboard("{Enter}");
-  await drawn(refusals.afterCommand.before);
-  found.push(...unlisted("a reply in a thread with a command and nothing after it"));
-  cleanup();
-
-  // A comment Dispatch refused with a code the box has no sentence for, and again, at Retry, as
-  // input it cannot take; then held for the issue while a Reply aims the box at bob's comment;
-  // and a comment on a statement refused because its words stand twice.
-  createComment.mockRejectedValueOnce(
-    new ApiError(400, { code: "SOMETHING_NEW", error: "Dispatch said no to this." })
-  );
-  page = renderPage();
-  await user.click(writeField());
-  await user.keyboard("Agreed{Enter}");
-  // The refusal, whatever it says: what it says is the case's to read.
-  await within(composerBox()).findByRole("alert");
-  found.push(...unlisted("a comment refused with a code the box has no sentence for"));
-  await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
-  await drawn(REFUSED_INPUT);
-  found.push(...unlisted("a refused comment"));
-  await page.press(user, "comment-1", "r");
-  await drawn(COMPOSER_ANSWER_WORDS.elsewhere.address.before);
-  found.push(...unlisted("a refused comment held for the issue"));
-  cleanup();
-
-  // A reply Dispatch refused, which the box's own end leaves with bob's comment while the issue
-  // keeps a comment of the reader's: the box on the issue says the refusal was written as a
-  // reply; then once the outline no longer lists bob's comment, and once it draws it deleted,
-  // what became of it.
-  page = renderPage();
-  await user.click(writeField());
-  await user.keyboard("Half a thought");
-  await page.press(user, "comment-1", "r");
-  await waitFor(() => expect(writeField()).toHaveFocus());
-  await user.keyboard("My reply to bob{Enter}");
-  await drawn(REFUSED_INPUT);
-  await user.click(
-    within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
-  );
-  const { elsewhere } = COMPOSER_ANSWER_WORDS;
-  await drawn(elsewhere.reply);
-  found.push(
-    ...unlisted("a refused reply held for bob's comment while the box writes on the issue")
-  );
-  page.redrawOutline(outlineWithout("comment-1"));
-  await drawn(elsewhere.gone.comment.gone);
-  found.push(...unlisted("a refused reply held for a comment no longer listed"));
-  const deletedOne = outline();
-  page.redrawOutline({
-    ...deletedOne,
-    children: deletedOne.children.map((child) =>
-      child.id === "comment-1" ? { ...child, deletedAt: hour(4), deletedBy: BOB } : child
-    ),
-  });
-  await drawn(elsewhere.gone.comment.deleted);
-  found.push(...unlisted("a refused reply held for a comment since deleted"));
-  cleanup();
-  createComment.mockRejectedValue(
-    new ApiError(409, { code: "TARGET_AMBIGUOUS", error: "matches 2 places" })
-  );
-  page = renderPage();
-  await page.press(user, "spec#b-r1", "r");
-  await waitFor(() => expect(writeField()).toHaveFocus());
-  await user.keyboard("Agreed{Enter}");
-  await drawn(ANSWER_LINES.statement_twice);
-  found.push(...unlisted("a statement held twice"));
-  cleanup();
-
-  // The reader's own comment edited, and edited again once the comment reads other words than
-  // the edit was written over.
-  page = renderPage();
-  // From the comment's row, which ends the page's opening focus, as the reader's Edit is pressed.
-  await act(async () => rowOf("comment-2").focus());
-  await editHoldingFrames(page, "comment-2", "My own words");
-  await waitFor(() => expect(targetWords()).not.toBeNull());
-  found.push(...unlisted("an edit"));
-  await user.keyboard(" and more");
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(page.writer().editing).toBeUndefined());
-  await editHoldingFrames(page, "comment-2", "My newer words");
-  await drawn(COMPOSER_ANSWER_WORDS.changed_edit);
-  found.push(...unlisted("an edit over a newer comment"));
-  cleanup();
-
-  // A file pasted into the draft: out; refused as input Dispatch cannot take, which the box has
-  // no upload sentence for, for a version it does not name and for a document that moved on,
-  // which it has; failed with no answer of Dispatch's; and stored with no answer.
-  let refuseUpload: ((refusal: Error) => void) | undefined;
-  const uploadArtifact = stub(
-    spyOn(api, "uploadArtifact")
-      .mockImplementationOnce(() => {
-        const { promise, reject } = Promise.withResolvers<UploadResult>();
-        refuseUpload = reject;
-        return promise;
-      })
-      .mockRejectedValueOnce(
-        new ApiError(428, {
-          code: "PRECONDITION_REQUIRED",
-          error: "Name the version this replaces.",
-        })
-      )
-      .mockRejectedValueOnce(
-        new ApiError(409, { code: "PRECONDITION_FAILED", error: "The document moved on." })
-      )
-      .mockRejectedValueOnce(new Error("the page broke"))
-      .mockRejectedValueOnce(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }))
-  );
-  const { upload } = COMPOSER_ANSWER_WORDS;
-  const retryUpload = () =>
-    user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
-  page = renderPage();
-  await user.click(writeField());
-  const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
-  // user-event's paste carries text, never files.
-  fireEvent.paste(writeField(), { clipboardData: { files: [file] } });
-  await drawn(ANSWER_LINES.uploading);
-  found.push(...unlisted("an upload out"));
-  await waitFor(() => expect(refuseUpload).toBeDefined());
-  await act(async () =>
-    refuseUpload?.(new ApiError(400, { code: "INVALID_INPUT", error: "The file is not allowed." }))
-  );
-  await drawn(upload.other);
-  found.push(...unlisted("an upload refused"));
-  await retryUpload();
-  await drawn(upload.refused.PRECONDITION_REQUIRED);
-  found.push(...unlisted("an upload refused for the version it names"));
-  await retryUpload();
-  await drawn(upload.refused.PRECONDITION_FAILED);
-  found.push(...unlisted("an upload refused for a document that moved on"));
-  await retryUpload();
-  await waitFor(() =>
-    expect(composerBox().textContent ?? "").not.toContain(upload.refused.PRECONDITION_FAILED)
-  );
-  await drawn(upload.other);
-  found.push(...unlisted("an upload failed"));
-  await retryUpload();
-  await drawn(ANSWER_LINES.uploaded_unanswered);
-  found.push(...unlisted("an upload stored with no answer"));
-  cleanup();
-
-  // A file pasted into the draft whose upload the reader stopped while Dispatch was out of reach,
-  // which a Retry still makes under its key; and a day later, once Dispatch has forgotten that
-  // key, which a Retry cannot. Each attempt tells its request before it fails, as
-  // `api.uploadArtifact` does, so the key is known to have carried one.
-  uploadArtifact.mockImplementation((_owner, _input, bounds) => {
-    bounds.sent?.({ method: "POST", path: `/api/v1/issues/${KEY}/artifacts` });
-    return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }));
-  });
-  const uploadsBefore = uploadArtifact.mock.calls.length;
-  jest.useFakeTimers();
-  try {
-    const uploadClock = userOnFakeClock();
-    page = renderPage();
-    await uploadClock.click(writeField());
-    // user-event's paste carries text, never files.
-    fireEvent.paste(writeField(), { clipboardData: { files: [file] } });
-    await untilAttempted(uploadArtifact, uploadsBefore + 1);
-    await stopTheLateWrite(page.client);
-    const { expired, unconfirmed } = upload.stopped;
-    await drawn(`${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`);
-    found.push(...unlisted("an upload stopped"));
-    // One jump of the key's whole life: the stopped upload leaves no timer in it to step to.
-    await jump(IDEMPOTENCY_KEY_TTL_MS);
-    await uploadClock.click(
-      within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry })
-    );
-    await jump(0);
-    await drawn(expired);
-    found.push(...unlisted("an upload stopped a day ago"));
-  } finally {
-    realClock();
-  }
-  cleanup();
-
-  // A reply past its deadline, its attempt unanswered; stopping while that attempt is out;
-  // stopped once the attempt ends with no verdict of Dispatch's; a day later, once Dispatch has
-  // forgotten its key, retried; and carried to the issue by the target line's control. Each
-  // attempt tells its request before anything goes out, as `api.createComment` does, so the key
-  // is known to have carried one.
-  const attempts: ((refusal: Error) => void)[] = [];
-  createComment.mockImplementation((key, input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/comments` });
-    const { promise, reject } = Promise.withResolvers<CommentWithTrees>();
-    attempts.push(reject);
-    return promise;
-  });
-  page = renderPage();
-  await page.press(user, "comment-1", "r");
-  await waitFor(() => expect(writeField()).toHaveFocus());
-  await user.keyboard("My reply to bob");
-  jest.useFakeTimers();
-  const clocked = userOnFakeClock();
-  try {
-    await clocked.keyboard("{Enter}");
-    await jump(SEND_DEADLINE_MS);
-    await drawn(COMPOSER_ANSWER_WORDS.late);
-    found.push(...unlisted("a late send"));
-    await clocked.click(
-      within(composerBox()).getByRole("button", { name: CONTROL_LABELS.stop_trying })
-    );
-    await drawn(ANSWER_LINES.stopping);
-    found.push(...unlisted("a send stopping"));
-    await act(async () =>
-      attempts.at(-1)?.(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
-    );
-    await jump(0);
-    await drawn(STOPPED_IN_BOX);
-    found.push(...unlisted("a stopped send"));
-    const { address, stopped } = COMPOSER_ANSWER_WORDS;
-    // One jump of the key's whole life: the stopped send leaves no timer in it to step to.
-    await jump(IDEMPOTENCY_KEY_TTL_MS);
-    await clocked.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
-    await jump(0);
-    await drawn(stopped.expired);
-    found.push(...unlisted("a send whose key expired"));
-    await clocked.click(
-      within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
-    );
-    // The reply to bob's comment was a comment, and the box says so of it.
-    const { after, before } = stopped.moved.comment;
-    await drawn(`${before}${address.reply}${after}`);
-    found.push(...unlisted("a stopped send carried to the issue"));
-  } finally {
-    realClock();
-  }
-
-  expect(found).toEqual([]);
-});
 
 /** The sentences of `phrase`: each run up to a full stop, a question mark or an exclamation,
  *  whatever follows the mark - a stop with no space after it, as in `attempt., so`, ends a

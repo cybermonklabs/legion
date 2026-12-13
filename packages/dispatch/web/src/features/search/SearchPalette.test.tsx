@@ -2153,11 +2153,11 @@ test("a date typed in Updated since narrows the search only once its year is who
     // An engine reports a valid date from the year's first typed digit, as Chromium does with
     // `0002-11-22`. user-event cannot type into a date box's parts, so the value the engine
     // reports is set as it would report it.
-    fireEvent.change(box, { target: { value: "0002-11-22" } });
+    await act(async () => fireEvent.change(box, { target: { value: "0002-11-22" } }));
     expect(screen.getByLabelText("Updated since")).toBe(box);
     expect(screen.queryByRole("button", { name: /^Remove Updated since/ })).toBeNull();
     // The same box once the year's last digit is typed.
-    fireEvent.change(box, { target: { value: "2026-11-22" } });
+    await act(async () => fireEvent.change(box, { target: { value: "2026-11-22" } }));
     await waitFor(() =>
       expect(within(bar()).getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
     );

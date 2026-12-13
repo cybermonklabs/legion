@@ -14,6 +14,10 @@
   `src/fonts/subset-script.ts` reads that script.
 
 - `src/components/`: the Base UI 1.9.0 controls, the seven forms plus `Time` and `Attribution`, `CardHeader` (seven fixed places) and `Row`/`RowGrid`, and their product-neutral support: `focus-place`, `held-press`, `overlay-layer`, `dialog-stack`, `panel-geometry`, `panel-nesting` and the tooltip switch (`surface.tsx`).
+  `Row.tsx` also owns the bounded source-ordered row fragments: one grid allocates disjoint status/action subtracks while each fragment remains a real child in native reading order.
+  Typed action fragments reuse `CardHeader.tsx`'s action renderer and `CopyButton`; a compound actions fragment holds only direct foundation controls.
+  `checks/compound-actions.ts` enforces entry-specific import provenance and native-trigger capability in the UI census, including the single control beneath an optional public foundation `Tooltip`.
+  `action-reservation.ts` shares width-reset geometry reservations: `CardHeader` retains its measured action inline/block size and `RowActions` retains its wrapped block size when a write removes controls.
   `src/dom/` provides zero-React DOM control factories (`createButton`, `createCheckbox`, `createField`, `createMenuList`, `createMenuItem`, `createDialogFrame`, `createModalDialog`) sharing the same recipes for editor and non-React hosts.
   `src/shell/` holds the keyboard registry, roving focus, the viewport anchor and the reader's place; `src/hooks/` holds `useMediaQuery`, `useCloseOnNavigation`, `useFootInset`, `useCopyFeedback`, `useFocusHandOff` and `inputMethodKey`; `src/lib/clipboard.ts` holds the clipboard write.
 
@@ -29,6 +33,8 @@
 
 - `consumer/`: an independent Vite app whose application source (`consumer/src/`) imports only the public entries, with its own `DesignApp` (`design-app.ts`) and tests.
   Its driver (`driver.ts`, started by `run-driver.sh`) builds Dispatch and the consumer, refuses a product module in the consumer's build or in the package's import closure, runs each check, and drives every control family in Chromium; `--faults` plants each fault of `faults.ts` and requires its check to refuse it.
+  The row fixture exercises both the default arrangement and interleaved fragments, native keyboard traversal, clipboard values, conditional actions, retained content and actual fragment/control geometry.
+  Its compound-control rows also exercise searchable version selection, a transparent Tooltip's content lifetime, review-dialog return focus and the tooltip-free facts path.
 
 ## Interfaces
 
@@ -42,6 +48,15 @@
   The app and the controls share one registry, `appKeymap`.
 
 - Tooltip switch: `TooltipsProvider` (`@legion/design/components/surface`) sets whether controls below it may show pointer tooltips through `useTooltips()`, independently of their sheet palette.
+
+- Virtual-option tooltip composition: `VirtualOptionTooltips` (`components/Tooltip.tsx`) shares one Base UI keyboard popup between actual live `Tooltip` callers inside an option reached only through `aria-activedescendant`.
+  It validates the focused input/editor and the actual current option rather than borrowing an ancestor's focus.
+  The active option owns the composed description link; the input/editor's descriptions remain unchanged.
+  Registered caller content supplies the popup facts, with stable caller and mounted-trigger provenance.
+  Individual pointer targets keep their own facts, while opening one excludes the shared keyboard popup and sibling pointer popups.
+  The boundary adds no DOM wrapper or keyboard engine and does not change ordinary tooltip arbitration or tooltip-free surfaces.
+
+- Source-ordered rows: `RowGrid composition="fragments"` adds no separate layout owner or keyboard engine; its track allocation remains in `css/compositions.css`.
 
 - CSS and font: an app imports `@legion/design/css/theme.css` after Tailwind, or the six files one at a time, as Dispatch does.
   `css/base.css` activates `"Dispatch Inter"` on `:root` for every consuming app.

@@ -122,7 +122,7 @@ function BarButton({
     >
       {label}
       <kbd
-        className={`min-w-4 rounded-control px-1 text-center font-mono type-meta font-medium ${selectionBarKey}`}
+        className={`min-w-4 rounded-control px-1 text-center font-mono type-meta ${selectionBarKey}`}
       >
         {hotkey}
       </kbd>

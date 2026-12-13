@@ -1,4 +1,5 @@
 import { Button, Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import {
   TableBody,
   TableCell,
@@ -52,9 +53,9 @@ export interface RevocableColumn<Row> {
   readonly header: string;
 }
 
-function renderCellData(data: RevocableCellData): ReactNode {
+function renderCellData(data: RevocableCellData, tooltips: boolean): ReactNode {
   if (data === null || typeof data === "string") return data;
-  if (data.kind === "timestamp") return <Timestamp at={data.at} />;
+  if (data.kind === "timestamp") return <Timestamp at={data.at} ownStop />;
   if (data.kind === "mono") return <span className="font-mono type-meta">{data.line}</span>;
   return (
     <>
@@ -71,7 +72,13 @@ function renderCellData(data: RevocableCellData): ReactNode {
         }
         return (
           <Tooltip content={detail.tooltip} key={key}>
-            <span className={className}>{detail.line}</span>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: this detail's complete value has no existing focus owner. */}
+            <span
+              className={className}
+              tabIndex={tooltips && detail.tooltip.trim() !== "" ? 0 : undefined}
+            >
+              {detail.line}
+            </span>
           </Tooltip>
         );
       })}
@@ -130,6 +137,7 @@ export function RevocableList<Row>({
    *  of some rows it lists, so the page never offers a button that can only fail. */
   unrevocable?: (row: Row) => string | null;
 }): ReactNode {
+  const tooltips = useTooltips();
   const submitGuard = useSubmitGuard();
   // The list shows a refused revoke itself, under the table.
   const mutation = useKeyedWrite({
@@ -171,7 +179,6 @@ export function RevocableList<Row>({
       {query.isSuccess ? (
         <TableShell
           className="mt-6"
-          // A row's Revoke is its one control, and a row nobody may revoke draws none.
           holdsControls={query.data.some((row) => !unrevocable?.(row))}
           label={heading}
         >
@@ -195,7 +202,7 @@ export function RevocableList<Row>({
                       tone={index === 0 ? "primary" : "secondary"}
                       weight={index === 0 ? "medium" : "normal"}
                     >
-                      {renderCellData(column.cell(row))}
+                      {renderCellData(column.cell(row), tooltips)}
                     </TableCell>
                   ))}
                   <TableCell align="right">
@@ -205,10 +212,10 @@ export function RevocableList<Row>({
                       </span>
                     ) : (
                       <Button
-                        className="min-h-11 type-meta whitespace-nowrap"
+                        className="min-h-11 type-meta font-normal whitespace-nowrap"
                         held={mutation.isPending}
                         onPress={() => press(row)}
-                        variant="danger"
+                        variant="ghost"
                       >
                         Revoke
                       </Button>

@@ -1,8 +1,8 @@
 import type { LegionRole } from "@legion/contracts";
 import { isLegionRole } from "@legion/contracts/legion-roles";
-import { ItemRow } from "@legion/design/components/Row";
+import { ItemRow, RowGrid, RowMetadata, RowState } from "@legion/design/components/Row";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, useId } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type {
@@ -13,7 +13,7 @@ import type {
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
-import { Timestamp } from "../refs/Timestamp";
+import { Timestamp, TimestampFact } from "../refs/Timestamp";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-leaves";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -43,66 +43,65 @@ type CollaboratorRowValue =
   | { readonly kind: "agent"; readonly agent: IssueCollaboratorAgent }
   | { readonly kind: "person"; readonly person: IssueCollaboratorPerson };
 
+/** Who worked the issue and when, then how: the collaborator stands in the row's `who` place
+ *  with the time beside it, and how they worked the issue - or, for Legion's agent, the session
+ *  that replaced it - in its status place. */
 function Row({ value }: { value: CollaboratorRowValue }): ReactNode {
+  const timeFactId = useId();
+  const at =
+    value.kind === "legion"
+      ? value.agent.legion.started_at
+      : value.kind === "agent"
+        ? value.agent.last_at
+        : value.person.last_at;
+  const worked: NonNullable<IssueCollaboratorPerson["reasons"]> =
+    value.kind === "legion"
+      ? []
+      : ((value.kind === "agent" ? value.agent.reasons : value.person.reasons) ?? []);
+  const replacedBy = value.kind === "legion" ? value.agent.legion.replaced_by : null;
   return (
     <li className="min-w-0">
       <ItemRow className="border border-border bg-surface p-3 break-words">
-        <div className="min-w-0 font-medium text-text" data-collaborator="">
-          {value.kind === "person" ? (
-            value.person.login
-          ) : (
-            <AgentName
-              sessionId={value.agent.session_id}
-              storedTitle={value.agent.title ?? undefined}
-            />
-          )}
-        </div>
-        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 type-body text-text-muted">
-          {value.kind === "legion" ? (
-            <>
+        <RowGrid>
+          <RowMetadata className="type-body text-text-muted">
+            <div className="min-w-0 font-medium text-text" data-collaborator="">
+              {value.kind === "person" ? (
+                value.person.login
+              ) : (
+                <AgentName
+                  sessionId={value.agent.session_id}
+                  storedTitle={value.agent.title ?? undefined}
+                />
+              )}
+            </div>
+            {value.kind === "legion" ? (
               <span>
                 <span {...pageChrome}>{CONTROL_LABELS.collaborator_started}</span>{" "}
-                <Timestamp at={value.agent.legion.started_at} />
+                <Timestamp at={value.agent.legion.started_at} describedBy={timeFactId} />
               </span>
-              {value.agent.legion.replaced_by === null ? null : (
-                <span data-replaced-by={value.agent.legion.replaced_by}>
+            ) : at === null ? null : (
+              <Timestamp at={at} describedBy={timeFactId} />
+            )}
+          </RowMetadata>
+          {replacedBy === null && worked.length === 0 ? null : (
+            <RowState className="type-body text-text-muted">
+              {value.kind === "legion" && replacedBy !== null ? (
+                <span data-replaced-by={replacedBy}>
                   <span {...pageChrome}>{CONTROL_LABELS.collaborator_replaced_by}</span>{" "}
-                  <AgentName
-                    inline
-                    sessionId={value.agent.legion.replaced_by}
-                    storedTitle={value.replacementTitle}
-                  />
+                  <AgentName inline sessionId={replacedBy} storedTitle={value.replacementTitle} />
+                </span>
+              ) : null}
+              {worked.length === 0 ? null : (
+                <span {...pageChrome}>
+                  {worked.map((reason) => REASON_WORDS[reason]).join(", ")}
                 </span>
               )}
-            </>
-          ) : value.kind === "agent" ? (
-            <Worked lastAt={value.agent.last_at} reasons={value.agent.reasons} />
-          ) : (
-            <Worked lastAt={value.person.last_at} reasons={value.person.reasons} />
+            </RowState>
           )}
-        </div>
+        </RowGrid>
+        <TimestampFact at={at} id={timeFactId} />
       </ItemRow>
     </li>
-  );
-}
-
-/** How a collaborator worked the issue - `assignee`, `claimed`, `posted`, `answered` - in the
- *  page's words, and when they last did. */
-function Worked({
-  lastAt,
-  reasons,
-}: {
-  lastAt: string | null;
-  reasons: IssueCollaboratorPerson["reasons"];
-}): ReactNode {
-  const worked = reasons ?? [];
-  return (
-    <>
-      {worked.length === 0 ? null : (
-        <span {...pageChrome}>{worked.map((reason) => REASON_WORDS[reason]).join(", ")}</span>
-      )}
-      {lastAt === null ? null : <Timestamp at={lastAt} />}
-    </>
   );
 }
 

@@ -1,4 +1,4 @@
-import { Row } from "@legion/design";
+import { Row, RowGrid, RowWords } from "@legion/design";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import {
   inlineWarningText,
@@ -223,10 +223,14 @@ function ServerPart({
       data-testid="machine-server"
     >
       <Row>
-        <h2 className={`min-w-0 break-words type-body font-semibold ${textPrimaryOnCanvas}`}>
-          {server.socket}
-          {server.showPid ? ` · pid ${server.serverPid}` : ""}
-        </h2>
+        <RowGrid>
+          <RowWords>
+            <h2 className={`min-w-0 break-words type-body font-semibold ${textPrimaryOnCanvas}`}>
+              {server.socket}
+              {server.showPid ? ` · pid ${server.serverPid}` : ""}
+            </h2>
+          </RowWords>
+        </RowGrid>
         <p
           className={`mt-1 type-meta ${textMutedOnCanvas}`}
           data-testid="machine-windows-with-agents"

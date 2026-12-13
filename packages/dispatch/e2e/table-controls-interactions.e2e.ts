@@ -2601,7 +2601,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   // width the reading view's (INFRA-5200), whose head's controls a phone draws under the view's
   // More (#6159's `PhoneReadingView`), outside the pane, which each list's reach opens there
   // (`headControls`).
-  const paneHead = inboxPane(page).or(readingView(page).locator("[data-inbox-more-menu]"));
+  const paneHead = inboxPane(page).or(page.locator("[data-inbox-more-menu]"));
   // The Inbox's two Snoozes. A row's Snooze is in the head of the pane its row opens.
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
   const rowSnooze = listTrigger(paneHead, /^Snooze /);

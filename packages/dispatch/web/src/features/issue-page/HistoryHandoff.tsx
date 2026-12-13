@@ -154,7 +154,7 @@ export function HistoryHandoff({
       <Button
         aria-controls={expanded ? fieldsId : undefined}
         aria-expanded={expanded}
-        className="dispatch-inline-link type-meta font-medium"
+        className="dispatch-inline-link type-meta font-normal"
         onClick={() => onFold(expanded)}
         type="button"
         variant="ghost"

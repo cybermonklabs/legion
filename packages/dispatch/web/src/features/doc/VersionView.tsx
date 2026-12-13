@@ -300,7 +300,7 @@ export function VersionView({
         {createdAt === undefined ? null : (
           <span>
             {" · "}
-            <Timestamp at={createdAt} />
+            <Timestamp at={createdAt} ownStop />
           </span>
         )}
       </h2>

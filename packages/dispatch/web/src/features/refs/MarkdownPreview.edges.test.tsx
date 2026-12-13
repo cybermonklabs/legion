@@ -386,7 +386,7 @@ test("a long ask's unfurl card shows the whole question under its cut title, for
     await waitFor(() =>
       expect(card.querySelector("[data-markdown-preview] strong")).not.toBeNull()
     );
-    expect(card.firstElementChild?.textContent).toEndWith("…");
+    expect(card.querySelector('[data-row-part="words"]')?.textContent).toEndWith("…");
     expect(card.querySelector("[data-markdown-preview]")?.textContent).toEndWith("ships first?");
   } finally {
     view.unmount();

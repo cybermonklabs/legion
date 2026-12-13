@@ -33,7 +33,7 @@ The twelve control families, each entry under `@legion/design/components/` excep
 | Dialogs | `Dialog`, `ConfirmDialog`, `dialog-stack`, and the shared hooks `@legion/design/hooks/useCloseOnNavigation` and `@legion/design/hooks/useMediaQuery` |
 
 `SplitButton` is a shared package control.
-`PeoplePicker` stays in Dispatch, under `DISPATCH_CONTROL` in `packages/dispatch/web/src/components/dispatch-controls.ts`.
+`PeoplePicker` stays in Dispatch.
 `PanelTrigger` also exports its parts, `PanelRoot`, `PanelRootTrigger` and `PanelPopup`, for a trigger that stands inside another composition: a person's name that opens a panel (`PersonValue.disclosure`) is the `PanelRootTrigger` of the `PanelRoot` around its card header.
 `SelectTrigger` fills its field by default; `sizing="content"` keeps an inline picker's width with its displayed value.
 
@@ -48,13 +48,55 @@ With no typed heading, rich children remain direct children of that frame, so a 
 `RowGrid`, `RowFoldControl`, `RowMarkPart`, `RowWords`, `RowState`, `RowMetadata`, `RowActions` and `RowBody` expose those same places for rich outline content through ordinary children.
 The retained `selected` state paints the fill, enclosing hairline and leading rule independently of actual keyboard focus.
 
+For a row whose controls and facts interleave in its native reading order, use `RowGrid composition="fragments"` inside the existing `Row` frame.
+Its direct children are `RowFragment` (`id`, `place`, ordinary `children`) and `RowActionFragment` (`id`, typed `action`, optional `dataAttributes` for its real wrapper).
+Fragment ids are unique within that grid and remain stable across updates.
+There is at most one fragment each for `fold`, `mark`, `words`, `attribution` and `context`, two for `status`, and three for `actions`.
+Conditional children may be absent; another component, DOM wrapper or React fragment cannot stand between the grid and these children.
+The owner rejects an unsupported child, a duplicate id or an excess fragment.
+`RowActionFragment` accepts `CardHeaderAction`, not children or a renderer, and uses the existing header action renderer.
+A compound `RowFragment place="actions"` holds adjacent foundation controls, such as `Button`, `CopyButton`, `SelectTrigger` or `MenuTrigger`, in their native order; the application keeps their state, controllers and dialog bodies.
+`census:ui` refuses any other child there, naming its file and line: a raw element, an application component (even one that draws a `Button`), a status, person or time form, text, a renderer, an extra prop or an opaque registry.
+The public foundation `Tooltip` may decorate one native-forwarding foundation action control there; the census checks both imports and the actual child, even when its content is empty or disabled.
+It permits no intervening fragment or wrapper, additional child, spread prop or renderer slot.
+Keep the original Tooltip around the original control inside the action fragment.
+`keepTrigger` preserves that trigger while content comes and goes; a tooltip-free surface still receives the original child.
+The named `MultiSelect` export from `@legion/design/components/MultiSelect` is a direct searchable action control, but cannot be a Tooltip child because it keeps its native trigger private.
+`CopyButton` and `StepButton` likewise compose their own controls rather than forwarding a Tooltip trigger.
+
+The DOM and native Tab order follow the supplied children.
+The shared stylesheet allocates separate action columns and status rows in their one logical region.
+Below a 900 px frame, identity, status, attribution, actions and context occupy successive lines.
+The caller supplies no fragment position, width or ordering style.
+Environment facts such as a machine, literal directory and roles belong in `context`, which remains visible when a separately retained conversation body is closed.
+Both modes preserve their supplied native order and use the shared row's reserved tracks.
+The ordinary actions place retains its measured wrapped height while controls leave during a write, and remeasures when its row's inline size changes.
+
+Each fragment is a real, direct grid child with `data-row-part`, `data-row-fragment` and its owner-allocated `data-row-fragment-index`.
+A geometry reader checks the common grid owner, unique identities, allocated subtracks, containment and non-overlap before aggregating boxes by place.
+It also checks each field or control against its own fragment and excludes other places from the aggregate region.
+An enclosing union or a marker alone does not establish ownership.
+
+The consumer's `rows` fixture drives both row modes at each browser width in both schemes, including 1024 and 390 px.
+Its compound-control rows also drive the public searchable selector and approval control through stale/current tooltip content, a review dialog and close-return focus.
+The same native controls retain their identity across those content changes, and tooltip-free rows draw their complete approval facts as ordinary context.
+With the consumer build available, `bun packages/design/consumer/driver.ts --check browser` runs that proof.
+Run the same command with `DESIGN_ROW_FRAGMENT_FAULT=copy-outside`, `copy-overlap`, `field-owner` or `field-overlap`, one value per run.
+Each fault must make that command fail.
+These faults move a copy fragment, overlap copy fragments, reassign an activity fact to actions, or move a field beyond its owner, while leaving the fragment markers in place.
+
 `Kind` accepts `markOnly` for a decorative glyph inside an already named host.
 The host keeps the accessible kind label; the foundation supplies the same neutral SVG without duplicating its visible word.
 
 `DialogPopup` accepts `keepMounted` to preserve hidden dialog children (such as a phone thread composer) across close/reopen.
 `PopoverPopup` accepts `kind="tooltip"` for delegated hover previews and automatically elevates both positioner and popup to `z-popup-modal` whenever its anchor sits inside an open dialog.
 `Button` preserves a caller's explicit `aria-busy` attribute whenever `pending` is false.
+Typed button actions keep native `disabled` separate from focusable `pending` and `held`, and expose `expanded` for their controlled disclosure.
+Completed actions do not release their measured room to neighboring fields until the container width changes.
+The independent consumer's `headers` family checks that transition alongside the row fixtures, without hidden copies of the completed controls.
 `CardHeader` and `Row` accept a typed `kind: "copy"` action backed by `CopyButton`, including its inline confirmation and external `failureIn` host.
+Its optional `text` is a visible string before the copy icon; `label` remains the accessible-name override.
+Without `text`, the copy action keeps its existing icon-only appearance.
 `Attribution` accepts either typed `person`/`time` values or ordinary inline `children` without forcing flex layout.
 `@legion/design/dom` also exports `createCheckbox` and `createModalDialog` for non-React DOM hosts.
 
@@ -238,9 +280,37 @@ Nested dialogs retain their own opener when an owned portalled list autofocuses.
 `Tooltip` uses `z-popup` outside a dialog and `z-popup-modal` inside one.
 Its portal keeps the modal context, so the popup stays above the backdrop without a host override.
 `Tooltip.keyboardOwner` binds an existing focused element or ref without adding a Tab stop.
-`keyboardOwnerActive` selects the current tooltip when an active-descendant input keeps the focus.
+`keyboardOwnerActive` makes an explicit focus owner's binding conditional; active-descendant options use `VirtualOptionTooltips` below.
 A hover popup describes its trigger; a keyboard popup describes the element that holds focus.
 A caller whose tooltip is live only while a button is disabled can use a named, focusable span around the hard-disabled button, preserving disabled activation and the host's other keys.
+
+`VirtualOptionTooltips` from `@legion/design/components/Tooltip` groups actual `Tooltip` children within one option reached only through `aria-activedescendant`.
+It accepts ordinary `children`, `keyboardOwner` (the existing input/editor element or ref), `option` (the actual option element or ref) and `active`.
+It adds no DOM wrapper, focus stop or key handler.
+The focused owner must be an input, textarea or editable element; its current `aria-activedescendant` must name that connected, non-tabbable `role="option"` element.
+An option taking DOM focus does not use this shared keyboard route.
+
+The boundary opens one Base UI keyboard popup, anchored to and describing only that active option.
+The input/editor's description attributes remain untouched.
+Every live child tooltip contributes its complete current `content`; nested callers and equal words remain separate contributions.
+Give each caller a stable `contributorId` to bind its facts to an independent inventory.
+A missing caller identity does not omit its facts: its mounted source identity is used instead, so an inventory expecting a named contributor can reject it.
+Each caller keeps its own hover target and content.
+A pointer opening closes the shared keyboard popup and other pointer popups for that same input/editor.
+Changing the active option or returning keyboard focus restores the shared keyboard route.
+
+The actual trigger and its popup contribution share `data-tooltip-contributor` and `data-tooltip-source`.
+The first holds the supplied caller identity; the second identifies that mounted trigger instance.
+The shared popup has `data-tooltip-mode="keyboard"` and `data-tooltip-option` equal to the actual option ID.
+Its contributor elements contain the actual registered content, not an app-supplied summary.
+An individual hover popup has `data-tooltip-mode="pointer"` and that caller's contributor/source attributes.
+On a tooltip-free surface, the boundary renders no popup and `Tooltip` returns its original trigger without these attributes.
+The app still owns its full-information keyboard route.
+
+`tests/components/Tooltip.test.tsx` covers virtual-option contributions, pointer exclusion, owner changes and description cleanup.
+Run `bun run test tests/components/Tooltip.test.tsx` and `bun run typecheck` from `packages/design` in the authorized test environment.
+The app's browser proof must also switch actual active options, retain input/editor focus and descriptions, match every contributor's full words and current trigger provenance, and reject all five tooltip fault controls.
+Removing one contributor must fail its inventory check even when the shared popup still opens.
 
 `MultiSelect` with `focusOnOpen={false}` leaves focus ownership with its caller.
 Its optional `searchInputRef` exposes the mounted native input, including when the portal mounts after the opening commit.

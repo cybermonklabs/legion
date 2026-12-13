@@ -344,21 +344,47 @@ export async function settledValue<Value>(
   options?: { intervals?: number[]; timeout?: number }
 ): Promise<Value> {
   const failure = `${what}: two reads a poll apart never agreed`;
+  let previous: string | undefined;
   let last: { readonly json: string; readonly value: Value } | undefined;
+  let readFailure: unknown;
   let agreed = false;
-  await expect
-    .poll(
-      async () => {
-        const value = await read();
-        const json = JSON.stringify(value);
-        agreed = last?.json === json;
-        last = { json, value };
-        return agreed;
-      },
-      { ...options, message: failure }
-    )
-    .toBe(true);
+  try {
+    await expect
+      .poll(
+        async () => {
+          try {
+            const value = await read();
+            const json = JSON.stringify(value);
+            agreed = last?.json === json;
+            previous = last?.json;
+            last = { json, value };
+            readFailure = undefined;
+            return agreed;
+          } catch (error) {
+            readFailure = error;
+            return false;
+          }
+        },
+        { ...options, message: failure }
+      )
+      .toBe(true);
+  } catch (error) {
+    const detail =
+      readFailure instanceof Error ? `\nLatest reading failed: ${readFailure.message}` : "";
+    throw new Error(`${failure}${detail}${readingsDiffer(previous, last?.json)}`, {
+      cause: readFailure ?? error,
+    });
+  }
   // A poll whose row has already ended passes without reading, and leaves no answer behind.
   if (!agreed || last === undefined) throw new Error(failure);
   return last.value;
+}
+
+/** Where the last two readings first part, so a failure names the value that keeps moving. */
+function readingsDiffer(before: string | undefined, after: string | undefined): string {
+  if (before === undefined || after === undefined) return "";
+  let at = 0;
+  while (at < before.length && before[at] === after[at]) at += 1;
+  const from = Math.max(0, at - 120);
+  return `\nfirst difference at ${at}:\n  before …${before.slice(from, at + 80)}\n  after  …${after.slice(from, at + 80)}`;
 }

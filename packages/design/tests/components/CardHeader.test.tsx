@@ -527,6 +527,7 @@ test("a copy action keeps the header's focus through success, an external failur
           id: "reference",
           value: reference,
           what: "reference",
+          text: "Reference",
           copiedMark: true,
           failureIn: failure,
           dataAttributes: { "data-copy-ref": "" },
@@ -539,6 +540,7 @@ test("a copy action keeps the header's focus through success, an external failur
     const button = within(actions).getByRole<HTMLButtonElement>("button", {
       name: `Copy reference ${reference}`,
     });
+    expect(button).toHaveTextContent("Reference");
     await user.tab();
     expect(button).toHaveFocus();
     await user.keyboard("{Enter}");
@@ -556,6 +558,24 @@ test("a copy action keeps the header's focus through success, an external failur
     await waitFor(() => expect(button.querySelector("[data-copy-mark]")).toBeInTheDocument());
     expect(failure).not.toHaveTextContent("Copy failed");
     expect(button).toHaveFocus();
+    view.rerender(
+      <CardHeader
+        actions={[
+          {
+            kind: "copy",
+            id: "reference",
+            value: reference,
+            what: "reference",
+            copiedMark: true,
+            failureIn: failure,
+          },
+        ]}
+      />
+    );
+    expect(within(actions).getByRole("button", { name: `Copy reference ${reference}` })).toBe(
+      button
+    );
+    expect(button).not.toHaveTextContent("Reference");
   } finally {
     view.unmount();
     failure.remove();

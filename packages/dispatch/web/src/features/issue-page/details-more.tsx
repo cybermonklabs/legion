@@ -31,7 +31,7 @@ import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
-import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { SubscribedAgents, SubscriberFacts } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
@@ -113,6 +113,7 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   const subscribersControl = useRef<HTMLButtonElement>(null);
   const collaboratorsControl = useRef<HTMLButtonElement>(null);
   const subscriberPages = useListPages();
+  const subscriberRows = subscribers.rows.slice(0, subscriberPages.drawn);
   // Each agent's Unsubscribe as the page draws it now, in the list's order: `SubscribedAgents`
   // draws one row per agent, the first of `rows` the list's pages draw, its Unsubscribe its
   // button.
@@ -214,8 +215,9 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
                 subscribers.unsubscribe.mutate(sessionId);
               }}
               ownerLabel={issue.key}
-              subscribers={subscribers.rows.slice(0, subscriberPages.drawn)}
+              subscribers={subscriberRows}
             />
+            <SubscriberFacts subscribers={subscriberRows} />
             {subscriberPages.more(
               subscribers.rows.length,
               (index) => subscribersRow.current?.querySelectorAll("li")[index]

@@ -1,4 +1,5 @@
 import { pillClassName } from "@legion/design/components/Pill";
+import { useTooltips } from "@legion/design/components/surface";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { surfaceMutedStrongBg } from "@legion/design/theme/classes";
 import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
@@ -39,6 +40,7 @@ export function ProgressChips({
   progress?: IssueProgress;
   bar?: boolean;
 }): ReactNode {
+  const tooltips = useTooltips();
   if (progress === undefined) {
     return null;
   }
@@ -53,9 +55,11 @@ export function ProgressChips({
       {counts.map(({ noun, count }) =>
         bar ? (
           <Tooltip content={countTitle(count, noun)} key={noun}>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a count is no control, so no existing focus owner carries what it counted; a card or row holding it has several such facts. */}
             <span
               className={`inline-flex shrink-0 items-center gap-2 type-meta ${textSecondaryOnSurface}`}
               data-testid={`issue-progress-${noun}`}
+              tabIndex={tooltips ? 0 : undefined}
             >
               <span
                 aria-hidden="true"
@@ -71,7 +75,12 @@ export function ProgressChips({
           </Tooltip>
         ) : (
           <Tooltip content={countTitle(count, noun)} key={noun}>
-            <span className={pillClassName("label")} data-testid={`issue-progress-${noun}`}>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a count is no control, so no existing focus owner carries what it counted; a card or row holding it has several such facts. */}
+            <span
+              className={pillClassName("label")}
+              data-testid={`issue-progress-${noun}`}
+              tabIndex={tooltips ? 0 : undefined}
+            >
               {`${count.done}/${count.total} ${countNoun(count.total, noun)}`}
             </span>
           </Tooltip>

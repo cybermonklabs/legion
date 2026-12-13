@@ -5,6 +5,7 @@ import { Chip } from "@legion/design/components/Chip";
 import { heldPress } from "@legion/design/components/held-press";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useTooltips } from "@legion/design/components/surface";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
@@ -139,6 +140,7 @@ export function BroadcastComposer({
   const plan = isBroadcast ? mode.composed.plan : undefined;
   const hasExclusions = plan !== undefined && plan.excluded.length > 0;
   const [modeListOpen, setModeListOpen] = useState(false);
+  const tooltips = useTooltips();
   const [ownChosenOpen, setOwnChosenOpen] = useState(false);
   const chosenOpen = pageChosenOpen ?? ownChosenOpen;
   // The selection's own mode, named when it is not the broadcast's usual BTW, so the reader knows
@@ -265,8 +267,10 @@ export function BroadcastComposer({
       ref={sectionRef}
     >
       <Tooltip content={heading}>
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a heading the narrow layout shortens has no existing keyboard owner for its whole words. */}
         <h2
           className={`type-body font-semibold narrow-or-short:col-span-full narrow-or-short:truncate short:col-span-1 ${textPrimaryOnCanvas}`}
+          tabIndex={tooltips ? 0 : undefined}
         >
           {heading}
         </h2>

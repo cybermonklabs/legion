@@ -112,7 +112,7 @@ export function DraftOffer({
             {take.label}
           </Button>
         )}
-        <Button onClick={drop.press} variant="danger">
+        <Button onClick={drop.press} variant="ghost">
           {drop.label}
         </Button>
       </div>

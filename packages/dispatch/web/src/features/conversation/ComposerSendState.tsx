@@ -183,7 +183,7 @@ function ComposerRefusalRow({
       />
       {discardLabel === undefined ? null : (
         <Button
-          variant="danger"
+          variant="ghost"
           onClick={onDiscard}
           onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
           type="button"

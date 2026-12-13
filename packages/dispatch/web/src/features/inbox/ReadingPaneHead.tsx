@@ -19,10 +19,14 @@ import { gateStepLabel } from "../issue/gated-steps";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { relativeTimeLabel } from "../refs/relative-time";
-import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import {
+  buildDispatchReference,
+  buildReferencePath,
+  documentRoute,
+  itemRoute,
+} from "../refs/routes";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import {
@@ -69,7 +73,7 @@ function ApprovalLines({
             key={line.step ?? "primary"}
           >
             {step === undefined ? null : (
-              <span className={`type-meta font-medium ${textMutedOnCanvas}`}>{step}</span>
+              <span className={`type-meta ${textMutedOnCanvas}`}>{step}</span>
             )}
             {reviewDocument === line.artifact_id ? (
               children
@@ -269,6 +273,7 @@ export function ReadingPaneHead({
   return (
     <PaneHead>
       <CardHeader
+        className="w-full"
         status={{ record: askStatusValue(ask.state) }}
         actions={[
           ...(onSkipToAnswer === undefined
@@ -297,12 +302,25 @@ export function ReadingPaneHead({
                   },
                 },
               ]),
+          ...(reference === undefined
+            ? []
+            : [
+                {
+                  kind: "copy" as const,
+                  id: "copy-ref",
+                  value: buildDispatchReference(reference),
+                  what: "reference",
+                  dataAttributes: { "data-copy-ref": "" },
+                },
+              ]),
         ]}
       />
       {/* The owner's text is the Inbox's first-screen target in the pane (`FIRST_SCREEN_TARGETS`):
           below 1280 px the reading view hides the list, whose rows' ages are that target. On a
           phone this head stands in the hidden More panel, and the strip's title is the target. */}
-      <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner />
+      <div className="w-full">
+        <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner />
+      </div>
       {page === undefined ? null : (
         <Link className={`type-body ${linkText} ${linkHoverText}`} to={page}>
           Open page
@@ -324,7 +342,6 @@ export function ReadingPaneHead({
         label={name}
         snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
       />
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
       {lead === undefined ? null : (
         <ApprovalRequestReview
           artifact={lead}
@@ -392,18 +409,34 @@ export function ThreadPaneHead({
   return (
     <PaneHead>
       <CardHeader
+        className="w-full"
         time={{
           relative: relativeTimeLabel(at, Date.now()) ?? thread.reply.created_at,
           full: at.toLocaleString(),
           dateTime: thread.reply.created_at,
         }}
+        actions={
+          reference === undefined
+            ? undefined
+            : [
+                {
+                  kind: "copy",
+                  id: "copy-ref",
+                  value: buildDispatchReference(reference),
+                  what: "reference",
+                  dataAttributes: { "data-copy-ref": "" },
+                },
+              ]
+        }
       />
       {/* The Inbox's first-screen target in the pane, as `ReadingPaneHead`'s owner is. */}
-      <ThreadOwnerLine
-        className={`min-w-0 truncate type-body font-semibold ${textMutedOnCanvas}`}
-        elementTiming="inbox-content"
-        thread={thread}
-      />
+      <div className="w-full">
+        <ThreadOwnerLine
+          className={`min-w-0 truncate type-body font-semibold ${textMutedOnCanvas}`}
+          elementTiming="inbox-content"
+          thread={thread}
+        />
+      </div>
       <WorkspaceLink
         className={`type-body ${linkText} ${linkHoverText}`}
         data-inbox-owner=""
@@ -411,7 +444,6 @@ export function ThreadPaneHead({
       >
         Open page
       </WorkspaceLink>
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
       <DismissControl shown thread={thread} />
       <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
     </PaneHead>

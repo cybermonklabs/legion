@@ -2,7 +2,7 @@ import { Menu as BaseMenu } from "@base-ui/react/menu";
 import { createContext, useContext, useState } from "react";
 import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { type OverlayFinalFocus, useOverlayFinalFocus, usePopupLayerClass } from "./overlay-layer";
-import { buttonClassName, FIELD_LABEL_CLASS, MENU_ITEM_CLASS, MENU_LIST_CLASS } from "./recipes";
+import { buttonClassName, GROUP_LABEL_CLASS, MENU_ITEM_CLASS, MENU_LIST_CLASS } from "./recipes";
 
 const MenuContext = createContext<{
   held: boolean;
@@ -191,7 +191,7 @@ export function MenuGroupLabel({ className, ...props }: MenuGroupLabelProps) {
   return (
     <BaseMenu.GroupLabel
       {...props}
-      className={[FIELD_LABEL_CLASS, "px-2 py-1", className].filter(Boolean).join(" ")}
+      className={[GROUP_LABEL_CLASS, className].filter(Boolean).join(" ")}
     />
   );
 }

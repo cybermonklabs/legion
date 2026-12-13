@@ -472,8 +472,8 @@ test("a row names its latest version's stored size", async () => {
 
   try {
     const document = await screen.findByTestId("artifact-near-cap-md");
-    expect(document.querySelector("p")?.textContent).toContain("doc · 1 version · 1023.9 KB ·");
-    expect(screen.getByTestId("artifact-diagram-png").querySelector("p")?.textContent).toContain(
+    expect(document).toHaveTextContent("doc · 1 version · 1023.9 KB ·");
+    expect(screen.getByTestId("artifact-diagram-png")).toHaveTextContent(
       "image · 2 versions · 20 B ·"
     );
   } finally {

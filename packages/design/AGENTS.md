@@ -39,16 +39,20 @@ An app's own guide holds its product rules: Dispatch's are `packages/dispatch/AG
   A control held with nothing to do, before its press or once what answers its press has ended, keeps no press live (`components/focus-place.ts`).
 
 - One primary per screen, with the chrome after it.
-  Type uses four sheet styles: `type-title` (20/28 px, weight 600), `type-body` (14/20 px, weight 400), `type-prose` (14/22 px, weight 400) and `type-meta` (12/16 px, weight 400).
+  Type uses four sheet styles: `type-title` (20/28 px, weight 600), `type-body` (14/20 px, weights 400 and 500), `type-prose` (14/22 px, weight 400) and `type-meta` (12/16 px, weights 400 and 600).
   The shared `--type-*-*` tokens supply the same styles to React controls and DOM controls.
-  Spacing uses the sheet's six steps above zero: 0, 4, 8, 12, 16, 24 and 32 px (`0, 1, 2, 3, 4, 6, 8`).
+  Spacing uses the sheet's six nonzero steps: 4, 8, 12, 16, 24 and 32 px (`1, 2, 3, 4, 6, 8`); zero remains zero.
   Corners use three named radii: `rounded-control` (6 px), `rounded-card` (8 px) and `rounded-full`.
   Layers use four named z-index tokens: `z-popup` (400), `z-modal` (500), `z-popup-modal` (600) and `z-notice` (700).
-  Colour means state, through sixteen sheet roles, each with one job: `bg` (page canvas), `surface` (card and panel ground), `surface-hover` (hover and active row ground), `border` (hairline divider), `border-strong` (interactive control boundary), `text` (primary ink), `text-muted` (secondary and meta ink), `accent` (links, selection and focus ring), `primary` (primary action fill), `on-primary` (ink on primary fill), `attention` (waiting or urgent ink), `attention-tint` (waiting or urgent ground), `danger` (failed or destructive state), `success` (passed or done state), `progress` (in-progress or warning state) and `merged` (merged or settled-violet state).
+  Colour means state, through sixteen sheet roles, each with one job: `bg` (the page), `surface` (a card, a pane, the sidebar), `surface-hover` (a hovered or pressed surface), `border` (a rule or a card's edge, only where it separates), `border-strong` (a control's boundary, visible in both schemes), `text` (the main text), `text-muted` (secondary text), `accent` (interactive emphasis: links, focus, selected item and unread mark), `primary` (interactive emphasis on the primary action), `on-primary` (text on the primary action), `attention` (only what waits on the reader), `attention-tint` (the one fill behind what waits on the reader), `danger` (only what is wrong now: failed, blocked, P0, Blocking), `success` (done, approved, passed), `progress` (work in progress, review and running) and `merged` (a merged pull request).
 
 - Every surface renders shared values through the seven forms (`Button`, `Field`, `Status`, `Priority`, `Person`, `Kind`, `Link`), plus `Time` and `Attribution`.
   Card headers use `CardHeader` with its seven named places in fixed order (`issue`, `urgency`, `kind`, `who`, `time`, `status`, `actions`), reserving the `status` place so state transitions do not shift sibling controls.
+  At a header-container width of at least 32 rem, the two lines are `issue urgency kind` and `who time status actions`; below it the four lines are `issue kind`, `urgency`, `who time` and `status actions`.
   Item rows use `Row` (and `RowGrid` for outline rows) rather than hand-written header or byline layouts.
+  Source-ordered `RowGrid composition="fragments"` keeps at most three disjoint action fragments.
+  An actions fragment accepts only direct foundation controls, optionally decorated by the public foundation `Tooltip` around one native-forwarding control.
+  The census validates entry-specific import provenance and trigger capability; raw elements, app wrappers, facts, renderers and opaque registries remain invalid there.
   `census:ui` (`bun web/scripts/census-ui.ts --lint`, enforced in `bun run lint` and CI's `lint` job) enforces the rule table in `src/checks/ui-rules.ts` and `src/checks/ui-census.ts` across Dispatch and `packages/proof-editor/src`, refusing hand-written controls, covered raw/off-scale values, free-element props and unmigrated card headers with no allowlist and no count baseline.
 
 - To add a shared component: build it in `packages/design/src/components/` (or `src/dom/` with zero React imports for editor/DOM hosts) on Base UI and sheet tokens, export it from `packages/design/package.json` and `src/index.ts`, add unit tests under `packages/design/tests/`, exercise it in `packages/design/consumer/`, update `src/checks/ui-rules.ts` if it replaces a control or form, and verify with `bun run census:ui` and `bun run copy-search`.

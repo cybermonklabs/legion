@@ -2025,7 +2025,6 @@ test("Use my draft puts back an ask's options and settings with its question, of
       disabled: shown.getByLabelText("Option 1 label").closest("fieldset[disabled]") !== null,
       first: shown.getByLabelText<HTMLInputElement>("Option 1 label").value,
       high: shown.getByRole("button", { name: "High" }).getAttribute("aria-pressed"),
-      multiple: shown.getByRole<HTMLInputElement>("checkbox", { name: "Allow multiple" }).checked,
       question: shown.getByLabelText<HTMLTextAreaElement>("Question").value,
       second: shown.queryByLabelText<HTMLInputElement>("Option 2 label")?.value ?? "(none)",
     };
@@ -2057,7 +2056,9 @@ test("Use my draft puts back an ask's options and settings with its question, of
     await switchToAsk();
     const asAsk = screen.queryByText(offerLine("selected")) !== null;
     const waiting = askFields();
+    expect(within(composer()).getByRole("checkbox", { name: "Allow multiple" })).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Use my draft" }));
+    expect(within(composer()).getByRole("checkbox", { name: "Allow multiple" })).toBeChecked();
     expect({ asAsk, asComment, taken: askFields(), waiting }).toEqual({
       asAsk: true,
       asComment: false,
@@ -2066,7 +2067,6 @@ test("Use my draft puts back an ask's options and settings with its question, of
         disabled: false,
         first: "Ship",
         high: "true",
-        multiple: true,
         question: "Which one?",
         second: "Hold",
       },
@@ -2075,7 +2075,6 @@ test("Use my draft puts back an ask's options and settings with its question, of
         disabled: true,
         first: "",
         high: "false",
-        multiple: false,
         question: "",
         second: "(none)",
       },

@@ -1,5 +1,6 @@
 import { Button } from "@legion/design/components/Button";
 import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
+import { useTooltips } from "@legion/design/components/surface";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import {
   railAccentText,
@@ -69,6 +70,7 @@ function PinnedAgentRow({
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
   const unreadLabel = unread === 0 ? undefined : unreadRepliesLabel(unread);
+  const tooltips = useTooltips();
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -83,10 +85,12 @@ function PinnedAgentRow({
       />
       {unreadLabel === undefined ? null : (
         <Tooltip content={unreadLabel}>
+          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the badge sits beside the name link and Unpin, so no existing control owns its count's words. */}
           <span
             aria-label={unreadLabel}
             role="img"
             className={`shrink-0 rounded-full px-2 py-0 type-meta ${railBadgeBg} ${railBadgeText}`}
+            tabIndex={tooltips ? 0 : undefined}
           >
             {unread}
           </span>

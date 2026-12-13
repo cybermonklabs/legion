@@ -2,6 +2,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import { alphaSlash, variantsOf } from "./class-strings";
+import { inspectCompoundActions, type ValueOrigin } from "./compound-actions";
 import {
   declarationsWithTrailingComment,
   ruleDeclarations,
@@ -386,7 +387,7 @@ interface TypeBinding {
 interface TypeScope {
   readonly file: string;
   readonly declarations: ReadonlyMap<string, TypeDeclaration>;
-  readonly opaque: ReadonlySet<string>;
+  readonly opaque: ReadonlyMap<string, ts.Declaration>;
   readonly imports: ReadonlyMap<string, TypeBinding>;
   readonly exports: ReadonlyMap<string, TypeBinding>;
   readonly starExports: readonly TypeBinding[];
@@ -394,7 +395,7 @@ interface TypeScope {
 
 function typeScope(source: ts.SourceFile): TypeScope {
   const declarations = new Map<string, TypeDeclaration>();
-  const opaque = new Set<string>();
+  const opaque = new Map<string, ts.Declaration>();
   const imports = new Map<string, TypeBinding>();
   const exports = new Map<string, TypeBinding>();
   const starExports: TypeBinding[] = [];
@@ -409,19 +410,20 @@ function typeScope(source: ts.SourceFile): TypeScope {
       ts.isEnumDeclaration(statement) ||
       ts.isModuleDeclaration(statement)
     ) {
-      if (statement.name) opaque.add(statement.name.text);
+      if (statement.name) opaque.set(statement.name.text, statement);
       if (statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)) {
-        opaque.add("default");
+        opaque.set("default", statement);
         exports.set("default", { name: statement.name?.text ?? "default", node: statement });
       }
     } else if (ts.isVariableStatement(statement)) {
-      const names = (name: ts.BindingName): void => {
-        if (ts.isIdentifier(name)) opaque.add(name.text);
+      const names = (name: ts.BindingName, declaration: ts.Declaration): void => {
+        if (ts.isIdentifier(name)) opaque.set(name.text, declaration);
         else
           for (const element of name.elements)
-            if (ts.isBindingElement(element)) names(element.name);
+            if (ts.isBindingElement(element)) names(element.name, element);
       };
-      for (const declaration of statement.declarationList.declarations) names(declaration.name);
+      for (const declaration of statement.declarationList.declarations)
+        names(declaration.name, declaration);
     } else if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
       const specifier = statement.moduleSpecifier.text;
       const clause = statement.importClause;
@@ -887,9 +889,91 @@ function freeTypeResolver(
         for (const heritage of clause.types) followName(nameParts(heritage.expression));
     } else follow(ts.isTypeAliasDeclaration(container) ? container.type : container);
   };
+  const valueExpression = (
+    scope: TypeScope,
+    expression: ts.Expression,
+    members: readonly string[],
+    visiting: Set<string>
+  ): ValueOrigin | undefined => {
+    const value = unwrapped(expression);
+    const parts = nameParts(value);
+    if (parts) return valueIn(scope, [...parts, ...members], visiting);
+    if (ts.isElementAccessExpression(value)) {
+      const key = stringBranches(value.argumentExpression);
+      if (key.length === 1)
+        return valueExpression(scope, value.expression, [...key, ...members], visiting);
+    }
+    if (ts.isObjectLiteralExpression(value) && members.length > 0) {
+      const [head, ...rest] = members;
+      const property = value.properties.find(
+        (entry) =>
+          (ts.isPropertyAssignment(entry) || ts.isShorthandPropertyAssignment(entry)) &&
+          propertyName(entry.name) === head
+      );
+      const nested =
+        property &&
+        (ts.isPropertyAssignment(property)
+          ? property.initializer
+          : ts.isShorthandPropertyAssignment(property)
+            ? property.name
+            : undefined);
+      const found = nested && valueExpression(scope, nested, rest, visiting);
+      if (found) return { ...found, registry: true };
+    }
+    return undefined;
+  };
+  const importedValue = (
+    scope: TypeScope,
+    binding: TypeBinding,
+    members: readonly string[],
+    visiting: Set<string>
+  ): ValueOrigin | undefined => {
+    const names = binding.name === "*" ? members : [binding.name, ...members];
+    if (binding.specifier === undefined) return valueIn(scope, names, visiting);
+    if (DESIGN_MODULE.test(binding.specifier) || binding.specifier === "react") {
+      return { specifier: binding.specifier, name: names.join(".") };
+    }
+    const file = moduleFile(scope.file, binding);
+    return file == null ? undefined : valueIn(scopeAt(file), names, visiting);
+  };
+  const valueIn = (
+    scope: TypeScope,
+    parts: readonly string[],
+    visiting: Set<string>
+  ): ValueOrigin | undefined => {
+    const [head, ...members] = parts;
+    if (head === undefined) return undefined;
+    const key = `${scope.file}#value:${parts.join(".")}`;
+    if (visiting.has(key)) return undefined;
+    visiting.add(key);
+    try {
+      const imported = scope.imports.get(head);
+      if (imported) return importedValue(scope, imported, members, visiting);
+      const declaration = scope.opaque.get(head);
+      if (declaration) {
+        if (ts.isVariableDeclaration(declaration) && declaration.initializer) {
+          return valueExpression(scope, declaration.initializer, members, visiting);
+        }
+        return undefined;
+      }
+      const exported = scope.exports.get(head);
+      if (exported) return importedValue(scope, exported, members, visiting);
+      for (const star of scope.starExports) {
+        const found = importedValue(scope, star, parts, visiting);
+        if (found) return found;
+      }
+      return undefined;
+    } finally {
+      visiting.delete(key);
+    }
+  };
   return (source: ts.SourceFile) => {
     const scope = typeScope(source);
-    return (container: PropsContainer): void => props(container, scope);
+    return {
+      props: (container: PropsContainer): void => props(container, scope),
+      value: (_source: ts.SourceFile, parts: readonly string[], _at: ts.Node) =>
+        valueIn(scope, parts, new Set()),
+    };
   };
 }
 
@@ -1532,11 +1616,15 @@ export function runUiCensus(options: UiCensusOptions): UiCensusResult {
       continue;
     }
     const source = ts.createSourceFile(physical(absolute), text, ts.ScriptTarget.Latest, true);
+    const declarations = propsIn(source);
+    inspectCompoundActions(source, declarations.value, (node, what) =>
+      record("control", node, what)
+    );
     inspectSource(
       source,
       colors,
       record,
-      propsIn(source),
+      declarations.props,
       (component, node, header, tooltip, legacy) => {
         const key = `${file}:${component}`;
         const ref = { component, file };

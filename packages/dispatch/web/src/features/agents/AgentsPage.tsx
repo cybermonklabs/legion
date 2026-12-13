@@ -8,7 +8,6 @@ import {
 import { CardHeader } from "@legion/design/components/CardHeader";
 import { Checkbox } from "@legion/design/components/Checkbox";
 import { ControlRow } from "@legion/design/components/ControlRow";
-import { CopyButton } from "@legion/design/components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "@legion/design/components/DisclosureToggle";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import type { FilterChip } from "@legion/design/components/filter-chips";
@@ -22,7 +21,7 @@ import {
 } from "@legion/design/components/focus-place";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { LabelPill } from "@legion/design/components/Pill";
-import { Row } from "@legion/design/components/Row";
+import { Row, RowActionFragment, RowFragment, RowGrid } from "@legion/design/components/Row";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
@@ -65,7 +64,6 @@ import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
@@ -346,7 +344,7 @@ function AgentMessageList({
         {clearedBefore === undefined || unread.length === all.length ? null : (
           <p className={`flex flex-wrap items-center gap-x-1 type-body ${textMutedOnCanvas}`}>
             <span>
-              Cleared <Timestamp at={clearedBefore} />
+              Cleared <Timestamp at={clearedBefore} ownStop />
             </span>
             <span aria-hidden>·</span>
             <Button
@@ -434,16 +432,9 @@ function lastPathSegment(dir: string): string {
 const machineLink = `dispatch-inline-link rounded-control underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
- * One session's row. Its groups, in this order: Who (the select box, the name that opens the row,
- * its live link, and the copy buttons of its session ID and title, which stay in the name's
- * group, after it), Place (the machine and the directory), Roles (at most ten, then a "+N" that
- * shows the rest) and State (unresponsive, last activity, the unread and ask counts, the pin).
- * Each is one flex item, so a row too narrow for all of them moves the last group that does not
- * fit to the next line whole, and nothing is cut or scrolls sideways; on a phone Who wraps its
- * live link and copy buttons under the name before the name is cut. From `md` the directory
- * stays on the line while 160 px are left there and shortens to an ellipsis, with the whole path
- * one hover away, and the name shortens past 256 px. Below `md` the directory takes a line of its
- * own under the others and shows its whole path, since a phone has no hover.
+ * The native stream remains selection, identity/live link, copy actions, environment/roles,
+ * liveness, activity, counts and pin. The shared row grid places these source-ordered fragments;
+ * environment stays visible when the separately retained conversation is collapsed.
  */
 function AgentRow({
   agent,
@@ -542,161 +533,173 @@ function AgentRow({
       hidden={hidden}
       tabIndex={-1}
     >
-      <Row className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1" selected={selected}>
-        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
-          <Checkbox
-            checked={selected}
-            data-agent-select=""
-            label={<span className="sr-only">Select {label} for broadcast</span>}
-            onCheckedChange={onSelect}
-          />
-          {/* The row's toggle keeps the name; `AgentControl` draws the running state before it
-              and the live link after it, outside the heading, so the heading's text is the name
-              alone. `contents` keeps each of them a flex item of the group, as the heading is.
-              The name takes what it needs up to a ceiling, so a long one shortens rather than
-              squeezing the directory beside it to nothing. */}
-          <AgentControl
-            className="contents"
-            subject={{ sessionId: agent.session_id, storedTitle: agent.title }}
-          >
-            <h2
-              className={`min-w-0 max-w-64 shrink type-body font-semibold ${textPrimaryOnCanvas}`}
+      <Row className="px-3 py-1" selected={selected}>
+        <RowGrid composition="fragments">
+          <RowFragment id="selection" place="fold">
+            <Checkbox
+              checked={selected}
+              data-agent-select=""
+              label={<span className="sr-only">Select {label} for broadcast</span>}
+              onCheckedChange={onSelect}
+            />
+          </RowFragment>
+          <RowFragment id="identity" place="words">
+            <AgentControl
+              className="contents"
+              subject={{ sessionId: agent.session_id, storedTitle: agent.title }}
             >
-              <Tooltip content={label}>
+              <h2
+                className={`min-w-0 max-w-64 shrink type-body font-semibold ${textPrimaryOnCanvas}`}
+              >
+                <Tooltip content={label}>
+                  <Button
+                    aria-controls={detailsId}
+                    aria-expanded={expanded}
+                    className="w-full min-w-0 gap-1 text-left"
+                    data-agent-toggle=""
+                    onPress={() => onExpand(!expanded)}
+                    variant="ghost"
+                  >
+                    <TruncatedText>
+                      <AgentControlName />
+                    </TruncatedText>
+                    <span className={`shrink-0 ${disclosureButtonText}`}>
+                      <ChevronIcon expanded={expanded} />
+                    </span>
+                  </Button>
+                </Tooltip>
+              </h2>
+            </AgentControl>
+          </RowFragment>
+          <RowActionFragment
+            id="copy-id"
+            action={{
+              kind: "copy",
+              id: "copy-id",
+              value: agent.session_id,
+              what: "session ID",
+              text: "ID",
+            }}
+          />
+          {agent.title.trim() === "" ? null : (
+            <RowActionFragment
+              id="copy-title"
+              action={{
+                kind: "copy",
+                id: "copy-title",
+                value: agent.title,
+                what: "session title",
+                text: "title",
+              }}
+            />
+          )}
+          <RowFragment id="environment" place="context">
+            <Tooltip content={machineAndDir}>
+              <span
+                className={`min-w-0 max-w-full type-meta [overflow-wrap:anywhere] md:truncate ${textMutedOnCanvas}`}
+                data-agent-dir=""
+              >
+                <Link
+                  className={machineLink}
+                  data-agent-machine={agent.host}
+                  to={buildMachinePath(agent.host)}
+                >
+                  {agent.host}
+                </Link>
+                {` · ${shownDir}`}
+              </span>
+            </Tooltip>
+            {(agent.roles ?? []).length === 0 ? null : (
+              <CappedGroup
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full"
+                label="roles"
+                name="roles"
+                onOpenChange={onRolesOpen}
+                open={rolesOpen}
+              >
+                {(agent.roles ?? []).map((role) => (
+                  <LabelPill key={role}>
+                    <TruncatedText className="min-w-0" title={role}>
+                      {role}
+                    </TruncatedText>
+                  </LabelPill>
+                ))}
+              </CappedGroup>
+            )}
+          </RowFragment>
+          <RowFragment id="liveness" place="status">
+            <AgentUnresponsiveNote
+              lastSeen={agent.last_seen}
+              state={agent.state === "unresponsive" ? "unresponsive" : "running"}
+            />
+          </RowFragment>
+          <RowFragment id="activity" place="attribution">
+            <span className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`}>
+              {agent.last_activity === null ? (
+                "No Dispatch activity"
+              ) : (
+                <Timestamp at={agent.last_activity} ownStop />
+              )}
+            </span>
+          </RowFragment>
+          <RowFragment id="counts" place="status">
+            {unreadReplies === 0 ? null : (
+              // Opening the conversation is what reads it, so the badge opens it. It is held while
+              // the row is open, where its press, which only opens the row, does nothing.
+              <Tooltip content={`Replies from ${label} you have not read`}>
                 <Button
-                  aria-controls={detailsId}
-                  aria-expanded={expanded}
-                  className="w-full min-w-0 gap-1 text-left"
-                  data-agent-toggle=""
-                  onPress={() => onExpand(!expanded)}
+                  // The pill's own words first, so the name contains the visible text and a voice
+                  // user can press what they read (WCAG 2.5.3, axe's
+                  // `label-content-name-mismatch`); the session's name says whose replies they are.
+                  aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
+                  held={expanded}
+                  onPress={() => onExpand(true)}
                   variant="ghost"
                 >
-                  <TruncatedText>
-                    <AgentControlName />
-                  </TruncatedText>
-                  <span className={`shrink-0 ${disclosureButtonText}`}>
-                    <ChevronIcon expanded={expanded} />
-                  </span>
+                  <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
                 </Button>
               </Tooltip>
-            </h2>
-          </AgentControl>
-          <span className="flex items-center gap-x-2">
-            <CopyButton value={agent.session_id} what="session ID">
-              ID
-            </CopyButton>
-            {agent.title.trim() === "" ? null : (
-              <CopyButton value={agent.title} what="session title">
-                title
-              </CopyButton>
             )}
-          </span>
-        </span>
-        {/* Place. From `md` it takes the width the rest of the line leaves and keeps the
-            segment that names the session's work, with the machine before it and the whole
-            path one hover away; it stays on the line while 160 px are left there
-            (`md:basis-40`). Below `md` it takes a line of its own under the others
-            (`order-last basis-full`, the shape the page drew before INFRA-812) and shows the
-            whole path: a phone has no hover to ask with, and on one line a 390 px row squeezed
-            both this and the name button to nothing, which left the name untappable - the live
-            link beside it took the press - and the directory unpainted. */}
-        <Tooltip content={machineAndDir}>
-          <span
-            className={`order-last basis-full type-meta [overflow-wrap:anywhere] md:order-none md:min-w-0 md:flex-1 md:basis-40 md:truncate ${textMutedOnCanvas}`}
-            data-agent-dir=""
-          >
-            <Link
-              className={machineLink}
-              data-agent-machine={agent.host}
-              to={buildMachinePath(agent.host)}
-            >
-              {agent.host}
-            </Link>
-            {` · ${shownDir}`}
-          </span>
-        </Tooltip>
-        {(agent.roles ?? []).length === 0 ? null : (
-          <CappedGroup
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full"
-            label="roles"
-            name="roles"
-            onOpenChange={onRolesOpen}
-            open={rolesOpen}
-          >
-            {(agent.roles ?? []).map((role) => (
-              <LabelPill key={role}>
-                <TruncatedText className="min-w-0" title={role}>
-                  {role}
-                </TruncatedText>
-              </LabelPill>
-            ))}
-          </CappedGroup>
-        )}
-        {/* A session that has missed its heartbeats is still listed and still worth
-            messaging, so the row says which it is rather than looking like any other: its
-            name's mark alone is a ring a reader would have to hover. */}
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <AgentUnresponsiveNote
-            lastSeen={agent.last_seen}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
+            {needsYou === 0 ? null : (
+              <AskCountPill
+                agent={agent}
+                count={needsYou}
+                selected
+                title={`Open asks from ${label} waiting on your answer`}
+                wording="Needs you"
+              />
+            )}
+            {waitingOnAgent === 0 ? null : (
+              <AskCountPill
+                agent={agent}
+                // These questions are on anybody's issue, while the Inbox opens on the reader's
+                // own, so the link clears the filter: left at the default it would hide the ones
+                // on issues the reader does not hold, and show none at all when no question of
+                // this session's sits on one of theirs. What it opens is this session's whole
+                // open list, both turns, of which this number is the agent-turn part.
+                assignees={[]}
+                count={waitingOnAgent}
+                title={`Open asks from ${label} whose next move is ${label}'s`}
+                wording="Waiting on agent"
+              />
+            )}
+          </RowFragment>
+          <RowActionFragment
+            id="pin"
+            dataAttributes={{ "data-agent-pin": "" }}
+            action={{
+              kind: "button",
+              id: "pin",
+              label: pinned ? `Unpin ${label}` : `Pin ${label}`,
+              onPress: onPin,
+              pressed: pinned,
+              tooltip: pinned ? "Unpin agent" : "Pin agent",
+              variant: pinned ? "primary" : "secondary",
+              iconOnly: true,
+              glyph: "M5 2.5h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.25V8.5H3.5v-1L5 5.5z",
+            }}
           />
-          <span className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`}>
-            {agent.last_activity === null ? (
-              "No Dispatch activity"
-            ) : (
-              <Timestamp at={agent.last_activity} />
-            )}
-          </span>
-          {unreadReplies === 0 ? null : (
-            // Opening the conversation is what reads it, so the badge opens it. It is held while
-            // the row is open, where its press, which only opens the row, does nothing.
-            <Tooltip content={`Replies from ${label} you have not read`}>
-              <Button
-                // The pill's own words first, so the name contains the visible text and a voice
-                // user can press what they read (WCAG 2.5.3, axe's
-                // `label-content-name-mismatch`); the session's name says whose replies they are.
-                aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
-                held={expanded}
-                onPress={() => onExpand(true)}
-                variant="ghost"
-              >
-                <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
-              </Button>
-            </Tooltip>
-          )}
-          {needsYou === 0 ? null : (
-            <AskCountPill
-              agent={agent}
-              count={needsYou}
-              selected
-              title={`Open asks from ${label} waiting on your answer`}
-              wording="Needs you"
-            />
-          )}
-          {waitingOnAgent === 0 ? null : (
-            <AskCountPill
-              agent={agent}
-              // These questions are on anybody's issue, while the Inbox opens on the reader's
-              // own, so the link clears the filter: left at the default it would hide the ones
-              // on issues the reader does not hold, and show none at all when no question of
-              // this session's sits on one of theirs. What it opens is this session's whole
-              // open list, both turns, of which this number is the agent-turn part.
-              assignees={[]}
-              count={waitingOnAgent}
-              title={`Open asks from ${label} whose next move is ${label}'s`}
-              wording="Waiting on agent"
-            />
-          )}
-          {/* `contents` so the keymap has a handle on the pin without a box in the flex row. */}
-          <span className="contents" data-agent-pin="">
-            <PinButton
-              label={pinned ? `Unpin ${label}` : `Pin ${label}`}
-              onClick={onPin}
-              pinned={pinned}
-              title={pinned ? "Unpin agent" : "Pin agent"}
-            />
-          </span>
-        </div>
+        </RowGrid>
       </Row>
       {opened ? (
         <AgentRowDetails
@@ -762,7 +765,7 @@ function AgentRowDetails({
           modes.map((mode) => <span key={mode}>{MODE_LABELS[mode]}</span>)
         )}
         <span>
-          Seen <Timestamp at={new Date(agent.last_seen).toISOString()} />
+          Seen <Timestamp at={new Date(agent.last_seen).toISOString()} ownStop />
         </span>
       </div>
       <AgentMessageList

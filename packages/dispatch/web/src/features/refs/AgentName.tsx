@@ -3,7 +3,7 @@ import { firstGrapheme } from "@legion/contracts/text-cut";
 import { Tooltip } from "@legion/design";
 import type { PersonValue } from "@legion/design/components/forms/types";
 import { useTooltips } from "@legion/design/components/surface";
-import { Fragment, type ReactNode, useContext, useMemo } from "react";
+import { Fragment, type ReactNode, useContext, useMemo, useRef } from "react";
 import { UNSAFE_LocationContext, UNSAFE_NavigationContext } from "react-router-dom";
 import type { Actor, AskResolution } from "../../api/types";
 import { agentLiveStatusValue, personValue } from "../../components/form-adapters";
@@ -104,6 +104,7 @@ export function AgentUnresponsiveNote({
   state: AgentState;
 }): ReactNode {
   const tooltips = useTooltips();
+  const note = useRef<HTMLSpanElement>(null);
   if (state !== "unresponsive") {
     return null;
   }
@@ -111,16 +112,19 @@ export function AgentUnresponsiveNote({
   return (
     <Tooltip
       content={`This session has missed its heartbeats${seen === undefined ? "" : ` since ${new Date(seen).toLocaleString()}`}. It has not ended: it keeps its roles and claims, and ${UNRESPONSIVE_KEEPS_MESSAGES}.`}
+      keyboardOwner={note}
     >
       <span
         className={`${className === undefined ? "" : `${className} `}${tooltips ? "shrink-0" : "min-w-0 max-w-full"} type-meta text-attention`}
         data-testid="agent-unresponsive"
+        ref={note}
+        tabIndex={tooltips ? 0 : undefined}
       >
         Unresponsive
         {seen === undefined ? null : (
           <>
             {" "}
-            · seen <Timestamp at={seen} />
+            · seen <Timestamp at={seen} ownStop />
           </>
         )}
       </span>

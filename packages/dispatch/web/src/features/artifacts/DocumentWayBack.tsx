@@ -1,8 +1,7 @@
 import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
-import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { dangerText } from "@legion/design/theme/shell-classes";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, type RefObject, useRef, useState } from "react";
 import {
   type ArtifactOwner,
   api,
@@ -66,7 +65,7 @@ function refreshArtifact(queryClient: QueryClient, artifact: Artifact): Promise<
 /** What the correction form says of a correction the reader stopped: Dispatch may have saved it,
  *  and the heading is read again from Dispatch (`refreshArtifact`), so it shows which title holds.
  *  Save is a press of its own, under a key of its own (`useKeyedWrite`), and sends nothing where
- *  the field holds the title the page shows (`CorrectTitle`). */
+ *  the field holds the title the page shows (`useCorrectTitle`). */
 function stoppedCorrection(title: string): string {
   return stoppedWriteNote(`the title “${title}”`, "saved", {
     anew: "The heading reads the title again from Dispatch: where it does not show this one, Save sends it again as a new correction.",
@@ -74,27 +73,17 @@ function stoppedCorrection(title: string): string {
 }
 
 /**
- * The control that corrects a document's title, on the document's own page: a `Correct title`
- * button, then the title as it stands and a submit. The write carries the name alone, so the
- * slug, the reference key and the role do not move and every citation of the document holds.
- *
- * Every refusal is the server's own sentence, shown as it came: the name rules a new document's
- * name is held to, a title the owner already holds, and the owner's own refusals. With a
- * `refusal` - the issue is closed - nothing is corrected, and the button says why, on a hidden
- * line of its own (`RefusableButton`).
- *
- * It holds the correction it made - the open form, the title typed into it and what became of
- * its last Save - so it is drawn for one document alone, and its host keys it by the document
- * (`ArtifactHeader`), which an issue's page and a project document's page each draw for one
- * document after another.
+ * A correction keeps its own draft and refused write, so its host keys the controller by the
+ * document. Only the name is written; every existing reference retains the original slug.
  */
-export function CorrectTitle({
+export function useCorrectTitle({
   artifact,
   refusal = null,
 }: {
   readonly artifact: Artifact;
   readonly refusal?: string | null;
-}): ReactNode {
+}): CorrectionController {
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const [correcting, setCorrecting] = useState(false);
   const [title, setTitle] = useState(artifact.name);
   const queryClient = useQueryClient();
@@ -140,30 +129,55 @@ export function CorrectTitle({
       : apiErrorMessage(rename.error, "Could not correct the title.")
     : undefined;
 
+  return {
+    buttonRef,
+    open: correcting,
+    title,
+    pending: rename.isPending,
+    problem,
+    refusal,
+    onPress() {
+      setTitle(artifact.name);
+      setCorrecting(true);
+    },
+    onCancel() {
+      setCorrecting(false);
+      setTitle(artifact.name);
+    },
+    onSubmit: submit,
+    onTitleChange: setTitle,
+  };
+}
+
+export interface CorrectionController {
+  readonly buttonRef: RefObject<HTMLButtonElement | null>;
+  readonly open: boolean;
+  readonly title: string;
+  readonly pending: boolean;
+  readonly problem: string | undefined;
+  readonly refusal: string | null;
+  readonly onPress: () => void;
+  readonly onCancel: () => void;
+  readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  readonly onTitleChange: (title: string) => void;
+}
+
+export function CorrectionForm({ correction }: { correction: CorrectionController }): ReactNode {
   return (
     <TitleForm
       busyLabel="Saving…"
       formLabel="Correct title"
-      idleAction={{
-        label: "Correct title",
-        onPress: () => {
-          setTitle(artifact.name);
-          setCorrecting(true);
-        },
-        refusal,
-      }}
-      onCancel={() => {
-        setCorrecting(false);
-        setTitle(artifact.name);
-      }}
-      onSubmit={submit}
-      onTitleChange={setTitle}
-      open={correcting}
-      pending={rename.isPending}
-      problem={problem}
-      refusal={refusal}
+      idleAction={null}
+      onCancel={correction.onCancel}
+      onSubmit={correction.onSubmit}
+      onTitleChange={correction.onTitleChange}
+      open={correction.open}
+      opener={() => correction.buttonRef.current}
+      pending={correction.pending}
+      problem={correction.problem}
+      refusal={correction.refusal}
       submitLabel="Save"
-      title={title}
+      title={correction.title}
     />
   );
 }
@@ -190,7 +204,7 @@ export function removalIsOffered(artifact: Artifact): boolean {
  * document, because a file or an image keeps the name it was uploaded with, and the issue's
  * spec, because the spec's name is how the spec is written whole (`renameArtifact`). A role
  * document and a project document are both corrected, so neither is read here. A press that is
- * always refused is offered nowhere, so the header reads this before it renders `CorrectTitle`.
+ * always refused is offered nowhere, so the header reads this before it offers a correction.
  */
 export function correctionIsOffered(artifact: Artifact): boolean {
   return artifact.kind === "doc" && !(artifact.primary && artifact.issue_key !== null);
@@ -218,7 +232,7 @@ export function correctionIsOffered(artifact: Artifact): boolean {
  * document the removal was of. It is called when the removal lands, by when the reader may have
  * left that document's page.
  */
-export function RemoveDocument({
+export function useRemoveDocument({
   artifact,
   onRemoved,
   refusal = null,
@@ -226,7 +240,7 @@ export function RemoveDocument({
   readonly artifact: Artifact;
   readonly onRemoved?: (removed: Artifact) => void;
   readonly refusal?: string | null;
-}): ReactNode {
+}): RemovalController {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const [unsettledOf, holdThrough] = useListReadBound(["artifacts", artifact.issue_key]);
@@ -272,26 +286,26 @@ export function RemoveDocument({
       ? undefined
       : `${ARTIFACTS_NOT_LOADED} ${unsettled}.`;
 
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <RefusableButton
-        busy={remove.isPending ? "Removing…" : undefined}
-        look="secondary-compact"
-        // A press of Remove while its refusal is on screen is the Retry of the press that refusal
-        // is about (`retry`). Where the reader stopped that removal and it had landed, the Retry
-        // finds no document, which `write` takes for the removal done.
-        onPress={() =>
-          submitGuard.guard(() => (remove.isError ? remove.retry() : remove.mutate(artifact)))
-        }
-        refusal={refusal}
-      >
-        Remove
-      </RefusableButton>
-      {problem === undefined ? null : (
-        <p className={`type-body ${dangerText}`} role="alert">
-          {problem}
-        </p>
-      )}
-    </div>
+  return {
+    pending: remove.isPending,
+    problem,
+    refusal,
+    onPress: () =>
+      submitGuard.guard(() => (remove.isError ? remove.retry() : remove.mutate(artifact))),
+  };
+}
+
+export interface RemovalController {
+  readonly pending: boolean;
+  readonly problem: string | undefined;
+  readonly refusal: string | null;
+  readonly onPress: () => void;
+}
+
+export function RemovalNotice({ removal }: { removal: RemovalController }): ReactNode {
+  return removal.problem === undefined ? null : (
+    <p className={`type-body ${dangerText}`} role="alert">
+      {removal.problem}
+    </p>
   );
 }

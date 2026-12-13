@@ -237,8 +237,9 @@ test("a card draws its resolved priority, and none where it has none", async () 
 });
 
 test.each(["user", "session"] as const)(
-  "a card draws its %s holder with today's timestamp tooltip",
+  "a card draws its %s holder with its activity timestamp tooltip",
   async (kind) => {
+    const user = userEvent.setup();
     const holder = "a".repeat(51);
     const answer = seed();
     const head = answer.lanes?.[1]?.head;
@@ -262,7 +263,13 @@ test.each(["user", "session"] as const)(
       } else {
         within(drawn).getByText(holder, { exact: true });
       }
-      expect(drawn.querySelector("time")?.getAttribute("title")).toBeTruthy();
+      const time = drawn.querySelector("time");
+      if (!(time instanceof HTMLElement)) throw new Error("the card has no activity time");
+      expect(time).toHaveAttribute("datetime", head.active_at);
+      await user.hover(time);
+      const popup = await screen.findByRole("tooltip");
+      expect(popup.textContent).toBe(new Date(head.active_at).toLocaleString());
+      expect(time.getAttribute("aria-describedby")?.split(/\s+/)).toContain(popup.id);
     } finally {
       cleanup();
       client.clear();
@@ -408,16 +415,20 @@ test("production retries a 503 twice but never repeats the bounded map refusal",
 
 test("pointing at a card marks it and the cards its arrows join, and so does focusing it", async () => {
   const user = userEvent.setup();
-  await drawMap(seed());
+  try {
+    await drawMap(seed());
 
-  await user.hover(cardOf("B2"));
-  expect(markedCards().sort()).toEqual(["B1", "B2", "C1"]);
+    await user.hover(cardOf("B2"));
+    expect(markedCards().sort()).toEqual(["B1", "B2", "C1"]);
 
-  await user.unhover(cardOf("B2"));
-  expect(markedCards()).toEqual([]);
+    await user.unhover(cardOf("B2"));
+    expect(markedCards()).toEqual([]);
 
-  act(() => cardOf("C1").focus());
-  expect(markedCards().sort()).toEqual(["B2", "C1"]);
+    act(() => cardOf("C1").focus());
+    expect(markedCards().sort()).toEqual(["B2", "C1"]);
+  } finally {
+    cleanup();
+  }
 });
 
 test("leaving a hovered card restores the mark of the card that still has keyboard focus", async () => {

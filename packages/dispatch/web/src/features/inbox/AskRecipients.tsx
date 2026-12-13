@@ -1,9 +1,10 @@
-import { Button, Tooltip } from "@legion/design";
+import { Button, RowBody, Tooltip } from "@legion/design";
 import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { useTooltips } from "@legion/design/components/surface";
 import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 import {
   api,
   isFollowerNotFound,
@@ -15,8 +16,14 @@ import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { usePageWords } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
+import {
+  RouteReachUnknownMarker,
+  routeReachExplanation,
+  UnreachableRouteMarker,
+} from "../issue/RouteReach";
+import { SubscriberFacts } from "../issue/SubscribedAgents";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
@@ -91,6 +98,8 @@ export interface AskRecipientsProps {
   /** Whether the route reaches anyone, from the same thread read: `unknown` when the Envoy
    *  listener did not answer, so a null `routeHolder` says nothing about who receives it. */
   routeStatus: IssueDetails["route_status"];
+  /** Why the listener could not judge the route, from the same thread snapshot as its status. */
+  routeStatusReason: IssueDetails["route_status_reason"];
 }
 
 /** A row the ask reaches through its issue rather than through a follow or a subscription: the
@@ -209,6 +218,20 @@ type Confirming =
   | { kind: "follower"; sessionId: string }
   | { kind: "subscriber"; sessionId: string };
 
+function RecipientSessionFact({ sessionId }: { sessionId: string }): ReactNode {
+  const page = usePageWords();
+  return (
+    <div data-recipient-session-fact={sessionId}>
+      <dt className="text-text-muted" {...page?.pageChrome}>
+        {page?.PROPERTY_LABELS.session_id ?? "Session ID"}
+      </dt>
+      <dd className="min-w-0 max-w-full font-mono [overflow-wrap:anywhere]" {...page?.authorText}>
+        {sessionId}
+      </dd>
+    </div>
+  );
+}
+
 /**
  * Every session the server routes this ask's answer and replies to, under a `Reaches N` heading,
  * in the popover the asker's chevron opens on the card (`ask-body/AskAsker.tsx`), so the list is
@@ -254,7 +277,18 @@ export function AskRecipients({
   route,
   routeHolder,
   routeStatus,
+  routeStatusReason,
 }: AskRecipientsProps): ReactNode {
+  const tooltips = useTooltips();
+  const recipientOwners = useRef(new Map<string, { current: HTMLElement | null }>());
+  const recipientOwner = (id: string) => {
+    let owner = recipientOwners.current.get(id);
+    if (owner === undefined) {
+      owner = { current: null };
+      recipientOwners.current.set(id, owner);
+    }
+    return owner;
+  };
   const queryClient = useQueryClient();
   const subscription = ownerSubscription(owner);
   // The subscribers endpoints need the `person` scope, which a signed-in browser holds; the card
@@ -284,7 +318,18 @@ export function AskRecipients({
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
-  // Foundation tooltips honour the surface's tooltip policy.
+  const routeExplanation = tooltips
+    ? undefined
+    : routeReachExplanation(
+        {
+          route,
+          route_holder: routeHolder,
+          route_status: routeStatus,
+          route_status_reason: routeStatusReason,
+        },
+        text
+      );
+  // The ID belongs to the name link; the state mark keeps its separate focus route.
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
     followers,
@@ -405,8 +450,16 @@ export function AskRecipients({
         <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">
           {followers.map((follower) => (
             <li className={sessionChipClassName} key={follower.session_id}>
-              <Tooltip content={follower.session_id}>
-                <span>
+              <Tooltip
+                content={follower.session_id}
+                keyboardOwner={recipientOwner(follower.session_id)}
+              >
+                <span
+                  ref={(node) => {
+                    recipientOwner(follower.session_id).current =
+                      node?.querySelector<HTMLElement>("a[href]") ?? null;
+                  }}
+                >
                   <AgentName sessionId={follower.session_id} storedTitle={undefined} />
                 </span>
               </Tooltip>
@@ -429,26 +482,31 @@ export function AskRecipients({
           {issueRows.map((row) => (
             <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
               {row.reaches ? (
-                <Tooltip content={row.id}>
-                  <span>
+                <Tooltip content={row.id} keyboardOwner={recipientOwner(row.id)}>
+                  <span
+                    ref={(node) => {
+                      recipientOwner(row.id).current =
+                        node?.querySelector<HTMLElement>("a[href]") ?? null;
+                    }}
+                  >
                     <AgentName sessionId={row.id} storedTitle={undefined} />
                   </span>
                 </Tooltip>
               ) : (
                 <Tooltip content={row.id}>
-                  <span>{row.id}</span>
+                  <span tabIndex={tooltips ? 0 : undefined}>{row.id}</span>
                 </Tooltip>
               )}
               <span className="type-meta italic">{row.via}</span>
               {row.reachUnknown ? (
-                <RouteReachUnknownMarker />
+                <RouteReachUnknownMarker reason={routeStatusReason} />
               ) : row.reaches ? null : (
                 <UnreachableRouteMarker
                   issue={{
                     route: row.id,
                     route_holder: null,
                     route_status: routeStatus,
-                    route_status_reason: null,
+                    route_status_reason: routeStatusReason,
                   }}
                 />
               )}
@@ -465,8 +523,16 @@ export function AskRecipients({
           >
             {subscribers.map((subscriber) => (
               <li className={sessionChipClassName} key={subscriber.session_id}>
-                <Tooltip content={subscriber.session_id}>
-                  <span>
+                <Tooltip
+                  content={subscriber.session_id}
+                  keyboardOwner={recipientOwner(subscriber.session_id)}
+                >
+                  <span
+                    ref={(node) => {
+                      recipientOwner(subscriber.session_id).current =
+                        node?.querySelector<HTMLElement>("a[href]") ?? null;
+                    }}
+                  >
                     <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
                   </span>
                 </Tooltip>
@@ -485,13 +551,41 @@ export function AskRecipients({
                   <Tooltip
                     content={`Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`}
                   >
-                    <span className="type-meta italic">via {subscriber.via}</span>
+                    <span className="type-meta italic" tabIndex={tooltips ? 0 : undefined}>
+                      via {subscriber.via}
+                    </span>
                   </Tooltip>
                 )}
               </li>
             ))}
           </ul>
         </>
+      )}
+      {tooltips ? null : (
+        <RowBody className="mt-2 space-y-2" data-recipient-facts="">
+          {routeExplanation === undefined ? null : (
+            <p
+              className="min-w-0 max-w-full type-body [overflow-wrap:anywhere]"
+              data-recipient-route-facts=""
+            >
+              {routeExplanation}
+            </p>
+          )}
+          <dl className="min-w-0 space-y-2 type-body">
+            {followers.map((follower) => (
+              <RecipientSessionFact
+                key={`follower:${follower.session_id}`}
+                sessionId={follower.session_id}
+              />
+            ))}
+            {issueRows
+              .filter((row) => row.reaches)
+              .map((row) => (
+                <RecipientSessionFact key={`issue:${row.id}`} sessionId={row.id} />
+              ))}
+          </dl>
+          <SubscriberFacts subscribers={subscribers} />
+        </RowBody>
       )}
       {subscribersQuery.isError ? (
         <div className="mt-2">

@@ -1,5 +1,14 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
-import { Popover, PopoverPopup, Row } from "@legion/design";
+import {
+  Popover,
+  PopoverPopup,
+  Row,
+  RowBody,
+  RowGrid,
+  RowMetadata,
+  RowState,
+  RowWords,
+} from "@legion/design";
 import { AttentionBadge } from "@legion/design/components/Badge";
 import { LabelPill, StatusPill } from "@legion/design/components/Pill";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
@@ -427,47 +436,52 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     specText !== undefined && "markdown_tree" in specText ? specText.markdown_tree : undefined;
   const priority = issuePriority(issue);
   return (
-    <Row sizing="content">
-      <Heading>
-        {issue.key}
-        <span className={`ml-2 font-normal ${textPrimaryOnSurface}`}>{issue.title}</span>
-      </Heading>
-      <span className="mt-2 flex flex-wrap items-center gap-2">
-        <StatusPill>{statusText(issue.status)}</StatusPill>
-        {priority.level === null ? null : (
-          // Read-only on purpose: the card is a tooltip whose body is one link, so the editable
-          // `PriorityControl` every other surface uses cannot live inside it, and the issue an
-          // inherited priority comes from is its key's text, not the link other surfaces draw.
-          <span className="inline-flex flex-wrap items-baseline">
-            <span
-              className={`inline-flex shrink-0 items-center rounded-control px-2 py-1 type-meta font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
-            >
-              P{priority.level}
+    <Row>
+      <RowGrid>
+        <RowWords>
+          <Heading>
+            {issue.key}{" "}
+            <span className={`ml-2 font-normal ${textPrimaryOnSurface}`}>{issue.title}</span>
+          </Heading>
+        </RowWords>
+        <RowState>
+          <StatusPill>{statusText(issue.status)}</StatusPill>
+          {(issue.open_asks ?? []).length === 0 ? null : (
+            <span className={`inline-flex items-center gap-1 type-meta ${textMutedOnSurface}`}>
+              <AttentionBadge count={(issue.open_asks ?? []).length} />
+              open {(issue.open_asks ?? []).length === 1 ? "ask" : "asks"}
             </span>
-            {priority.from === null ? null : (
-              <span className={`ml-1 type-meta ${textMutedOnSurface}`}>
-                {` · from ${priority.from}`}
+          )}
+        </RowState>
+        <RowMetadata>
+          {(issue.labels ?? []).map((label) => (
+            <LabelPill key={label}>{label}</LabelPill>
+          ))}
+        </RowMetadata>
+        <RowBody>
+          {priority.level === null ? null : (
+            <span className="inline-flex flex-wrap items-baseline">
+              <span
+                className={`inline-flex shrink-0 items-center rounded-control px-2 py-1 type-meta font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
+              >
+                P{priority.level}
               </span>
-            )}
-          </span>
-        )}
-        {(issue.labels ?? []).map((label) => (
-          <LabelPill key={label}>{label}</LabelPill>
-        ))}
-        {(issue.open_asks ?? []).length === 0 ? null : (
-          <span className={`inline-flex items-center gap-1 type-meta ${textMutedOnSurface}`}>
-            <AttentionBadge count={(issue.open_asks ?? []).length} />
-            open {(issue.open_asks ?? []).length === 1 ? "ask" : "asks"}
-          </span>
-        )}
-      </span>
-      {specMarkdown === undefined || specMarkdown.trim() === "" ? null : (
-        <Body
-          markdown={specMarkdown}
-          source={textSourceOf("artifact", spec?.id, issue.key)}
-          tree={specTree}
-        />
-      )}
+              {priority.from === null ? null : (
+                <span
+                  className={`ml-1 type-meta ${textMutedOnSurface}`}
+                >{` · from ${priority.from}`}</span>
+              )}
+            </span>
+          )}
+          {specMarkdown === undefined || specMarkdown.trim() === "" ? null : (
+            <Body
+              markdown={specMarkdown}
+              source={textSourceOf("artifact", spec?.id, issue.key)}
+              tree={specTree}
+            />
+          )}
+        </RowBody>
+      </RowGrid>
     </Row>
   );
 }
@@ -614,20 +628,26 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   }
   const options = (ask.ask.options ?? []).length;
   return (
-    <Row sizing="content">
-      <Heading>
-        <MarkdownPreview
-          lines={2}
-          markdown={ask.ask.question}
-          source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
-          surface="reference-hover-card-ask"
-          tree={ask.ask.question_tree}
-        />
-      </Heading>
-      <span className={`mt-1 block type-meta ${textMutedOnSurface}`}>
-        {ask.ask.state}
-        {options === 0 ? null : ` · ${options} ${options === 1 ? "option" : "options"}`}
-      </span>
+    <Row>
+      <RowGrid>
+        <RowWords>
+          <Heading>
+            <MarkdownPreview
+              lines={2}
+              markdown={ask.ask.question}
+              source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
+              surface="reference-hover-card-ask"
+              tree={ask.ask.question_tree}
+            />
+          </Heading>
+        </RowWords>
+        <RowState>
+          <span className={`mt-1 block type-meta ${textMutedOnSurface}`}>
+            {ask.ask.state}
+            {options === 0 ? null : ` · ${options} ${options === 1 ? "option" : "options"}`}
+          </span>
+        </RowState>
+      </RowGrid>
     </Row>
   );
 }
@@ -638,17 +658,25 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
     return <Heading>{shortForm(route)}</Heading>;
   }
   return (
-    <Row sizing="content">
-      <Heading>
-        <AgentName actor={comment.comment.author} kind="static" />
-        <HeadingEdited at={comment.comment.edited_at} deleted={postDeletion(comment.comment)} />
-      </Heading>
-      <Body
-        deleted={postDeletion(comment.comment)}
-        markdown={comment.comment.body}
-        source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
-        tree={comment.comment.body_tree}
-      />
+    <Row>
+      <RowGrid>
+        <RowMetadata>
+          <Heading>
+            <AgentName actor={comment.comment.author} kind="static" />
+          </Heading>
+        </RowMetadata>
+        <RowState>
+          <HeadingEdited at={comment.comment.edited_at} deleted={postDeletion(comment.comment)} />
+        </RowState>
+        <RowBody>
+          <Body
+            deleted={postDeletion(comment.comment)}
+            markdown={comment.comment.body}
+            source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
+            tree={comment.comment.body_tree}
+          />
+        </RowBody>
+      </RowGrid>
     </Row>
   );
 }
@@ -659,17 +687,25 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
     return <Heading>{shortForm(route)}</Heading>;
   }
   return (
-    <Row sizing="content">
-      <Heading>
-        <AgentName actor={message.message.author} kind="static" />
-        <HeadingEdited at={message.message.edited_at} deleted={postDeletion(message.message)} />
-      </Heading>
-      <Body
-        deleted={postDeletion(message.message)}
-        markdown={message.message.body}
-        source={textSourceOf("message", message.message.id, message.message.issue_key)}
-        tree={message.message.body_tree}
-      />
+    <Row>
+      <RowGrid>
+        <RowMetadata>
+          <Heading>
+            <AgentName actor={message.message.author} kind="static" />
+          </Heading>
+        </RowMetadata>
+        <RowState>
+          <HeadingEdited at={message.message.edited_at} deleted={postDeletion(message.message)} />
+        </RowState>
+        <RowBody>
+          <Body
+            deleted={postDeletion(message.message)}
+            markdown={message.message.body}
+            source={textSourceOf("message", message.message.id, message.message.issue_key)}
+            tree={message.message.body_tree}
+          />
+        </RowBody>
+      </RowGrid>
     </Row>
   );
 }
@@ -817,15 +853,20 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     if (openAnchor === undefined) {
       return;
     }
-    const previous = openAnchor.getAttribute("aria-describedby");
-    openAnchor.setAttribute("aria-describedby", REF_PREVIEW_CARD_ID);
-    return () => {
-      if (previous === null) {
+    // Compose only the preview's own ID so a concurrent Tooltip description on the same anchor stays intact.
+    const setPreviewDescription = (on: boolean) => {
+      const ids = (openAnchor.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/u)
+        .filter((id) => id !== "" && id !== REF_PREVIEW_CARD_ID);
+      if (on) ids.push(REF_PREVIEW_CARD_ID);
+      if (ids.length === 0) {
         openAnchor.removeAttribute("aria-describedby");
       } else {
-        openAnchor.setAttribute("aria-describedby", previous);
+        openAnchor.setAttribute("aria-describedby", ids.join(" "));
       }
     };
+    setPreviewDescription(true);
+    return () => setPreviewDescription(false);
   }, [openAnchor]);
 
   if (current?.phase !== "open") {

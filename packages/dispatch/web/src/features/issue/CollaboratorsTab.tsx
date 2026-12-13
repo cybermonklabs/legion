@@ -1,7 +1,12 @@
 import type { LegionStepRole } from "@legion/contracts";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { EmptyState } from "@legion/design/components/EmptyState";
-import { Row as FoundationRow } from "@legion/design/components/Row";
+import {
+  Row as FoundationRow,
+  RowGrid,
+  RowMetadata,
+  RowState,
+} from "@legion/design/components/Row";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -82,68 +87,59 @@ type CollaboratorRowValue =
   | { readonly kind: "agent"; readonly agent: IssueCollaboratorAgent }
   | { readonly kind: "person"; readonly person: IssueCollaboratorPerson };
 
-/** Who worked the issue, then how and when. The row's name keeps its own test mark because
- *  the detail line can name another session: the one that replaced it. */
+/** Who worked the issue and when, in the row's `who` and `time` places, then how they worked it
+ *  - or the session that replaced a Legion agent - in its status place. The row's name keeps its
+ *  own test mark because the status can name another session: the one that replaced it. */
 function Row({ value }: { value: CollaboratorRowValue }): ReactNode {
+  // The document types every list as nullable, though this handler always sends `[]`.
+  const worked: NonNullable<IssueCollaboratorPerson["reasons"]> =
+    value.kind === "legion"
+      ? []
+      : ((value.kind === "agent" ? value.agent.reasons : value.person.reasons) ?? []);
+  const lastAt =
+    value.kind === "legion"
+      ? null
+      : value.kind === "agent"
+        ? value.agent.last_at
+        : value.person.last_at;
+  const replacedBy = value.kind === "legion" ? value.agent.legion.replaced_by : null;
   return (
     <li className={`min-w-0 rounded-card border p-3 break-words ${borderDefault} ${card}`}>
       <FoundationRow>
-        <div className={`min-w-0 font-medium ${textPrimaryOnSurface}`} data-collaborator="">
-          {value.kind === "person" ? (
-            value.person.login
-          ) : (
-            <AgentName
-              sessionId={value.agent.session_id}
-              storedTitle={value.agent.title ?? undefined}
-            />
-          )}
-        </div>
-        <div
-          className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 type-body ${textMutedOnSurface}`}
-        >
-          {value.kind === "legion" ? (
-            <>
-              <span>
-                started <Timestamp at={value.agent.legion.started_at} />
-              </span>
-              {value.agent.legion.replaced_by === null ? null : (
-                <span data-replaced-by={value.agent.legion.replaced_by}>
-                  replaced by{" "}
-                  <AgentName
-                    inline
-                    sessionId={value.agent.legion.replaced_by}
-                    storedTitle={value.replacementTitle}
-                  />
-                </span>
+        <RowGrid>
+          <RowMetadata className={`type-body ${textMutedOnSurface}`}>
+            <div className={`min-w-0 font-medium ${textPrimaryOnSurface}`} data-collaborator="">
+              {value.kind === "person" ? (
+                value.person.login
+              ) : (
+                <AgentName
+                  sessionId={value.agent.session_id}
+                  storedTitle={value.agent.title ?? undefined}
+                />
               )}
-            </>
-          ) : value.kind === "agent" ? (
-            <Worked lastAt={value.agent.last_at} reasons={value.agent.reasons} />
-          ) : (
-            <Worked lastAt={value.person.last_at} reasons={value.person.reasons} />
+            </div>
+            {value.kind === "legion" ? (
+              <span>
+                started <Timestamp at={value.agent.legion.started_at} ownStop />
+              </span>
+            ) : lastAt === null ? null : (
+              <Timestamp at={lastAt} ownStop />
+            )}
+          </RowMetadata>
+          {replacedBy === null && worked.length === 0 ? null : (
+            <RowState className={`type-body ${textMutedOnSurface}`}>
+              {value.kind === "legion" && replacedBy !== null ? (
+                <span data-replaced-by={replacedBy}>
+                  replaced by{" "}
+                  <AgentName inline sessionId={replacedBy} storedTitle={value.replacementTitle} />
+                </span>
+              ) : null}
+              {worked.length === 0 ? null : <span>{worked.join(", ")}</span>}
+            </RowState>
           )}
-        </div>
+        </RowGrid>
       </FoundationRow>
     </li>
-  );
-}
-
-/** How a collaborator worked the issue - `assignee`, `claimed`, `posted`, `answered` - and when
- *  they last did. */
-function Worked({
-  lastAt,
-  reasons,
-}: {
-  lastAt: string | null;
-  reasons: IssueCollaboratorPerson["reasons"];
-}): ReactNode {
-  // The document types every list as nullable, though this handler always sends `[]`.
-  const worked = reasons ?? [];
-  return (
-    <>
-      {worked.length === 0 ? null : <span>{worked.join(", ")}</span>}
-      {lastAt === null ? null : <Timestamp at={lastAt} />}
-    </>
   );
 }
 

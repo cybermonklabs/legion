@@ -1,4 +1,5 @@
 import { Button, Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { type TabDefinition, Tabs } from "@legion/design/components/Tabs";
 import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 import {
@@ -51,6 +52,7 @@ type IssueView = "list" | "board";
  * first line and the rest start the next; from `md` Attention goes last, after the view controls.
  */
 export function ProjectPage(): ReactNode {
+  const tooltips = useTooltips();
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -173,6 +175,8 @@ export function ProjectPage(): ReactNode {
           <Tooltip content={project.name}>
             <h1
               className={`min-w-0 truncate type-title font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: the heading's own tooltip has no existing control to own its focus.
+              tabIndex={tooltips && project.name.trim() !== "" ? 0 : undefined}
             >
               {project.name}
             </h1>

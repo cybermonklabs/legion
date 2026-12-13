@@ -78,7 +78,7 @@ export function CopyButton({
   const box =
     children === undefined
       ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono type-meta font-medium select-text`;
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono type-meta font-normal select-text`;
   // `data-copy-status` names the state for the rows that read it (`e2e/ask-header-sweep.e2e.ts`).
   // A failure goes to the host's element where it gives one, on a line of its own, so it keeps no
   // margin from the button. A copy confirmed in the button's own box (`copiedMark`) keeps its word
@@ -92,7 +92,7 @@ export function CopyButton({
       <span
         aria-live="polite"
         className={
-          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}type-meta font-medium ${tone}`
+          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}type-meta ${tone}`
         }
         data-copy-status={status === "copied" ? "copied" : "failed"}
       >

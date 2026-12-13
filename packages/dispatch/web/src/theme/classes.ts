@@ -72,6 +72,9 @@ export const FEATURE_TINTS = ["details-scrim", "selection-bar-tint"] as const;
  *  whose button is a larger tap target around it. */
 export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
 
+export const canvasFade = "bg-linear-to-b from-transparent to-bg";
+export const titleEditBg = "bg-transparent! hover:bg-transparent!";
+
 /**
  * A single light-to-dark lifecycle scale, independent of the page's background: one row per
  * issue status, holding the rendered class string of its tokens and, beside it, the

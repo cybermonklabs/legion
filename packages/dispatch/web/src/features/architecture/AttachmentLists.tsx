@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Row } from "@legion/design";
+import { Button, Row, RowActions, RowBody, RowGrid, RowState, RowWords } from "@legion/design";
 import { StatusPill } from "@legion/design/components/Pill";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
@@ -15,7 +15,15 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 import type {
   ArchitectureTree,
@@ -61,7 +69,8 @@ function SavingNote(): ReactNode {
  * `Reconsider` (`inherit`) on an issue's own row; **Retired** — issues whose set names components
  * a re-import retired, with the picker to re-attach them. Every write goes through
  * `useIssueComponents`: the row moves in the tree cache at once and stays visible here, in its
- * place, marked saving, until the PATCH resolves; a failure brings it back with the error inline.
+ * place, marked saving, until the PATCH resolves; a failure keeps the row with its error through
+ * rollback.
  */
 export function AttachmentLists({
   project,
@@ -77,8 +86,10 @@ export function AttachmentLists({
       <ListSection
         emptyMessage="Every issue is attached to a component or declared not architectural."
         heading="Unassigned"
+        project={project}
         rows={tree.unassigned ?? []}
         testId="unassigned-list"
+        tree={tree}
       >
         {(row, registry) => (
           <UnassignedRow issue={row} project={project} registry={registry} tree={tree} />
@@ -91,8 +102,10 @@ export function AttachmentLists({
       <ListSection
         emptyMessage="No issue is declared not architectural."
         heading="Not architectural"
+        project={project}
         rows={tree.not_architectural ?? []}
         testId="not-architectural-list"
+        tree={tree}
       >
         {(row, registry) => (
           <NotArchitecturalRow issue={row} project={project} registry={registry} />
@@ -104,8 +117,10 @@ export function AttachmentLists({
     <ListSection
       emptyMessage="No issue points at a retired component."
       heading="Pointing at retired components"
+      project={project}
       rows={tree.retired_links ?? []}
       testId="retired-list"
+      tree={tree}
     >
       {(row, registry) => (
         <RetiredRow issue={row} project={project} registry={registry} tree={tree} />
@@ -114,10 +129,7 @@ export function AttachmentLists({
   );
 }
 
-/** Keeps a row in its list while its write is in flight (`ListSection` owns the set). */
 interface InFlightRegistry<Item> {
-  /** Lets the row leave once its write settles, landing the focus at its index when `owed`.
-   *  An accepted write with no landing keeps only scroll room the reader still needs. */
   finish: (key: string, owed: boolean, accepted: boolean) => void;
   /** Whether `node` is inside the drawn row of the issue `key`. */
   inRow: (key: string, node: Node) => boolean;
@@ -127,6 +139,7 @@ interface InFlightRegistry<Item> {
 interface InFlightRow<Item> {
   /** The row's index in the list when its write started, so it keeps its place. */
   at: number;
+  rollbackFrom?: ArchitectureTree;
   row: Item;
 }
 
@@ -134,18 +147,28 @@ function ListSection<Item extends ArchitectureTreeIssueRef>({
   children,
   emptyMessage,
   heading,
+  project,
   rows,
   testId,
+  tree,
 }: {
   children: (row: Item, registry: InFlightRegistry<Item>) => ReactNode;
   emptyMessage: string;
   heading: string;
+  project: string;
   rows: readonly Item[];
   testId: string;
+  tree: ArchitectureTree;
 }): ReactNode {
-  // A row whose write is in flight has already left `rows` (the optimistic tree write moved
-  // it); it stays rendered here at its original index, marked saving, until the PATCH resolves.
+  // Query observers deliver the rollback after the write settles; releasing its row first
+  // would discard its native root and the failed write's inline error. A newer read can omit
+  // that row legitimately, so retention ends on delivery, not on membership alone.
+  const queryClient = useQueryClient();
   const [inFlight, setInFlight] = useState<Record<string, InFlightRow<Item>>>({});
+  const renderedTree = useRef(tree);
+  useLayoutEffect(() => {
+    renderedTree.current = tree;
+  }, [tree]);
   // The write draws the row's saving note in place of its controls, so the reader's own press
   // drops the focus to the body, or leaves it on an element that holds the list, where Safari's
   // pointer press of a control puts it (`focusIsLoose`): once the write settles, the focus lands
@@ -162,12 +185,18 @@ function ListSection<Item extends ArchitectureTreeIssueRef>({
       // Hold the measured local box before React removes the saved row: even the first layout
       // read after removal must still have room for the reader's current offsets.
       if (accepted && !owed) range.retain();
+      const rollbackFrom = renderedTree.current;
+      const awaitingRollback =
+        !accepted &&
+        queryClient.getQueryData<ArchitectureTree>(["architecture", project]) !== rollbackFrom;
       setInFlight((current) => {
         const { [key]: finished, ...rest } = current;
         if (finished !== undefined && owed) {
           pendingFocus.current = finished.at;
         }
-        return rest;
+        return awaitingRollback && finished !== undefined
+          ? { ...current, [key]: { ...finished, rollbackFrom } }
+          : rest;
       });
     },
     inRow: (key, node) =>
@@ -182,11 +211,27 @@ function ListSection<Item extends ArchitectureTreeIssueRef>({
     },
   };
   const visible = [...rows];
-  for (const { at, row } of Object.values(inFlight).sort((left, right) => left.at - right.at)) {
+  for (const { at, row, rollbackFrom } of Object.values(inFlight).sort(
+    (left, right) => left.at - right.at
+  )) {
+    if (rollbackFrom !== undefined && rollbackFrom !== tree) continue;
     if (!visible.some((candidate) => candidate.key === row.key)) {
       visible.splice(Math.min(at, visible.length), 0, row);
     }
   }
+  useEffect(() => {
+    const delivered = Object.entries(inFlight).filter(
+      ([, retained]) => retained.rollbackFrom !== undefined && retained.rollbackFrom !== tree
+    );
+    if (delivered.length === 0) return;
+    setInFlight((current) => {
+      const rest = { ...current };
+      for (const [key, retained] of delivered) {
+        if (rest[key] === retained) delete rest[key];
+      }
+      return rest;
+    });
+  }, [inFlight, tree]);
   useEffect(() => {
     const at = pendingFocus.current;
     if (at === null) {
@@ -258,25 +303,22 @@ function useListWrite<Item extends ArchitectureTreeIssueRef>(
   };
 }
 
-/** The key · title link and status pill: a full line on phones so the controls stack under it,
- *  sharing the line on wider screens. */
 function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
   return (
-    <Row className="flex min-w-0 flex-1 basis-full items-center gap-x-3 sm:basis-0">
-      {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the link
-          inline-flex. `truncate` must sit on an inner span: a flex container cannot ellipsize
-          its own nowrap text. */}
-      <Link
-        className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
-        to={buildIssuePath({ key: issue.key, kind: "issue" })}
-        {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
-      >
-        <TruncatedText className="min-w-0 flex-1">
-          {issue.key} · {issue.title}
-        </TruncatedText>
-      </Link>
-      <StatusPill>{statusText(issue.status)}</StatusPill>
-    </Row>
+    <RowWords>
+      <Row>
+        {/* A coarse pointer makes links inline-flex; only their inner text can ellipsize. */}
+        <Link
+          className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
+          to={buildIssuePath({ key: issue.key, kind: "issue" })}
+          {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
+        >
+          <TruncatedText className="min-w-0 flex-1">
+            {issue.key} · {issue.title}
+          </TruncatedText>
+        </Link>
+      </Row>
+    </RowWords>
   );
 }
 
@@ -304,32 +346,36 @@ function UnassignedRow({
   };
   return (
     <Row className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <RowGrid>
         <RowHead issue={issue} />
-        {write.pending ? (
-          <SavingNote />
-        ) : (
-          <>
-            <ComponentPicker
-              components={tree.components ?? []}
-              onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
-              saving={false}
-              selected={[]}
-              triggerAriaLabel={`Attach ${issue.key} to components`}
-            >
-              Attach to…
-            </ComponentPicker>
-            <Button
-              aria-expanded={reasonOpen}
-              className={secondaryButton}
-              onClick={() => setReasonOpen((open) => !open)}
-              variant="secondary"
-            >
-              Not architectural…
-            </Button>
-          </>
-        )}
-      </div>
+        <RowState>
+          <StatusPill>{statusText(issue.status)}</StatusPill>
+          {write.pending ? <SavingNote /> : null}
+        </RowState>
+        <RowActions>
+          {write.pending ? null : (
+            <>
+              <ComponentPicker
+                components={tree.components ?? []}
+                onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
+                saving={false}
+                selected={[]}
+                triggerAriaLabel={`Attach ${issue.key} to components`}
+              >
+                Attach to…
+              </ComponentPicker>
+              <Button
+                aria-expanded={reasonOpen}
+                className={secondaryButton}
+                onClick={() => setReasonOpen((open) => !open)}
+                variant="secondary"
+              >
+                Not architectural…
+              </Button>
+            </>
+          )}
+        </RowActions>
+      </RowGrid>
       {reasonOpen && !write.pending ? (
         <form className="flex flex-wrap items-end gap-2" onSubmit={declareNone}>
           {/* The form lays its boxes out in a row, so the label the field wraps the box in is
@@ -340,7 +386,7 @@ function UnassignedRow({
             className="min-h-11! type-body"
             issueKey={issue.key}
             label={`Why ${issue.key} is not architectural`}
-            labelClassName={`grid flex-1 gap-1 type-meta font-medium ${textSecondaryOnSurface}`}
+            labelClassName={`grid flex-1 gap-1 type-meta ${textSecondaryOnSurface}`}
             onChange={(change) => setReason(change.body)}
             onKeyDown={(event) => submitOnModifiedEnter(event)}
             project={project}
@@ -369,30 +415,37 @@ function NotArchitecturalRow({
   const write = useListWrite(issue, project, registry);
   return (
     <Row className="space-y-1">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <RowGrid>
         <RowHead issue={issue} />
+        <RowState>
+          <StatusPill>{statusText(issue.status)}</StatusPill>
+          {write.pending ? <SavingNote /> : null}
+        </RowState>
         {issue.inherited_from !== null ? (
-          <span className={`type-meta ${textMutedOnSurface}`}>
-            inherited from{" "}
-            <Link
-              className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({ key: issue.inherited_from, kind: "issue" })}
+          <RowBody>
+            <span className={`type-meta ${textMutedOnSurface}`}>
+              inherited from{" "}
+              <Link
+                className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
+                to={buildIssuePath({ key: issue.inherited_from, kind: "issue" })}
+              >
+                {issue.inherited_from}
+              </Link>
+            </span>
+          </RowBody>
+        ) : null}
+        <RowActions>
+          {issue.inherited_from !== null || write.pending ? null : (
+            <Button
+              className={secondaryButton}
+              onClick={() => void write.submit({ mode: "inherit" })}
+              variant="secondary"
             >
-              {issue.inherited_from}
-            </Link>
-          </span>
-        ) : write.pending ? (
-          <SavingNote />
-        ) : (
-          <Button
-            className={secondaryButton}
-            onClick={() => void write.submit({ mode: "inherit" })}
-            variant="secondary"
-          >
-            Reconsider
-          </Button>
-        )}
-      </div>
+              Reconsider
+            </Button>
+          )}
+        </RowActions>
+      </RowGrid>
       <p className={`type-body ${textSecondaryOnSurface}`}>
         {/* No `source`: why the reason is no record is the reading list's
             `not-architectural-reason` (`DISPATCH_READING_SURFACES`). It is drawn from the tree
@@ -434,30 +487,34 @@ function RetiredRow({
     .map((component) => component.id);
   return (
     <Row className="space-y-1">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <RowGrid>
         <RowHead issue={issue} />
-        {(issue.ids ?? []).map((id) => (
-          <span
-            className={`rounded-full px-2 py-1 type-meta font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
-            key={id}
-          >
-            retired: {id}
-          </span>
-        ))}
-        {write.pending ? (
-          <SavingNote />
-        ) : (
-          <ComponentPicker
-            components={tree.components ?? []}
-            onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
-            saving={false}
-            selected={live}
-            triggerAriaLabel={`Re-attach ${issue.key} to components`}
-          >
-            Re-attach to…
-          </ComponentPicker>
-        )}
-      </div>
+        <RowState>
+          <StatusPill>{statusText(issue.status)}</StatusPill>
+          {(issue.ids ?? []).map((id) => (
+            <span
+              className={`rounded-full px-2 py-1 type-meta ${badgeHigh.bg} ${badgeHigh.text}`}
+              key={id}
+            >
+              retired: {id}
+            </span>
+          ))}
+          {write.pending ? <SavingNote /> : null}
+        </RowState>
+        <RowActions>
+          {write.pending ? null : (
+            <ComponentPicker
+              components={tree.components ?? []}
+              onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
+              saving={false}
+              selected={live}
+              triggerAriaLabel={`Re-attach ${issue.key} to components`}
+            >
+              Re-attach to…
+            </ComponentPicker>
+          )}
+        </RowActions>
+      </RowGrid>
       <RowError error={write.error} />
     </Row>
   );

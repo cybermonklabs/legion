@@ -1,6 +1,7 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { Button, Dialog, DialogPopup, LAYERS, Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "@legion/design/shell/keymap";
 import {
   focusVisibleRing,
@@ -34,6 +35,7 @@ import { userAgentStateQuery } from "../../api/queries";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
+import { sessionIdTooltip } from "../refs/SessionName";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useLiveViewState } from "./live-views";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";
@@ -127,13 +129,23 @@ function OpenAgentRow({
   workspace: AgentWorkspace;
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
+  const tooltips = useTooltips();
   const state = useLiveViewState(sessionId);
   const pane = workspace.paneOf(sessionId);
   const active = workspace.activeSession === sessionId;
   const { listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: sortableRowId(sessionId), data: { sessionId } });
+  const row = useRef<HTMLLIElement | null>(null);
+  const nameOwner = useRef<HTMLAnchorElement | null>(null);
+  useLayoutEffect(() => {
+    nameOwner.current =
+      row.current?.querySelector<HTMLAnchorElement>(
+        "[data-agent-name]:not([data-agent-fallback]) a[href]"
+      ) ?? null;
+  });
   const rowRef = useCallback(
     (node: HTMLLIElement | null) => {
+      row.current = node;
       setNodeRef(node);
       if (node === null) rowNodes.delete(sessionId);
       else rowNodes.set(sessionId, node);
@@ -141,6 +153,12 @@ function OpenAgentRow({
     [rowNodes, sessionId, setNodeRef]
   );
   const unavailable = workspace.besideUnavailable(sessionId);
+  // An untitled session's link and state mark open their own tooltips, so the outer short name
+  // takes a stop of its own; a titled name opens on its link.
+  const nameStop = tooltips && sessionIdTooltip(name, sessionId) !== undefined;
+  // The wrapper stays drawn, so the button keeps its node, and a focus it holds, as it is enabled
+  // and disabled; it is a Tab stop only while the disabled button's tooltip is live.
+  const unavailableStop = tooltips && unavailable !== undefined;
   return (
     <li
       aria-current={active ? "true" : undefined}
@@ -167,8 +185,9 @@ function OpenAgentRow({
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-1">
         <div className="flex min-w-0 flex-1 basis-20 items-center gap-1 type-body">
-          <Tooltip content={name}>
-            <span className="min-w-0 flex-1 truncate">
+          <Tooltip content={name} keyboardOwner={nameStop ? undefined : nameOwner}>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: an untitled session's link and mark hold other tooltips, so its short name needs a stop of its own. */}
+            <span className="min-w-0 flex-1 truncate" tabIndex={nameStop ? 0 : undefined}>
               <AgentName
                 className="min-w-0 max-w-full"
                 onNavigate={onNavigate}
@@ -178,7 +197,7 @@ function OpenAgentRow({
             </span>
           </Tooltip>
           {unread > 0 ? (
-            <Tooltip content={unreadRepliesLabel(unread)}>
+            <Tooltip content={unreadRepliesLabel(unread)} keyboardOwner={row}>
               <span
                 className={`shrink-0 rounded-full px-2 type-meta ${railBadgeBg} ${railBadgeText}`}
                 aria-label={unreadRepliesLabel(unread)}
@@ -203,18 +222,28 @@ function OpenAgentRow({
           </Button>
           {compact ? null : (
             <Tooltip content={unavailable} keepTrigger>
-              <Button
-                iconOnly
-                variant="ghost"
-                aria-description={unavailable}
-                aria-label={`Open ${name} to the side`}
-                className={`${BUTTON} disabled:opacity-50`}
-                disabled={unavailable !== undefined}
-                onClick={() => workspace.openAt(sessionId, otherPane(workspace.active), true)}
-                type="button"
+              {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the disabled-only tooltip's stop, which leaves every row key to the column. */}
+              {/* biome-ignore lint/a11y/useSemanticElements: the named group announces the unavailable control without changing the row's layout. */}
+              {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the label and named group role share the same disabled-only condition. */}
+              <span
+                aria-label={unavailableStop ? `Open ${name} to the side` : undefined}
+                className="inline-flex"
+                role={unavailableStop ? "group" : undefined}
+                tabIndex={unavailableStop ? 0 : undefined}
               >
-                <span aria-hidden="true">⊞</span>
-              </Button>
+                <Button
+                  iconOnly
+                  variant="ghost"
+                  aria-description={unavailable}
+                  aria-label={`Open ${name} to the side`}
+                  className={`${BUTTON} disabled:opacity-50`}
+                  disabled={unavailable !== undefined}
+                  onClick={() => workspace.openAt(sessionId, otherPane(workspace.active), true)}
+                  type="button"
+                >
+                  <span aria-hidden="true">⊞</span>
+                </Button>
+              </span>
             </Tooltip>
           )}
           <Button

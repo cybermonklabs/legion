@@ -1,4 +1,4 @@
-import { Button, Row, Tooltip } from "@legion/design";
+import { Button, Row, RowFragment, RowGrid, Tooltip } from "@legion/design";
 import { Chip } from "@legion/design/components/Chip";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
@@ -464,7 +464,7 @@ function ArchitectureTreeView({
           <>
             <span className="font-medium">Components with no tracked work</span>
             <Button
-              className={`ml-2 min-h-11 type-meta font-medium md:min-h-0 ${linkText} ${linkHoverText}`}
+              className={`ml-2 min-h-11 type-meta font-normal md:min-h-0 ${linkText} ${linkHoverText}`}
               onClick={() => setView(null)}
               variant="ghost"
             >
@@ -583,7 +583,7 @@ function SourceLine({
           <span>never synced</span>
         ) : (
           <span className={state === "stale" ? inlineWarningText : undefined}>
-            checked <Timestamp at={source.last_sync_at} />
+            checked <Timestamp at={source.last_sync_at} ownStop />
             {state === "stale" ? " (stale)" : null}
           </span>
         )}
@@ -669,6 +669,7 @@ function ComponentRow({
   selected: boolean;
   showPath: boolean;
 }): ReactNode {
+  const keyboardOwner = useRef<HTMLElement>(null);
   const tone = componentTone(component, components);
   const percent = component.total === 0 ? 0 : Math.round((component.done / component.total) * 100);
   const parents = showPath ? componentPath(index, component.id).slice(0, -1) : [];
@@ -685,99 +686,103 @@ function ComponentRow({
               : borderDefault
         }`}
         data-component-row={component.id}
+        ref={keyboardOwner}
         tabIndex={-1}
       >
-        <Row className="flex flex-wrap items-center gap-x-3 gap-y-2 md:flex-nowrap">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            {hasChildren ? (
-              <Link
-                aria-label={`Open the components inside ${component.title}`}
-                className={`grid size-11 shrink-0 place-items-center rounded-control md:size-8 ${textSecondaryOnSurface}`}
-                {...componentLink(component.id)}
-              >
-                <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
-                  <path
-                    d="M6 4l4 4-4 4"
-                    stroke="currentColor"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth="1.5"
-                  />
-                </svg>
-              </Link>
-            ) : (
-              <span aria-hidden="true" className="size-11 shrink-0 md:size-8" />
-            )}
-            <div className="min-w-0 flex-1">
-              {parents.length === 0 ? null : (
-                <p className={`truncate type-meta ${textMutedOnSurface}`}>
-                  {parents.map((parent) => parent.title).join(" / ")}
-                </p>
-              )}
-              {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the
-                  link inline-flex. As an inline-level box a `block` link shrink-wraps to its
-                  nowrap title and widens the page. A nowrap title straight inside an inline-flex
-                  link is an anonymous flex item that cannot shrink. So the link is a flex item
-                  (its width comes from the flex algorithm) and the title a `min-w-0` item
-                  that truncates inside it. */}
-              <div className="flex min-w-0">
+        <Row>
+          <RowGrid composition="fragments">
+            <RowFragment id="component-fold" place="fold">
+              {hasChildren ? (
                 <Link
-                  className={`flex min-h-11 min-w-0 flex-1 items-center py-2 font-medium md:min-h-0 md:py-0 ${textPrimaryOnSurface} ${linkHoverText}`}
+                  aria-label={`Open the components inside ${component.title}`}
+                  className={`grid size-11 shrink-0 place-items-center rounded-control md:size-8 ${textSecondaryOnSurface}`}
                   {...componentLink(component.id)}
                 >
-                  <TruncatedText className="min-w-0 flex-1" title={component.title}>
-                    {component.title}
-                  </TruncatedText>
-                </Link>
-              </div>
-            </div>
-            {tone === "external" ? (
-              <span
-                className={`shrink-0 rounded-full px-2 py-1 type-meta font-medium ${badgeLow.bg} ${badgeLow.text}`}
-              >
-                external
-              </span>
-            ) : null}
-            {tone === "done-with-gaps" ? (
-              <span
-                className={`shrink-0 rounded-full px-2 py-1 type-meta font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
-              >
-                contains components with no tracked work
-              </span>
-            ) : null}
-          </div>
-          {tone === "external" ? null : (
-            <div className="flex w-full items-center gap-3 md:w-80 md:shrink-0">
-              {tone === "no-work" ? (
-                <div
-                  aria-hidden="true"
-                  className={`h-2 flex-1 rounded-full border border-dashed ${borderStrong}`}
-                  data-tone={tone}
-                />
-              ) : (
-                <div
-                  aria-hidden="true"
-                  className={`h-2 flex-1 overflow-hidden rounded-full ${tone === "done" ? progressFillDone : progressTrack}`}
-                  data-tone={tone}
-                >
-                  {tone === "partial" || tone === "done-with-gaps" ? (
-                    <div
-                      className={`h-full rounded-full ${progressFill}`}
-                      data-testid="progress-fill"
-                      style={{ width: `${percent}%` }}
+                  <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
+                    <path
+                      d="M6 4l4 4-4 4"
+                      stroke="currentColor"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="1.5"
                     />
-                  ) : null}
+                  </svg>
+                </Link>
+              ) : (
+                <span aria-hidden="true" className="size-11 shrink-0 md:size-8" />
+              )}
+            </RowFragment>
+            <RowFragment id="component-title" place="words">
+              <div className="min-w-0 flex-1">
+                {parents.length === 0 ? null : (
+                  <p className={`truncate type-meta ${textMutedOnSurface}`}>
+                    {parents.map((parent) => parent.title).join(" / ")}
+                  </p>
+                )}
+                {/* A coarse pointer makes links inline-flex; only their inner text can ellipsize. */}
+                <div className="flex min-w-0">
+                  <Link
+                    className={`flex min-h-11 min-w-0 flex-1 items-center py-2 font-medium md:min-h-0 md:py-0 ${textPrimaryOnSurface} ${linkHoverText}`}
+                    {...componentLink(component.id)}
+                  >
+                    <TruncatedText className="min-w-0 flex-1" title={component.title}>
+                      {component.title}
+                    </TruncatedText>
+                  </Link>
+                </div>
+              </div>
+            </RowFragment>
+            <RowFragment id="component-progress" place="status">
+              {tone === "external" ? (
+                <span
+                  className={`shrink-0 rounded-full px-2 py-1 type-meta ${badgeLow.bg} ${badgeLow.text}`}
+                >
+                  external
+                </span>
+              ) : null}
+              {tone === "done-with-gaps" ? (
+                <span
+                  className={`shrink-0 rounded-full px-2 py-1 type-meta ${badgeHigh.bg} ${badgeHigh.text}`}
+                >
+                  contains components with no tracked work
+                </span>
+              ) : null}
+              {tone === "external" ? null : (
+                <div className="flex w-full items-center gap-3">
+                  {tone === "no-work" ? (
+                    <div
+                      aria-hidden="true"
+                      className={`h-2 flex-1 rounded-full border border-dashed ${borderStrong}`}
+                      data-tone={tone}
+                    />
+                  ) : (
+                    <div
+                      aria-hidden="true"
+                      className={`h-2 flex-1 overflow-hidden rounded-full ${tone === "done" ? progressFillDone : progressTrack}`}
+                      data-tone={tone}
+                    >
+                      {tone === "partial" || tone === "done-with-gaps" ? (
+                        <div
+                          className={`h-full rounded-full ${progressFill}`}
+                          data-testid="progress-fill"
+                          style={{ width: `${percent}%` }}
+                        />
+                      ) : null}
+                    </div>
+                  )}
+                  <Tooltip content={TONE_LABEL[tone]} keyboardOwner={keyboardOwner}>
+                    <span
+                      className={`w-32 shrink-0 text-right type-body ${textSecondaryOnSurface}`}
+                    >
+                      {tone === "no-work"
+                        ? "No tracked work"
+                        : `${component.done}/${component.total} issues done`}
+                    </span>
+                  </Tooltip>
                 </div>
               )}
-              <Tooltip content={TONE_LABEL[tone]}>
-                <span className={`w-32 shrink-0 text-right type-body ${textSecondaryOnSurface}`}>
-                  {tone === "no-work"
-                    ? "No tracked work"
-                    : `${component.done}/${component.total} issues done`}
-                </span>
-              </Tooltip>
-            </div>
-          )}
+            </RowFragment>
+          </RowGrid>
         </Row>
       </article>
     </li>

@@ -1,5 +1,5 @@
 import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
-import { Row } from "@legion/design";
+import { Row, RowGrid, RowWords } from "@legion/design";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { card, dangerText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
@@ -46,7 +46,7 @@ function Pointers({
 }): ReactNode {
   return (
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1" data-testid={testId}>
-      <span className={`type-meta font-medium ${textMutedOnSurface}`}>{label}</span>
+      <span className={`type-meta ${textMutedOnSurface}`}>{label}</span>
       {references.length === 0 ? (
         <span className={`type-body ${textMutedOnSurface}`}>none</span>
       ) : (
@@ -56,12 +56,17 @@ function Pointers({
   );
 }
 
-/** One task of the plan: its own link, what it serves, what it needs, and what points at it. */
+/** One task of the plan: its own link in the row's words, then what it serves, what it needs,
+ *  and what points at it. */
 function Task({ task }: { task: PlanTask }): ReactNode {
   return (
     <li className={`space-y-2 rounded-card p-3 ${card}`} data-testid="plan-task">
       <Row>
-        <BlockLink reference={task.reference} />
+        <RowGrid>
+          <RowWords>
+            <BlockLink reference={task.reference} />
+          </RowWords>
+        </RowGrid>
       </Row>
       <Pointers label="Serves" references={task.serves} testId="plan-task-serves" />
       <Pointers label="Needs" references={task.needs} testId="plan-task-needs" />

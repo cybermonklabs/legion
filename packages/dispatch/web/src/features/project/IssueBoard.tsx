@@ -11,7 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Row, Tooltip } from "@legion/design";
+import { Row, RowBody, RowGrid, RowMetadata, RowWords, Tooltip } from "@legion/design";
 import { AttentionBadge } from "@legion/design/components/Badge";
 import { useOpenedGroups } from "@legion/design/components/CappedGroup";
 import { Chip } from "@legion/design/components/Chip";
@@ -19,6 +19,7 @@ import { ControlRow } from "@legion/design/components/ControlRow";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { Pill, StatusPill } from "@legion/design/components/Pill";
+import { useTooltips } from "@legion/design/components/surface";
 import { copyText } from "@legion/design/lib/clipboard";
 import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 import { closestMatching, focusOnDocument } from "@legion/design/shell/roving";
@@ -120,14 +121,13 @@ function columnAround(node: Element | null): HTMLElement | null {
  * names it for them. dnd-kit's default drag attributes would make the card a `button`; it stays
  * an `article` so nothing interactive is nested in a control.
  *
- * Under its key and title, the card's row has these groups, in this order: Unread (the dot),
- * Priority, Claim, Progress (its task and child counts, together), Route (the mark of a route
- * nobody holds), Labels (the first ten, then "+N" for the rest, wrapping inside their own box)
- * and Asks (the open-asks count). Each is one flex item, so a card too narrow for them moves the
- * last group that does not fit to the next line whole. Which cards' labels the reader opened is
- * the board's (`OpenedLabelsContext`), so a card drawn again in another column keeps them open.
+ * Priority stays before the claim in native control order. Its body part precedes the
+ * attribution in source, while the common row grid owns their visual placement. The claim is
+ * the card's own who/time value, not a nested header. The board holds which labels the reader
+ * opened (`OpenedLabelsContext`), so a card drawn again in another column keeps them open.
  */
 function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }): ReactNode {
+  const tooltips = useTooltips();
   const {
     attributes,
     isDragging,
@@ -169,50 +169,64 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
       {...attributes}
       {...listeners}
     >
-      <Row className="flex flex-col">
-        {/* Below 1280 px, where a pointer of the device is coarse, the 44 px touch rule in
-            `styles.css` makes the link `inline-flex` with centred items. The key and title are
-            stacked and start-aligned explicitly and bounded to the card, so even an unbroken
-            title wraps inside the card rather than past it. */}
-        <Link
-          className={`flex max-w-full flex-col type-body ${linkText} ${linkHoverText}`}
-          data-issue-link
-          to={buildIssuePath({ key: issue.key, kind: "issue" })}
-          {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
-        >
-          <span className="max-w-full self-start font-semibold [overflow-wrap:anywhere]">
-            {issue.key}
-          </span>
-          <span
-            className={`mt-1 max-w-full self-start [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
-          >
-            {issue.title}
-          </span>
-        </Link>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {unread ? <UnreadDot /> : null}
-          <PriorityControl
-            disabled={issue.status === "done"}
-            issueKey={issue.key}
-            priority={issuePriority(issue)}
-          />
-          <ClaimChip claim={issue.claim} />
-          <span className="flex flex-wrap items-center gap-2 empty:hidden">
-            <ProgressChips progress={issue.progress} />
-          </span>
-          <UnreachableRouteMarker issue={issue} />
-          <LabelsGroup
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
-            issue={issue}
-          />
-          {issue.open_asks === 0 ? null : (
-            <Tooltip content={`${issue.open_asks} open asks`}>
-              <span>
-                <AttentionBadge count={issue.open_asks} />
+      <Row>
+        <RowGrid>
+          <RowWords>
+            <Link
+              className={`flex max-w-full flex-col type-body ${linkText} ${linkHoverText}`}
+              data-issue-link
+              to={buildIssuePath({ key: issue.key, kind: "issue" })}
+              {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
+            >
+              <span className="max-w-full self-start font-semibold [overflow-wrap:anywhere]">
+                {issue.key}
               </span>
-            </Tooltip>
+              <span
+                className={`mt-1 max-w-full self-start [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
+              >
+                {issue.title}
+              </span>
+            </Link>
+          </RowWords>
+          <RowBody>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {unread ? <UnreadDot /> : null}
+              <PriorityControl
+                disabled={issue.status === "done"}
+                issueKey={issue.key}
+                priority={issuePriority(issue)}
+              />
+            </div>
+          </RowBody>
+          {issue.claim === null ? null : (
+            <RowMetadata>
+              <ClaimChip claim={issue.claim} />
+            </RowMetadata>
           )}
-        </div>
+        </RowGrid>
+        <RowBody>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="flex flex-wrap items-center gap-2 empty:hidden">
+              <ProgressChips progress={issue.progress} />
+            </span>
+            <UnreachableRouteMarker issue={issue} />
+            <LabelsGroup
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+              issue={issue}
+            />
+            {issue.open_asks === 0 ? null : (
+              <Tooltip content={`${issue.open_asks} open asks`}>
+                <span
+                  data-open-asks-tooltip=""
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: the card owns Unread; the asks count needs its own unambiguous tooltip route.
+                  tabIndex={tooltips ? 0 : undefined}
+                >
+                  <AttentionBadge count={issue.open_asks} />
+                </span>
+              </Tooltip>
+            )}
+          </div>
+        </RowBody>
       </Row>
     </article>
   );

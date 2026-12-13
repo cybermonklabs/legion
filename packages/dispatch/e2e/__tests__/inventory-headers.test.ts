@@ -20,6 +20,8 @@ const scratch = temporaryDirectories("dispatch-census-ui-");
 interface InventoryHeaderRef {
   readonly component: string;
   readonly file: string;
+  readonly composition?: "card" | "row";
+  readonly headerless?: boolean;
 }
 
 interface InventoryHeaderEntry {
@@ -32,6 +34,9 @@ interface InventoryHeaderEntry {
 interface InventoryHeadersFixture {
   readonly commit: string;
   readonly entries: readonly InventoryHeaderEntry[];
+  readonly additionalHeaders?: readonly (InventoryHeaderRef & {
+    readonly composition: "card" | "row";
+  })[];
 }
 
 function componentName(node: ts.Node): string | undefined {
@@ -69,14 +74,40 @@ function declaredComponents(filePath: string): Set<string> {
   return names;
 }
 
-/** Checks that every `card` and `row` entry in `fixture` is covered by `headerCards` with matching
- *  composition and non-empty places/states, with no duplicate or orphan `headerCards` entries. */
+/** The historical callers keep explicit current projections, including content-only replacements. */
 export function findHeaderCardCoverageIssues(
   fixture: InventoryHeadersFixture,
   headerCards: readonly HeaderCardEntry[],
   sourceRoot: string
 ): string[] {
   const issues: string[] = [];
+  const expected = new Map<string, { composition: "card" | "row"; headerless: boolean }>();
+  const addExpected = (
+    target: InventoryHeaderRef,
+    composition: "card" | "row",
+    additional = false
+  ) => {
+    const key = `${target.component}@${target.file.replaceAll("\\", "/")}`;
+    const previous = expected.get(key);
+    const headerless = target.headerless === true;
+    if (additional && previous !== undefined) {
+      issues.push(`additional header duplicates an existing projection: ${key}`);
+    } else if (
+      previous !== undefined &&
+      (previous.composition !== composition || previous.headerless !== headerless)
+    ) {
+      issues.push(`inconsistent current projections for ${key}`);
+    }
+    expected.set(key, { composition, headerless });
+  };
+  for (const item of fixture.entries) {
+    if (item.classification !== "card" && item.classification !== "row") continue;
+    const target: InventoryHeaderRef = item.replacedBy ?? item;
+    addExpected(target, target.composition ?? item.classification);
+  }
+  for (const target of fixture.additionalHeaders ?? []) {
+    addExpected(target, target.composition, true);
+  }
   const byKey = new Map<string, HeaderCardEntry>();
   for (const entry of headerCards) {
     const rel = relative(sourceRoot, entry.file).replaceAll("\\", "/");
@@ -86,28 +117,27 @@ export function findHeaderCardCoverageIssues(
       continue;
     }
     byKey.set(key, entry);
-    if (entry.places.length === 0) issues.push(`headerCards entry has empty places: ${key}`);
+    if (entry.places.length === 0 && expected.get(key)?.headerless !== true) {
+      issues.push(`headerCards entry has empty places: ${key}`);
+    } else if (entry.places.length !== 0 && expected.get(key)?.headerless === true) {
+      issues.push(`content-only projection has header places: ${key}`);
+    }
     if (entry.states.length === 0) issues.push(`headerCards entry has empty states: ${key}`);
   }
 
-  const expectedKeys = new Set<string>();
-  for (const item of fixture.entries) {
-    if (item.classification !== "card" && item.classification !== "row") continue;
-    const target = item.replacedBy ?? { component: item.component, file: item.file };
-    const key = `${target.component}@${target.file.replaceAll("\\", "/")}`;
-    expectedKeys.add(key);
+  for (const [key, projection] of expected) {
     const actual = byKey.get(key);
     if (actual === undefined) {
-      issues.push(`missing ${item.classification} headerCards entry: ${key}`);
-    } else if (actual.composition !== item.classification) {
+      issues.push(`missing ${projection.composition} headerCards entry: ${key}`);
+    } else if (actual.composition !== projection.composition) {
       issues.push(
-        `composition mismatch for ${key}: fixture says ${item.classification}, headerCards says ${actual.composition}`
+        `composition mismatch for ${key}: fixture says ${projection.composition}, headerCards says ${actual.composition}`
       );
     }
   }
 
   for (const key of byKey.keys()) {
-    if (!expectedKeys.has(key)) issues.push(`orphan headerCards entry not in fixture: ${key}`);
+    if (!expected.has(key)) issues.push(`orphan headerCards entry not in fixture: ${key}`);
   }
   return issues;
 }
@@ -215,6 +245,56 @@ describe("inventory-headers fixture and DesignApp.headerCards", () => {
       "headerCards entry has empty states: SampleRow@features/sample/SampleRow.tsx",
       "composition mismatch for SampleCard@features/sample/SampleCard.tsx: fixture says card, headerCards says row",
       "composition mismatch for SampleRow@features/sample/SampleRow.tsx: fixture says row, headerCards says card",
+    ]);
+    const projected: InventoryHeadersFixture = {
+      commit: INVENTORY_COMMIT,
+      entries: [
+        {
+          component: "OriginalCard",
+          file: "features/sample/OriginalCard.tsx",
+          classification: "card",
+          replacedBy: {
+            component: "SampleRow",
+            file: "features/sample/SampleRow.tsx",
+            composition: "row",
+            headerless: true,
+          },
+        },
+      ],
+      additionalHeaders: [
+        {
+          component: "SampleCard",
+          file: "features/sample/SampleCard.tsx",
+          composition: "row",
+        },
+      ],
+    };
+    const currentRow: HeaderCardEntry = {
+      component: "SampleRow",
+      file: rowFile,
+      composition: "row",
+      places: [],
+      states: ["idle"],
+    };
+    const additional: HeaderCardEntry = {
+      component: "SampleCard",
+      file: cardFile,
+      composition: "row",
+      places: ["issue"],
+      states: ["idle"],
+    };
+    expect(findHeaderCardCoverageIssues(projected, [currentRow, additional], root)).toEqual([]);
+    expect(findHeaderCardCoverageIssues(projected, [currentRow], root)).toEqual([
+      "missing row headerCards entry: SampleCard@features/sample/SampleCard.tsx",
+    ]);
+    expect(
+      findHeaderCardCoverageIssues(
+        projected,
+        [{ ...currentRow, places: ["issue"] }, additional],
+        root
+      )
+    ).toEqual([
+      "content-only projection has header places: SampleRow@features/sample/SampleRow.tsx",
     ]);
 
     // Missing file and missing component declaration are caught via AST parsing.

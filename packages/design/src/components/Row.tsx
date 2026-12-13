@@ -1,5 +1,16 @@
-import type { AriaAttributes, ComponentPropsWithRef, ReactNode } from "react";
+import {
+  type AriaAttributes,
+  Children,
+  type ComponentPropsWithRef,
+  type CSSProperties,
+  createContext,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+  useContext,
+} from "react";
 import { SIZES } from "../theme/tokens";
+import { useActionReservation } from "./action-reservation";
 import { Button } from "./Button";
 import {
   type CardHeaderAction,
@@ -121,6 +132,7 @@ function MarkView({ mark }: { mark: RowMark }) {
 
 export interface RowGridProps extends ComponentPropsWithRef<"div"> {
   readonly depth?: number;
+  readonly composition?: "fragments";
 }
 
 export type RowPartProps = ComponentPropsWithRef<"div">;
@@ -132,14 +144,162 @@ export type RowFoldControlProps = Omit<
   readonly fold?: RowFold;
 };
 
-/** The one row grid, with the sheet's capped indent; the host keeps its semantic row root. */
-export function RowGrid({ depth = 0, className, style, ...props }: RowGridProps) {
-  return (
+/**
+ * Visual groups: fold, mark, words, status, attribution, actions, then context.
+ * Fragment mode preserves the caller's source order rather than regrouping native controls.
+ * The host retains its semantic row root; this grid owns the capped indent and placement.
+ */
+export function RowGrid({
+  depth = 0,
+  composition,
+  className,
+  style,
+  children,
+  ...props
+}: RowGridProps) {
+  const fragments = composition === "fragments" ? rowFragments(children) : undefined;
+  const grid = (
     <div
       {...props}
-      className={["design-row relative", className].filter(Boolean).join(" ")}
-      style={{ ...style, paddingInlineStart: `${rowIndentPx(depth)}px` }}
-    />
+      className={[
+        "design-row relative",
+        fragments === undefined ? undefined : "design-row-fragments",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      data-row-composition={composition}
+      style={
+        {
+          ...style,
+          paddingInlineStart: `${rowIndentPx(depth)}px`,
+          ...(fragments === undefined
+            ? {}
+            : {
+                "--row-action-count": Math.max(1, fragments.counts.actions),
+                "--row-status-count": Math.max(1, fragments.counts.status),
+              }),
+        } as CSSProperties
+      }
+    >
+      {children}
+    </div>
+  );
+  return fragments === undefined ? (
+    grid
+  ) : (
+    <RowFragmentContext.Provider value={fragments.positions}>{grid}</RowFragmentContext.Provider>
+  );
+}
+
+export type RowFragmentPlace =
+  | "fold"
+  | "mark"
+  | "words"
+  | "status"
+  | "attribution"
+  | "context"
+  | "actions";
+
+export interface RowFragmentProps {
+  readonly id: string;
+  readonly place: RowFragmentPlace;
+  readonly children?: ReactNode;
+}
+
+export interface RowActionFragmentProps {
+  readonly id: string;
+  readonly action: CardHeaderAction;
+  readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
+}
+
+type FragmentPlace = RowFragmentPlace;
+interface FragmentPosition {
+  readonly place: FragmentPlace;
+  readonly index: number;
+}
+
+const RowFragmentContext = createContext<ReadonlyMap<string, FragmentPosition> | null>(null);
+const FRAGMENT_LIMITS: Readonly<Record<FragmentPlace, number>> = {
+  fold: 1,
+  mark: 1,
+  words: 1,
+  status: 2,
+  attribution: 1,
+  context: 1,
+  actions: 3,
+};
+
+function rowFragments(children: ReactNode) {
+  const positions = new Map<string, FragmentPosition>();
+  const counts: Record<FragmentPlace, number> = {
+    fold: 0,
+    mark: 0,
+    words: 0,
+    status: 0,
+    attribution: 0,
+    context: 0,
+    actions: 0,
+  };
+  Children.forEach(children, (child) => {
+    if (child === null || child === undefined) return;
+    if (
+      !isValidElement(child) ||
+      (child.type !== RowFragment && child.type !== RowActionFragment)
+    ) {
+      throw new Error(
+        "A fragmented RowGrid accepts only RowFragment and RowActionFragment children"
+      );
+    }
+    const { id, place } =
+      child.type === RowActionFragment
+        ? {
+            id: (child as ReactElement<RowActionFragmentProps>).props.id,
+            place: "actions" as const,
+          }
+        : (child as ReactElement<RowFragmentProps>).props;
+    if (id.trim() === "") throw new Error("A row fragment needs a nonempty identity");
+    if (positions.has(id)) throw new Error(`duplicate row fragment ${id}`);
+    const index = counts[place]++;
+    if (counts[place] > FRAGMENT_LIMITS[place]) {
+      throw new Error(`A RowGrid supports at most ${FRAGMENT_LIMITS[place]} ${place} fragments`);
+    }
+    positions.set(id, { place, index });
+  });
+  return { positions, counts };
+}
+
+function useRowFragment(id: string, place: FragmentPlace) {
+  const positions = useContext(RowFragmentContext);
+  const position = positions?.get(id);
+  if (position === undefined || position.place !== place) {
+    throw new Error(`${id} must be a direct child of its fragmented RowGrid`);
+  }
+  return {
+    "data-row-part": place,
+    "data-row-fragment": id,
+    "data-row-fragment-index": position.index,
+    style: { "--row-fragment-index": position.index } as CSSProperties,
+  };
+}
+
+/** Source order belongs to the caller; the one row grid assigns each place's disjoint tracks. */
+export function RowFragment({ id, place, children }: RowFragmentProps) {
+  const position = useRowFragment(id, place);
+  return (
+    <div {...position} className={`design-row-fragment design-row-${place}`}>
+      {children}
+    </div>
+  );
+}
+
+/** The typed convenience: the shared header renderer owns this action's control and state. */
+export function RowActionFragment({ id, action, dataAttributes }: RowActionFragmentProps) {
+  const position = useRowFragment(id, "actions");
+  return (
+    <div {...dataAttributes} {...position} className="design-row-fragment design-row-actions">
+      <HeaderActions actions={[action]} />
+    </div>
   );
 }
 
@@ -232,10 +392,12 @@ export function RowMetadata({ className, ...props }: RowPartProps) {
   );
 }
 
-export function RowActions({ className, ...props }: RowPartProps) {
+export function RowActions({ className, ref, ...props }: RowPartProps) {
+  const reserved = useActionReservation(ref);
   return (
     <div
       {...props}
+      ref={reserved}
       className={[`design-row-actions ${LINE_CLASS} gap-2`, className].filter(Boolean).join(" ")}
       data-row-part="actions"
     />

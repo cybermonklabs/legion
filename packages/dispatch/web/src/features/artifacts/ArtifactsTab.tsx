@@ -1,10 +1,12 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
-import { Row } from "@legion/design";
+import { Button, Row, RowActionFragment, RowFragment, RowGrid, RowMetadata, RowWords, Tooltip } from "@legion/design";
+import { Link as ActionLink } from "@legion/design/components/forms/Link";
 import type { BarActionProps, BarActionRefusal } from "@legion/design/components/BarAction";
 import { textGlyph } from "@legion/design/components/bar-look";
 import { ControlRow } from "@legion/design/components/ControlRow";
 import { barActionOrMoreIn } from "@legion/design/components/control-names";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { useTooltips } from "@legion/design/components/surface";
 import { badgePrimary } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -19,12 +21,12 @@ import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react
 import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
+import { approvalPillClassName } from "../../components/approval-pill";
 import { QueryError } from "../../components/QueryError";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { ApprovalChip } from "../doc/ApprovalChip";
+import { ApprovalFeedback, useApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import {
   buildIssuePath,
@@ -35,6 +37,7 @@ import {
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
+  buildDispatchReference,
   buildReferencePath,
   documentRoute,
   isAgentArtifact,
@@ -53,8 +56,9 @@ import {
 import {
   ARTIFACTS_NOT_LOADED,
   CLOSED_ISSUE_REMOVE_REFUSAL,
-  RemoveDocument,
+  RemovalNotice,
   removalIsOffered,
+  useRemoveDocument,
 } from "./DocumentWayBack";
 
 function kindIcon(kind: Artifact["kind"]): ReactNode {
@@ -241,38 +245,42 @@ function ReferenceLinkRow({
   return (
     <li className={`rounded-card border ${borderDefault}`}>
       <Row className="p-3 type-body">
-        {source === undefined || deleted !== null ? (
-          <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
-        ) : (
-          <PlainText
-            markdown={row.name}
-            source={source}
-            surface="artifacts-reference-name"
-            tree={row.name_tree}
-          >
-            {(name) => (
-              <NodeName deleted={null} edited={node.edited_at} href={href} name={name ?? ""} />
+        <RowGrid>
+          <RowWords>
+            {source === undefined || deleted !== null ? (
+              <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
+            ) : (
+              <PlainText
+                markdown={row.name}
+                source={source}
+                surface="artifacts-reference-name"
+                tree={row.name_tree}
+              >
+                {(name) => (
+                  <NodeName deleted={null} edited={node.edited_at} href={href} name={name ?? ""} />
+                )}
+              </PlainText>
             )}
-          </PlainText>
-        )}
-        <p className={textMutedOnSurface}>
-          {node.kind === "artifact" ? (
-            <>
-              {/* A node names its issue or its project; an agent's artifact has neither and
-                belongs to the session whose conversation holds it. */}
-              <ArtifactOwner
-                artifact={{
-                  issue_key: node.issue_key ?? null,
-                  project: node.project ?? "",
-                  session_id: node.parent?.kind === "session" ? node.parent.id : null,
-                }}
-              />{" "}
-              ·{" "}
-            </>
-          ) : null}
-          {node.kind} · {near} {row.via.kind}
-          {alsoReferences ? " · also references this issue" : null}
-        </p>
+          </RowWords>
+          <RowMetadata>
+            <p className={textMutedOnSurface}>
+              {node.kind === "artifact" ? (
+                <>
+                  <ArtifactOwner
+                    artifact={{
+                      issue_key: node.issue_key ?? null,
+                      project: node.project ?? "",
+                      session_id: node.parent?.kind === "session" ? node.parent.id : null,
+                    }}
+                  />{" "}
+                  ·{" "}
+                </>
+              ) : null}
+              {node.kind} · {near} {row.via.kind}
+              {alsoReferences ? " · also references this issue" : null}
+            </p>
+          </RowMetadata>
+        </RowGrid>
       </Row>
     </li>
   );
@@ -395,89 +403,107 @@ function ArtifactRow({
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
+  const tooltips = useTooltips();
   const versions = versionsNewestFirst(artifact.versions);
   const latestVersion = versions[0];
+  const approval = useApprovalChip({ artifact });
+  const removal = useRemoveDocument({
+    artifact,
+    refusal: isClosed ? CLOSED_ISSUE_REMOVE_REFUSAL : null,
+  });
 
   return (
     <li
       className={`border-b last:border-b-0 ${borderDefault}`}
       data-testid={`artifact-${artifact.slug}`}
     >
-      <Row className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
-        <div className="flex min-w-32 flex-1 items-center gap-3">
-          <span className={`shrink-0 ${textSecondaryOnSurface}`}>{kindIcon(artifact.kind)}</span>
-          {artifact.kind === "image" && latestVersion ? (
-            <img
-              alt={`${artifact.name} version ${latestVersion.number}`}
-              className={`h-10 w-10 shrink-0 rounded-control border object-cover ${borderDefault}`}
-              loading="lazy"
-              src={artifactVersionUrl(artifact.id, latestVersion.number)}
-            />
-          ) : null}
-          <div className="min-w-0 flex-1">
-            {/* `max-w-full`: below 1280 px, where a pointer of the device is coarse, the link
-              is inline-flex rather than `block`. An inline-flex box is as wide as its whole
-              name unless something caps it. */}
+      <Row className="py-3">
+        <RowGrid composition="fragments">
+          <RowFragment id="identity" place="words">
+            <span className={`shrink-0 ${textSecondaryOnSurface}`}>{kindIcon(artifact.kind)}</span>
+            {artifact.kind === "image" && latestVersion ? (
+              <img
+                alt={`${artifact.name} version ${latestVersion.number}`}
+                className={`h-10 w-10 shrink-0 rounded-control border object-cover ${borderDefault}`}
+                loading="lazy"
+                src={artifactVersionUrl(artifact.id, latestVersion.number)}
+              />
+            ) : null}
             <Link
               className={`block max-w-full truncate font-medium underline ${linkText} ${linkHoverText}`}
               to={buildIssuePath({ key: issueKey, kind: "artifact", slug: artifact.slug })}
             >
               <TruncatedText title={artifact.name}>{artifact.name}</TruncatedText>
             </Link>
-            <p className={`type-meta ${textMutedOnSurface}`}>
-              <span className="whitespace-nowrap">{artifact.kind}</span>
-              {" · "}
-              <span className="whitespace-nowrap">
-                {versions.length} {versions.length === 1 ? "version" : "versions"}
-              </span>
-              {" · "}
-              {latestVersion?.size === undefined ? null : (
-                <>
-                  <span className="whitespace-nowrap">
-                    {formatArtifactBytes(latestVersion.size)}
-                  </span>
-                  {" · "}
-                </>
-              )}
-              <span className="whitespace-nowrap">
-                Updated <Timestamp at={latestVersion?.created_at ?? artifact.created_at} />
-              </span>
-            </p>
-          </div>
-        </div>
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 empty:hidden">
-          {artifact.primary ? (
-            <span
-              className={`shrink-0 rounded-full px-2 py-1 type-meta font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
-            >
-              Primary
+          </RowFragment>
+          <RowFragment id="facts" place="attribution">
+            <span className={`type-meta ${textMutedOnSurface}`}>{artifact.kind}</span>
+            <span className={`type-meta ${textMutedOnSurface}`}>
+              {versions.length} {versions.length === 1 ? "version" : "versions"}
             </span>
+            {latestVersion?.size === undefined ? null : (
+              <span className={`type-meta ${textMutedOnSurface}`}>{formatArtifactBytes(latestVersion.size)}</span>
+            )}
+            <span className={`type-meta ${textMutedOnSurface}`}>
+              Updated <Timestamp at={latestVersion?.created_at ?? artifact.created_at} ownStop />
+            </span>
+          </RowFragment>
+          {artifact.primary ? (
+            <RowFragment id="primary" place="status">
+              <span className={`rounded-full px-2 py-1 type-meta font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}>
+                Primary
+              </span>
+            </RowFragment>
           ) : null}
-          <ApprovalChip artifact={artifact} />
-        </div>
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <CopyRefButton route={documentRoute(artifact)} />
-          {latestVersion && (
-            <a
-              className={`shrink-0 type-body font-medium underline ${linkText} ${linkHoverText}`}
-              download=""
-              href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
-            >
-              Download version {latestVersion.number}
-            </a>
+          {approval === null ? null : (
+            <RowFragment id="approval" place="actions">
+              <Tooltip keepTrigger content={approval.tooltip}>
+                <Button
+                  aria-describedby={approval.factsId}
+                  aria-haspopup="dialog"
+                  className={approvalPillClassName(approval.approval.state, approval.size)}
+                  data-approval-artifact={approval.artifactMark}
+                  onClick={approval.openReviews}
+                  ref={approval.chipButton}
+                  variant="ghost"
+                >
+                  {approval.label}
+                </Button>
+              </Tooltip>
+            </RowFragment>
           )}
-          {/* A removal is offered only where the server can take one: a document of this issue
-            that is neither its spec nor a document that plays a role, since those are refused
-            whatever state they are in (`removalIsOffered`). Every other refusal is the server's,
-            shown on the row. */}
-          {removalIsOffered(artifact) ? (
-            <RemoveDocument
-              artifact={artifact}
-              refusal={isClosed ? CLOSED_ISSUE_REMOVE_REFUSAL : null}
-            />
-          ) : null}
-        </div>
+          <RowActionFragment
+            id="copy"
+            action={{ kind: "copy", id: "copy", value: buildDispatchReference(documentRoute(artifact)), what: "reference" }}
+            dataAttributes={{ "data-copy-ref": "" }}
+          />
+          {latestVersion === undefined && !removalIsOffered(artifact) ? null : (
+            <RowFragment id="document-controls" place="actions">
+              {latestVersion === undefined ? null : (
+                <ActionLink
+                  className="shrink-0 type-body font-medium underline"
+                  download=""
+                  href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
+                >
+                  Download version {latestVersion.number}
+                </ActionLink>
+              )}
+              {!removalIsOffered(artifact) ? null : (
+                <Button
+                  held={removal.pending}
+                  onPress={removal.onPress}
+                  refused={removal.refusal ?? false}
+                  title={tooltips ? (removal.refusal ?? undefined) : undefined}
+                >
+                  {removal.pending ? "Removing…" : "Remove"}
+                </Button>
+              )}
+            </RowFragment>
+          )}
+        </RowGrid>
       </Row>
+      {approval === null ? null : <ApprovalFeedback controller={approval} />}
+      {!removalIsOffered(artifact) ? null : <RemovalNotice removal={removal} />}
     </li>
   );
 }

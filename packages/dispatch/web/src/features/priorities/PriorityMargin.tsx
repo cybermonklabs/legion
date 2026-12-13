@@ -1,4 +1,4 @@
-import { Row } from "@legion/design";
+import { Row, RowBody, RowGrid, RowMetadata } from "@legion/design";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -94,19 +94,23 @@ function PriorityHistory({ id }: { id: string }): ReactNode {
             className="space-y-1 type-body"
             key={`${act.at}|${act.field}|${act.issue}|${act.value}`}
           >
-            <Row className="space-y-1">
-              {first ? (
-                <p
-                  className={`type-meta font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
-                >
-                  {heading}
-                </p>
-              ) : null}
-              <p className={textSecondaryOnCanvas}>
-                <AgentName actor={act.actor} inline /> ·{" "}
-                <Timestamp at={act.at} className={textMutedOnCanvas} />
+            {first ? (
+              <p className={`type-meta font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
+                {heading}
               </p>
-              <p>{actWords(act)}</p>
+            ) : null}
+            <Row>
+              <RowGrid>
+                <RowMetadata>
+                  <p className={textSecondaryOnCanvas}>
+                    <AgentName actor={act.actor} inline /> ·{" "}
+                    <Timestamp at={act.at} className={textMutedOnCanvas} ownStop />
+                  </p>
+                </RowMetadata>
+                <RowBody>
+                  <p>{actWords(act)}</p>
+                </RowBody>
+              </RowGrid>
             </Row>
           </li>
         );

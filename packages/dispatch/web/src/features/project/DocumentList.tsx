@@ -1,4 +1,5 @@
-import { Button, FieldControl, Row } from "@legion/design";
+import { Button, FieldControl, Row, RowActionFragment, RowFragment, RowGrid, Tooltip } from "@legion/design";
+import { Link as ActionLink } from "@legion/design/components/forms/Link";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -16,9 +17,10 @@ import {
 } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLinkClickHandler } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
+import { approvalPillClassName } from "../../components/approval-pill";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { formatArtifactBytes, versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
@@ -27,77 +29,86 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import { CreateDocument } from "../artifacts/CreateDocument";
-import { ApprovalChip } from "../doc/ApprovalChip";
-import { CopyRefButton } from "../refs/CopyRefButton";
+import { ApprovalFeedback, useApprovalChip } from "../doc/ApprovalChip";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { documentRoute } from "../refs/routes";
+import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 
 function documentUpdatedAt(document: Artifact): string {
   return document.versions?.at(-1)?.created_at ?? document.created_at;
 }
 
-/** One document of the project's list. Its groups, in this order: Name (the document's link, its
- *  copy-reference button and its approval chip), Kind (the kind and the latest version's size),
- *  Issue (the issue it belongs to, when it has one) and Updated. From `sm` they are the four
- *  columns of a grid whose first column shrinks, the name truncating with its whole text as its
- *  title; on a phone Name takes a line of its own and the other three share the line under it,
- *  each moving to the next line whole when that line is too narrow. */
 function DocumentRow({ document }: { document: Artifact }): ReactNode {
   // The latest version's stored size (its markdown's bytes), so a document near the size cap
   // shows in the list without being opened.
   const size = versionsNewestFirst(document.versions)[0]?.size;
+  const approval = useApprovalChip({ artifact: document });
+  const ownerHref = document.issue_key === null ? undefined : buildIssuePath({ key: document.issue_key, kind: "issue" });
+  const openOwner = useLinkClickHandler<HTMLAnchorElement>(ownerHref ?? "");
   return (
     <li aria-label={document.name} className={`border-t py-3 ${borderDefault}`}>
-      {/* From `sm` a four-column grid; on a phone the name takes its own line and the kind, the
-          issue and the time share the line under it; a two-column grid would stack the kind
-          over a blank cell and put the time a line below both. */}
-      <Row className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
-        <div className="min-w-0 basis-full">
-          <div className="flex min-w-0 items-center gap-1">
+      <Row>
+        <RowGrid composition="fragments">
+          <RowFragment id="document" place="words">
             {document.issue_key === null ? (
               <Link
                 className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
-                to={buildProjectPath({
-                  kind: "document",
-                  project: document.project,
-                  slug: document.slug,
-                })}
+                to={buildProjectPath({ kind: "document", project: document.project, slug: document.slug })}
               >
                 <TruncatedText title={document.name}>{document.name}</TruncatedText>
               </Link>
             ) : (
               <Link
                 className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
-                to={buildIssuePath({
-                  key: document.issue_key,
-                  kind: "artifact",
-                  slug: document.slug,
-                })}
+                to={buildIssuePath({ key: document.issue_key, kind: "artifact", slug: document.slug })}
               >
                 <TruncatedText title={document.name}>{document.name}</TruncatedText>
               </Link>
             )}
-            <CopyRefButton route={documentRoute(document)} />
-          </div>
-          <ApprovalChip artifact={document} />
-        </div>
-        <span className={`type-meta ${textSecondaryOnCanvas}`}>
-          {document.kind}
-          {size === undefined ? null : ` · ${formatArtifactBytes(size)}`}
-        </span>
-        <span className="type-meta max-sm:empty:hidden">
-          {document.issue_key === null ? null : (
-            <Link
-              className={`rounded-full border px-2 py-1 font-medium ${borderDefault} ${surfaceMutedBg} ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({ key: document.issue_key, kind: "issue" })}
-            >
-              {document.issue_key}
-            </Link>
+          </RowFragment>
+          <RowActionFragment
+            id="copy"
+            action={{ kind: "copy", id: "copy", value: buildDispatchReference(documentRoute(document)), what: "reference" }}
+            dataAttributes={{ "data-copy-ref": "" }}
+          />
+          {approval === null ? null : (
+            <RowFragment id="approval" place="actions">
+              <Tooltip keepTrigger content={approval.tooltip}>
+                <Button
+                  aria-describedby={approval.factsId}
+                  aria-haspopup="dialog"
+                  className={approvalPillClassName(approval.approval.state, approval.size)}
+                  data-approval-artifact={approval.artifactMark}
+                  onClick={approval.openReviews}
+                  ref={approval.chipButton}
+                  variant="ghost"
+                >
+                  {approval.label}
+                </Button>
+              </Tooltip>
+            </RowFragment>
           )}
-        </span>
-        <Timestamp at={documentUpdatedAt(document)} className={`type-meta ${textMutedOnCanvas}`} />
+          {ownerHref === undefined ? null : (
+            <RowFragment id="owner" place="actions">
+              <ActionLink
+                className={`rounded-full border px-2 py-1 type-meta ${borderDefault} ${surfaceMutedBg}`}
+                href={ownerHref}
+                onClick={openOwner}
+              >
+                {document.issue_key}
+              </ActionLink>
+            </RowFragment>
+          )}
+          <RowFragment id="facts" place="attribution">
+            <span className={`type-meta ${textSecondaryOnCanvas}`}>
+              {document.kind}
+              {size === undefined ? null : ` · ${formatArtifactBytes(size)}`}
+            </span>
+            <Timestamp at={documentUpdatedAt(document)} className={`type-meta ${textMutedOnCanvas}`} ownStop />
+          </RowFragment>
+        </RowGrid>
       </Row>
+      {approval === null ? null : <ApprovalFeedback controller={approval} />}
     </li>
   );
 }

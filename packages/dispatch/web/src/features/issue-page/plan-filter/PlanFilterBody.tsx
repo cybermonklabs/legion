@@ -1,5 +1,5 @@
 import { Chip } from "@legion/design/components/Chip";
-import { Row } from "@legion/design/components/Row";
+import { Row, RowBody, RowGrid, RowState, RowWords } from "@legion/design/components/Row";
 import { TREE_ITEM, TreeRoot, treeNavigationAction } from "@legion/design/components/Tree";
 import { useKeymap } from "@legion/design/shell/keymap";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -391,14 +391,15 @@ function cycleIds(tasks: readonly TreeNode[]): string {
  *  any link does: a task of a cycle is reached by the keyboard in both drawings. */
 function CycleLine({ cycle, inChart = false }: { cycle: PlanCycle; inChart?: boolean }): ReactNode {
   return (
-    <Row
-      className="mb-2 flex min-w-0 flex-wrap items-baseline gap-x-2 type-body text-text-muted"
-      data-plan-cycle=""
-    >
-      <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
-      {cycle.tasks.map((task) => (
-        <TaskLink inChart={inChart} key={task.id} task={task} />
-      ))}
+    <Row className="mb-2 min-w-0 type-body text-text-muted" data-plan-cycle="">
+      <RowGrid>
+        <RowWords className="flex-row flex-wrap items-baseline gap-x-2">
+          <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
+          {cycle.tasks.map((task) => (
+            <TaskLink inChart={inChart} key={task.id} task={task} />
+          ))}
+        </RowWords>
+      </RowGrid>
     </Row>
   );
 }
@@ -1107,34 +1108,42 @@ function BarRow({
       ref={ref}
       tabIndex={tabStop ? 0 : -1}
     >
-      <div className="min-w-0 px-4 py-2 max-[761px]:contents">
-        <p
-          className="type-prose break-words text-text max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full"
-          data-node-words=""
-          {...line.marks}
-        >
-          {line.reads}
-          {line.words}
-        </p>
-        <p
-          className="mt-px flex min-w-0 flex-wrap gap-x-2 type-meta text-text-muted max-[761px]:contents"
-          data-plan-facts=""
-        >
-          <span data-plan-no-size="" {...pageChrome}>
-            {PLAN_WORDS.no_size}
-          </span>
-          {needs.length === 0 ? null : (
-            <>
-              <span {...pageChrome}>· {PLAN_WORDS.needs}</span>
-              {needs.map(({ marks, needed, words }) => (
-                <span data-plan-need={needed.id} key={needed.id} {...marks}>
-                  {words}
-                </span>
-              ))}
-            </>
-          )}
-        </p>
-      </div>
+      <Row className="min-w-0 px-4 py-2 max-[761px]:contents">
+        <RowGrid className="max-[761px]:-order-2 max-[761px]:basis-full">
+          <RowWords>
+            <p
+              className="type-prose break-words text-text max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full"
+              data-node-words=""
+              {...line.marks}
+            >
+              {line.reads}
+              {line.words}
+            </p>
+          </RowWords>
+          <RowState>
+            <span data-plan-no-size="" {...pageChrome}>
+              {PLAN_WORDS.no_size}
+            </span>
+          </RowState>
+          <RowBody>
+            <p
+              className="mt-px flex min-w-0 flex-wrap gap-x-2 type-meta text-text-muted max-[761px]:contents"
+              data-plan-facts=""
+            >
+              {needs.length === 0 ? null : (
+                <>
+                  <span {...pageChrome}>· {PLAN_WORDS.needs}</span>
+                  {needs.map(({ marks, needed, words }) => (
+                    <span data-plan-need={needed.id} key={needed.id} {...marks}>
+                      {words}
+                    </span>
+                  ))}
+                </>
+              )}
+            </p>
+          </RowBody>
+        </RowGrid>
+      </Row>
       <div className="relative h-14 min-w-0 max-[761px]:-order-1 max-[761px]:my-1 max-[761px]:h-2 max-[761px]:basis-full max-[761px]:rounded-control max-[761px]:bg-surface-hover">
         <Units end={end} />
         <span

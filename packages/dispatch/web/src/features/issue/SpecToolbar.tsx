@@ -108,7 +108,7 @@ export function SpecToolbar({
           </Button>
           {copyFeedback === undefined ? null : (
             <span
-              className={`type-meta font-medium ${copyFeedback === "copied" ? successText : dangerText}`}
+              className={`type-meta ${copyFeedback === "copied" ? successText : dangerText}`}
               role="status"
             >
               {copyFeedback === "copied" ? "Copied" : "Copy failed - select the text"}

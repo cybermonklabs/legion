@@ -107,8 +107,10 @@ export function Person({ value, className, prefix, suffix, avatar = true }: Pers
         ) : (
           <Tooltip content={value.tooltip}>
             <span {...value.dataAttributes} className="max-w-full [overflow-wrap:anywhere]">
-              {name}
-              {inlineSuffix}
+              <span data-person-part="name">{name}</span>
+              {inlineSuffix === undefined ? null : (
+                <span data-person-part="inline-suffix">{inlineSuffix}</span>
+              )}
             </span>
           </Tooltip>
         )}

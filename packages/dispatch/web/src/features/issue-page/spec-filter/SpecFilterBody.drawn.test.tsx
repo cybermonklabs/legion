@@ -825,7 +825,8 @@ test("a cell whose group is headed by its question draws the question's first se
   const { read, view } = drawBody(issueTree([ask]));
   try {
     const heading =
-      view.container.querySelector("[data-spec-group-heading] > p:last-child")?.textContent ?? "";
+      view.container.querySelector('[data-spec-group-heading] [data-row-part="words"] > p')
+        ?.textContent ?? "";
     expect(heading.endsWith("…"), "the heading is not the question's first line, cut by R1").toBe(
       true
     );
@@ -1380,7 +1381,7 @@ test("each statement carries how it stands, by a shape with its own name", () =>
     expect(
       [...view.container.querySelectorAll("[data-spec-statement]")].map((row) => [
         row.getAttribute("data-spec-mark"),
-        row.querySelector(":scope > svg[data-glyph]")?.getAttribute("aria-label"),
+        row.querySelector('[data-row-part="status"] svg[data-glyph]')?.getAttribute("aria-label"),
       ])
     ).toEqual([
       ["met", VERIFICATION_WORDS.states.met],
@@ -1390,7 +1391,9 @@ test("each statement carries how it stands, by a shape with its own name", () =>
     ]);
     // No two of the four shapes are one shape.
     const paths = [
-      ...view.container.querySelectorAll("[data-spec-statement] > svg[data-glyph] path"),
+      ...view.container.querySelectorAll(
+        '[data-spec-statement] [data-row-part="status"] svg[data-glyph] path'
+      ),
     ].map((path) => path.getAttribute("d"));
     expect(new Set(paths).size).toBe(4);
   } finally {
@@ -1489,7 +1492,7 @@ test("a statement's count of checks links to the Verification view at its row, a
     expect(three.getAttribute("tabindex"), "the count is in the tab order").toBe("-1");
     const row = rowOf(view, "spec#b-r1");
     expect(row.querySelector("[data-node-words] [data-spec-checks]")).toBeNull();
-    const mark = row.querySelector(":scope > svg[data-glyph]");
+    const mark = row.querySelector('[data-row-part="status"] svg[data-glyph]');
     if (mark === null) throw new Error("the statement draws no mark");
     expect(
       three.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -1838,7 +1841,11 @@ test("a group's heading draws its parent's words as its author's, even where the
     ])
   );
   try {
-    const lines = [...view.container.querySelectorAll("[data-spec-group-heading] > p:last-child")];
+    const lines = [
+      ...view.container.querySelectorAll(
+        '[data-spec-group-heading] [data-row-part="words"] > p:last-child'
+      ),
+    ];
     expect(lines.map((line) => line.textContent)).toEqual([
       NODE_TYPE_NAMES.comment,
       NODE_TYPE_NAMES.comment,
@@ -2704,7 +2711,7 @@ test("a placing after the press counts as where the held statement stands", asyn
     const pressed = rowOf(view, "spec#b-r2");
     // The statement's bullet, outside its words, so the press holds the statement rather than
     // opening its editor.
-    const bullet = pressed.querySelector<HTMLElement>(":scope > span");
+    const bullet = pressed.querySelector<HTMLElement>('[data-row-part="mark"]');
     if (bullet === null) throw new Error("the statement draws no bullet");
     await user.click(bullet);
     await waitFor(() => expect(pressed).toHaveAttribute("data-selected"));

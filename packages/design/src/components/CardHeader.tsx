@@ -1,4 +1,5 @@
-import type { ComponentProps, MouseEventHandler, RefCallback } from "react";
+import { type ComponentProps, type MouseEventHandler, type RefCallback, useId } from "react";
+import { useActionReservation } from "./action-reservation";
 import { Button, type ButtonVariant } from "./Button";
 import { CopyButton } from "./CopyButton";
 import { Kind } from "./forms/Kind";
@@ -91,9 +92,11 @@ export interface CardHeaderButtonAction {
   readonly iconOnly?: boolean;
   readonly glyph?: string;
   readonly pending?: boolean;
+  readonly disabled?: boolean;
   readonly refused?: string | boolean;
   readonly held?: string | boolean;
   readonly pressed?: boolean;
+  readonly expanded?: boolean;
   readonly tooltip?: string;
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
   readonly onPress: () => void;
@@ -122,6 +125,7 @@ export interface CardHeaderCopyAction
   > {
   readonly kind: "copy";
   readonly id: string;
+  readonly text?: string;
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
 }
 
@@ -195,14 +199,18 @@ const DETAIL_GLYPH = "M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12ZM8 7.5V11M8 5v.1";
 
 function ButtonAct({ action }: { action: CardHeaderButtonAction }) {
   const tooltips = useTooltips();
+  const descriptionId = useId();
+  const staticDescription = !tooltips && action.tooltip !== undefined;
   const shared = {
     ...action.dataAttributes,
     variant: action.variant ?? "ghost",
     pending: action.pending,
+    disabled: action.disabled,
     refused: action.refused,
     held: action.held,
     "aria-pressed": action.pressed,
-    "aria-description": tooltips ? undefined : action.tooltip,
+    "aria-expanded": action.expanded,
+    "aria-describedby": staticDescription ? descriptionId : undefined,
     onPress: action.onPress,
     "aria-label": action.accessibleLabel,
   };
@@ -217,7 +225,16 @@ function ButtonAct({ action }: { action: CardHeaderButtonAction }) {
         {action.label}
       </Button>
     );
-  return <Tooltip content={action.tooltip}>{button}</Tooltip>;
+  return (
+    <>
+      <Tooltip content={action.tooltip}>{button}</Tooltip>
+      {staticDescription ? (
+        <span className="sr-only" id={descriptionId}>
+          {action.tooltip}
+        </span>
+      ) : null}
+    </>
+  );
 }
 
 function MenuAct({ action }: { action: CardHeaderMenuAction }) {
@@ -246,7 +263,9 @@ function CopyAct({ action }: { action: CardHeaderCopyAction }) {
         label={action.label}
         copiedMark={action.copiedMark}
         failureIn={action.failureIn}
-      />
+      >
+        {action.text}
+      </CopyButton>
     </span>
   );
 }
@@ -422,6 +441,7 @@ export function CardHeader({
   className,
   "data-testid": testId,
 }: CardHeaderProps) {
+  const actionsRef = useActionReservation(undefined, true);
   return (
     <header
       className={["design-card-header-frame", className].filter(Boolean).join(" ")}
@@ -466,6 +486,7 @@ export function CardHeader({
         <div
           className="design-card-header-actions flex flex-wrap items-center gap-2"
           data-place="actions"
+          ref={actionsRef}
         >
           {actions !== undefined && <HeaderActions actions={actions} />}
         </div>

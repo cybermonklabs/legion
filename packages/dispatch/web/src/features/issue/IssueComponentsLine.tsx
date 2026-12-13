@@ -192,7 +192,7 @@ export function IssueComponentsLine({
   const chips = [
     ...(components.ids ?? []).map((id) => (
       <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : "border-border bg-surface text-text-muted"}`}
+        className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : "border-border bg-surface text-text-muted"}`}
         data-component-chip={limit === undefined ? undefined : ""}
         hidden={drawnChips?.has(id) === false}
         key={id}
@@ -206,10 +206,12 @@ export function IssueComponentsLine({
         key={`retired-${id}`}
         content={tooltips ? `${id} is no longer in the project's architecture model` : undefined}
       >
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a retired component is no control, so no existing focus owner carries why it is retired. */}
         <span
-          className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : "border-attention bg-attention-tint text-attention"}`}
+          className={`inline-flex ${part} items-center rounded-full px-2 py-1 type-meta ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : "border-attention bg-attention-tint text-attention"}`}
           data-component-chip={limit === undefined ? undefined : ""}
           hidden={drawnChips?.has(id) === false}
+          tabIndex={tooltips ? 0 : undefined}
           {...page?.pageChrome}
         >
           {page === null ? (

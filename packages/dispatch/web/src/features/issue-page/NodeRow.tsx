@@ -33,6 +33,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact } from "../../api/types";
+import { canvasFade } from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -398,7 +399,7 @@ export function NodeRow({
               {clamped && !clamp.pictures ? (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-linear-to-b from-transparent to-bg"
+                  className={`pointer-events-none absolute inset-x-0 bottom-0 h-8 ${canvasFade}`}
                 />
               ) : null}
             </div>

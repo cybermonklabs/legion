@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/components/Button";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { LabelPill } from "@legion/design/components/Pill";
-import { Row } from "@legion/design/components/Row";
+import { Row, RowGrid, RowMetadata, RowState } from "@legion/design/components/Row";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -113,14 +113,18 @@ function BroadcastRecipientRow({
   const capabilities = capabilitiesForTarget(recipient.message.target, liveAgents);
   return (
     <article aria-label={label} className={`rounded-card border p-3 ${card} ${borderDefault}`}>
-      <Row sizing="content">
-        <h3 className={`type-body font-semibold ${textPrimaryOnCanvas}`}>
-          <AgentName
-            className="break-words"
-            sessionId={recipient.session_id}
-            storedTitle={undefined}
-          />
-        </h3>
+      <Row>
+        <RowGrid>
+          <RowMetadata>
+            <h3 className={`type-body font-semibold ${textPrimaryOnCanvas}`}>
+              <AgentName
+                className="break-words"
+                sessionId={recipient.session_id}
+                storedTitle={undefined}
+              />
+            </h3>
+          </RowMetadata>
+        </RowGrid>
         {latest === undefined ? (
           <p className={`mt-2 type-body font-semibold ${dangerText}`}>
             <AgentParts
@@ -169,12 +173,13 @@ function BroadcastRecipientRow({
       </Row>
       {replies.map((reply) => (
         <div className={`mt-2 border-t pt-2 ${borderDefault}`} key={reply.id}>
-          <Row
-            className={`flex items-baseline gap-2 type-meta ${textSecondaryOnCanvas}`}
-            sizing="content"
-          >
-            <AgentName actor={reply.author} className="font-semibold" inline />
-            <Timestamp at={reply.created_at} />
+          <Row>
+            <RowGrid>
+              <RowMetadata className={`type-meta ${textSecondaryOnCanvas}`}>
+                <AgentName actor={reply.author} className="font-semibold" inline />
+                <Timestamp at={reply.created_at} ownStop />
+              </RowMetadata>
+            </RowGrid>
           </Row>
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
@@ -222,16 +227,21 @@ export function BroadcastPage(): ReactNode {
         <h1 className={`mt-1 type-title font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
           Broadcast to {recipients.length} {recipients.length === 1 ? "agent" : "agents"}
         </h1>
-        <Row
-          className={`mt-1 flex flex-wrap items-center gap-2 type-body ${textMutedOnCanvas}`}
-          sizing="content"
-        >
-          <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
-          <AgentName actor={sent.author} inline />
-          <Timestamp at={sent.created_at} />
-          <span>
-            {answeredCount(recipients)} of {recipients.length} answered
-          </span>
+        <Row className="mt-1">
+          <RowGrid>
+            <RowMetadata className={`type-body ${textMutedOnCanvas}`}>
+              <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
+              <span>
+                <AgentName actor={sent.author} inline />
+              </span>
+              <Timestamp at={sent.created_at} ownStop />
+            </RowMetadata>
+            <RowState>
+              <span className={`type-body ${textMutedOnCanvas}`}>
+                {answeredCount(recipients)} of {recipients.length} answered
+              </span>
+            </RowState>
+          </RowGrid>
         </Row>
         {/* No `source`: why a broadcast's own body is no record is the reading list's
             `broadcast-sent-body` (`DISPATCH_READING_SURFACES`). */}

@@ -1383,6 +1383,18 @@ export function putStep(
   );
 }
 
+export function putStepCommits(
+  issue: string,
+  id: string,
+  input: Body<"/api/v1/issues/{key}/steps/{id}/commit-set", "put">
+) {
+  return put(
+    "/api/v1/issues/{key}/steps/{id}/commit-set",
+    { body: input, params: { id, key: issue } },
+    { actor: legionDaemonOf(issue), as: "agent" }
+  );
+}
+
 /** `PUT /api/v1/issues/{key}/role-holders`: the session that holds each Legion role of `key`, the
  *  issue's whole set, published as the Legion daemon of its project publishes it - over the agent
  *  bearer, naming the session `legion-daemon:<PROJECT>`. The harness runs the server without

@@ -5,6 +5,7 @@ import { FieldControl } from "@legion/design/components/Field";
 import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "@legion/design/components/focus-place";
 import { heldPress } from "@legion/design/components/held-press";
 import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
+import { useTooltips } from "@legion/design/components/surface";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { useKeymap } from "@legion/design/shell/keymap";
@@ -61,6 +62,7 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
+import { isSessionActor, sessionIdTooltip } from "../refs/SessionName";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
@@ -170,6 +172,19 @@ export function IssueHeader({
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
   const agentText = useAgentText();
+  const tooltips = useTooltips();
+  const openedByOwner = useRef<HTMLElement | null>(null);
+  const openedByLabel = issue.created_by == null ? "" : agentText.label(issue.created_by);
+  // An untitled session's link has its own full-id tooltip; it cannot own this one too.
+  const openedByStop =
+    tooltips &&
+    openedByLabel.trim() !== "" &&
+    issue.created_by != null &&
+    (!isSessionActor(issue.created_by) ||
+      sessionIdTooltip(
+        agentText.sessionText(issue.created_by.id, issue.created_by.origin?.session_title),
+        issue.created_by.id
+      ) !== undefined);
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
@@ -444,8 +459,18 @@ export function IssueHeader({
       </HeaderDetailsRow>
       {issue.created_by == null ? null : (
         <HeaderDetailsRow id="opened-by" label="Opened by">
-          <Tooltip content={agentText.label(issue.created_by)}>
-            <span>
+          <Tooltip content={openedByLabel} keyboardOwner={openedByOwner}>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: plain authors have no control, and an untitled session's link already owns its full-id tooltip. */}
+            <span
+              ref={(node) => {
+                openedByOwner.current = openedByStop
+                  ? node
+                  : (node?.querySelector<HTMLElement>(
+                      "[data-agent-name]:not([data-agent-fallback]) a[href]"
+                    ) ?? null);
+              }}
+              tabIndex={openedByStop ? 0 : undefined}
+            >
               <AgentName actor={issue.created_by} inline />
             </span>
           </Tooltip>
@@ -752,9 +777,11 @@ export function IssueHeader({
                 {issue.route !== null && issue.route_status === "unknown" ? (
                   issue.route_status_reason === "refilling" ? (
                     <Tooltip content="The Envoy listener is refilling its agent list, so Dispatch cannot tell yet whether anyone receives this route.">
+                      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the refilling marker is text, so no existing control owns why the reach is unknown. */}
                       <span
                         className={`shrink-0 type-meta ${textMutedOnSurface}`}
                         data-testid="issue-route-refilling"
+                        tabIndex={tooltips ? 0 : undefined}
                       >
                         Route reach unknown: {AGENT_LIST_REFILLING}
                       </span>

@@ -94,6 +94,7 @@ export function AskAsker({
         route={thread?.route ?? null}
         routeHolder={thread?.route_holder ?? null}
         routeStatus={thread?.route_status ?? null}
+        routeStatusReason={thread?.route_status_reason ?? null}
       />
     </>
   );

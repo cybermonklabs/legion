@@ -1,5 +1,5 @@
 import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/related-forms";
-import { Row } from "@legion/design/components/Row";
+import { Row, RowGrid, RowMetadata, RowState, RowWords } from "@legion/design/components/Row";
 import { badgeLow } from "@legion/design/theme/classes";
 import {
   linkHoverText,
@@ -169,8 +169,9 @@ function ownerLabel(owner: SearchOwner): string {
 }
 
 /**
- * One item: its kind, where it stands, and a link whose whole text is the owner's label, so a
- * screen reader's link list names the item and nothing else. It opens in a new tab, since the
+ * One item: its kind in the row's kind place, where it stands - and, for an ask, its answer
+ * state - in its status place, and a link whose whole text is the owner's label in its words, so
+ * a screen reader's link list names the item and nothing else. It opens in a new tab, since the
  * draft in the dialog would be lost by navigating away from it.
  */
 function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
@@ -178,25 +179,27 @@ function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
   return (
     <li className="min-w-0">
       <Row>
-        <div
-          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 type-meta ${textMutedOnSurface}`}
-        >
-          <span className={`rounded-full px-2 py-1 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
-            {itemKindLabel(item.kind)}
-          </span>
-          <span className="min-w-0 [overflow-wrap:anywhere]">{ownerStanding(owner)}</span>
-        </div>
-        <a
-          className={`block min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
-          href={item.href}
-          rel="noreferrer"
-          target="_blank"
-        >
-          {ownerLabel(owner)}
-        </a>
-        {item.kind === "ask" ? (
-          <p className={`type-meta ${textMutedOnSurface}`}>{relatedAskStanding(item.ask?.state)}</p>
-        ) : null}
+        <RowGrid>
+          <RowMetadata className={`type-meta ${textMutedOnSurface}`}>
+            <span className={`rounded-full px-2 py-1 font-semibold ${badgeLow.bg} ${badgeLow.text}`}>
+              {itemKindLabel(item.kind)}
+            </span>
+          </RowMetadata>
+          <RowState className={`gap-x-2 type-meta ${textMutedOnSurface}`}>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{ownerStanding(owner)}</span>
+            {item.kind === "ask" ? <span>{relatedAskStanding(item.ask?.state)}</span> : null}
+          </RowState>
+          <RowWords>
+            <a
+              className={`block min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+              href={item.href}
+              rel="noreferrer"
+              target="_blank"
+            >
+              {ownerLabel(owner)}
+            </a>
+          </RowWords>
+        </RowGrid>
       </Row>
     </li>
   );

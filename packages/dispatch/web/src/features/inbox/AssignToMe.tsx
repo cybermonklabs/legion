@@ -291,7 +291,7 @@ export function AssignToMe({
     <>
       <Button
         aria-label={`Assign ${issueKey} to me`}
-        className={`min-h-11 shrink-0 rounded-control px-2 py-1 type-meta font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+        className={`min-h-11 shrink-0 rounded-control px-2 py-1 type-meta font-normal md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
         {...heldPress(held, () => write.submit(viewer))}
         type="button"
       >

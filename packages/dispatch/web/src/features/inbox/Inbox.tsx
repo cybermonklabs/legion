@@ -1,5 +1,15 @@
 import { awaitsDecision, INBOX_DISMISSED_PAGE } from "@legion/contracts/dispatch-api-constants";
-import { Button, Row } from "@legion/design";
+import {
+  Button,
+  Row,
+  RowActions,
+  RowBody,
+  RowGrid,
+  RowMarkPart,
+  RowMetadata,
+  RowState,
+  RowWords,
+} from "@legion/design";
 import type { BarActionProps } from "@legion/design/components/BarAction";
 import { textGlyph } from "@legion/design/components/bar-look";
 import { ControlRow } from "@legion/design/components/ControlRow";
@@ -560,71 +570,93 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <Row className="flex flex-col gap-1 py-2" selected={selected}>
-        <div className="flex items-center gap-2" data-inbox-row-head="">
-          {row.kind === "ask" ? (
-            <MarkCheckbox id={row.ask.id} marked={marked} name={name} onMark={onMark} pressSquare />
-          ) : (
-            <ThreadMarkCheckbox
-              marked={marked}
-              onMark={onMark}
-              pressSquare
-              row={row}
-              thread={row.thread}
-            />
-          )}
-          <RowKindIcon type={rowType(row)} />
-          {row.kind === "ask" ? (
-            phone ? (
-              <AgentName
-                actor={row.ask.author}
-                className="min-w-0 grow truncate type-body font-semibold"
-                kind="static"
-              />
-            ) : (
-              <span className="min-w-0 grow truncate type-body">{question}</span>
-            )
-          ) : (
-            <ThreadTitle
-              className="min-w-0 grow truncate type-body"
-              href={row.thread.ref}
-              onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
-              thread={row.thread}
-            />
-          )}
-          <time
-            className={`shrink-0 type-meta ${textMutedOnSurfaceMuted}`}
-            dateTime={activityAt}
-            {...{ elementtiming: "inbox-content" }}
-          >
-            {row.kind === "ask" ? formatAskAge(activityAt) : <Timestamp at={activityAt} />}
-          </time>
-        </div>
-        <div
-          className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
-          data-inbox-row-context=""
-        >
-          <RowApprovalMark gate={rowApprovalGate(row)} />
-          <RowPriorityTag priority={rowPriority(row)} />
-          <RowUrgencyMark urgency={rowUrgency(row)} />
-          <div className="flex min-w-0 grow items-baseline gap-2">
-            {row.kind === "ask" ? (
-              <InboxOwnerLink ask={row.ask} rowOwner sizedByKey />
-            ) : (
-              <>
-                <ThreadOwnerLine
-                  className={`truncate type-body ${textMutedOnCanvas}`}
-                  sizedByKey
+      <Row className={`flex flex-col gap-1 ${phone ? "py-0" : "py-2"}`} selected={selected}>
+        <RowGrid className="gap-y-1">
+          <RowMarkPart>
+            <RowKindIcon type={rowType(row)} />
+          </RowMarkPart>
+          <RowWords>
+            <div className="flex min-w-0 items-center gap-2" data-inbox-row-head="">
+              {row.kind === "ask" ? (
+                <MarkCheckbox
+                  id={row.ask.id}
+                  marked={marked}
+                  name={name}
+                  onMark={onMark}
+                  pressSquare
+                />
+              ) : (
+                <ThreadMarkCheckbox
+                  marked={marked}
+                  onMark={onMark}
+                  pressSquare
+                  row={row}
                   thread={row.thread}
                 />
-                <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-                  {reference === undefined ? null : <CopyRefButton route={reference} />}
-                  <DismissControl shown={selected} thread={row.thread} />
-                </div>
-              </>
+              )}
+              {row.kind === "ask" ? (
+                phone ? (
+                  <AgentName
+                    actor={row.ask.author}
+                    className="min-w-0 grow truncate type-body font-semibold"
+                    kind="static"
+                  />
+                ) : (
+                  <span className="min-w-0 grow truncate type-body">{question}</span>
+                )
+              ) : (
+                <ThreadTitle
+                  className="min-w-0 grow truncate type-body"
+                  href={row.thread.ref}
+                  onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
+                  thread={row.thread}
+                />
+              )}
+            </div>
+          </RowWords>
+          <RowMetadata>
+            {row.kind === "ask" ? (
+              <time
+                className={`shrink-0 type-meta ${textMutedOnSurfaceMuted}`}
+                dateTime={activityAt}
+                {...{ elementtiming: "inbox-content" }}
+              >
+                {formatAskAge(activityAt)}
+              </time>
+            ) : (
+              <span className={`shrink-0 type-meta ${textMutedOnSurfaceMuted}`}>
+                <Timestamp at={activityAt} elementTiming="inbox-content" ownStop />
+              </span>
             )}
-          </div>
-        </div>
+          </RowMetadata>
+          <RowBody>
+            <div
+              className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1"
+              data-inbox-row-context=""
+            >
+              <RowApprovalMark gate={rowApprovalGate(row)} />
+              <RowPriorityTag priority={rowPriority(row)} />
+              <RowUrgencyMark urgency={rowUrgency(row)} />
+              <div className="flex min-w-0 grow items-baseline gap-2">
+                {row.kind === "ask" ? (
+                  <InboxOwnerLink ask={row.ask} rowOwner sizedByKey />
+                ) : (
+                  <ThreadOwnerLine
+                    className={`truncate type-body ${textMutedOnCanvas}`}
+                    sizedByKey
+                    thread={row.thread}
+                  />
+                )}
+              </div>
+            </div>
+          </RowBody>
+          {row.kind === "thread" ? (
+            <RowActions data-inbox-row-actions="">
+              {reference === undefined ? null : <CopyRefButton route={reference} />}
+              <DismissControl shown={selected} thread={row.thread} />
+            </RowActions>
+          ) : null}
+        </RowGrid>
         {phone && (row.kind === "ask" || row.thread.kind !== "agent") ? (
           <div className="min-w-0 pl-6 type-body" data-inbox-row-text="">
             {row.kind === "ask" ? (
@@ -896,34 +928,39 @@ function InboxCardRow({
       section={section}
       selected={false}
     >
-      <Row className="mb-2 flex flex-col gap-1">
-        <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
-          {reads}
-          <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
-          <RowKindIcon type={rowType(row)} />
-          <div className="flex min-w-0 grow flex-wrap items-baseline gap-x-2 gap-y-1">
-            <RowApprovalMark gate={rowApprovalGate(row)} />
-            <InboxOwnerLink ask={ask} rowOwner sizedByKey />
+      <Row className="mb-2">
+        <RowGrid className="gap-y-1">
+          <RowMarkPart>
+            <RowKindIcon type={rowType(row)} />
+          </RowMarkPart>
+          <RowWords>
+            <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
+              {reads}
+              <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
+              <div className="flex min-w-0 grow flex-wrap items-baseline gap-x-2 gap-y-1">
+                <RowApprovalMark gate={rowApprovalGate(row)} />
+                <InboxOwnerLink ask={ask} rowOwner sizedByKey />
+              </div>
+            </div>
+          </RowWords>
+          <RowState>
             <InboxRowChip ask={ask} />
-          </div>
-        </div>
-        <div
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"
-          data-inbox-card-actions=""
-        >
-          <RowUrgencyMark urgency={askUrgency(ask.urgency)} />
-          {ask.issue_key === null ? null : (
-            <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
-          )}
-          {ask.issue_key !== null && (isUnassigned(row) || assign.pending || assign.failed) ? (
-            <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
-          ) : null}
-          <SnoozeControl
-            askId={ask.id}
-            label={name}
-            snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
-          />
-        </div>
+          </RowState>
+          <RowActions className="min-w-0 max-w-full flex-wrap gap-1" data-inbox-card-actions="">
+            <RowUrgencyMark urgency={askUrgency(ask.urgency)} />
+            {ask.issue_key === null ? null : (
+              <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
+            )}
+            {ask.issue_key !== null && (isUnassigned(row) || assign.pending || assign.failed) ? (
+              <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
+            ) : null}
+            <SnoozeControl
+              askId={ask.id}
+              label={name}
+              snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
+            />
+          </RowActions>
+        </RowGrid>
       </Row>
       <AskCard
         ask={ask}

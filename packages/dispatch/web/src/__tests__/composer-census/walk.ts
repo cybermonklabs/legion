@@ -627,6 +627,8 @@ const LIBRARY_WRAPPERS: Readonly<Record<string, string>> = {
   "react#Fragment": "draws its children and nothing else",
   "react#Suspense":
     "draws its children, or its fallback until they first load; a tree it has drawn that suspends again is hidden and kept, not unmounted",
+  "@base-ui/react/popover#Popover.Root":
+    "provides popover state and draws its children unchanged; only its Portal and Popup remove popup content, so a ReadingPane passed through the app's Popover root keeps its own mount and draft ancestry",
   "@base-ui/react/dialog#Dialog.Root":
     "provides dialog state and draws its children unchanged; only its Portal and Popup remove popup content, so retained content outside them stays mounted when the root closes",
   "@base-ui/react/dialog#Dialog.Portal":

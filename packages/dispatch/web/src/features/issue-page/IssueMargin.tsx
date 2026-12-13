@@ -511,7 +511,7 @@ export function IssueMarginPanel({
         <Row glyph="labels" label={PROPERTY_LABELS.labels} row="labels">
           {labels.length === 0 ? none : null}
           <IssueLabels
-            chipClassName="rounded-control border border-border bg-surface px-2 type-meta font-medium text-text-muted"
+            chipClassName="rounded-control border border-border bg-surface px-2 type-meta text-text-muted"
             disabled={isClosed}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
@@ -546,7 +546,7 @@ export function IssueMarginPanel({
         <Row glyph="parent" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
           {isClosed || editingField === "parent" ? null : (
             <Button
-              className="min-h-6 min-w-6 rounded-control border border-border bg-surface px-2 type-meta text-text-muted"
+              className="min-h-6 min-w-6 rounded-control border border-border bg-surface px-2 type-meta font-normal text-text-muted"
               onClick={() => onEditingField("parent")}
               ref={parentControl}
               type="button"

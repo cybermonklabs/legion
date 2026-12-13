@@ -1,4 +1,4 @@
-import { Row } from "@legion/design";
+import { Row, RowGrid, RowMetadata } from "@legion/design";
 import {
   type MutationKey,
   type QueryKey,
@@ -129,13 +129,17 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
   return (
     <li className="space-y-1" data-thread-entry={entry.id}>
       <Row>
-        <p className="type-meta text-text-muted" {...pageChrome}>
-          <span className="font-medium text-text-muted" {...authorText}>
-            {text.author(entry.author)}
-          </span>
-          {" · "}
-          <Timestamp at={entry.created_at} />
-        </p>
+        <RowGrid>
+          <RowMetadata>
+            <p className="type-meta text-text-muted" {...pageChrome}>
+              <span className="text-text-muted" {...authorText}>
+                {text.author(entry.author)}
+              </span>
+              {" · "}
+              <Timestamp at={entry.created_at} />
+            </p>
+          </RowMetadata>
+        </RowGrid>
       </Row>
       <div className="type-body text-text">
         <RowText markdown={entry.body} source={source} tabStops tree={entry.tree} />
@@ -154,13 +158,13 @@ function ThreadLink({ to }: { to: string }): ReactNode {
   if (page === "outline" && own !== null) {
     const record = buildIssuePath({ key: own[1] ?? "", kind: "threads", record: own[2] ?? "" });
     return (
-      <Link className="type-meta font-medium text-text-muted underline" to={record} {...pageChrome}>
+      <Link className="type-meta text-text-muted underline" to={record} {...pageChrome}>
         {DASHBOARD_WORDS.thread_link}
       </Link>
     );
   }
   return (
-    <Link className="type-meta font-medium text-text-muted underline" to={to} {...pageChrome}>
+    <Link className="type-meta text-text-muted underline" to={to} {...pageChrome}>
       {DASHBOARD_WORDS.thread_link}
     </Link>
   );

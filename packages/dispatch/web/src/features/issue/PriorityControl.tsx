@@ -168,7 +168,7 @@ export function PriorityEditor({
         >
           {variant === "header" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1 type-body font-semibold [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-1 type-body font-semibold tabular-nums [overflow-wrap:anywhere] ${
                 priority === null ? "text-text-muted" : "text-text"
               }`}
               {...mark}
@@ -178,7 +178,7 @@ export function PriorityEditor({
             </span>
           ) : (
             <span
-              className={`${page === null ? badgeSelectBadge : badgeSelectPageBadge} ${badgeTone}`}
+              className={`${page === null ? badgeSelectBadge : badgeSelectPageBadge} ${badgeTone} tabular-nums`}
               {...mark}
             >
               {label}
@@ -196,11 +196,13 @@ export function PriorityEditor({
         )}
       </span>
       {write.failed ? (
-        <QueryError
-          message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
+        <div className="basis-full">
+          <QueryError
+            message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
+            onRetry={write.retry}
+            retrying={write.pending}
+          />
+        </div>
       ) : null}
     </>
   );

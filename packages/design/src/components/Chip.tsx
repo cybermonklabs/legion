@@ -15,7 +15,7 @@ type ChipLook = ChipTone | "resting" | "warning";
 /** `Chip`'s own shape and type: the sheet's chip (`CHIP_CLASS`) less its padding and colours,
  *  which the chip's size and look give, on one line or with its words wrapping (`wraps`), where
  *  it narrows with its row and its lines start at its left. */
-const chipFrame = `${CHIP_CLASS.replace(" border-border bg-surface px-2 py-1", "").replace(" text-text", "")} max-w-full font-medium ${FOCUS_RING_CLASS}`;
+const chipFrame = `${CHIP_CLASS.replace(" border-border bg-surface px-2 py-1", "").replace(" text-text", "")} max-w-full ${FOCUS_RING_CLASS}`;
 const chipShape = `${chipFrame} shrink-0 whitespace-nowrap`;
 const wrappingChipShape = `${chipFrame} min-w-0 text-left`;
 

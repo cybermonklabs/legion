@@ -1519,3 +1519,250 @@ describe("local helper function class returns", () => {
     ]);
   });
 });
+
+describe("compound actions", () => {
+  function source(children: string, before = "", parameter = "active: boolean") {
+    return [
+      'import { Button, RowFragment, RowGrid, Status, Person, Time, Tooltip } from "@legion/design";',
+      before,
+      `export function Header(${parameter}) { return <RowGrid composition="fragments"><RowFragment id="controls" place="actions">`,
+      children,
+      "</RowFragment></RowGrid>; }",
+    ].join("\n");
+  }
+
+  test.each(["fold", "mark", "words", "status", "attribution", "context"])(
+    "leaves non-action fragment %s children to their own composition rules",
+    (place) => {
+      const result = census({
+        "header.tsx": source("<span>Ordinary field</span>").replace(
+          'place="actions"',
+          `place="${place}"`
+        ),
+      });
+      expect(result.items).toEqual([]);
+    }
+  );
+
+  test.each(["<button>Version</button>", "<span>Version</span>"])(
+    "rejects %s at its own source location in census and lint",
+    (child) => {
+      const result = census({ "header.tsx": source(child) });
+      const finding = result.items.find(({ what }) => what.includes("compound actions"));
+      expect(finding).toMatchObject({ file: "header.tsx", line: 4, rule: "control" });
+      expect(formatLintLines(result).join("\n")).toMatch(
+        /header\.tsx:4 control .*compound actions/u
+      );
+    }
+  );
+
+  test.each([
+    "<Status />",
+    "<Person />",
+    "<Time />",
+    "Version",
+    "{controls}",
+    "{renderControl()}",
+    "{controls.map((control) => control)}",
+    "<LocalControl />",
+  ])("does not treat %s as a direct foundation action control", (child) => {
+    const result = census({
+      "header.tsx": source(child, "function LocalControl() { return <Button>Copy</Button>; }"),
+    });
+    expect(result.items.some(({ what }) => what.includes("compound actions"))).toBe(true);
+    expect(formatLintLines(result).join("\n")).toMatch(
+      /header\.tsx:\d+ control .*compound actions/u
+    );
+  });
+
+  test("accepts direct controls, import aliases, namespace members and conditional control branches", () => {
+    const result = census({
+      "header.tsx": source(
+        "<><Action>Copy</Action>{active ? <Design.Button>Approve</Design.Button> : null}{active && <Button>Version</Button>}</>",
+        'import { Button as Action } from "@legion/design/components/Button"; import * as Design from "@legion/design";'
+      ),
+    });
+    expect(result.items).toEqual([]);
+  });
+
+  test("accepts the canonical searchable action control through its public subpath", () => {
+    const result = census({
+      "header.tsx": source(
+        "<VersionPicker />",
+        'import { MultiSelect as VersionPicker } from "@legion/design/components/MultiSelect";'
+      ),
+    });
+    expect(result.items).toEqual([]);
+  });
+
+  test.each([
+    ["<MultiSelect />", 'import { MultiSelect } from "@legion/design";'],
+    ["<Design.MultiSelect />", 'import * as Design from "@legion/design";'],
+    ["<MultiSelect />", 'import MultiSelect from "@legion/design/components/MultiSelect";'],
+    ["<MultiSelect />", 'import { MultiSelect } from "@legion/design/components/Menu";'],
+  ])("rejects a nonexistent searchable-control export: %s", (child, before) => {
+    const result = census({ "header.tsx": source(child, before) });
+    expect(result.items.some(({ what }) => what.includes("compound actions"))).toBe(true);
+    expect(formatLintLines(result).join("\n")).toMatch(/header\.tsx:4 control .*compound actions/u);
+  });
+
+  test.each([
+    ["<MultiSelect />", 'import { MultiSelect } from "@legion/design/components/MultiSelect";'],
+    [
+      "<Picker />",
+      'import { MultiSelect as Picker } from "@legion/design/components/MultiSelect";',
+    ],
+    [
+      "<Pickers.MultiSelect />",
+      'import * as Pickers from "@legion/design/components/MultiSelect";',
+    ],
+    ["<CopyButton />", 'import { CopyButton } from "@legion/design/components/CopyButton";'],
+    ["<StepButton />", 'import { StepButton } from "@legion/design/components/StepButton";'],
+  ])("does not mistake a composite action for a native Tooltip trigger: %s", (child, before) => {
+    const result = census({
+      "header.tsx": source(
+        `<Tooltip keepTrigger content="Control facts">${child}</Tooltip>`,
+        before
+      ),
+    });
+    expect(result.items.some(({ what }) => what.includes("compound actions"))).toBe(true);
+    expect(formatLintLines(result).join("\n")).toMatch(/header\.tsx:4 control .*compound actions/u);
+  });
+
+  test("accepts native forwarding controls beneath Tooltip without widening composite permission", () => {
+    const result = census({
+      "header.tsx": source(
+        '<><Tooltip content="Destination"><Link href="/record">Record</Link></Tooltip><Tooltip content="Selection"><Checkbox label="Select record" /></Tooltip></>',
+        'import { Link } from "@legion/design/components/forms/Link"; import { Checkbox } from "@legion/design/components/Checkbox";'
+      ),
+    });
+    expect(result.items).toEqual([]);
+  });
+
+  test.each([
+    ["<Button>Copy</Button>", "", "Button: unknown"],
+    [
+      "<Design.Button>Copy</Design.Button>",
+      'import * as Design from "@legion/design";',
+      "Design: unknown",
+    ],
+    ["<Pretend />", 'import { Person as Pretend } from "@legion/design";', "active: boolean"],
+    [
+      "<WrongModule />",
+      'import { Button as WrongModule } from "@legion/design/components/forms";',
+      "active: boolean",
+    ],
+  ])("checks the actual binding and control kind of %s", (child, before, parameter) => {
+    const result = census({ "header.tsx": source(child, before, parameter) });
+    expect(result.items.some(({ what }) => what.includes("compound actions"))).toBe(true);
+  });
+
+  test.each([
+    [
+      '<Tooltip keepTrigger content={active ? "Approved version 1; current version 2" : undefined}><Button>Approval</Button></Tooltip>',
+      "",
+    ],
+    [
+      '<Help keepTrigger content="Approved version 1"><Action>Approval</Action></Help>',
+      'import { Tooltip as Help } from "@legion/design/components/Tooltip"; import { Button as Action } from "@legion/design/components/Button";',
+    ],
+    [
+      '<Design.Tooltip keepTrigger content="Approved version 1"><Design.Button>Approval</Design.Button></Design.Tooltip>',
+      'import * as Design from "@legion/design";',
+    ],
+    [
+      '<Help keepTrigger content="Approved version 1"><Action>Approval</Action></Help>',
+      "const Help = Tooltip; const Action = Button;",
+    ],
+  ])("accepts one transparent foundation Tooltip control: %s", (child, before) => {
+    expect(census({ "header.tsx": source(child, before) }).items).toEqual([]);
+  });
+
+  test.each([
+    '<Tooltip keepTrigger content="Approval"><span>Approval</span></Tooltip>',
+    '<Tooltip keepTrigger content="Approval"><button>Approval</button></Tooltip>',
+    '<Tooltip keepTrigger content="Approval"><LocalControl /></Tooltip>',
+    '<Tooltip keepTrigger content="Approval"><Status /></Tooltip>',
+    '<Tooltip keepTrigger content="Approval"><Person /></Tooltip>',
+    '<Tooltip keepTrigger content="Approval"><Time /></Tooltip>',
+    '<Tooltip keepTrigger content="Approval"><><Button>Approval</Button></></Tooltip>',
+    '<Tooltip keepTrigger content="Approval"><Tooltip content="Nested"><Button>Approval</Button></Tooltip></Tooltip>',
+    '<Tooltip keepTrigger content="Approval"><Button>Approval</Button><Button>Version</Button></Tooltip>',
+    '<Tooltip keepTrigger content="Approval">{control}</Tooltip>',
+    '<Tooltip keepTrigger content="Approval" children={control} />',
+    '<Tooltip keepTrigger content="Approval" render={() => <Button>Approval</Button>}><Button>Approval</Button></Tooltip>',
+    '<Tooltip keepTrigger content="Approval" {...props}><Button>Approval</Button></Tooltip>',
+    "<Tooltip keepTrigger content={false}><span>Approval</span></Tooltip>",
+    '<Tooltip keepTrigger disabled content="Approval"><span>Approval</span></Tooltip>',
+    '<Tooltip keepTrigger content="Approval" />',
+  ])("checks the real child below Tooltip in census and lint: %s", (child) => {
+    const result = census({
+      "header.tsx": source(child, "function LocalControl() { return <Button>Approval</Button>; }"),
+    });
+    expect(result.items).toContainEqual(
+      expect.objectContaining({
+        file: "header.tsx",
+        line: 4,
+        rule: "control",
+        what: expect.stringContaining("compound actions"),
+      })
+    );
+    expect(formatLintLines(result).join("\n")).toMatch(/header\.tsx:4 control .*compound actions/u);
+  });
+
+  test.each([
+    [
+      '<Tooltip keepTrigger content="Approval"><Button>Approval</Button></Tooltip>',
+      "",
+      "Tooltip: unknown",
+    ],
+    [
+      '<Help keepTrigger content="Approval"><Button>Approval</Button></Help>',
+      'import { Tooltip as Help } from "@other/design";',
+      "active: boolean",
+    ],
+    [
+      '<LocalTooltip content="Approval"><Button>Approval</Button></LocalTooltip>',
+      "function LocalTooltip({ children }) { return children; }",
+      "active: boolean",
+    ],
+    [
+      '<Wrapped keepTrigger content="Approval"><Button>Approval</Button></Wrapped>',
+      "const registry = { Tooltip }; const Wrapped = registry.Tooltip;",
+      "active: boolean",
+    ],
+  ])("checks Tooltip provenance rather than its spelling: %s", (child, before, parameter) => {
+    const result = census({ "header.tsx": source(child, before, parameter) });
+    expect(result.items.some(({ what }) => what.includes("compound actions"))).toBe(true);
+    expect(formatLintLines(result).join("\n")).toMatch(
+      /header\.tsx:\d+ control .*compound actions/u
+    );
+  });
+
+  test.each([
+    '<Link href="/record" render={(props) => <AppLink {...props} />}>Record</Link>',
+    '<Tooltip content="Record"><Link href="/record" render={(props) => <AppLink {...props} />}>Record</Link></Tooltip>',
+  ])("rejects an application renderer on an otherwise canonical control: %s", (child) => {
+    const result = census({
+      "header.tsx": source(child, 'import { Link } from "@legion/design/components/forms/Link";'),
+    });
+    expect(result.items.some(({ what }) => what.includes("compound actions"))).toBe(true);
+    expect(formatLintLines(result).join("\n")).toMatch(/header\.tsx:4 control .*compound actions/u);
+  });
+
+  test.each([
+    '<RowFragment id="controls" place="actions" children={controls} />',
+    '<RowFragment id="controls" place="actions" render={() => <Button />} />',
+    '<RowFragment id="controls" place="actions" {...parts} />',
+    '<RowFragment id="controls" place={place}><span>Version</span></RowFragment>',
+  ])("rejects an opaque actions boundary: %s", (fragment) => {
+    const result = census({
+      "header.tsx": [
+        'import { Button, RowFragment, RowGrid } from "@legion/design";',
+        'const place = "actions";',
+        `export const Header = () => <RowGrid composition="fragments">${fragment}</RowGrid>;`,
+      ].join("\n"),
+    });
+    expect(result.items.some(({ what }) => what.includes("compound actions"))).toBe(true);
+  });
+});

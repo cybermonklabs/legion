@@ -26,7 +26,7 @@ import { checkTextOnBackground } from "@legion/design/checks/text-on-background"
 import { checkThemeTokens } from "@legion/design/checks/theme-tokens";
 import { LAYOUT_WIDTHS } from "@legion/design/layout/measure";
 // Defer browser tooling so importing moduleGraph does not initialize Playwright.
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Locator, Page } from "@playwright/test";
 import ts from "typescript";
 import { designApp } from "./design-app";
 import { consumerFaults, runFaults } from "./faults";
@@ -279,7 +279,6 @@ async function fontLoad(page: Page, url: string) {
 async function layout(page: Page, width: number, scheme: string) {
   const { judgeReading, measureSettledPage } = await import("@legion/design/layout/check");
   const reading = await measureSettledPage(page);
-  // Twelve small fixture families, rather than Dispatch's full shell, still draw over 50 elements.
   const failures = judgeReading({ route: "consumer", state: scheme, width }, reading, {
     minElements: 50,
   });
@@ -290,6 +289,459 @@ async function layout(page: Page, width: number, scheme: string) {
   );
   console.log(`layout: ${scheme} ${width}: ${JSON.stringify(reading)}`);
 }
+async function rowInteractions(page: Page) {
+  // A module-graph-only import of this driver must not initialize browser tooling.
+  const { expect } = await import("@playwright/test");
+  const section = page.getByRole("region", { name: "rows family", exact: true });
+  const row = section.getByTestId("fragment-row");
+  const grid = row.locator(".design-row");
+  const selection = row.getByRole("checkbox", { name: "Select sample agent" });
+  const toggle = row.getByRole("button", { name: "Sample agent", exact: true });
+  const copyID = row.getByRole("button", { name: "Copy sample ID sample-123" });
+  const copyTitle = row.getByRole("button", { name: "Copy sample title Sample agent" });
+  const roles = row.locator("[data-layout-more]");
+  const pin = row.getByRole("button", { name: "Pin sample", exact: true });
+  const controls = [
+    selection,
+    toggle,
+    row.getByRole("link", { name: "Live sample" }),
+    copyID,
+    copyTitle,
+    row.getByRole("link", { name: "Sample machine" }),
+    roles,
+    row.getByRole("button", { name: "Unread 2" }),
+    row.getByRole("link", { name: "Needs you 1" }),
+    row.getByRole("link", { name: "Waiting on agent 1" }),
+    pin,
+  ];
+  await selection.focus();
+  for (let index = 0; index < controls.length; index++) {
+    if (index > 0) await page.keyboard.press("Tab");
+    await expect(controls[index] as Locator).toBeFocused();
+    await expect(controls[index] as Locator).toBeInViewport();
+  }
+  for (let index = controls.length - 2; index >= 0; index--) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(controls[index] as Locator).toBeFocused();
+  }
+  const fault = process.env.DESIGN_ROW_FRAGMENT_FAULT;
+  if (fault !== undefined) {
+    requireThat(
+      ["copy-outside", "copy-overlap", "field-owner", "field-overlap"].includes(fault),
+      `Unknown DESIGN_ROW_FRAGMENT_FAULT: ${fault}`
+    );
+    await grid.evaluate((grid, fault) => {
+      const copy = grid.querySelector<HTMLElement>('[data-row-fragment="copy-id"]');
+      const title = grid.querySelector<HTMLElement>('[data-row-fragment="copy-title"]');
+      const activity = grid.querySelector<HTMLElement>("[data-consumer-row-activity]");
+      if (!copy || !title || !activity) throw new Error("Missing consumer fragment fault target");
+      if (fault === "copy-outside") copy.style.gridColumn = "1";
+      if (fault === "copy-overlap") title.style.gridColumn = getComputedStyle(copy).gridColumn;
+      if (fault === "field-owner") copy.append(activity);
+      if (fault === "field-overlap") {
+        const from = activity.getBoundingClientRect();
+        const to = copy.getBoundingClientRect();
+        activity.style.transform = `translate(${to.x - from.x}px, ${to.y - from.y}px)`;
+      }
+    }, fault);
+  }
+  const geometry = async (target = grid) => {
+    const reading = await target.evaluate((grid) => {
+      const origin = grid.getBoundingClientRect();
+      const rect = (element: Element) => {
+        const box = element.getBoundingClientRect();
+        return { x: box.x - origin.x, y: box.y - origin.y, width: box.width, height: box.height };
+      };
+      const fragments = [...grid.querySelectorAll<HTMLElement>(":scope > [data-row-fragment]")];
+      const parts = fragments.map((fragment) => ({
+        id: fragment.dataset.rowFragment,
+        part: fragment.dataset.rowPart,
+        index: Number(fragment.dataset.rowFragmentIndex),
+        box: rect(fragment),
+        controls: [
+          ...fragment.querySelectorAll<HTMLElement>(
+            'button, a[href], input:not([type="hidden"]):not([aria-hidden="true"]), label, [data-consumer-row-activity]'
+          ),
+        ]
+          .filter((element) => {
+            const style = getComputedStyle(element);
+            const box = element.getBoundingClientRect();
+            return (
+              style.display !== "none" &&
+              style.visibility !== "hidden" &&
+              box.width > 0 &&
+              box.height > 0
+            );
+          })
+          .map((element) => ({
+            name: element.getAttribute("aria-label") ?? element.innerText,
+            box: rect(element),
+          })),
+      }));
+      const style = getComputedStyle(grid);
+      const columns = [...style.gridTemplateColumns.matchAll(/([\d.]+)px/gu)].map((match) =>
+        Number(match[1])
+      );
+      const rows = [...style.gridTemplateRows.matchAll(/([\d.]+)px/gu)].map((match) =>
+        Number(match[1])
+      );
+      return {
+        parts,
+        columns,
+        rows,
+        box: rect(grid),
+        gap: Number.parseFloat(style.columnGap),
+        rowGap: Number.parseFloat(style.rowGap),
+        activityOwner: grid
+          .querySelector("[data-consumer-row-activity]")
+          ?.closest("[data-row-fragment]")
+          ?.getAttribute("data-row-fragment"),
+      };
+    });
+    console.log(`row-fragments: ${JSON.stringify(reading)}`);
+    const contains = (
+      outer: { x: number; y: number; width: number; height: number },
+      inner: { x: number; y: number; width: number; height: number }
+    ) =>
+      inner.x >= outer.x - 1 &&
+      inner.y >= outer.y - 1 &&
+      inner.x + inner.width <= outer.x + outer.width + 1 &&
+      inner.y + inner.height <= outer.y + outer.height + 1;
+    const overlaps = (
+      left: { x: number; y: number; width: number; height: number },
+      right: { x: number; y: number; width: number; height: number }
+    ) =>
+      Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x) > 1 &&
+      Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y) > 1;
+    expect(reading.activityOwner, "consumer activity remains attribution, not an action").toBe(
+      "activity"
+    );
+    const actions = reading.parts.filter((part) => part.part === "actions");
+    const narrow = reading.columns.length === actions.length + 2;
+    expect(reading.columns.length).toBe(actions.length + (narrow ? 2 : 5));
+    for (const action of actions) {
+      const column = (narrow ? 2 : 5) + action.index;
+      const track = {
+        x:
+          reading.box.x +
+          reading.columns.slice(0, column).reduce((sum, value) => sum + value, 0) +
+          reading.gap * column,
+        y:
+          reading.box.y +
+          (narrow
+            ? reading.rows.slice(0, 4).reduce((sum, value) => sum + value, 0) + reading.rowGap * 4
+            : 0),
+        width: reading.columns[column] ?? 0,
+        height: narrow
+          ? (reading.rows[4] ?? 0)
+          : reading.rows.slice(0, 2).reduce((sum, value) => sum + value, 0) + reading.rowGap,
+      };
+      expect(contains(track, action.box), `consumer ${action.id}: actual actions subtrack`).toBe(
+        true
+      );
+    }
+    for (let left = 0; left < reading.parts.length; left++) {
+      const part = reading.parts[left];
+      if (part === undefined) throw new Error("Missing measured row fragment");
+      expect(part.box.width).toBeGreaterThan(0);
+      expect(part.box.height).toBeGreaterThan(0);
+      expect(contains(reading.box, part.box), `consumer ${part.id}: row containment`).toBe(true);
+      for (const control of part.controls) {
+        expect(
+          contains(part.box, control.box),
+          `consumer ${part.id}/${control.name}: field containment`
+        ).toBe(true);
+      }
+      for (const other of reading.parts.slice(left + 1)) {
+        expect(
+          overlaps(part.box, other.box),
+          `consumer fragments ${part.id}/${other.id} overlap`
+        ).toBe(false);
+      }
+    }
+    return reading;
+  };
+  const before = await geometry();
+  const defaultParts = section.getByTestId("default-row").locator("[data-row-part]");
+  const defaultBefore = await defaultParts.evaluateAll((parts) =>
+    parts.map((part) => {
+      const box = part.getBoundingClientRect();
+      const owner = part.parentElement?.getBoundingClientRect();
+      if (owner === undefined) throw new Error("Missing default row grid");
+      return {
+        part: part.getAttribute("data-row-part"),
+        x: box.x - owner.x,
+        y: box.y - owner.y,
+        width: box.width,
+        height: box.height,
+      };
+    })
+  );
+  await pin.focus();
+  await page.keyboard.press("Enter");
+  const unpin = row.getByRole("button", { name: "Unpin sample", exact: true });
+  await expect(unpin).toHaveAttribute("aria-pressed", "true");
+  await expect(section.getByTestId("default-row")).toContainText("Saving…");
+  const after = await geometry();
+  expect(
+    after.parts.map(({ id, part, index, box, controls }) => ({
+      id,
+      part,
+      index,
+      box,
+      controls: controls.map(({ box }) => box),
+    }))
+  ).toEqual(
+    before.parts.map(({ id, part, index, box, controls }) => ({
+      id,
+      part,
+      index,
+      box,
+      controls: controls.map(({ box }) => box),
+    }))
+  );
+  const defaultAfter = await defaultParts.evaluateAll((parts) =>
+    parts.map((part) => {
+      const box = part.getBoundingClientRect();
+      const owner = part.parentElement?.getBoundingClientRect();
+      if (owner === undefined) throw new Error("Missing default row grid");
+      return {
+        part: part.getAttribute("data-row-part"),
+        x: box.x - owner.x,
+        y: box.y - owner.y,
+        width: box.width,
+        height: box.height,
+      };
+    })
+  );
+  for (const [index, part] of defaultBefore.entries()) {
+    const next = defaultAfter[index];
+    if (next === undefined) throw new Error(`Missing default row part ${part.part}`);
+    for (const dimension of ["x", "y", "width", "height"] as const) {
+      expect(
+        Math.abs(next[dimension] - part[dimension]),
+        `default row ${part.part}/${dimension}`
+      ).toBeLessThanOrEqual(1);
+    }
+  }
+  await page.evaluate(() => {
+    const copied: string[] = [];
+    (window as typeof window & { __rowCopies?: string[] }).__rowCopies = copied;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (value: string) => {
+          copied.push(value);
+        },
+      },
+    });
+  });
+  for (const control of [copyID, copyTitle]) {
+    await control.focus();
+    await page.keyboard.press("Enter");
+  }
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as typeof window & { __rowCopies?: string[] }).__rowCopies ?? [])
+    )
+    .toEqual(["sample-123", "Sample agent"]);
+  await expect(row.locator("[data-copy-status]")).toHaveCount(0);
+  await roles.focus();
+  await page.keyboard.press("Enter");
+  await expect(row.getByText("observer", { exact: true })).toBeVisible();
+  await geometry();
+  await page.keyboard.press("Enter");
+  await expect(row.getByText("observer", { exact: true })).toHaveCount(0);
+  await selection.focus();
+  await page.keyboard.press("Space");
+  await expect(selection).toBeChecked();
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  const draft = row.getByRole("textbox", { name: "Sample draft" });
+  await draft.fill("Retained consumer draft");
+  await toggle.press("Enter");
+  await expect(draft).toBeHidden();
+  await expect(row.getByRole("link", { name: "Sample machine" })).toBeVisible();
+  await toggle.press("Enter");
+  await expect(draft).toHaveValue("Retained consumer draft");
+  await toggle.press("Enter");
+  await section.getByRole("button", { name: "Toggle title copy" }).click();
+  await expect(copyTitle).toHaveCount(0);
+  await expect(unpin).toHaveAttribute("aria-pressed", "true");
+  await geometry();
+  await section.getByRole("button", { name: "Toggle title copy" }).click();
+  await expect(copyTitle).toBeVisible();
+  await geometry();
+  await compoundRowInteractions(page, geometry);
+}
+
+async function compoundRowInteractions(page: Page, geometry: (grid: Locator) => Promise<unknown>) {
+  const { expect } = await import("@playwright/test");
+  for (const suppressed of [false, true]) {
+    const row = page.getByTestId(suppressed ? "compound-row-suppressed" : "compound-row");
+    const grid = row.locator(".design-row");
+    const copy = row.getByRole("button", {
+      name: "Copy sample document sample/document",
+      exact: true,
+    });
+    const approval = row.getByRole("button", { name: "Approved v1", exact: true });
+    const version = row.getByRole("button", { name: /^Sample version Version [12]$/u });
+    const diff = row.getByRole("button", { name: "Diff", exact: true });
+    const controls = [copy, approval, version, diff];
+    const nodes = await Promise.all(controls.map((control) => control.elementHandle()));
+    if (nodes.some((node) => node === null)) throw new Error("Missing native compound row control");
+    const sameControls = async () => {
+      for (const [index, control] of controls.entries()) {
+        expect(
+          await control.evaluate((element, original) => element === original, nodes[index]),
+          `compound control ${index} keeps its native identity`
+        ).toBe(true);
+      }
+    };
+    const popup = async (words: string) => {
+      const tooltip = page.getByRole("tooltip");
+      await expect(tooltip).toHaveText(words);
+      const id = await tooltip.getAttribute("id");
+      expect(id).not.toBeNull();
+      expect((await approval.getAttribute("aria-describedby"))?.split(/\s+/u)).toContain(id);
+    };
+    const pick = async (value: string) => {
+      await version.focus();
+      await page.keyboard.press("Enter");
+      const search = page.getByRole("combobox", { name: "Search sample versions", exact: true });
+      await expect(search).toBeFocused();
+      await search.fill(value);
+      await expect(
+        page.getByRole("option", { name: `Version ${value}`, exact: true })
+      ).toBeVisible();
+      await page.keyboard.press("Enter");
+      await expect(version).toBeFocused();
+      await expect(version).toHaveAccessibleName(`Sample version Version ${value}`);
+      await sameControls();
+      await geometry(grid);
+    };
+    try {
+      await copy.focus();
+      for (const control of controls.slice(1)) {
+        await page.keyboard.press("Tab");
+        await expect(control).toBeFocused();
+      }
+      await geometry(grid);
+      await approval.hover();
+      if (suppressed) {
+        await page.waitForTimeout(400);
+        await expect(page.getByRole("tooltip")).toHaveCount(0);
+        await expect(row.locator("[data-consumer-approval-facts]")).toHaveText(
+          "Approved version 1; current version 2"
+        );
+      } else {
+        await popup("Approved version 1; current version 2");
+      }
+      await page.mouse.move(0, 0);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await pick("1");
+      await page.keyboard.press("Shift+Tab");
+      await expect(approval).toBeFocused();
+      await page.waitForTimeout(400);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await expect(approval).not.toHaveAttribute("aria-describedby");
+      await pick("2");
+      await page.keyboard.press("Shift+Tab");
+      await expect(approval).toBeFocused();
+      if (suppressed) {
+        await page.waitForTimeout(400);
+        await expect(page.getByRole("tooltip")).toHaveCount(0);
+        await expect(row.locator("[data-consumer-approval-facts]")).toHaveText(
+          "Approved version 1; current version 2"
+        );
+      } else {
+        await popup("Approved version 1; current version 2");
+      }
+      await page.keyboard.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Sample reviews", exact: true });
+      await expect(dialog).toBeVisible();
+      const close = dialog.getByRole("button", { name: "Close sample reviews", exact: true });
+      await expect(close).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(approval).toBeFocused();
+      await sameControls();
+      await diff.focus();
+      await page.keyboard.press("Enter");
+      await expect(diff).toHaveAttribute("aria-pressed", "true");
+      const before = await page.evaluate(
+        () => (window as typeof window & { __rowCopies?: string[] }).__rowCopies?.length ?? 0
+      );
+      await copy.focus();
+      await page.keyboard.press("Enter");
+      await expect
+        .poll(() =>
+          page.evaluate(
+            (from) =>
+              (window as typeof window & { __rowCopies?: string[] }).__rowCopies?.slice(from),
+            before
+          )
+        )
+        .toEqual(["sample/document"]);
+      await sameControls();
+      await geometry(grid);
+    } finally {
+      await Promise.all(nodes.map((node) => node?.dispose()));
+    }
+  }
+}
+
+async function headerInteractions(page: Page) {
+  const { expect } = await import("@playwright/test");
+  const header = page
+    .getByRole("region", { name: "headers family", exact: true })
+    .getByTestId("conditional-header");
+  const title = header.getByRole("link", { name: "Sample decision", exact: true });
+  await header.scrollIntoViewIfNeeded();
+  const node = await title.elementHandle();
+  if (node === null) throw new Error("The real header title is absent");
+  const measure = () =>
+    header.evaluate((element) => {
+      const box = (target: Element) => {
+        const rect = target.getBoundingClientRect();
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      };
+      return {
+        frame: box(element),
+        places: [...element.querySelectorAll("[data-place]")].map((part) => ({
+          place: part.getAttribute("data-place"),
+          box: box(part),
+        })),
+      };
+    });
+  try {
+    const before = await measure();
+    await header.getByRole("button", { name: "Keep", exact: true }).click();
+    await expect(header.locator('[data-place="status"]')).toHaveText("Kept");
+    await expect(header.getByRole("button")).toHaveCount(0);
+    await expect(title).toHaveText("Sample decision");
+    expect(await title.evaluate((element, original) => element === original, node)).toBe(true);
+    const after = await measure();
+    expect(after.places.map((part) => part.place)).toEqual(before.places.map((part) => part.place));
+    const stable = (left: typeof before.frame, right: typeof before.frame, label: string) => {
+      for (const dimension of ["x", "y", "width", "height"] as const) {
+        expect(
+          Math.abs(right[dimension] - left[dimension]),
+          `${label} ${dimension}`
+        ).toBeLessThanOrEqual(1);
+      }
+    };
+    stable(before.frame, after.frame, "header after its completion removes actions");
+    for (const [index, part] of before.places.entries()) {
+      const next = after.places[index];
+      if (next === undefined) throw new Error(`Header lost its ${part.place} place`);
+      stable(part.box, next.box, `header ${part.place} after actions disappear`);
+    }
+  } finally {
+    await node.dispose();
+  }
+}
+
 async function interactions(page: Page) {
   const { expect } = await import("@playwright/test");
   const section = (name: string) =>
@@ -381,6 +833,8 @@ async function interactions(page: Page) {
   await page.keyboard.press("Escape");
   await expect(settings).toHaveCount(0);
   await expect(settingsTrigger).toBeFocused();
+  await rowInteractions(page);
+  await headerInteractions(page);
 }
 async function browserCheck(mode = "browser") {
   const { chromium } = await import("@playwright/test");
@@ -393,7 +847,7 @@ async function browserCheck(mode = "browser") {
     browser = await chromium.launch({ headless: true });
     mkdirSync(evidence, { recursive: true });
     for (const colorScheme of ["light", "dark"] as const) {
-      for (const width of LAYOUT_WIDTHS) {
+      for (const width of [...new Set([...LAYOUT_WIDTHS, 1024, 390])]) {
         const context = await browser.newContext({
           colorScheme,
           viewport: { width, height: 900 },

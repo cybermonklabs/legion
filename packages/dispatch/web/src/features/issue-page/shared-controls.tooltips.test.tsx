@@ -79,8 +79,6 @@ import {
   openAsk,
   priorities,
   proofDocument,
-  REWRITE_FAILED_REASON,
-  rewriteBadges,
   SPEC_ID,
   STALLED_SESSION,
   type Surface,
@@ -681,12 +679,7 @@ const MOUNTS: readonly Mount[] = [
     },
     outside: askCardChildren,
   },
-  // The ask card's children that a press of the card draws: its rewrite's badge, its hand-on
-  // picker, and Define.
-  {
-    name: "RewriteBadge, rewriting, rewritten, the original shown and failed",
-    node: rewriteBadges,
-  },
+  // The ask card's children that a press of the card draws: its hand-on picker and Define.
   {
     name: "AskHandOnPicker, the assignee first and the person asked now ticked",
     node: () => {
@@ -1560,7 +1553,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
     // The dialog's Request changes is a `RefusableButton`, which carries
     // its refusal of an empty reason as its `title` outside `NoTooltips`.
-    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
+    ["Approved at version 3; the latest version is 5", "Say what needs to change."],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
@@ -1627,14 +1620,6 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   // The ask card's children, which `main` does not have: the titles each draws today, which it
   // keeps outside `NoTooltips`.
-  [
-    mountNamed("RewriteBadge, rewriting, rewritten, the original shown and failed"),
-    [
-      "Show the original wording (w)",
-      "Show the rewrite (w)",
-      `${REWRITE_FAILED_REASON} Try again (r)`,
-    ],
-  ],
   [mountNamed("AskHandOnPicker, the assignee first and the person asked now ticked"), []],
   [mountNamed("DefinePopover, a meaning with its links and the asking agent's answer"), []],
   [
@@ -2267,7 +2252,9 @@ function valueDrawnBy(holder: Element): Element {
  * read. `missing` takes each value of `mount.values` that nothing draws.
  */
 function drawnValues(mount: Mount, drawn: readonly Element[], missing: string[]): Element[] {
-  const shown = drawn.filter((element) => element.closest(".sr-only, select") === null);
+  const shown = drawn.filter(
+    (element) => element.closest('.sr-only, select, [aria-hidden="true"]') === null
+  );
   const values = new Set(shown.filter((element) => element.hasAttribute(AUTHOR_TEXT_ATTRIBUTE)));
   for (const value of mount.values ?? []) {
     const holders = shown.filter(
@@ -2630,24 +2617,6 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     expect(wider?.textContent).toContain(STATE_LINES.subscription_wider);
     expect(scope.queryAllByText(/\bvia\b|notifications\.dispatch/)).toHaveLength(0);
   });
-
-  // The ask card's rewrite badge, which `main` does not have, says what its tooltip says today as
-  // its description: why a rewrite failed and that a press tries again, and what a press of
-  // Rewritten or of Original shows.
-  await readDrawn(
-    mountNamed("RewriteBadge, rewriting, rewritten, the original shown and failed"),
-    "inside",
-    (view) => {
-      const scope = within(view.container);
-      for (const [name, description] of [
-        ["Rewritten", "Show the original wording (w)"],
-        ["Original", "Show the rewrite (w)"],
-        ["Rewrite failed", `${REWRITE_FAILED_REASON} Try again (r)`],
-      ] as const) {
-        expect(scope.getByRole("button", { description, name })).toBeTruthy();
-      }
-    }
-  );
 
   // Inside `NoTooltips`, Define draws why Dispatch gave no meaning for the words, or refused to
   // define them, as text under what it says of them. It carries no title outside `NoTooltips`
@@ -3234,7 +3203,7 @@ test("the components picker keeps its visible and accessible trigger words on bo
 // `main`'s link blue; outside, each keeps `main`'s class.
 test("inside NoTooltips AgentName's link draws in the page's ink with its underline", async () => {
   // `main`'s `LINK_CLASS`, as `main`'s `SessionName.tsx` builds it.
-  const mainLink = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+  const mainLink = `rounded-control outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
   // In document order: the link, the inline link, the control's live link, the holder's link.
   const links: Mount = {
     name: "AgentName, as a link, inline and a control, and the claim chip's holder",
@@ -3356,11 +3325,25 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
     expect(view.baseElement.innerHTML).not.toContain("session:");
   });
 
-  await readDrawn(eachForm, "outside", (view) => {
-    expect(drawnNames(view.container)).toEqual(
-      forms.map(([form]) => ({ form, id: nameless, name: "session:01234567…", title: nameless }))
-    );
-  });
+  {
+    const user = userEvent.setup();
+    const { view } = await drawMount(eachForm, "outside");
+    try {
+      expect(drawnNames(view.container)).toEqual(
+        forms.map(([form]) => ({ form, id: nameless, name: "session:01234567…", title: null }))
+      );
+      const triggers = [...view.container.querySelectorAll<HTMLElement>("[data-agent-name]")];
+      expect(triggers).toHaveLength(forms.length);
+      for (const trigger of triggers) {
+        const hoverTarget = trigger.querySelector<HTMLElement>("button, a") ?? trigger;
+        await user.hover(hoverTarget);
+        expect(await within(view.baseElement).findByRole("tooltip")).toHaveTextContent(nameless);
+        await user.unhover(hoverTarget);
+      }
+    } finally {
+      undraw(view);
+    }
+  }
 
   // A row that offers a copy of the session's id still copies the full id inside: the asker's
   // copy handles beside its name.

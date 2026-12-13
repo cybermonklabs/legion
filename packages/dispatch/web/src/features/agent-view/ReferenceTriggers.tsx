@@ -8,6 +8,7 @@ import {
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { ListOption, Tooltip } from "@legion/design";
 import { POPUP_SURFACE_CLASS } from "@legion/design/components/recipes";
+import { VirtualOptionTooltips } from "@legion/design/components/Tooltip";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "@legion/design/theme/classes";
 import { card } from "@legion/design/theme/shell-classes";
@@ -127,16 +128,19 @@ function doorMatcher(door: RefPickerDoor, doors: RefObject<Doors>): Unstable_Tri
 function RefRow({
   index,
   item,
+  keyboardOwner,
   picker,
   row,
 }: {
   index: number;
   item: Unstable_TriggerItem;
+  keyboardOwner: RefObject<HTMLTextAreaElement | null>;
   picker: RefPicker;
   /** The picker's row this item draws: its kind, and whether it holds parts. */
   row: RefPickerRow;
 }): ReactNode {
-  const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
+  const { highlightedIndex, popoverId } = unstable_useTriggerPopoverScopeContext();
+  const highlighted = highlightedIndex === index;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // The picker is a popover with a scroll box of its own: this brings its highlighted row into
@@ -147,43 +151,62 @@ function RefRow({
   // button inside another. assistant-ui still supplies the id, highlight and selection handlers.
   // A session's full id is its tooltip and description, since short names can be identical.
   return (
-    <Tooltip content={row.kind === "agent" ? row.agent?.sessionId : undefined} keepTrigger>
-      <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
-        <ListOption
-          aria-description={row.kind === "agent" ? row.agent?.sessionId : undefined}
-          aria-selected={highlighted}
-          className={`flex min-h-11 w-full items-center gap-2 rounded-control border px-3 py-2 text-left type-body ${cardHoverBorder} ${
-            highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
-          }`}
-          data-ref-kind={row.kind}
-          // Keeps the caret in the message, so the person types on after picking a row or opening
-          // its parts.
-          onMouseDown={(event) => event.preventDefault()}
-          ref={element}
-          tabIndex={-1}
+    <VirtualOptionTooltips active={highlighted} keyboardOwner={keyboardOwner} option={element}>
+      <Tooltip
+        content={row.kind === "agent" ? row.agent?.sessionId : undefined}
+        contributorId="features/agent-view/ReferenceTriggers.tsx::RefRow"
+        keepTrigger
+      >
+        <ComposerPrimitive.Unstable_TriggerPopoverItem
+          asChild
+          id={`${popoverId}-option-${item.id}`}
+          index={index}
+          item={item}
         >
-          <RefKindIcon kind={row.kind} />
-          <span className="flex min-w-0 flex-1 flex-col">
-            <RefRowLabel row={row} />
-            <RefRowDetail className="self-stretch" row={row} />
-          </span>
-          <RefPartsControl picker={picker} row={row} />
-          <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
-        </ListOption>
-      </ComposerPrimitive.Unstable_TriggerPopoverItem>
-    </Tooltip>
+          <ListOption
+            aria-description={row.kind === "agent" ? row.agent?.sessionId : undefined}
+            aria-selected={highlighted}
+            className={`flex min-h-11 w-full items-center gap-2 rounded-control border px-3 py-2 text-left type-body ${cardHoverBorder} ${
+              highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
+            }`}
+            data-ref-kind={row.kind}
+            // Keeps the caret in the message, so the person types on after picking a row or opening
+            // its parts.
+            onMouseDown={(event) => event.preventDefault()}
+            ref={element}
+            tabIndex={-1}
+          >
+            <RefKindIcon kind={row.kind} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <RefRowLabel row={row} />
+              <RefRowDetail className="self-stretch" row={row} />
+            </span>
+            <RefPartsControl picker={picker} row={row} />
+            <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
+          </ListOption>
+        </ComposerPrimitive.Unstable_TriggerPopoverItem>
+      </Tooltip>
+    </VirtualOptionTooltips>
   );
 }
 
 function refRows(
   items: readonly Unstable_TriggerItem[],
   rows: ReadonlyMap<string, RefPickerRow>,
-  picker: RefPicker
+  picker: RefPicker,
+  keyboardOwner: RefObject<HTMLTextAreaElement | null>
 ): ReactNode[] {
   return items.map((item, index) => {
     const row = rows.get(item.id);
     return row === undefined ? null : (
-      <RefRow index={index} item={item} key={item.id} picker={picker} row={row} />
+      <RefRow
+        index={index}
+        item={item}
+        keyboardOwner={keyboardOwner}
+        key={item.id}
+        picker={picker}
+        row={row}
+      />
     );
   });
 }
@@ -248,7 +271,13 @@ function DoorBody({
  * `Unstable_TriggerPopoverRoot`, beside the `/` trigger, so one input carries four. `keys` is
  * what that input hands every key to before assistant-ui reads it, which the triggers fill.
  */
-export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | null> }): ReactNode {
+export function ReferenceTriggers({
+  keyboardOwner,
+  keys,
+}: {
+  keyboardOwner: RefObject<HTMLTextAreaElement | null>;
+  keys: RefObject<ReferenceKeys | null>;
+}): ReactNode {
   /** The door the input has open and what has been typed after it, as the open door's own
    *  child reports it. */
   const [opened, setOpened] = useState<{ door: RefPickerDoor; query: string } | undefined>(
@@ -406,7 +435,7 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
         >
           <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatters[door]} />
           <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
-            {(shown) => refRows(shown, rows, picker)}
+            {(shown) => refRows(shown, rows, picker, keyboardOwner)}
           </ComposerPrimitive.Unstable_TriggerPopoverItems>
           <DoorBody
             door={door}

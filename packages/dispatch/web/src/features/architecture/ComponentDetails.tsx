@@ -1,4 +1,4 @@
-import { Button, CardHeader, Row, Tooltip } from "@legion/design";
+import { Button, Row, RowFragment, RowGrid, RowState, RowWords } from "@legion/design";
 import { ChevronIcon, DisclosureToggle } from "@legion/design/components/DisclosureToggle";
 import { StatusPill } from "@legion/design/components/Pill";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
@@ -113,26 +113,29 @@ export function ComponentDetails({
       data-testid="component-details"
       ref={section}
     >
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className={`type-title font-semibold ${textPrimaryOnSurface}`} id={headingId}>
-          {component.title}
-        </h2>
-        <code className={`type-meta ${textMutedOnSurface}`}>{component.id}</code>
-      </div>
-      <CardHeader
-        status={{
-          record: component.external
-            ? { word: "external", tone: "muted" }
-            : {
-                word: `${component.done}/${component.total} issues done${
-                  component.total !== component.own_total
-                    ? ` · ${component.own_done}/${component.own_total} on this component itself`
-                    : ""
-                }`,
-                tone: "muted",
-              },
-        }}
-      />
+      <Row>
+        <RowGrid>
+          <RowWords>
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h2 className={`type-title font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+                {component.title}
+              </h2>
+              <code className={`type-meta ${textMutedOnSurface}`}>{component.id}</code>
+            </div>
+          </RowWords>
+          <RowState>
+            <span className={`type-meta ${textMutedOnSurface}`}>
+              {component.external
+                ? "external"
+                : `${component.done}/${component.total} issues done${
+                    component.total !== component.own_total
+                      ? ` · ${component.own_done}/${component.own_total} on this component itself`
+                      : ""
+                  }`}
+            </span>
+          </RowState>
+        </RowGrid>
+      </Row>
 
       <h3 className={`mt-4 type-body font-semibold ${textSecondaryOnSurface}`}>Work</h3>
       {issues.length === 0 ? (
@@ -213,18 +216,12 @@ export function ComponentDetails({
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
               {dependencies.map((dependency) => (
                 <li key={dependency.id}>
-                  {dependency.title === undefined ? (
-                    <Tooltip content="Not in the current model">
-                      <code className="type-meta">{dependency.id}</code>
-                    </Tooltip>
-                  ) : (
-                    <Link
-                      className={`${linkText} ${linkHoverText}`}
-                      {...componentLink(dependency.id)}
-                    >
-                      {dependency.title}
-                    </Link>
-                  )}
+                  <Link
+                    className={`${linkText} ${linkHoverText}`}
+                    {...componentLink(dependency.id)}
+                  >
+                    {dependency.title ?? dependency.id}
+                  </Link>
                 </li>
               ))}
             </ul>
@@ -264,41 +261,52 @@ function WorkRow({
 }): ReactNode {
   return (
     <li className={`rounded-card border ${borderDefault}`} data-testid={`work-${issue.key}`}>
-      <Row className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1">
-        {/* Below `sm` the chevron and title take a full line (basis-full) so the pill and
-            timestamp wrap under them instead of squeezing a 90 px title into "CORE-1 · We";
-            from `sm` everything shares one row. */}
-        <div className="flex min-w-0 flex-1 basis-full items-center gap-2 sm:basis-0">
-          <Button
-            aria-expanded={expanded}
-            aria-label={
-              expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`
-            }
-            className={`size-11 shrink-0 md:size-8 ${disclosureButtonText}`}
-            iconOnly
-            onClick={onToggle}
-            variant="ghost"
-          >
-            <ChevronIcon expanded={expanded} />
-          </Button>
-          <Link
-            className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
-            to={buildIssuePath({ key: issue.key, kind: "issue" })}
-            {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
-          >
-            <TruncatedText className="min-w-0 flex-1">
-              {issue.key} · {issue.title}
-            </TruncatedText>
-          </Link>
-        </div>
-        <StatusPill>{statusText(issue.status)}</StatusPill>
-        <Timestamp at={issue.updated_at} className={`type-meta ${textMutedOnSurface}`} />
-        {(issue.external_links ?? []).map((link) => (
-          <span className="flex items-center" key={link.url}>
-            <GitHubLink link={link} />
-          </span>
-        ))}
-        <AttachedMarker issue={issue} />
+      <Row className="px-2 py-1">
+        <RowGrid composition="fragments">
+          <RowFragment id="work-fold" place="fold">
+            <Button
+              aria-expanded={expanded}
+              aria-label={
+                expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`
+              }
+              className={`size-11 shrink-0 md:size-8 ${disclosureButtonText}`}
+              iconOnly
+              onClick={onToggle}
+              variant="ghost"
+            >
+              <ChevronIcon expanded={expanded} />
+            </Button>
+          </RowFragment>
+          <RowFragment id="work-title" place="words">
+            <Link
+              className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
+              to={buildIssuePath({ key: issue.key, kind: "issue" })}
+              {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
+            >
+              <TruncatedText className="min-w-0 flex-1">
+                {issue.key} · {issue.title}
+              </TruncatedText>
+            </Link>
+          </RowFragment>
+          <RowFragment id="work-status" place="status">
+            <StatusPill>{statusText(issue.status)}</StatusPill>
+          </RowFragment>
+          <RowFragment id="work-time" place="attribution">
+            <Timestamp
+              at={issue.updated_at}
+              className={`type-meta ${textMutedOnSurface}`}
+              ownStop
+            />
+          </RowFragment>
+          <RowFragment id="work-context" place="context">
+            {(issue.external_links ?? []).map((link) => (
+              <span className="flex items-center" key={link.url}>
+                <GitHubLink link={link} />
+              </span>
+            ))}
+            <AttachedMarker issue={issue} />
+          </RowFragment>
+        </RowGrid>
       </Row>
       {expanded ? (
         <IssueChildren

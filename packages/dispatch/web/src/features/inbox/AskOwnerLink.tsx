@@ -1,6 +1,7 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
 import { Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
@@ -183,14 +184,12 @@ export function InboxOwnerLink({
     const label = "Document ask";
     return fitStrip ? (
       <StripTitle floor={stripPrefix(label)} weight="font-normal">
-        <Tooltip content={label}>
-          <span
-            className={`${stripTitleWidth} truncate type-body ${textMutedOnCanvas}`}
-            {...{ elementtiming: elementTiming }}
-          >
-            {label}
-          </span>
-        </Tooltip>
+        <span
+          className={`${stripTitleWidth} truncate type-body ${textMutedOnCanvas}`}
+          {...{ elementtiming: elementTiming }}
+        >
+          {label}
+        </span>
       </StripTitle>
     ) : (
       <p
@@ -234,12 +233,17 @@ export function ThreadOwnerLine({
   sizedByKey?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
+  const tooltips = useTooltips();
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") {
     // The host may cut the name short; its tooltip retains the whole session name.
     return (
       <Tooltip content={row.session.name}>
-        <span className={className} {...{ elementtiming: elementTiming }}>
+        <span
+          className={className}
+          tabIndex={tooltips ? 0 : undefined}
+          {...{ elementtiming: elementTiming }}
+        >
           {row.session.name}
         </span>
       </Tooltip>

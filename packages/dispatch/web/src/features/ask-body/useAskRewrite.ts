@@ -1,12 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type ComponentProps, useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 import type { WriteBounds } from "../../api/client";
 import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
-import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 /** One press of Rewrite: the ask it rewrites (`AskPress`), and its question as the write's label
@@ -15,10 +14,18 @@ interface RewritePress extends AskPress {
   readonly questionWords: string;
 }
 
+export interface AskRewriteBadge {
+  readonly onRetry?: () => void;
+  readonly onToggle: () => void;
+  readonly rewrite: Pick<TextRewrite, "reason" | "state"> | undefined;
+  readonly running?: boolean;
+  readonly showingOriginal: boolean;
+  readonly toggleKey?: string;
+}
+
 /** The ask body's Rewrite, as `useAskRewrite` answers it. */
 export interface AskRewrite {
-  /** What the rewrite's badge draws (`RewriteBadge`), and what a press of it does. */
-  readonly badge: ComponentProps<typeof RewriteBadge>;
+  readonly badge: AskRewriteBadge;
   /** The wording the agent wrote, while the reader shows it in place of the rewrite
    *  (`originalWording`). */
   readonly original: TextWording | undefined;

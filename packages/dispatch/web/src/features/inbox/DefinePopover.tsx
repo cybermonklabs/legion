@@ -229,7 +229,7 @@ function DefinitionLink({ href, onFollow }: { href: string; onFollow: () => void
   );
 }
 
-const definitionLinkShape = "mt-2 mr-3 inline-block type-meta font-medium";
+const definitionLinkShape = "mt-2 mr-3 inline-block type-meta";
 
 function ReferenceDefinitionLink({
   route,
@@ -479,7 +479,7 @@ export function DefinePopover({
               `NoTooltips` it is the page's name of the session - An agent for one nothing names -
               and a value, which breaks anywhere beside its dot. */}
             <p
-              className={`flex items-center gap-2 type-meta font-medium ${tooltips ? textMutedOnSurface : TOOLTIP_FREE.quiet}`}
+              className={`flex items-center gap-2 type-meta ${tooltips ? textMutedOnSurface : TOOLTIP_FREE.quiet}`}
             >
               <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${liveDotBg}`} />
               {tooltips ? (

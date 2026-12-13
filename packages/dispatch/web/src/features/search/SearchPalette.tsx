@@ -223,7 +223,7 @@ function ResultOption({
         }`}
       >
         {kind === undefined ? null : <RefKindIcon kind={kind} />}
-        <span className={`rounded-full px-2 py-0 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`rounded-full px-2 py-0 font-semibold ${badgeLow.bg} ${badgeLow.text}`}>
           {kind === undefined ? result.kind : kindLabel(kind)}
         </span>
         {result.artifact === undefined ? null : (
@@ -1161,16 +1161,16 @@ function PaletteDialog({
           data-testid="search-keyboard-hints"
         >
           <span className="inline-flex items-center gap-1">
-            <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>↑</kbd>
-            <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>↓</kbd>
+            <kbd className={`rounded-control px-1 py-0 ${kbdHint}`}>↑</kbd>
+            <kbd className={`rounded-control px-1 py-0 ${kbdHint}`}>↓</kbd>
             to move
           </span>
           <span className="inline-flex items-center gap-1">
-            <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>Enter</kbd>
+            <kbd className={`rounded-control px-1 py-0 ${kbdHint}`}>Enter</kbd>
             to open
           </span>
           <span className="inline-flex items-center gap-1">
-            <kbd className={`rounded-control px-1 py-0 font-medium ${kbdHint}`}>Esc</kbd>
+            <kbd className={`rounded-control px-1 py-0 ${kbdHint}`}>Esc</kbd>
             to close
           </span>
         </div>

@@ -1,11 +1,11 @@
 import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
+import { Attribution } from "@legion/design/components/forms/Attribution";
 import { pillClassName, usePillWrapped } from "@legion/design/components/Pill";
-import { Row } from "@legion/design/components/Row";
 import { useTooltips } from "@legion/design/components/surface";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueClaim } from "../../api/types";
 import { usePageWords } from "../../components/tooltips";
@@ -186,6 +186,30 @@ export function ClaimChip({
     : "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1";
   // Whether the pill takes more than one line, which its corners follow.
   const pill = usePillWrapped(claim !== null && !inDetails);
+  const keyboardOwner = useRef<HTMLElement | null>(null);
+  const [ownStop, setOwnStop] = useState(false);
+  useLayoutEffect(() => {
+    const element = pill.ref.current;
+    if (!tooltips || claim === null || element === null) {
+      keyboardOwner.current = null;
+      setOwnStop(false);
+      return;
+    }
+    const name = element.querySelector<HTMLElement>("[data-agent-name]");
+    const link = name?.querySelector<HTMLElement>("a[href]");
+    // An untitled name's link already carries its full-ID tooltip.
+    if (link !== undefined && link !== null && !name?.hasAttribute("data-agent-fallback")) {
+      keyboardOwner.current = link;
+      setOwnStop(false);
+      return;
+    }
+    const protectedHost = element.parentElement?.closest(
+      'a[href], button, [role="tree"], [role="treeitem"], [role="listbox"], [role="option"], [role="menu"], [role="tablist"], [contenteditable="true"]'
+    );
+    const own = protectedHost == null;
+    keyboardOwner.current = own ? element : null;
+    setOwnStop(own);
+  });
   if (claim === null) {
     return null;
   }
@@ -206,141 +230,178 @@ export function ClaimChip({
   const takeable = lapsed || (unresponsive && claimTakeableNow(heard, lastSeen));
   // A session claim the registry could not judge says so, rather than pass for a held one.
   const unchecked = claim.actor.kind === "session" && registry.isError;
-  // What the chip's tooltip says, built only where a tooltip is drawn.
   const claimTitle = () => {
-    const since = `Claimed by ${text.label(claim.actor)} · since ${new Date(claim.at).toLocaleString()}.`;
+    const since = (
+      <>
+        {`Claimed by ${text.label(claim.actor)} · since `}
+        <time dateTime={claim.at}>{new Date(claim.at).toLocaleString()}</time>.
+      </>
+    );
     const explains =
       "A claim marks who is implementing this issue, so two agents never take the same work.";
     const lapsedNote = lapsed ? " That session is no longer running, so anyone may claim it." : "";
-    const unresponsiveNote = !unresponsive
-      ? ""
-      : ` That session has missed its heartbeats without ending${
-          heardAt === null ? "" : `, last seen ${new Date(heardAt).toLocaleString()}`
-        }. ${
-          takeableAt === null
-            ? "It keeps this issue; another agent may take it once the listener gives it up."
-            : takeable
-              ? `It kept this issue until ${new Date(takeableAt).toLocaleString()}, so another agent may take it now. It has not ended, and may yet answer.`
-              : `It keeps this issue until ${new Date(takeableAt).toLocaleString()}, when another agent may take it.`
-        }`;
+    const unresponsiveNote = !unresponsive ? null : (
+      <>
+        {" That session has missed its heartbeats without ending"}
+        {heardAt === null ? null : (
+          <>
+            {", last seen "}
+            <time dateTime={heardAt}>{new Date(heardAt).toLocaleString()}</time>
+          </>
+        )}
+        {". "}
+        {takeableAt === null ? (
+          "It keeps this issue; another agent may take it once the listener gives it up."
+        ) : (
+          <>
+            {takeable ? "It kept this issue until " : "It keeps this issue until "}
+            <time dateTime={takeableAt}>{new Date(takeableAt).toLocaleString()}</time>
+            {takeable
+              ? ", so another agent may take it now. It has not ended, and may yet answer."
+              : ", when another agent may take it."}
+          </>
+        )}
+      </>
+    );
     const uncheckedNote = unchecked
       ? ` Couldn't check whether that session is still running: ${
           registry.refilling ? AGENT_LIST_REFILLING : "Envoy listener unreachable."
         }`
       : "";
-    return `${since} ${explains}${lapsedNote}${unresponsiveNote}${uncheckedNote}`;
+    return (
+      <>
+        {since} {explains}
+        {lapsedNote}
+        {unresponsiveNote}
+        {uncheckedNote}
+      </>
+    );
   };
   // In a row of Details the parts are the words of one sentence, so a space stands between each
   // two of them where the pill's gap stands, and a line breaks there as between any two words.
   // The pill draws none, as on `main`.
   const space = inDetails ? " " : null;
   return (
-    <Row className="contents">
-      <Tooltip content={tooltips ? claimTitle() : undefined}>
-        <span
-          className={
-            inDetails
-              ? // A sentence wraps within its own value cell instead of moving whole flex groups.
-                "block min-w-0 max-w-full type-prose text-text xl:type-body [overflow-wrap:anywhere]"
-              : // The pill's Since group moves whole under Holder when it does not fit.
-                `${pillClassName(takeable ? "label" : "selected-label", true, pill.wrapped)} min-w-0 max-w-full gap-1`
-          }
-          data-testid="issue-claim"
-          ref={pill.ref}
-        >
-          <ChipGroup box={holderGroup}>
-            {inDetails ? null : (
-              <span className="shrink-0" {...page?.pageChrome}>
-                {page?.PROPERTY_LABELS.claim ?? "Claimed by"}
+    <>
+      {/* "Claimed by", the holder, the age and what the liveness adds are one line of
+          attribution: a value inside its host's line, never a card header of its own. */}
+      <Attribution className="contents">
+        <Tooltip content={tooltips ? claimTitle() : undefined} keyboardOwner={keyboardOwner}>
+          <span
+            className={
+              inDetails
+                ? // A sentence wraps within its own value cell instead of moving whole flex groups.
+                  "block min-w-0 max-w-full type-prose text-text xl:type-body [overflow-wrap:anywhere]"
+                : // The pill's Since group moves whole under Holder when it does not fit.
+                  `${pillClassName(takeable ? "label" : "selected-label", true, pill.wrapped)} min-w-0 max-w-full gap-1`
+            }
+            data-testid="issue-claim"
+            ref={pill.ref}
+            tabIndex={tooltips && ownStop ? 0 : undefined}
+          >
+            <ChipGroup box={holderGroup}>
+              {inDetails ? null : (
+                <span className="shrink-0" {...page?.pageChrome}>
+                  {page?.PROPERTY_LABELS.claim ?? "Claimed by"}
+                </span>
+              )}
+              {wrapping ? (
+                <AgentName actor={claim.actor} author={author} inline />
+              ) : (
+                <TruncatedText>
+                  <AgentName
+                    actor={claim.actor}
+                    author={author}
+                    className="min-w-0 truncate"
+                    inline
+                  />
+                </TruncatedText>
+              )}
+            </ChipGroup>
+            <ChipGroup box={sinceGroup}>
+              {space}
+              <span aria-hidden="true" className={part} {...page?.pageChrome}>
+                ·
               </span>
-            )}
-            {wrapping ? (
-              <AgentName actor={claim.actor} author={author} inline />
-            ) : (
-              <TruncatedText>
-                <AgentName
-                  actor={claim.actor}
-                  author={author}
-                  className="min-w-0 truncate"
-                  inline
-                />
-              </TruncatedText>
-            )}
-          </ChipGroup>
-          <ChipGroup box={sinceGroup}>
-            {space}
-            <span aria-hidden="true" className={part} {...page?.pageChrome}>
-              ·
-            </span>
-            {space}
-            <Timestamp at={claim.at} className={part} exact />
-            {lapsed ? (
-              <>
-                {space}
-                <span aria-hidden="true" className={part} {...page?.pageChrome}>
-                  ·
-                </span>
-                {space}
-                <span className={part} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
-                  {page?.CONTROL_LABELS.not_running ?? "not running"}
-                </span>
-              </>
-            ) : null}
-            {unresponsive ? (
-              <>
-                {space}
-                <span aria-hidden="true" className={part} {...page?.pageChrome}>
-                  ·
-                </span>
-                {space}
-                <span className={part} data-testid="issue-claim-unresponsive" {...page?.pageChrome}>
-                  {page?.CONTROL_LABELS.unresponsive ?? "unresponsive"}
-                  {heardAt === null ? null : (
-                    <span data-testid="issue-claim-unresponsive-since">
-                      {` ${page?.CONTROL_LABELS.unresponsive_since ?? "since"} `}
-                      <Timestamp at={heardAt} exact />
-                    </span>
-                  )}
-                  {takeableAt === null ? null : (
-                    <span data-testid="issue-claim-takeable">
-                      {takeable ? (
-                        `, ${page?.CONTROL_LABELS.takeable_now ?? "takeable now"}`
-                      ) : page === null ? (
-                        <>
-                          , takeable <Timestamp at={takeableAt} />
-                        </>
-                      ) : (
-                        <>
-                          {`, ${page.CONTROL_LABELS.takeable} `}
-                          {/* Use the instant, not an age that could read as free before the
-                              server's takeable moment. */}
-                          <time className={part} dateTime={takeableAt} {...page.authorText}>
-                            {exactTimeLabel(new Date(takeableAt))}
-                          </time>
-                        </>
-                      )}
-                    </span>
-                  )}
-                </span>
-              </>
-            ) : null}
-            {/* The tooltip-free page must state when the claim's liveness could not be read. */}
-            {unchecked && page !== null ? (
-              <>
-                {space}
-                <span aria-hidden="true" className={part} {...page.pageChrome}>
-                  ·
-                </span>
-                {space}
-                <span className={part} data-testid="issue-claim-unchecked" {...page.pageChrome}>
-                  {page.CONTROL_LABELS.unchecked}
-                </span>
-              </>
-            ) : null}
-          </ChipGroup>
-        </span>
-      </Tooltip>
-    </Row>
+              {space}
+              <Timestamp at={claim.at} className={part} exact ownStop />
+              {lapsed ? (
+                <>
+                  {space}
+                  <span aria-hidden="true" className={part} {...page?.pageChrome}>
+                    ·
+                  </span>
+                  {space}
+                  <span className={part} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
+                    {page?.CONTROL_LABELS.not_running ?? "not running"}
+                  </span>
+                </>
+              ) : null}
+              {unresponsive ? (
+                <>
+                  {space}
+                  <span aria-hidden="true" className={part} {...page?.pageChrome}>
+                    ·
+                  </span>
+                  {space}
+                  <span
+                    className={part}
+                    data-testid="issue-claim-unresponsive"
+                    {...page?.pageChrome}
+                  >
+                    {page?.CONTROL_LABELS.unresponsive ?? "unresponsive"}
+                    {heardAt === null ? null : (
+                      <span data-testid="issue-claim-unresponsive-since">
+                        {` ${page?.CONTROL_LABELS.unresponsive_since ?? "since"} `}
+                        <Timestamp at={heardAt} exact ownStop />
+                      </span>
+                    )}
+                    {takeableAt === null ? null : (
+                      <span data-testid="issue-claim-takeable">
+                        {takeable ? (
+                          `, ${page?.CONTROL_LABELS.takeable_now ?? "takeable now"}`
+                        ) : page === null ? (
+                          <>
+                            , takeable <Timestamp at={takeableAt} ownStop />
+                          </>
+                        ) : (
+                          <>
+                            {`, ${page.CONTROL_LABELS.takeable} `}
+                            {/* Use the instant, not an age that could read as free before the
+                                server's takeable moment. */}
+                            <time className={part} dateTime={takeableAt} {...page.authorText}>
+                              {exactTimeLabel(new Date(takeableAt))}
+                            </time>
+                          </>
+                        )}
+                      </span>
+                    )}
+                  </span>
+                </>
+              ) : null}
+              {/* The tooltip-free page must state when the claim's liveness could not be read. */}
+              {unchecked && page !== null ? (
+                <>
+                  {space}
+                  <span aria-hidden="true" className={part} {...page.pageChrome}>
+                    ·
+                  </span>
+                  {space}
+                  <span className={part} data-testid="issue-claim-unchecked" {...page.pageChrome}>
+                    {page.CONTROL_LABELS.unchecked}
+                  </span>
+                </>
+              ) : null}
+            </ChipGroup>
+          </span>
+        </Tooltip>
+      </Attribution>
+      {inDetails && !tooltips ? (
+        <p className="mt-1 type-prose text-text [overflow-wrap:anywhere]" data-claim-facts="">
+          {claimTitle()}
+        </p>
+      ) : null}
+    </>
   );
 }
 

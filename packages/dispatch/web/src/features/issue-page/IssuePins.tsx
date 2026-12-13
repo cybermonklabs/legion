@@ -1,11 +1,11 @@
 import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
-import { PinButton } from "../../components/PinButton";
+import { PinButton, PinFact } from "../../components/PinButton";
 import { EventEditedMark } from "../activity/EventBody";
 import { SentenceParts } from "../activity/SentenceParts";
 import { eventDescription } from "../issue/event-description";
@@ -76,6 +76,7 @@ export function IssuePins({
   dismissed: readonly string[] | undefined;
   issueKey: string;
 }): ReactNode {
+  const pinFactId = useId();
   const queryClient = useQueryClient();
   const pins = pinnedConversations([...(dismissed ?? [])]);
   const eventPins = pinnedEventIds([...(dismissed ?? [])]);
@@ -193,7 +194,11 @@ export function IssuePins({
               const id = conversationItemId(pin.kind, pin.id);
               const record = pinRecord(pin.kind, pin.id);
               return (
-                <li className="flex min-w-0 items-center gap-2 type-body" data-pin={id} key={id}>
+                <li
+                  className="flex min-w-0 flex-wrap items-center gap-2 type-body"
+                  data-pin={id}
+                  key={id}
+                >
                   <Link
                     className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${link}`}
                     to={
@@ -216,7 +221,14 @@ export function IssuePins({
                       </>
                     )}
                   </Link>
-                  <PinButton label={CONTROL_LABELS.unpin} onClick={() => unpin(id)} pinned quiet />
+                  <PinButton
+                    describedBy={`${pinFactId}-${id}`}
+                    label={CONTROL_LABELS.unpin}
+                    onClick={() => unpin(id)}
+                    pinned
+                    quiet
+                  />
+                  <PinFact id={`${pinFactId}-${id}`} label={CONTROL_LABELS.unpin} />
                 </li>
               );
             })}
@@ -224,7 +236,11 @@ export function IssuePins({
               const id = eventItemId({ id: Number(eventId) });
               const event = events.find((one) => String(one.id) === eventId);
               return (
-                <li className="flex min-w-0 items-center gap-2 type-body" data-pin={id} key={id}>
+                <li
+                  className="flex min-w-0 flex-wrap items-center gap-2 type-body"
+                  data-pin={id}
+                  key={id}
+                >
                   {event === undefined ? null : (
                     <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-text-muted">
                       <span data-node-words="" {...authorText}>
@@ -245,7 +261,14 @@ export function IssuePins({
                   >
                     {CONTROL_LABELS.history}
                   </Link>
-                  <PinButton label={CONTROL_LABELS.unpin} onClick={() => unpin(id)} pinned quiet />
+                  <PinButton
+                    describedBy={`${pinFactId}-${id}`}
+                    label={CONTROL_LABELS.unpin}
+                    onClick={() => unpin(id)}
+                    pinned
+                    quiet
+                  />
+                  <PinFact id={`${pinFactId}-${id}`} label={CONTROL_LABELS.unpin} />
                 </li>
               );
             })}

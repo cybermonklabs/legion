@@ -17,8 +17,10 @@ import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts"
 import { Button, FieldControl, ListOption, Row, Tooltip } from "@legion/design";
 import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { RowBody, RowGrid, RowMetadata, RowState, RowWords } from "@legion/design/components/Row";
 import { POPUP_SURFACE_CLASS } from "@legion/design/components/recipes";
 import { ROW_MARKER } from "@legion/design/components/row-marker";
+import { useTooltips } from "@legion/design/components/surface";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
@@ -142,7 +144,7 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
       <Button
         variant="ghost"
         aria-expanded={expanded}
-        className={`flex min-h-8 w-full items-center justify-start gap-2 text-left type-meta ${textSecondaryOnCanvas}`}
+        className={`flex min-h-8 w-full items-center justify-start gap-2 text-left type-meta font-normal ${textSecondaryOnCanvas}`}
         onClick={() => setExpanded((open) => !open)}
         type="button"
       >
@@ -330,19 +332,30 @@ function UserMessage(): ReactNode {
       {...(held ? ROW_MARKER : {})}
     >
       <Row
-        sizing="content"
         className={`max-w-[80%] rounded-card px-3 py-2 type-body ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
       >
         {held ? <PendingSendLabel /> : null}
         {actor === undefined ? null : (
-          <p className={`mb-1 type-meta font-semibold ${textSecondaryOnCanvas}`}>
-            <AgentName actor={actor} inline />
-            {issue === undefined ? null : ` · ${issue}`}
-            <EditedMark at={edited} deleted={deleted} />
-          </p>
+          <RowGrid>
+            <RowMetadata>
+              <p className={`mb-1 type-meta font-semibold ${textSecondaryOnCanvas}`}>
+                <AgentName actor={actor} inline />
+                <EditedMark at={edited} deleted={deleted} />
+              </p>
+            </RowMetadata>
+            {issue === undefined ? null : (
+              <RowWords>
+                <p className={`mb-1 type-meta font-semibold ${textSecondaryOnCanvas}`}>
+                  {` · ${issue}`}
+                </p>
+              </RowWords>
+            )}
+          </RowGrid>
         )}
-        <CorrectedParts deleted={deleted} />
-        {withdrawn}
+        <RowBody>
+          <CorrectedParts deleted={deleted} />
+          {withdrawn}
+        </RowBody>
       </Row>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>
@@ -369,6 +382,7 @@ function AssistantMessage(): ReactNode {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
+  const tooltips = useTooltips();
   if (fromDispatch) {
     return (
       <div
@@ -376,12 +390,18 @@ function AssistantMessage(): ReactNode {
         data-message-id={turn}
         data-testid="agent-dispatch-reply"
       >
-        <Row sizing="content">
-          <p className={`mb-1 type-meta font-semibold ${textSecondaryOnCanvas}`}>
-            Reply via Dispatch
-            <EditedMark at={edited} deleted={deleted} />
-          </p>
-          <CorrectedParts deleted={deleted} />
+        <Row>
+          <RowGrid>
+            <RowMetadata>
+              <p className={`mb-1 type-meta font-semibold ${textSecondaryOnCanvas}`}>
+                Reply via Dispatch
+                <EditedMark at={edited} deleted={deleted} />
+              </p>
+            </RowMetadata>
+          </RowGrid>
+          <RowBody>
+            <CorrectedParts deleted={deleted} />
+          </RowBody>
         </Row>
       </div>
     );
@@ -393,25 +413,40 @@ function AssistantMessage(): ReactNode {
       data-message-id={turn}
       data-testid="agent-message-assistant"
     >
-      <Row sizing="content">
-        {model === undefined ? null : (
-          <Tooltip content={model}>
-            <p
-              className={`mb-1 truncate type-meta ${textMutedOnCanvas}`}
-              data-testid="agent-message-model"
-            >
-              <TruncatedText>{model}</TruncatedText>
-            </p>
-          </Tooltip>
+      <Row>
+        {model === undefined && !running ? null : (
+          <RowGrid>
+            <RowMetadata>
+              {model === undefined ? null : (
+                <Tooltip content={model}>
+                  {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the turn's whole model id has no existing keyboard owner. */}
+                  <p
+                    className={`mb-1 truncate type-meta ${textMutedOnCanvas}`}
+                    data-testid="agent-message-model"
+                    tabIndex={tooltips ? 0 : undefined}
+                  >
+                    <TruncatedText>{model}</TruncatedText>
+                  </p>
+                </Tooltip>
+              )}
+            </RowMetadata>
+            <RowState>
+              {running ? (
+                <p
+                  className={`mb-1 type-meta ${textMutedOnCanvas}`}
+                  data-testid="agent-message-running"
+                >
+                  writing…
+                </p>
+              ) : null}
+            </RowState>
+          </RowGrid>
         )}
-        {running ? (
-          <p className={`mb-1 type-meta ${textMutedOnCanvas}`} data-testid="agent-message-running">
-            writing…
-          </p>
-        ) : null}
-        <MessagePrimitive.Parts
-          components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
-        />
+        <RowBody>
+          <MessagePrimitive.Parts
+            components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
+          />
+        </RowBody>
       </Row>
     </div>
   );
@@ -1132,7 +1167,7 @@ export function AgentThread({
         >
           <SlashCommands commands={commands ?? NO_COMMANDS} modes={modes} onPickMode={onPickMode} />
           {/* The three reference doors, beside the `/` above: one input, four triggers. */}
-          <ReferenceTriggers keys={referenceKeys} />
+          <ReferenceTriggers keyboardOwner={inputRef} keys={referenceKeys} />
           <input
             hidden
             multiple

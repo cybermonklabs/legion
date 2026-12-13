@@ -177,8 +177,10 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       // Cut to its cell, so its title carries the whole address and why it is not a link: the
       // reader reads what was cut there, and it stays text no click opens (dispatch://INFRA-5200).
       <Tooltip content={`Unsafe external link, not opened: ${link.url}`}>
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: an unsafe address stays text, so no link or other existing control owns its whole address and reason. */}
         <span
           className={`inline-block max-w-[min(18ch,100%)] truncate type-body sm:max-w-[min(32ch,100%)] ${textMutedOnSurface}`}
+          tabIndex={tooltips ? 0 : undefined}
         >
           {link.url}
         </span>

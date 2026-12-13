@@ -1,6 +1,7 @@
 import { Button, Listbox, ListOption, Tooltip } from "@legion/design";
 import { POPUP_SURFACE_CLASS } from "@legion/design/components/recipes";
 import { useTooltips } from "@legion/design/components/surface";
+import { VirtualOptionTooltips } from "@legion/design/components/Tooltip";
 import { placeInView } from "@legion/design/shell/readers-place";
 import {
   selectedCardBg,
@@ -9,8 +10,9 @@ import {
   textPrimaryOnSurface,
 } from "@legion/design/theme/classes";
 import { dangerText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
-import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
+import { Fragment, type ReactNode, type RefObject, useId, useLayoutEffect, useRef } from "react";
 import { AgentName } from "./AgentName";
+import { useAgentRegistry } from "./agent-registry";
 import { RefKindIcon } from "./kind-icons";
 import { PlainText } from "./plain-text";
 import {
@@ -22,8 +24,13 @@ import {
   type RefPickerWords,
 } from "./ref-picker";
 import { relativeTimeLabel } from "./relative-time";
-import type { AgentStateWords } from "./SessionName";
-import { Timestamp, useRelativeTimeTick } from "./Timestamp";
+import {
+  type AgentStateWords,
+  agentStateReading,
+  resolveAgent,
+  sessionIdTooltip,
+} from "./SessionName";
+import { fullTimeLabel, Timestamp, useRelativeTimeTick } from "./Timestamp";
 import type { RefPicker } from "./useRefPicker";
 
 /** A line a picker row draws whole where its surface draws no tooltips (the issue page), in the
@@ -258,23 +265,103 @@ export function DetailAndSeen({
   );
 }
 
+function refRowDetailReading(row: RefPickerRow, now: number): string {
+  return [
+    row.detail,
+    row.seen === undefined ? "" : (relativeTimeLabel(new Date(row.seen), now) ?? row.seen),
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
+}
+
+function RefRowFacts({
+  id,
+  marks,
+  now,
+  row,
+}: {
+  id: string;
+  marks: AgentStateWords | undefined;
+  now: number;
+  row: RefPickerRow;
+}): ReactNode {
+  const agent =
+    row.kind === "agent" || (row.kind === "role" && (row.detail !== "" || row.seen !== undefined))
+      ? row.agent
+      : undefined;
+  const registry = useAgentRegistry(agent !== undefined);
+  const named =
+    agent === undefined
+      ? undefined
+      : resolveAgent(
+          {
+            sessionId: agent.sessionId,
+            storedTitle: agent.storedTitle,
+          },
+          registry
+        );
+  const date = row.seen === undefined ? undefined : new Date(row.seen);
+  const facts: readonly [string, string | undefined][] = [
+    [
+      "features/refs/RefPickerList.tsx::RefPickerList",
+      row.kind === "agent" ? row.agent?.sessionId : undefined,
+    ],
+    [
+      "features/refs/SessionName.tsx::AgentStateMark",
+      agent === undefined
+        ? undefined
+        : agentStateReading(
+            registry.state(agent.sessionId),
+            registry.lastSeen(agent.sessionId),
+            marks,
+            now
+          ),
+    ],
+    [
+      "features/refs/SessionName.tsx::SessionSpan",
+      named === undefined || agent === undefined
+        ? undefined
+        : sessionIdTooltip(named.name, agent.sessionId),
+    ],
+    [
+      "features/refs/Timestamp.tsx::Timestamp",
+      date === undefined || Number.isNaN(date.getTime()) ? undefined : fullTimeLabel(date),
+    ],
+  ];
+  return (
+    <span aria-hidden="true" className={`${WRAPPED_LINE} flex flex-col`} id={id}>
+      {facts.map(([contributorId, reading]) =>
+        reading === undefined || reading.trim() === "" ? null : (
+          <Fragment key={contributorId}>
+            <span data-tooltip-contributor={contributorId}>{reading}</span>{" "}
+          </Fragment>
+        )
+      )}
+    </span>
+  );
+}
+
 /** A row's detail follows the timestamp's shared tick so its tooltip and visible age agree.
  *  Tooltip-free surfaces wrap the whole detail instead of cutting words they cannot recover. */
 export function RefRowDetail({
   className,
+  id,
+  now: reading,
   marks,
   row,
 }: {
   /** The host's own classes for the line, before the look every host gives it. */
   className?: string;
+  id?: string;
+  now?: number;
   /** The words the agent's state mark says (`RefPickerWords.marks`); with none, its own. */
   marks?: AgentStateWords;
   row: RefPickerRow;
 }): ReactNode {
   const tooltips = useTooltips();
-  useRelativeTimeTick(row.seen !== undefined);
+  useRelativeTimeTick(row.seen !== undefined && reading === undefined);
   if (row.detail === "" && row.seen === undefined) return null;
-  const now = Date.now();
+  const now = reading ?? Date.now();
   const words = (
     <DetailAndSeen detail={row.detail} now={now} seen={row.seen}>
       {row.kind === "role" && row.agent !== undefined ? (
@@ -287,7 +374,11 @@ export function RefRowDetail({
   );
   if (!tooltips) {
     return (
-      <span className={className === undefined ? WRAPPED_LINE : `${className} ${WRAPPED_LINE}`}>
+      <span
+        className={className === undefined ? WRAPPED_LINE : `${className} ${WRAPPED_LINE}`}
+        data-tooltip-contributor="features/refs/RefPickerList.tsx::RefRowDetail"
+        id={id}
+      >
         {words}
       </span>
     );
@@ -297,12 +388,8 @@ export function RefRowDetail({
   const look = `type-meta ${textOptionDescription}`;
   return (
     <Tooltip
-      content={[
-        row.detail,
-        row.seen === undefined ? "" : (relativeTimeLabel(new Date(row.seen), now) ?? row.seen),
-      ]
-        .filter((part) => part !== "")
-        .join(" · ")}
+      content={refRowDetailReading(row, now)}
+      contributorId="features/refs/RefPickerList.tsx::RefRowDetail"
     >
       <span className={`truncate ${className === undefined ? look : `${className} ${look}`}`}>
         {words}
@@ -348,6 +435,7 @@ function sameRowsThrough(
  */
 export function RefPickerList({
   id,
+  keyboardOwner,
   layoutAbove,
   onTake,
   picker,
@@ -356,6 +444,7 @@ export function RefPickerList({
   /** What the box that opened it points `aria-controls` at, so the two are one widget to a
    *  reader who cannot see them. */
   id?: string;
+  keyboardOwner?: HTMLElement | RefObject<HTMLElement | null> | null;
   /** What the host draws above this list in the page's flow, as one value that changes whenever
    *  that content can change height: a field's fitted height and the target chips under it. A
    *  change places the active row again; equal values need no geometry read to check for a move. */
@@ -370,8 +459,23 @@ export function RefPickerList({
 }): ReactNode {
   const rowIdPrefix = useId();
   const activeOption = useRef<HTMLDivElement | null>(null);
+  const optionRefs = useRef(new Map<string, { current: HTMLDivElement | null }>());
+  const optionRefOf = (rowId: string) => {
+    let ref = optionRefs.current.get(rowId);
+    if (ref === undefined) {
+      ref = { current: null };
+      optionRefs.current.set(rowId, ref);
+    }
+    return ref;
+  };
   // A row's detail wraps on surfaces with no tooltips, and a session's full id adds a line.
   const tooltips = useTooltips();
+  useRelativeTimeTick(
+    picker.open &&
+      !tooltips &&
+      picker.rows.some((row) => row.seen !== undefined || row.agent !== undefined)
+  );
+  const now = Date.now();
   const placed = useRef<
     | {
         index: number;
@@ -420,54 +524,73 @@ export function RefPickerList({
   };
   const sessionOf = (one: RefPickerRow) =>
     one.kind === "agent" ? one.agent?.sessionId : undefined;
-  // A session's row on a surface with no tooltips draws the session's full id as a line of its
-  // own, under its detail, quiet and wrapped whole: no tooltip on that surface could give back
-  // what an ellipsis cut. The line is hidden from assistive technology, so its words are no part
-  // of the row's name. The row names it in `aria-describedby`, which reads a line it names even
-  // when that line is hidden, so the id is still the row's description.
-  const sessionLineId = (one: RefPickerRow) =>
-    !tooltips && sessionOf(one) !== undefined ? `${rowIdPrefix}-${one.id}` : undefined;
-  const sessionLine = (one: RefPickerRow) => {
-    const id = sessionLineId(one);
-    return id === undefined ? null : (
-      <span aria-hidden="true" className={WRAPPED_LINE} id={id}>
-        {sessionOf(one)}
-      </span>
+  const row = (one: RefPickerRow) => {
+    const optionRef = optionRefOf(one.id);
+    const detailId =
+      !tooltips && (one.detail !== "" || one.seen !== undefined)
+        ? `${rowIdPrefix}-${one.id}-detail`
+        : undefined;
+    const factsId =
+      !tooltips &&
+      (one.agent !== undefined ||
+        (one.seen !== undefined && !Number.isNaN(new Date(one.seen).getTime())))
+        ? `${rowIdPrefix}-${one.id}`
+        : undefined;
+    return (
+      <VirtualOptionTooltips
+        active={one.id === picker.activeId}
+        keyboardOwner={keyboardOwner ?? null}
+        key={one.id}
+        option={optionRef}
+      >
+        <Tooltip
+          content={sessionOf(one)}
+          contributorId="features/refs/RefPickerList.tsx::RefPickerList"
+          keepTrigger
+        >
+          <ListOption
+            aria-describedby={[detailId, factsId].filter(Boolean).join(" ") || undefined}
+            aria-disabled={one.held || undefined}
+            aria-selected={one.id === picker.activeId}
+            className={`flex min-h-[var(--size-control-coarse)] w-full items-center gap-2 rounded-control px-3 py-2 text-left type-body ${surfaceMutedHoverBg} ${
+              one.id === picker.activeId ? selectedCardBg : ""
+            }`}
+            id={one.id}
+            onClick={() => take(one.id)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              take(one.id);
+            }}
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseEnter={() => picker.highlight(one.id)}
+            ref={(node) => {
+              optionRef.current = node;
+              if (one.id === picker.activeId) activeOption.current = node;
+            }}
+            data-ref-kind={one.kind}
+            tabIndex={-1}
+          >
+            <RefKindIcon kind={one.kind} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <RefRowLabel marks={words.marks} row={one} />
+              <RefRowDetail
+                id={detailId}
+                marks={words.marks}
+                now={tooltips ? undefined : now}
+                row={one}
+              />
+              {factsId === undefined ? null : (
+                <RefRowFacts id={factsId} marks={words.marks} now={now} row={one} />
+              )}
+            </span>
+            {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
+            <span className="sr-only"> {words.kinds[one.kind]}</span>
+          </ListOption>
+        </Tooltip>
+      </VirtualOptionTooltips>
     );
   };
-  const row = (one: RefPickerRow) => (
-    <Tooltip content={sessionOf(one)} keepTrigger key={one.id}>
-      <ListOption
-        aria-describedby={sessionLineId(one)}
-        aria-disabled={one.held || undefined}
-        aria-selected={one.id === picker.activeId}
-        className={`flex min-h-[var(--size-control-coarse)] w-full items-center gap-2 rounded-control px-3 py-2 text-left type-body ${surfaceMutedHoverBg} ${
-          one.id === picker.activeId ? selectedCardBg : ""
-        }`}
-        id={one.id}
-        onClick={() => take(one.id)}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          take(one.id);
-        }}
-        onMouseDown={(event) => event.preventDefault()}
-        onMouseEnter={() => picker.highlight(one.id)}
-        ref={one.id === picker.activeId ? activeOption : undefined}
-        data-ref-kind={one.kind}
-        tabIndex={-1}
-      >
-        <RefKindIcon kind={one.kind} />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <RefRowLabel marks={words.marks} row={one} />
-          <RefRowDetail marks={words.marks} row={one} />
-          {sessionLine(one)}
-        </span>
-        {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
-        <span className="sr-only"> {words.kinds[one.kind]}</span>
-      </ListOption>
-    </Tooltip>
-  );
   return (
     <Listbox
       aria-label={words.label}

@@ -165,12 +165,10 @@ test("each session's checkbox is named by its agent, with its live link beside t
   renderEditor([]);
   try {
     const checkbox = screen.getByRole("checkbox", { name: "Planner one" });
-    // The checkbox's label is the one its `aria-labelledby` names, whose `for` names the
-    // checkbox's own form input beside it.
     const label = document.getElementById(checkbox.getAttribute("aria-labelledby") ?? "");
     if (!(label instanceof HTMLLabelElement)) throw new Error("no label names the checkbox");
     const control = document.getElementById(label.htmlFor);
-    expect(control?.getAttribute("type")).toBe("checkbox");
+    expect(control).toBe(checkbox);
     expect(control?.parentElement).toBe(checkbox.parentElement);
     // The name shortens to an ellipsis in a narrow editor, so its tooltip is its whole shown name,
     // and the full session id, which tells apart two sessions whose short ids are the same.

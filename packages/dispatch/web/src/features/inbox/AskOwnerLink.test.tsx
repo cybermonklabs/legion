@@ -143,7 +143,15 @@ test("a phone strip with no owner measures the floor and minimum of Document ask
     />
   );
   try {
-    await expectTooltip(view.getByText("Document ask"), "Document ask");
+    const fallback = view.getByText("Document ask");
+    expect(fallback).toHaveTextContent("Document ask");
+    expect(fallback).not.toHaveAttribute("tabindex");
+    const user = userEvent.setup();
+    await user.hover(fallback);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await user.unhover(fallback);
+    await user.tab();
+    expect(document.activeElement).toBe(document.body);
     expect(view.container.querySelector('[data-strip-size="Doc…"]')).toHaveAttribute(
       "aria-hidden",
       "true"

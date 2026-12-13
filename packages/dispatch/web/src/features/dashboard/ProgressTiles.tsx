@@ -203,7 +203,7 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
         type="button"
         variant="ghost"
       >
-        <span className="type-meta font-medium text-text-muted" {...pageChrome}>
+        <span className="type-meta text-text-muted" {...pageChrome}>
           {name}
         </span>
         <span className="flex items-baseline gap-1">

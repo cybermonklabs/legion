@@ -5828,10 +5828,8 @@ function OpenDialog(): ReactNode {
   );
 }
 
-// A ring with no reading is drawn only while its panel is open. A dialog opening over the panel -
-// the search bar - closes it, and the ring goes with it, so the dialog had no control to give the
-// focus back to as it closed, and the focus fell to the page's body. It now goes back to the group
-// the ring stood in, beside the question mark, which stays.
+// Base UI resolves a non-tabbable return group to its first tabbable child, so the surviving
+// Help button receives focus when the cleared ring disappears.
 test("a dialog opened over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
@@ -5843,15 +5841,57 @@ test("a dialog opened over the open panel of a ring with no reading gives the fo
     expect(screen.getByTestId("agent-context-share").textContent).toBe("No reading")
   );
   expect(screen.getByTestId("agent-context-ring")).toHaveFocus();
+  const help = screen.getByRole("button", { name: "What the message box does" });
+  const group = help.closest(`[${DIALOG_RETURN_ATTRIBUTE}]`);
+  expect(group).toContainElement(screen.getByTestId("agent-context-ring"));
 
   const dialog = render(<OpenDialog />);
   await waitFor(() => expect(screen.queryByTestId("agent-context-ring")).toBeNull());
-  dialog.unmount();
-  const group = screen.getByTestId("agent-help").closest(`[${DIALOG_RETURN_ATTRIBUTE}]`);
-  expect(
-    document.activeElement,
-    `the dialog gave the focus to ${document.activeElement?.tagName}`
-  ).toBe(group);
+  // Base UI returns focus in a microtask, which can open the returned control's tooltip.
+  await act(async () => {
+    dialog.unmount();
+  });
+  expect(group).toBeInTheDocument();
+  expect(group?.contains(document.activeElement)).toBe(true);
+  expect(help).toHaveFocus();
+  expect(help.closest(`[${DIALOG_RETURN_ATTRIBUTE}]`)).toBe(group);
+  expect(screen.queryByTestId("agent-context-ring")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-help-popover")).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "What the message box does" })).not.toBeInTheDocument();
+  expect(help).toHaveAttribute("aria-expanded", "false");
+
+  for (const key of ["{Enter}", " "]) {
+    await user.keyboard(key);
+
+    const panel = await screen.findByRole("dialog", { name: "What the message box does" });
+    expect(panel).toBe(screen.getByTestId("agent-help-popover"));
+    expect(within(panel).getByText("The message box")).toBeInTheDocument();
+    expect(panel.querySelectorAll("button, input, select, textarea, a")).toHaveLength(0);
+    expect(help).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByTestId("agent-context-ring")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("agent-help-popover")).not.toBeInTheDocument();
+      expect(help).toHaveAttribute("aria-expanded", "false");
+      expect(help).toHaveFocus();
+    });
+    expect(help.closest(`[${DIALOG_RETURN_ATTRIBUTE}]`)).toBe(group);
+    expect(screen.queryByTestId("agent-context-ring")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
+  }
+
+  const inbox = await screen.findByRole("link", { name: /^Inbox\b/ });
+  await user.tab();
+  await user.tab();
+  expect(inbox).toHaveFocus();
+  expect(help).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByTestId("agent-help-popover")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-context-ring")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
 });
 
 // Both panels open from the same corner, so opening help closes the context panel.

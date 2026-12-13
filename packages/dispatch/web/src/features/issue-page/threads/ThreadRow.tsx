@@ -1,8 +1,9 @@
-import { Row } from "@legion/design";
+import { Row, RowGrid, RowMetadata, RowState, RowWords } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import { Link } from "react-router-dom";
-import { Timestamp } from "../../refs/Timestamp";
+import { Timestamp, TimestampFact } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
@@ -17,9 +18,11 @@ import type { RowText } from "./thread-row";
  * at a word with an ellipsis by the page's first-line rule, in script and never by a style.
  */
 function FirstLine({
+  id,
   issueKey,
   record,
 }: {
+  readonly id: string;
   readonly issueKey: string;
   readonly record: ThreadRecord;
 }): ReactNode {
@@ -39,6 +42,7 @@ function FirstLine({
     <span
       className="type-body text-text [overflow-wrap:anywhere]"
       data-thread-first-line=""
+      id={id}
       {...authorText}
     >
       {reads}
@@ -48,19 +52,11 @@ function FirstLine({
 }
 
 /**
- * One row of Threads (dispatch://INFRA-5704/spec#b-r-row, R7): one link to its record's address
- * (R12), which draws the six things R7 names and no other mark. What it says comes from the rules
- * of `thread-row.ts` and `thread-marks.ts`, which the list hands in, and its first line from the
- * page's one line of a node (`FirstLine`), so no `text-overflow` and no line clamp stands here.
+ * The whole row stays one native link, including its visible full-time fact. Its name references
+ * only the live summary so the additional representation does not rename the link.
  *
- * Its groups, in this order, each on a line of its own:
- * 1. The record's kind, its last activity and its mark, which wrap as words where the list is
- *    narrow.
- * 2. The record's first line, which wraps inside its own line and breaks a long word anywhere.
- * 3. Who is in it, each name a whole element, which wrap as names.
- *
- * Every word of the row is the page's (`THREADS_WORDS`), and every value - the agent a message
- * targets, the first line, a name, the count - stands inside `data-author-text`.
+ * Source groups: kind and activity, people in first-write order, unread mark, first line, then
+ * the full activity fact. The foundation places these as attribution, status, words and body.
  */
 export function ThreadRow({
   href,
@@ -79,48 +75,62 @@ export function ThreadRow({
   /** What the row says of its record (`threadRow`). */
   readonly text: RowText;
 }): ReactNode {
+  const summary = useId();
+  const timeFactId = useId();
+  const tooltips = useTooltips();
   return (
     <li className="border-b border-border" data-thread-row={record.id}>
-      {/* The link holds one flex item, so its lines stack whether the link is a block or, below
-          1280 px, the flex box the floor makes every link (`styles.css`). */}
       <Link
+        aria-describedby={tooltips ? undefined : timeFactId}
+        aria-labelledby={`${summary}-metadata ${summary}-mark ${summary}-line ${summary}-people`}
         className={`flex w-full min-w-0 rounded-control px-2 py-2 hover:bg-surface-hover ${focusVisibleRing}`}
         to={href}
       >
-        <Row className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta">
-            <span className="font-medium text-text-muted" data-thread-kind="" {...pageChrome}>
-              <KindWords text={text} />
-            </span>
-            {/* The row's contract names the `time` inside `[data-thread-activity]`, which
-                `Timestamp` draws itself with `datetime` set to the record's last activity, so
-                the outer wrapper is a `span` and never nests one `time` inside another. */}
-            <span className="text-text-muted" data-thread-activity="">
-              <Timestamp at={text.activity} />
-            </span>
-            {mark === undefined ? null : (
+        <Row className="min-w-0 flex-1">
+          <RowGrid>
+            <RowMetadata>
               <span
-                className="rounded-full border border-attention bg-attention-tint px-2 font-semibold text-attention tabular-nums"
-                data-thread-mark=""
-                {...authorText}
+                className="flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta"
+                id={`${summary}-metadata`}
               >
-                {mark}
+                <span className="font-semibold text-text-muted" data-thread-kind="" {...pageChrome}>
+                  <KindWords text={text} />
+                </span>
+                <span className="text-text-muted" data-thread-activity="">
+                  <Timestamp at={text.activity} describedBy={timeFactId} />
+                </span>
               </span>
-            )}
-          </span>
-          <FirstLine issueKey={issueKey} record={record} />
-          <span className="flex min-w-0 flex-wrap gap-x-2 type-meta">
-            {text.people.map((name) => (
-              <span
-                className="text-text-muted [overflow-wrap:anywhere]"
-                data-thread-person=""
-                key={name}
-                {...authorText}
-              >
-                {name}
+              <span className="flex min-w-0 flex-wrap gap-x-2 type-meta" id={`${summary}-people`}>
+                {text.people.map((name) => (
+                  <span
+                    className="text-text-muted [overflow-wrap:anywhere]"
+                    data-thread-person=""
+                    key={name}
+                    {...authorText}
+                  >
+                    {name}
+                  </span>
+                ))}
               </span>
-            ))}
-          </span>
+            </RowMetadata>
+            <RowState>
+              <span id={`${summary}-mark`}>
+                {mark === undefined ? null : (
+                  <span
+                    className="rounded-full border border-attention bg-attention-tint px-2 font-semibold text-attention tabular-nums"
+                    data-thread-mark=""
+                    {...authorText}
+                  >
+                    {mark}
+                  </span>
+                )}
+              </span>
+            </RowState>
+            <RowWords>
+              <FirstLine id={`${summary}-line`} issueKey={issueKey} record={record} />
+            </RowWords>
+            <TimestampFact at={text.activity} id={timeFactId} />
+          </RowGrid>
         </Row>
       </Link>
     </li>

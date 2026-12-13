@@ -1,7 +1,7 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
-import { Row } from "@legion/design";
+import { Row, RowBody, RowGrid, RowState, RowWords } from "@legion/design";
 import { cardHoverBorder } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -96,6 +96,18 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
     text: true,
   });
   const href = useReferenceHref(card.route);
+  const descriptionIsState = card.route.kind === "issue";
+  const descriptionBody =
+    deleted !== null || description === undefined ? null : (
+      <MarkdownPreview
+        className={CARD_BODY_CLASS}
+        lines={2}
+        markdown={description}
+        source={cardRecord(card.route)}
+        surface="dispatch-reference-card"
+        tree={descriptionTree}
+      />
+    );
 
   // The card is the one link: everything drawn inside it reads as a link and is none.
   return (
@@ -104,28 +116,25 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
         className={`block rounded-card border px-3 py-2 type-body ${surfaceMutedBg} ${borderDefault} ${cardHoverBorder}`}
         href={href}
       >
-        <Row sizing="content">
-          {deleted === null ? (
-            <>
-              <span className={`block font-medium ${linkText}`}>
-                {/* The reading list's `reference-card-words`. */}
-                {title ?? card.text}
-                <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
-              </span>
-              {description === undefined ? null : (
-                <MarkdownPreview
-                  className={CARD_BODY_CLASS}
-                  lines={2}
-                  markdown={description}
-                  source={cardRecord(card.route)}
-                  surface="dispatch-reference-card"
-                  tree={descriptionTree}
-                />
+        <Row>
+          <RowGrid>
+            <RowWords>
+              {deleted === null ? (
+                <span className={`block font-medium ${linkText}`}>{title ?? card.text}</span>
+              ) : (
+                <DeletedBody className="block font-medium" deleted={deleted} />
               )}
-            </>
-          ) : (
-            <DeletedBody className="block font-medium" deleted={deleted} />
-          )}
+            </RowWords>
+            <RowState>
+              {deleted === null ? (
+                <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
+              ) : null}
+              {descriptionIsState ? descriptionBody : null}
+            </RowState>
+            {descriptionIsState || descriptionBody === null ? null : (
+              <RowBody>{descriptionBody}</RowBody>
+            )}
+          </RowGrid>
         </Row>
       </a>
     </ReferenceHostIs>
@@ -149,19 +158,24 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
         rel="noreferrer"
         target="_blank"
       >
-        <Row sizing="content">
-          <span className={`block font-medium ${linkText}`}>{issue.data?.title ?? href}</span>
-          {issue.data?.body === undefined ||
-          issue.data.body === null ||
-          issue.data.body.trim() === "" ? null : (
-            // A GitHub body has no record in Dispatch's reference graph.
-            <MarkdownPreview
-              className={CARD_BODY_CLASS}
-              lines={2}
-              markdown={issue.data.body}
-              surface="github-reference-card"
-            />
-          )}
+        <Row>
+          <RowGrid>
+            <RowWords>
+              <span className={`block font-medium ${linkText}`}>{issue.data?.title ?? href}</span>
+            </RowWords>
+            {issue.data?.body === undefined ||
+            issue.data.body === null ||
+            issue.data.body.trim() === "" ? null : (
+              <RowBody>
+                <MarkdownPreview
+                  className={CARD_BODY_CLASS}
+                  lines={2}
+                  markdown={issue.data.body}
+                  surface="github-reference-card"
+                />
+              </RowBody>
+            )}
+          </RowGrid>
         </Row>
       </a>
     </ReferenceHostIs>

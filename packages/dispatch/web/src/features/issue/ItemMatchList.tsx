@@ -99,7 +99,7 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
       <div
         className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 type-meta ${textMutedOnCanvas}`}
       >
-        <span className={`rounded-full px-2 py-1 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`rounded-full px-2 py-1 font-semibold ${badgeLow.bg} ${badgeLow.text}`}>
           {candidateNoun[candidate.kind]}
         </span>
         {owner === undefined ? null : (

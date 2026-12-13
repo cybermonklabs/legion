@@ -6,9 +6,9 @@ import {
   calloutWarningText,
   textMutedOnSurface,
 } from "@legion/design/theme/shell-classes";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import type { IssueDetails } from "../../api/types";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentName, type AgentText, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
 
 // Inside `NoTooltips` every marker here is the new issue page's warning, the waiting orange of
@@ -23,6 +23,42 @@ type RoutedIssue = Pick<
   "route" | "route_status" | "route_holder" | "route_status_reason"
 >;
 
+export function unknownRouteExplanation(reason: IssueDetails["route_status_reason"]): string {
+  return reason === "refilling"
+    ? "The Envoy listener is refilling its agent list, so Dispatch cannot tell yet whether anyone receives this route."
+    : "The Envoy listener did not answer, so Dispatch cannot tell whether anyone receives this route.";
+}
+
+function unresponsiveExplanation(named: string): string {
+  return `${named} has missed its heartbeats without ending, so it still holds this route: what is sent to this issue is stored for it and waits until it answers. Nothing has to be done about it unless it stays this way - a session past the listener's gone horizon leaves the role unheld, and the route then reads as reaching nobody.`;
+}
+
+function unreachableExplanation(route: string, sessionName?: string): string {
+  return `${sessionName === undefined ? `No running session holds ${route} right now` : `${sessionName} is not running right now`}, so this issue's messages reach nobody at the moment. A session that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.`;
+}
+
+/** The same explanation on a marker or in its owner's body, from that owner's route snapshot. */
+export function routeReachExplanation(
+  issue: RoutedIssue,
+  text: Pick<AgentText, "sessionShown">
+): string | undefined {
+  if (issue.route === null || issue.route === "") return undefined;
+  if (issue.route_status === "unknown") return unknownRouteExplanation(issue.route_status_reason);
+  if (issue.route_status === "holder_unresponsive") {
+    return unresponsiveExplanation(
+      issue.route_holder == null ? "That session" : text.sessionShown(issue.route_holder, undefined)
+    );
+  }
+  if (issue.route_status === "no_holder") {
+    const session = sessionOfAddress(issue.route);
+    return unreachableExplanation(
+      issue.route,
+      session === undefined ? undefined : text.sessionShown(session, undefined)
+    );
+  }
+  return undefined;
+}
+
 /** The `Route reach unknown` marker for a route the Envoy listener could not judge
  *  (`route_status: unknown`), shown in the issue header and on an ask's route row
  *  (`AskRecipients`), with a title that says why. It claims neither that the route reaches
@@ -31,25 +67,22 @@ type RoutedIssue = Pick<
  *  `issue-route-unknown` and an ask card's none, since the issue page shows both. */
 export function RouteReachUnknownMarker({
   className,
+  reason = null,
   testId,
 }: {
   className?: string;
+  reason?: IssueDetails["route_status_reason"];
   testId?: string;
 }): ReactNode {
-  // The reason is a tooltip on a surface that offers one, and nowhere inside `NoTooltips`
-  // (`components/tooltips.tsx`, the new issue page), where the words are the whole reading.
+  // The marker adds no explanation on a tooltip-free surface; its owner draws the same facts.
   const tooltips = useTooltips();
   return (
-    <Tooltip
-      content={
-        tooltips
-          ? "The Envoy listener did not answer, so Dispatch cannot tell whether anyone receives this route."
-          : undefined
-      }
-    >
+    <Tooltip content={tooltips ? unknownRouteExplanation(reason) : undefined}>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the marker's reason has no existing focus owner, so the marker takes a stop of its own while the reason is a tooltip. */}
       <span
         className={`${className === undefined ? "" : `${className} `}type-meta ${tooltips ? textMutedOnSurface : "text-attention"}`}
         data-testid={testId}
+        tabIndex={tooltips ? 0 : undefined}
       >
         Route reach unknown
       </span>
@@ -109,17 +142,15 @@ export function UnresponsiveRouteMarker({
   if (issue.route === null || issue.route_status !== "holder_unresponsive") {
     return null;
   }
-  const holder = issue.route_holder;
-  // The words name the session as `AgentName` draws it on this surface.
-  const named =
-    holder === null || holder === undefined ? "That session" : text.sessionShown(holder, undefined);
-  const explanation = `${named} has missed its heartbeats without ending, so it still holds this route: what is sent to this issue is stored for it and waits until it answers. Nothing has to be done about it unless it stays this way - a session past the listener's gone horizon leaves the role unheld, and the route then reads as reaching nobody.`;
+  const explanation = routeReachExplanation(issue, text);
   return (
     <Tooltip content={tooltips ? explanation : undefined}>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the route shown here is text, so the holder's explanation has no existing focus owner while it is a tooltip. */}
       <span
         className={`inline-flex min-w-0 max-w-full items-center gap-1 type-meta ${tooltips ? textMutedOnSurface : "text-attention"}`}
         data-testid="issue-route-unresponsive"
         style={{ flexShrink: showRoute ? 1 : 0 }}
+        tabIndex={tooltips ? 0 : undefined}
       >
         {showRoute ? (
           <span className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}>
@@ -155,15 +186,32 @@ function UnreachableRoute({
   const text = useAgentText();
   const tooltips = useTooltips();
   const sessionId = sessionOfAddress(route);
-  // The words name the session as `AgentName` draws it on this surface.
-  const explanation = `${sessionId === undefined ? `No running session holds ${route} right now` : `${text.sessionShown(sessionId, undefined)} is not running right now`}, so this issue's messages reach nobody at the moment. A session that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.`;
+  const explanation = unreachableExplanation(
+    route,
+    sessionId === undefined ? undefined : text.sessionShown(sessionId, undefined)
+  );
   const verdict = sessionId === undefined ? "Nobody holds it right now" : "Not running right now";
+  const root = useRef<HTMLSpanElement>(null);
+  const nameLink = useRef<HTMLElement | null>(null);
+  const [ownStop, setOwnStop] = useState(false);
+  // A named session's link already takes the focus here; an untitled one's carries its full id's
+  // tooltip, and a role is text, so the chip then takes a stop of its own.
+  useLayoutEffect(() => {
+    nameLink.current =
+      root.current?.querySelector<HTMLElement>(
+        "[data-agent-name]:not([data-agent-fallback]) a[href]"
+      ) ?? null;
+    setOwnStop(tooltips && nameLink.current === null);
+  });
   return (
-    <Tooltip content={tooltips ? explanation : undefined}>
+    <Tooltip content={tooltips ? explanation : undefined} keyboardOwner={ownStop ? root : nameLink}>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a chip with no named session's link has no existing focus owner for its explanation. */}
       <span
         className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-1 type-meta font-semibold ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
         data-testid={testId}
+        ref={root}
         style={{ flexShrink: showRoute ? 1 : 0 }}
+        tabIndex={ownStop ? 0 : undefined}
       >
         <span aria-hidden="true" className="shrink-0">
           ⚠

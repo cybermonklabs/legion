@@ -149,7 +149,7 @@ export const HEADING_BOX = `-mx-2 min-w-0 break-words rounded-control border px-
 /** A label chip's shape and tone (`IssueLabels.tsx`), which a field drawn as a chip
  *  (`closed="chip"`) and the chip a reader who may not write it reads both take. Its words wrap
  *  inside it rather than run past the row it stands in. */
-export const FIELD_CHIP = `inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-left type-meta font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
+export const FIELD_CHIP = `inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-left type-meta font-normal [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
 
 /**
  * A one-line field edited where it is read: no edit mode, no Save button. What the reader types

@@ -87,6 +87,40 @@ export const UI_FOUNDATION_HEADER_COMPONENTS = ["CardHeader", "Row", "ItemRow"] 
 /** Attribution components that own a standalone person + time pair. */
 export const UI_ATTRIBUTION_COMPONENTS = ["Attribution", "AttributionForm"] as const;
 
+interface ActionControlModule {
+  readonly names: readonly string[];
+  readonly root?: true;
+  readonly nativeTrigger?: true;
+}
+
+/** A composite action need not forward the native ref, identity and events a Tooltip injects. */
+export const UI_ACTION_CONTROL_MODULES: Readonly<Record<string, ActionControlModule>> = {
+  Button: { names: ["Button"], root: true, nativeTrigger: true },
+  CopyButton: { names: ["CopyButton"] },
+  Checkbox: { names: ["Checkbox"], root: true, nativeTrigger: true },
+  Radio: { names: ["Radio"], root: true, nativeTrigger: true },
+  Switch: { names: ["Switch"], root: true, nativeTrigger: true },
+  Field: { names: ["FieldControl"], root: true, nativeTrigger: true },
+  Combobox: {
+    names: ["ComboboxInput", "ComboboxTextarea", "ComboboxTrigger", "ComboboxChipRemove"],
+    root: true,
+    nativeTrigger: true,
+  },
+  Select: { names: ["SelectTrigger"], root: true, nativeTrigger: true },
+  Menu: { names: ["MenuTrigger", "MenuSubTrigger"], root: true, nativeTrigger: true },
+  MultiSelect: { names: ["MultiSelect"] },
+  Popover: { names: ["PopoverTrigger", "PopoverClose"], root: true, nativeTrigger: true },
+  Dialog: { names: ["DialogTrigger", "DialogClose"], root: true, nativeTrigger: true },
+  FoundationTabs: { names: ["Tab"], root: true, nativeTrigger: true },
+  Segmented: { names: ["SegmentedItem"], root: true, nativeTrigger: true },
+  StepButton: { names: ["StepButton"] },
+  "forms/Link": {
+    names: ["Link", "IssueLink", "PullRequestLink"],
+    root: true,
+    nativeTrigger: true,
+  },
+};
+
 /** Person forms whose pairing with a time form outside a header/attribution draws a byline by hand. */
 export const UI_PERSON_COMPONENTS = ["Person", "AgentName", "PersonForm"] as const;
 
@@ -311,6 +345,12 @@ export const UI_RULES: readonly UiRule[] = [
     name: "header-composition",
     description:
       "Bylines, header-context Attribution forms, and declared header cards must compose through CardHeader or Row.",
+  },
+  {
+    id: "control",
+    name: "compound-action-controls",
+    description:
+      "Compound RowFragment actions accept direct foundation controls only, with no application wrapper, fact, raw element, renderer, extra slot or opaque registry.",
   },
   {
     id: "value",

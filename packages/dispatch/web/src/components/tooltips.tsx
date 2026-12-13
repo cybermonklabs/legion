@@ -60,7 +60,16 @@ export interface PageWords {
     | "unresponsive_since"
     | "version"
   >;
-  readonly PROPERTY_LABELS: Words<"advances" | "claim" | "components" | "priority" | "repository">;
+  readonly PROPERTY_LABELS: Words<
+    | "advances"
+    | "claim"
+    | "components"
+    | "priority"
+    | "repository"
+    | "session_id"
+    | "subscription"
+    | "time"
+  >;
   readonly STATE_LINES: Words<"advances_at_cap" | "github_unreadable" | "subscription_wider">;
   /** The mark of an element whose text is the page's own words (`data-page-chrome`). */
   readonly pageChrome: Readonly<Record<string, string>>;

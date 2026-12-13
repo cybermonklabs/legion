@@ -173,7 +173,7 @@ async function phonePage(user: BrowserContext): Promise<Page> {
 function moreControl(page: Page): Locator {
   return readingView(page)
     .locator("[data-inbox-reading-bar]")
-    .getByRole("button", { exact: true, name: "More" });
+    .getByRole("button", { exact: true, includeHidden: true, name: "More" });
 }
 
 /** A phone's page on the Inbox at `path`, once its list draws `rows` rows. */
@@ -569,7 +569,7 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await expect(more).toHaveAttribute("aria-expanded", "true");
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     await page.keyboard.press("Tab");
-    await expect(view.locator("[data-inbox-more-menu]")).toBeVisible();
+    await expect(page.locator("[data-inbox-more-menu]")).toBeVisible();
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
   } finally {
     await alice.close();
@@ -594,7 +594,7 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
     await expect(inboxSearchBox(page)).not.toBeFocused();
 
     const view = readingView(page);
-    const snooze = view.locator("[data-inbox-snooze]");
+    const snooze = page.locator("[data-inbox-more-menu] [data-inbox-snooze]");
     // From the question's row: its item opens at its Snooze.
     await inboxRow(page, seed.shortId).focus();
     await page.keyboard.press("h");
@@ -606,7 +606,7 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();
-    await expect(view.locator("[data-inbox-more-menu]")).toBeHidden();
+    await expect(page.locator("[data-inbox-more-menu]")).toBeHidden();
     await page.keyboard.press("h");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
@@ -631,7 +631,7 @@ test("on a phone the search bar's key over an open More closes More first, and a
     const page = await openPhoneInbox(alice, "/", 1);
     await selectRow(page, ask.id);
     const more = moreControl(page);
-    const snooze = readingView(page).locator("[data-inbox-snooze]");
+    const snooze = page.locator("[data-inbox-more-menu] [data-inbox-snooze]");
     const list = page.getByRole("listbox", { name: /^Snooze .* options$/ });
     const bar = page.getByRole("dialog", { name: "Search" });
     const mod = await modKey(page);
@@ -690,7 +690,7 @@ test("on a phone Escape in Request changes opened from More closes the dialog al
       "aria-expanded",
       "true"
     );
-    await expect(readingView(page).locator("[data-inbox-more-menu]")).toBeVisible();
+    await expect(page.locator("[data-inbox-more-menu]")).toBeVisible();
     await expect(request, "the dialog's Escape left the focus off Request changes").toBeFocused();
   } finally {
     await alice.close();
@@ -794,7 +794,7 @@ test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @f
     await page.setViewportSize(SHORT_PHONE_SCREEN);
     await selectRow(page, seed.shortId);
     const controls = await headControls(page);
-    const menu = readingView(page).locator("[data-inbox-more-menu]");
+    const menu = page.locator("[data-inbox-more-menu]");
     await expect(menu, "More's panel is not drawn").toBeVisible();
     await expect(
       controls.getByRole("link", { exact: true, name: "Open page" }),

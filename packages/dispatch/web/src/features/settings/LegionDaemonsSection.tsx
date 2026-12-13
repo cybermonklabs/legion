@@ -303,7 +303,7 @@ export function LegionDaemonsSection(): ReactNode {
                       {setting.state_url}
                     </TableCell>
                     <TableCell tone="secondary">
-                      <Timestamp at={setting.updated_at} className={textMutedOnSurface} />
+                      <Timestamp at={setting.updated_at} className={textMutedOnSurface} ownStop />
                     </TableCell>
                     {human ? (
                       <TableCell align="right">

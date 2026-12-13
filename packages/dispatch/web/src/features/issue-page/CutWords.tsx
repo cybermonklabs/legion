@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
+import { canvasFade } from "../../theme/classes";
 import { MoreWords, useClamp } from "./NodeRow";
 import { FOCUSABLE, useOutOfTabOrder } from "./RowText";
 
@@ -50,7 +51,7 @@ export function CutWords({
         {clamped && !clamp.pictures ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-linear-to-b from-transparent to-bg"
+            className={`pointer-events-none absolute inset-x-0 bottom-0 h-8 ${canvasFade}`}
           />
         ) : null}
       </div>

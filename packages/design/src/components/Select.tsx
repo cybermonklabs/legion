@@ -6,6 +6,7 @@ import {
   BUTTON_BASE_CLASS,
   FIELD_INPUT_BASE_CLASS,
   FIELD_INPUT_CLASS,
+  GROUP_LABEL_CLASS,
   LIST_ROW_CLASS,
   POPUP_SURFACE_CLASS,
 } from "./recipes";
@@ -142,9 +143,7 @@ export function SelectGroupLabel({ className, ...props }: SelectGroupLabelProps)
   return (
     <BaseSelect.GroupLabel
       {...props}
-      className={["px-2 py-1 type-meta font-medium text-text-muted", className]
-        .filter(Boolean)
-        .join(" ")}
+      className={[GROUP_LABEL_CLASS, className].filter(Boolean).join(" ")}
     />
   );
 }

@@ -21,6 +21,7 @@
 // renders as "today", and a failure's age is measured from it. The page never writes it.
 import { ageText } from "@legion/contracts/elapsed-text";
 import { Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import {
   TableBody,
   TableCell,
@@ -333,11 +334,18 @@ function Figure(props: {
 }
 
 function CardTitle({ title, detail }: { title: string; detail: string }): ReactNode {
+  const tooltips = useTooltips();
   return (
     <div className="min-w-0">
       <div className={`type-body font-semibold ${textPrimaryOnSurface}`}>{title}</div>
       <Tooltip content={detail}>
-        <div className={`truncate type-meta ${textMutedOnSurface}`}>{detail}</div>
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the card detail has no existing focus owner or disabled control. */}
+        <div
+          className={`truncate type-meta ${textMutedOnSurface}`}
+          tabIndex={tooltips && detail.trim() !== "" ? 0 : undefined}
+        >
+          {detail}
+        </div>
       </Tooltip>
     </div>
   );

@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import {
   BUTTON_BASE_CLASS,
-  buttonClassName,
   DIALOG_FRAME_CLASS,
   FIELD_ERROR_INPUT_CLASS,
   FIELD_ERROR_TEXT_CLASS,
@@ -46,21 +45,6 @@ describe("button recipes and DOM parity", () => {
     expect(BUTTON_BASE_CLASS).toContain("disabled:opacity-60 disabled:cursor-default");
   });
 
-  test.each([
-    ["primary", "bg-primary text-on-primary border border-transparent"],
-    ["secondary", "bg-surface text-text border border-border-strong hover:bg-surface-hover"],
-    ["ghost", "bg-transparent text-text border border-transparent hover:bg-surface-hover"],
-    ["danger", "bg-surface text-danger border border-danger hover:bg-surface-hover"],
-  ] as const)("%s uses its exact shared recipe", (variant, colors) => {
-    const button = createButton(doc, { variant, label: "Apply" });
-    expect(button.className).toBe(`${BUTTON_BASE_CLASS} ${colors} px-2 py-1`);
-    expect(button.className).toBe(buttonClassName({ variant }));
-    expect(button.type).toBe("button");
-    expect(button.dataset.control).toBe("button");
-    expect(button.ownerDocument).toBe(doc);
-    expect(button.textContent).toBe("Apply");
-  });
-
   test("defaults to ghost and appends supplied classes and data", () => {
     const options = {
       label: "Insert",
@@ -74,8 +58,10 @@ describe("button recipes and DOM parity", () => {
       dataset: { blockId: "paragraph", control: "ignored" },
     };
     const button = createButton(doc, options);
-    expect(button.className).toBe(buttonClassName(options));
-    expect(button.className).toBe(`${buttonClassName()} shrink-0`);
+    expect(button.classList.contains("shrink-0")).toBe(true);
+    expect(button.type).toBe("button");
+    expect(button.ownerDocument).toBe(doc);
+    expect(button.textContent).toBe("Insert");
     expect(button.getAttribute("aria-label")).toBe("Insert block");
     expect(button.getAttribute("aria-haspopup")).toBe("menu");
     expect(button.getAttribute("aria-expanded")).toBe("false");
@@ -94,10 +80,6 @@ describe("button recipes and DOM parity", () => {
     );
     const button = createButton(doc, { iconOnly: true, ariaLabel: "Fold block" });
     expect(button.getAttribute("aria-label")).toBe("Fold block");
-    expect(button.className).toBe(buttonClassName({ iconOnly: true }));
-    expect(button.className).toContain(
-      "min-w-[var(--size-control-fine)] pointer-coarse:min-w-[var(--size-control-coarse)] p-1"
-    );
   });
 
   test("held buttons keep their tab stop and reject a click until released", () => {

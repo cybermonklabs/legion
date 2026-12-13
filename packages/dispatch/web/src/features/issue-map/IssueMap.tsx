@@ -1,5 +1,5 @@
 import type { IssueMapCard, IssueMapHead, IssueMapLane } from "@legion/contracts";
-import { Row } from "@legion/design";
+import { Row, RowBody, RowGrid, RowMetadata, RowState, RowWords } from "@legion/design";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import {
   textMutedOnCanvas,
@@ -365,37 +365,40 @@ function MapCard({
       to={buildIssuePath({ key: card.key, kind: "issue" })}
     >
       <Row>
-        <span className={`flex flex-wrap items-baseline gap-x-2 ${title}`}>
-          <span className={`font-medium ${struck}`}>{card.key}</span>
-          {card.resolved_priority === null ? null : (
-            <span className={facts}>P{card.resolved_priority}</span>
+        <RowGrid>
+          <RowWords className={title}>
+            <span className={`font-medium ${struck}`}>{card.key}</span>
+            <span className={`block [overflow-wrap:anywhere] ${struck}`}>{card.title}</span>
+          </RowWords>
+          <RowState className={`type-meta ${facts}`}>
+            <span>{statusText(card.status)}</span>
+            <span>
+              {card.subtree_done} of {card.subtree_total} done
+            </span>
+          </RowState>
+          <RowMetadata className={`type-meta ${facts}`}>
+            {card.claim == null ? null : (
+              <AgentName
+                actor={card.claim.actor}
+                className="min-w-0 [overflow-wrap:anywhere]"
+                kind="static"
+              />
+            )}
+            <Timestamp at={card.active_at} />
+            {today ? <span>Today</span> : null}
+          </RowMetadata>
+          {/* An item row has no urgency place, so the issue's priority stays a fact of the card. */}
+          {card.resolved_priority === null && words.length === 0 ? null : (
+            <RowBody className={`type-meta [overflow-wrap:anywhere] ${facts}`}>
+              {card.resolved_priority === null ? null : <span>P{card.resolved_priority}</span>}
+              {words.map((line) => (
+                <span className="block" key={line}>
+                  {line}
+                </span>
+              ))}
+            </RowBody>
           )}
-        </span>
-        <span className={`block [overflow-wrap:anywhere] ${title} ${struck}`}>{card.title}</span>
-        <span className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 type-meta ${facts}`}>
-          <span>{statusText(card.status)}</span>
-          <span>
-            {card.subtree_done} of {card.subtree_total} done
-          </span>
-          {card.claim == null ? null : (
-            <AgentName
-              actor={card.claim.actor}
-              className="min-w-0 [overflow-wrap:anywhere]"
-              kind="static"
-            />
-          )}
-          <Timestamp at={card.active_at} />
-          {today ? <span className="font-medium">Today</span> : null}
-        </span>
-        {words.length === 0 ? null : (
-          <span className={`mt-1 block type-meta [overflow-wrap:anywhere] ${facts}`}>
-            {words.map((line) => (
-              <span className="block" key={line}>
-                {line}
-              </span>
-            ))}
-          </span>
-        )}
+        </RowGrid>
       </Row>
     </Link>
   );

@@ -1,4 +1,5 @@
 import { expect, spyOn } from "bun:test";
+import { TooltipsProvider } from "@legion/design/components/surface";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -40,6 +41,7 @@ export async function renderRecipients({
   props = {},
   removeFollower = async () => {},
   subscribers = [],
+  tooltips = true,
 }: {
   /** An Error rejects the agent registry read, as an unreachable Envoy listener does. */
   agents?: Agent[] | Error;
@@ -50,6 +52,7 @@ export async function renderRecipients({
   removeFollower?: AskRecipientsProps["removeFollower"];
   /** An Error rejects the subscribers fetch, as an unreachable Envoy listener does. */
   subscribers?: Subscriber[] | Error;
+  tooltips?: boolean;
 } = {}) {
   const listAgents = spyOn(api, "listAgents");
   if (agents instanceof Error) {
@@ -79,12 +82,15 @@ export async function renderRecipients({
         route={null}
         routeHolder={null}
         routeStatus={null}
+        routeStatusReason={null}
         {...drawn}
       />
     );
     return (
       <MemoryRouter>
-        <QueryClientProvider client={queryClient}>{card}</QueryClientProvider>
+        <QueryClientProvider client={queryClient}>
+          <TooltipsProvider enabled={tooltips}>{card}</TooltipsProvider>
+        </QueryClientProvider>
       </MemoryRouter>
     );
   };

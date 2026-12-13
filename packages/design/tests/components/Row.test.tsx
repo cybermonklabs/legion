@@ -1,15 +1,14 @@
 import { expect, mock, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import {
-  ruleDeclarations,
-  topLevelBlocks,
-  withoutComments,
-} from "@legion/design/checks/css-source";
+import { Button } from "@legion/design/components/Button";
+import { Checkbox } from "@legion/design/components/Checkbox";
 import type { TimeValue } from "@legion/design/components/forms/types";
 import {
   ItemRow,
   ROW_MAX_DEPTH,
   Row,
+  RowActionFragment,
+  RowFragment,
+  RowGrid,
   type RowProps,
   type RowStatusState,
   rowIndentPx,
@@ -18,26 +17,8 @@ import { buttonClassName } from "@legion/design/components/recipes";
 import { SIZES } from "@legion/design/theme/tokens";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-const css = readFileSync(new URL("../../css/compositions.css", import.meta.url), "utf8");
-const blocks = topLevelBlocks(withoutComments(css));
-const tokensCss = readFileSync(new URL("../../css/tokens.css", import.meta.url), "utf8");
-
-/** The declarations of the one rule whose prelude is `prelude`, among `scope`'s blocks. */
-function rule(prelude: string, scope = blocks): Record<string, string> {
-  const found = scope.filter((block) => block.prelude === prelude);
-  expect(found).toHaveLength(1);
-  return Object.fromEntries(
-    ruleDeclarations(found[0]?.body ?? "").map(({ property, value }) => [property, value])
-  );
-}
-
-/** The lines of a `grid-template-areas` value, each with its cells single-spaced. */
-function areaLines(value: string | undefined): string[] {
-  return [...(value ?? "").matchAll(/"([^"]*)"/g)].map(([, line]) =>
-    (line ?? "").trim().replace(/\s+/g, " ")
-  );
-}
+import { useState } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 function partOf(container: HTMLElement, part: string): HTMLElement {
   const element = container.querySelector<HTMLElement>(`[data-row-part="${part}"]`);
@@ -97,46 +78,10 @@ test("the indent stops after six levels", () => {
   }
 });
 
-test("below 900 px the status and attribution stand under the words", () => {
-  expect(rule('.design-row-frame:not([data-row-sizing="content"])')).toEqual({
-    "container-type": "inline-size",
-    "container-name": "item-row",
-  });
-  const wide = rule(".design-row");
-  expect(areaLines(wide["grid-template-areas"])).toEqual([
-    "fold mark words status attribution actions",
-    ". . context context context context",
-  ]);
-  expect(wide["column-gap"]).toBe("var(--space-2)");
-  expect(wide["grid-template-columns"]?.replace(/\s+/g, " ")).toBe(
-    "auto var(--size-mark) minmax(0, 1fr) var(--size-status-place-min-width) auto auto"
-  );
-  expect(SIZES.rowNarrow).toBe(900);
-  expect(tokensCss).toContain("--size-row-narrow: 900px;");
-  const narrowBlocks = blocks.filter(
-    ({ prelude }) => prelude === "@container item-row (width < 900px)"
-  );
-  expect(narrowBlocks).toHaveLength(1);
-  const narrow = rule(".design-row", topLevelBlocks(narrowBlocks[0]?.body ?? ""));
-  expect(areaLines(narrow["grid-template-areas"])).toEqual([
-    "fold mark words words",
-    ". . status status",
-    ". . attribution actions",
-    ". . context context",
-  ]);
-  // The layout reads the frame it is given, never the window.
-  expect(blocks.filter(({ prelude }) => prelude.startsWith("@media"))).toEqual([]);
-  const parts = ["fold", "mark", "words", "status", "attribution", "actions", "context"];
-  for (const part of parts) expect(rule(`.design-row-${part}`)["grid-area"]).toBe(part);
-
+test("a row shows its kind, author, native time and saving status", () => {
   const view = render(<Row {...full} />);
   try {
     const { container } = view;
-    const frame = container.firstElementChild;
-    expect(frame).toHaveClass("design-row-frame");
-    expect(frame?.firstElementChild).toHaveClass("design-row");
-    expect(partsOf(container).map((part) => part.dataset.rowPart)).toEqual(parts);
-    for (const part of parts) expect(partOf(container, part)).toHaveClass(`design-row-${part}`);
     const attribution = partOf(container, "attribution");
     expect(within(attribution).getByText("Requirement")).toBeVisible();
     expect(within(attribution).getByText("Example person")).toBeVisible();
@@ -275,4 +220,143 @@ test("the 16 px mark is a bullet, a state mark or a kind's glyph, with the row u
   } finally {
     view.unmount();
   }
+});
+
+function InterleavedRow({ title = true }: { title?: boolean }) {
+  const [pinned, setPinned] = useState(false);
+  return (
+    <Row>
+      <RowGrid composition="fragments">
+        <RowFragment id="selection" place="fold">
+          <Checkbox label="Select session" />
+        </RowFragment>
+        <RowFragment id="identity" place="words">
+          <Button>Open session</Button>
+          <a href="/live">Live conversation</a>
+        </RowFragment>
+        <RowActionFragment
+          id="copy-id"
+          action={{ kind: "copy", id: "copy-id", value: "session-123", what: "session ID" }}
+        />
+        {title && (
+          <RowActionFragment
+            id="copy-title"
+            action={{
+              kind: "copy",
+              id: "copy-title",
+              value: "Review session",
+              what: "session title",
+            }}
+          />
+        )}
+        <RowFragment id="environment" place="context">
+          <a href="/machine">Machine</a>
+          <Button>More roles</Button>
+        </RowFragment>
+        <RowFragment id="liveness" place="status" />
+        <RowFragment id="activity" place="attribution">
+          No activity
+        </RowFragment>
+        <RowFragment id="counts" place="status">
+          <a href="/unread">Unread 2</a>
+        </RowFragment>
+        <RowActionFragment
+          id="pin"
+          action={{
+            kind: "button",
+            id: "pin",
+            label: pinned ? "Unpin" : "Pin",
+            pressed: pinned,
+            onPress: () => setPinned((value) => !value),
+          }}
+        />
+      </RowGrid>
+    </Row>
+  );
+}
+
+test("source-ordered row fragments retain the native control stream and real copy and pin actions", async () => {
+  const user = userEvent.setup();
+  const view = render(<InterleavedRow />);
+  try {
+    const controls = [
+      screen.getByRole("checkbox", { name: "Select session" }),
+      screen.getByRole("button", { name: "Open session" }),
+      screen.getByRole("link", { name: "Live conversation" }),
+      screen.getByRole("button", { name: "Copy session ID session-123" }),
+      screen.getByRole("button", { name: "Copy session title Review session" }),
+      screen.getByRole("link", { name: "Machine" }),
+      screen.getByRole("button", { name: "More roles" }),
+      screen.getByRole("link", { name: "Unread 2" }),
+      screen.getByRole("button", { name: "Pin" }),
+    ];
+    for (const control of controls) {
+      await user.tab();
+      expect(control).toHaveFocus();
+    }
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Unpin" })).toBe(controls[8]);
+    expect(controls[8]).toHaveAttribute("aria-pressed", "true");
+    await user.click(controls[3] as HTMLElement);
+    expect(await navigator.clipboard.readText()).toBe("session-123");
+    await user.click(controls[4] as HTMLElement);
+    expect(await navigator.clipboard.readText()).toBe("Review session");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("removing a conditional copy action preserves the focused pin control and its state", async () => {
+  const user = userEvent.setup();
+  const view = render(<InterleavedRow />);
+  try {
+    const pin = screen.getByRole("button", { name: "Pin" });
+    await user.click(pin);
+    expect(pin).toHaveFocus();
+    expect(pin).toHaveAttribute("aria-pressed", "true");
+    view.rerender(<InterleavedRow title={false} />);
+    expect(screen.getByRole("button", { name: "Unpin" })).toBe(pin);
+    expect(pin).toHaveFocus();
+    expect(pin).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: "Copy session title Review session" })).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+    expect(pin).toHaveAccessibleName("Pin");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("fragmented rows refuse duplicate identities, unowned children and excess place fragments", () => {
+  expect(() =>
+    renderToStaticMarkup(
+      <RowGrid composition="fragments">
+        <RowFragment id="same" place="words">
+          Name
+        </RowFragment>
+        <RowFragment id="same" place="status">
+          Running
+        </RowFragment>
+      </RowGrid>
+    )
+  ).toThrow("duplicate row fragment same");
+  expect(() =>
+    renderToStaticMarkup(
+      <RowGrid composition="fragments">
+        <div>Unowned field</div>
+      </RowGrid>
+    )
+  ).toThrow("only RowFragment and RowActionFragment");
+  expect(() =>
+    renderToStaticMarkup(
+      <RowGrid composition="fragments">
+        <RowFragment id="name" place="words">
+          Name
+        </RowFragment>
+        <RowFragment id="first" place="status" />
+        <RowFragment id="second" place="status" />
+        <RowFragment id="third" place="status" />
+      </RowGrid>
+    )
+  ).toThrow("at most 2 status fragments");
 });

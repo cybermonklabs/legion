@@ -1,7 +1,14 @@
 import { CappedGroup } from "@legion/design/components/CappedGroup";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { StatusPill } from "@legion/design/components/Pill";
-import { Row } from "@legion/design/components/Row";
+import {
+  Row,
+  RowBody,
+  RowGrid,
+  RowMetadata,
+  RowState,
+  RowWords,
+} from "@legion/design/components/Row";
 import {
   card,
   linkHoverText,
@@ -24,10 +31,10 @@ const IssueMap = lazy(() =>
 );
 
 /**
- * The issue's children, one row each, under the map of its tree. A row's groups, in this order:
- * the child (its key and title, which wrap inside the link), its state (the status pill and how
- * much of its subtree is done, one group that does not split), when it was last active, and its
- * links (at most 10, then "+N"). When a line is too narrow, a group moves to the next line whole.
+ * The issue's children, one row each, under the map of its tree. A row's places: the child (its
+ * key and title, which wrap inside the link) in its words, its state (the status pill and how
+ * much of its subtree is done) in its status place, when it was last active in its time place,
+ * and its links (at most 10, then "+N") under them.
  */
 export function ChildrenTab({
   issue,
@@ -51,41 +58,43 @@ export function ChildrenTab({
         {(issue.children ?? []).map((child) => (
           <li className={`rounded-card p-3 ${card}`} key={child.key}>
             <Row>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <Link
-                  className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
-                  to={buildIssuePath({ key: child.key, kind: "issue" })}
-                  {...referenceTriggerProps({ key: child.key, kind: "issue" })}
-                >
-                  {child.key} · {child.title}
-                </Link>
-                <span
-                  className={`flex shrink-0 items-center gap-x-3 type-body whitespace-nowrap ${textSecondaryOnSurface}`}
+              <RowGrid>
+                <RowWords>
+                  <Link
+                    className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+                    to={buildIssuePath({ key: child.key, kind: "issue" })}
+                    {...referenceTriggerProps({ key: child.key, kind: "issue" })}
+                  >
+                    {child.key} · {child.title}
+                  </Link>
+                </RowWords>
+                <RowState
+                  className={`gap-x-3 type-body whitespace-nowrap ${textSecondaryOnSurface}`}
                 >
                   <StatusPill>{statusText(child.status)}</StatusPill>
                   <span>
                     {child.subtree_done}/{child.subtree_total} done
                   </span>
-                </span>
-              </div>
-              <div
-                className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 type-body ${textSecondaryOnSurface}`}
-              >
-                <Timestamp at={child.active_at} />
+                </RowState>
+                <RowMetadata className={`type-body ${textSecondaryOnSurface}`}>
+                  <Timestamp at={child.active_at} ownStop />
+                </RowMetadata>
                 {(child.external_links ?? []).length === 0 ? null : (
-                  <CappedGroup
-                    className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1"
-                    label="links"
-                    name="child-links"
-                  >
-                    {(child.external_links ?? []).map((link) => (
-                      <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-                        <GitHubLink link={link} />
-                      </span>
-                    ))}
-                  </CappedGroup>
+                  <RowBody>
+                    <CappedGroup
+                      className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1"
+                      label="links"
+                      name="child-links"
+                    >
+                      {(child.external_links ?? []).map((link) => (
+                        <span className="flex min-w-0 max-w-full items-center" key={link.url}>
+                          <GitHubLink link={link} />
+                        </span>
+                      ))}
+                    </CappedGroup>
+                  </RowBody>
                 )}
-              </div>
+              </RowGrid>
             </Row>
           </li>
         ))}

@@ -1003,7 +1003,7 @@ test("Approve keeps the focus while its write is out", async () => {
   }
 });
 
-test("clicking the chip opens a popover listing every review", async () => {
+test("opening approval history lists every review with its author, action and instant", async () => {
   const reviews: ArtifactReview[] = [
     {
       actor: { id: "alice", kind: "user" },
@@ -1044,11 +1044,16 @@ test("clicking the chip opens a popover listing every review", async () => {
     await user.click(screen.getByRole("button", { name: "Changes requested" }));
     // The dialog is drawn at once, saying `Loading reviews…`, so its rows are waited for.
     const dialog = await screen.findByRole("dialog", { name: "Reviews" });
-    expect(await within(dialog).findByText(/alice approved v2/)).not.toBeNull();
-    expect(within(dialog).getByText(/bob requested changes on v3/)).not.toBeNull();
-    expect(
-      await within(dialog).findByText((text) => text.includes("Please tighten the intro."))
-    ).not.toBeNull();
+    const rows = await within(dialog).findAllByRole("listitem");
+    expect(rows).toHaveLength(reviews.length);
+    const alice = rows.find((row) => within(row).queryByText("alice") !== null);
+    const bob = rows.find((row) => within(row).queryByText("bob") !== null);
+    if (alice === undefined || bob === undefined) throw new Error("A seeded review is missing");
+    expect(within(alice).getByText(/approved v2/u)).toBeVisible();
+    expect(alice.querySelector("time")).toHaveAttribute("datetime", reviews[0]?.created_at);
+    expect(within(bob).getByText(/requested changes on v3/u)).toBeVisible();
+    expect(bob.querySelector("time")).toHaveAttribute("datetime", reviews[1]?.created_at);
+    expect(within(bob).getByText("Please tighten the intro.")).toBeVisible();
   } finally {
     listArtifactReviews.mockRestore();
     view.unmount();

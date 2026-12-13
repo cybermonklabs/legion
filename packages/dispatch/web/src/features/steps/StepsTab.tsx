@@ -1,5 +1,6 @@
-import { Row, Tooltip } from "@legion/design";
+import { Row, RowBody, RowGrid, RowWords, Tooltip } from "@legion/design";
 import { EmptyState } from "@legion/design/components/EmptyState";
+import { useTooltips } from "@legion/design/components/surface";
 import {
   TableBody,
   TableCell,
@@ -60,7 +61,9 @@ const NONE = "—";
  *  itself (`Nov 16 8:00 AM`) rather than a distance from now, which would make a forty-minute run
  *  and the one after it read alike. The date and the time each stay whole, so a narrow column
  *  puts the time under the date and never splits either; the year shows when it is not this one,
- *  and the whole date and time is available on hover. */
+ *  and the whole date and time is its tooltip, which takes a stop of its own since no control of
+ *  the table holds it. Inside `NoTooltips` the short form stays and takes no stop: the outline's
+ *  history draws the whole date and time as a fact of its own (`RunTimeFact`). */
 const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
 const dayOfAnotherYear = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
@@ -70,13 +73,15 @@ const dayOfAnotherYear = new Intl.DateTimeFormat(undefined, {
 const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 export function Time({ at }: { at: string | null }): ReactNode {
+  const tooltips = useTooltips();
   if (at === null) return NONE;
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return <time>{at}</time>;
   const dayFormat = date.getFullYear() === new Date().getFullYear() ? day : dayOfAnotherYear;
   return (
     <Tooltip content={date.toLocaleString()}>
-      <time dateTime={at}>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the table's cells hold no control, so the whole date and time has no existing focus owner. */}
+      <time dateTime={at} tabIndex={tooltips ? 0 : undefined}>
         <span className="whitespace-nowrap">{dayFormat.format(date)}</span>{" "}
         <span className="whitespace-nowrap">{timeOfDay.format(date)}</span>
       </time>
@@ -148,26 +153,23 @@ function Answered({ text }: { text: string }): ReactNode {
   ));
 }
 
-/** The words and colours of a state a run's result and a planned step share (`ShownState`, built
- *  from the contract's words in steps-model): `running` as a badge, `passed` and `failed` in their
- *  colours, `stopped` in weight alone, and a result this build has no word for in the server's own
- *  word. A state the contract adds fails to compile here until this draws it. */
-function StateLabel({ shown }: { shown: ShownState }): ReactNode {
+function StateLabel({ shown, meta = false }: { shown: ShownState; meta?: boolean }): ReactNode {
+  const weight = meta ? "" : "font-medium";
   switch (shown.state) {
     case "running":
       return (
         <span
-          className={`rounded-control px-2 py-1 type-meta font-medium ${badgeMed.bg} ${badgeMed.text}`}
+          className={`rounded-control px-2 py-1 type-meta ${badgeMed.bg} ${badgeMed.text}`}
         >
           running
         </span>
       );
     case "passed":
-      return <span className={`font-medium ${successText}`}>passed</span>;
+      return <span className={`${weight} ${successText}`}>passed</span>;
     case "failed":
-      return <span className={`font-medium ${dangerText}`}>failed</span>;
+      return <span className={`${weight} ${dangerText}`}>failed</span>;
     case "stopped":
-      return <span className="font-medium">stopped</span>;
+      return <span className={weight}>stopped</span>;
     case "other":
       return shown.result;
   }
@@ -206,7 +208,7 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   if (step.state === "not started") {
     return <span className={textMutedOnSurface}>not started</span>;
   }
-  return <StateLabel shown={step} />;
+  return <StateLabel shown={step} meta />;
 }
 
 /** What a task's line of needs says, above its planned steps here and in Details: `Needs <task>,
@@ -237,26 +239,33 @@ export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
 
-/** One task: the tasks of the plan it needs - nothing for a task that needs none or that the plan
- *  does not hold, and `Needs not recorded` where its plan node recorded none - each step the plan
- *  gives it with where it stands, then its runs, one row each, in the order the server read them.
- *  A task none of whose steps has run says so in place of the table. */
+/** One task: its name in the row's words and, under it, the tasks of the plan it needs - nothing
+ *  for a task that needs none or that the plan does not hold, and `Needs not recorded` where its
+ *  plan node recorded none - then each step the plan gives it with where it stands, then its
+ *  runs, one row each, in the order the server read them. A task none of whose steps has run
+ *  says so in place of the table. */
 function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskRows }): ReactNode {
   const needsLine = taskNeedsLine({ needs, planned });
   return (
     <section aria-label={`Task ${task}`} className="min-w-0 space-y-2">
       <Row>
-        <h2 className={`type-body font-semibold ${textSecondaryOnCanvas}`}>Task {task}</h2>
-        {needsLine === null ? null : (
-          <p className={`type-meta ${textSecondaryOnCanvas}`}>{needsLine}</p>
-        )}
+        <RowGrid>
+          <RowWords>
+            <h2 className={`type-body font-semibold ${textSecondaryOnCanvas}`}>Task {task}</h2>
+          </RowWords>
+          {needsLine === null ? null : (
+            <RowBody>
+              <p className={`type-meta ${textSecondaryOnCanvas}`}>{needsLine}</p>
+            </RowBody>
+          )}
+        </RowGrid>
       </Row>
       {planned.length === 0 ? null : (
         <ol aria-label={plannedStepsName(task)} className="flex flex-wrap gap-2 type-meta">
           {planned.map((step) => (
             <li className={`rounded-control border px-2 py-1 ${card}`} key={step.step}>
               <span className={`tabular-nums ${textMutedOnSurface}`}>{step.step}</span>{" "}
-              <span className={`font-medium ${textPrimaryOnSurface}`}>{step.name}</span>{" "}
+              <span className={textPrimaryOnSurface}>{step.name}</span>{" "}
               <PlannedState step={step} />
             </li>
           ))}
@@ -272,14 +281,16 @@ function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskR
 }
 
 /** The commits the run's task's head was at when the run started and when it ended, each cut to
- *  ten characters and both whole on hover, or the dash for a record that holds none. A line may
- *  break after the `..`, as an agent's id breaks at its hyphens, so the column is no wider than
- *  one commit; each commit stays whole. */
+ *  ten characters and both whole on hover or on a stop of its own, or the dash for a record that
+ *  holds none. A line may break after the `..`, as an agent's id breaks at its hyphens, so the
+ *  column is no wider than one commit; each commit stays whole. */
 function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
+  const tooltips = useTooltips();
   if (commits === null) return NONE;
   return (
     <Tooltip content={`${commits.start ?? NONE}..${commits.end ?? NONE}`}>
-      <span>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the table's cells hold no control, so the whole commits have no existing focus owner. */}
+      <span tabIndex={tooltips ? 0 : undefined}>
         <span className="whitespace-nowrap">
           {commits.start === null ? NONE : shortCommit(commits.start)}..
         </span>
@@ -314,7 +325,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
                 {row.label}
                 {row.fixOf === null ? null : (
                   <span
-                    className={`mt-1 block w-fit rounded-control px-2 py-1 type-meta font-medium ${badgeMed.bg} ${badgeMed.text}`}
+                    className={`mt-1 block w-fit rounded-control px-2 py-1 type-meta ${badgeMed.bg} ${badgeMed.text}`}
                   >
                     Fix of {row.fixOf}
                   </span>

@@ -74,7 +74,7 @@ function renderShownAnswerWrite() {
 }
 
 /** A surface's write whose variables are a string - a document's corrected title, as
- *  `CorrectTitle` makes it - over one app's queue. */
+ *  `useCorrectTitle` makes it - over one app's queue. */
 function renderRenameWrite() {
   return renderOnQueue(() =>
     useKeyedWrite({

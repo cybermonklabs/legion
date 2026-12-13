@@ -75,7 +75,7 @@ export function IssueRow({
         trailing={
           onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
             <Button
-              className={`rounded-control border px-2 py-1 type-meta whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
+              className={`rounded-control border px-2 py-1 type-meta font-normal whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
               held={busy}
               onPress={() => onStartNext(issue.key)}
               variant="secondary"

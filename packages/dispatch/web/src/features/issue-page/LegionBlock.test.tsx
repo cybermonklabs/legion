@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { TooltipsProvider } from "@legion/design/components/surface";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -61,13 +62,15 @@ function answerOf(state: Partial<LegionIssueState> = {}): LegionIssueResponse {
 }
 
 /** The block alone, as Details draws it while it is open. */
-function renderBlock(): void {
+function renderBlock(tooltips = true): void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
   render(
     <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
       <QueryClientProvider client={client}>
-        <LegionBlock issueKey={KEY} />
+        <TooltipsProvider enabled={tooltips}>
+          <LegionBlock issueKey={KEY} />
+        </TooltipsProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -262,4 +265,78 @@ test("a delta of the live view changes the words", async () => {
     "tester in a turn",
   ]);
   expect(legionSubscribes(socket), "the delta subscribed the view again").toBe(1);
+});
+
+test("tooltip-free Legion full times follow the current phase and read without retaining absent instants", async () => {
+  renderBlock(false);
+  const { socket, sub } = await subscribed();
+  act(() => socket.receive(snapshotFrame(sub, answerOf())));
+  const region = await screen.findByRole("region", { name: LEGION.heading });
+  const initialPhase = new Date(IMPLEMENTING.phase_since ?? "").toLocaleString();
+  const initialRead = new Date("2026-11-20T20:22:00Z").toLocaleString();
+  for (const words of [initialPhase, initialRead]) {
+    const fact = within(region).getByText(words, { exact: true, selector: "time" });
+    expect(fact).toBeVisible();
+    expect(fact).not.toHaveAttribute("tabindex");
+  }
+  const nextPhaseAt = "2026-11-21T08:14:37Z";
+  const nextReadAt = "2026-11-21T08:19:43Z";
+  const nextPhase = new Date(nextPhaseAt).toLocaleString();
+  const nextRead = new Date(nextReadAt).toLocaleString();
+  act(() =>
+    socket.receive({
+      type: "delta",
+      sub,
+      seq: "2",
+      changed_at: null,
+      counts: {},
+      items: {},
+      maps: {},
+      revs: { fields: { state: "2", read: "2" } },
+      set: {
+        state: {
+          ...IMPLEMENTING,
+          phase: "testing",
+          phase_since: nextPhaseAt,
+          phase_start_seen: false,
+        },
+        read: { at: nextReadAt, ok: false, error: "read refused" },
+      },
+    })
+  );
+  await waitFor(() => {
+    expect(within(region).queryByText(initialPhase, { exact: true, selector: "time" })).toBeNull();
+    expect(within(region).queryByText(initialRead, { exact: true, selector: "time" })).toBeNull();
+    expect(within(region).getByText(nextPhase, { exact: true, selector: "time" })).toBeVisible();
+    expect(within(region).getByText(nextRead, { exact: true, selector: "time" })).toBeVisible();
+  });
+  expect(region.querySelector('[data-legion-line="phase"]')).toHaveTextContent(LEGION.since_before);
+  expect(region.querySelector('[data-legion-line="read"]')).toHaveTextContent(
+    LEGION.read_failed.before
+  );
+  expect(region.querySelector('[data-legion-line="read"]')).toHaveTextContent(
+    LEGION.read_failed.after
+  );
+  expect(within(region).queryByRole("tooltip")).toBeNull();
+  act(() =>
+    socket.receive({
+      type: "delta",
+      sub,
+      seq: "3",
+      changed_at: null,
+      counts: {},
+      items: {},
+      maps: {},
+      revs: { fields: { state: "3", read: "3" } },
+      set: {
+        state: { ...IMPLEMENTING, phase_since: null },
+        read: null,
+      },
+    })
+  );
+  await waitFor(() => {
+    expect(within(region).queryByText(nextPhase, { exact: true, selector: "time" })).toBeNull();
+    expect(within(region).queryByText(nextRead, { exact: true, selector: "time" })).toBeNull();
+    expect(region.querySelector('[data-legion-line="read"]')).toBeNull();
+  });
 });

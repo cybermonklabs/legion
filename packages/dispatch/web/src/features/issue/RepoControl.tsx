@@ -110,8 +110,8 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
   },
 };
 
-/** What clearing the issue's own repository does: the clear control's `title`, and inside
- *  `NoTooltips`, where no control carries a `title`, that control's description. */
+/** What clearing the issue's own repository does: inside `NoTooltips`, where the box alone is
+ *  drawn (`RepoControl`), the clear control's description. */
 const CLEAR_EXPLAINS = "Clear it, and the issue inherits a repository again";
 
 /** Inside `NoTooltips`, the new issue page's colours for the box, its clear control and the text a
@@ -268,7 +268,6 @@ function RepositoryList({
   repo: string | null;
   resolvedRepo: string | null;
 }): ReactNode {
-  const descriptionId = useId();
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
   // A name that is no `owner/name` is refused in the open list alone, which Details cannot be
@@ -360,7 +359,7 @@ function RepositoryList({
           searchLabel="Search repositories"
           searchPlaceholder="owner/name"
           triggerClassName={badgeSelectPageTrigger}
-          triggerDescribedBy={descriptionId}
+          triggerDescription={description}
           triggerTitle={title}
           value={value}
         >
@@ -370,9 +369,6 @@ function RepositoryList({
             </span>
           </Tooltip>
         </MultiSelect>
-        <span className="sr-only" id={descriptionId}>
-          {description}
-        </span>
       </span>
       {failure === null ? null : (
         <QueryError
@@ -503,7 +499,6 @@ function RepositoryBox({
   /** The host's failure line, drawn only while the write stands failed; its context holds data. */
   children?: ReactNode;
 }): ReactNode {
-  const tooltips = useTooltips();
   const page = usePageWords();
   const inDetails = page !== null && inRow;
   /** What the reader has typed since the box was last written, left or restored; null while the
@@ -699,7 +694,7 @@ function RepositoryBox({
               variant="ghost"
               aria-describedby={descriptionId}
               aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-              className={`min-h-11 min-w-0 max-w-full rounded-control text-left font-mono type-meta [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
+              className={`min-h-11 min-w-0 max-w-full rounded-control text-left font-mono type-meta font-normal [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
               disabled={disabled}
               ref={textControl}
               type="button"
@@ -765,51 +760,49 @@ function RepositoryBox({
                 value={draft ?? repo ?? ""}
               />
               {repo === null ? null : (
-                <Tooltip content={tooltips ? CLEAR_EXPLAINS : undefined}>
-                  <Button
-                    variant="ghost"
-                    aria-describedby={page === null ? undefined : clearDescriptionId}
-                    aria-label={`Clear the repository of ${issueKey}`}
-                    className={`${layout.clear} items-center justify-center rounded-control type-body outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
-                    disabled={disabled}
-                    // A move back into the box, or a blur while the document has no focus,
-                    // leaves the editor drawn; leaving its place gives the row back to the text.
-                    onBlur={
-                      page === null
-                        ? undefined
-                        : (event) => {
-                            if (
-                              document.hasFocus() &&
-                              place.current?.contains(event.relatedTarget) !== true
-                            ) {
-                              focusHeld.current = false;
-                              setOpened(false);
-                            }
+                <Button
+                  variant="ghost"
+                  aria-describedby={page === null ? undefined : clearDescriptionId}
+                  aria-label={`Clear the repository of ${issueKey}`}
+                  className={`${layout.clear} items-center justify-center rounded-control type-body outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
+                  disabled={disabled}
+                  // A move back into the box, or a blur while the document has no focus,
+                  // leaves the editor drawn; leaving its place gives the row back to the text.
+                  onBlur={
+                    page === null
+                      ? undefined
+                      : (event) => {
+                          if (
+                            document.hasFocus() &&
+                            place.current?.contains(event.relatedTarget) !== true
+                          ) {
+                            focusHeld.current = false;
+                            setOpened(false);
                           }
+                        }
+                  }
+                  onClick={() => {
+                    // Keep focus in the box while the write removes this clear control.
+                    if (page !== null) {
+                      box.current?.focus();
                     }
-                    onClick={() => {
-                      // Keep focus in the box while the write removes this clear control.
-                      if (page !== null) {
-                        box.current?.focus();
-                      }
-                      restore();
-                      write.submit(null);
-                      setOpened(false);
-                    }}
-                    onFocus={
-                      page === null
-                        ? undefined
-                        : () => {
-                            focusHeld.current = true;
-                          }
-                    }
-                    // Blurring the box would write the draft the reader is clearing.
-                    onMouseDown={(event) => event.preventDefault()}
-                    type="button"
-                  >
-                    <span aria-hidden="true">×</span>
-                  </Button>
-                </Tooltip>
+                    restore();
+                    write.submit(null);
+                    setOpened(false);
+                  }}
+                  onFocus={
+                    page === null
+                      ? undefined
+                      : () => {
+                          focusHeld.current = true;
+                        }
+                  }
+                  // Blurring the box would write the draft the reader is clearing.
+                  onMouseDown={(event) => event.preventDefault()}
+                  type="button"
+                >
+                  <span aria-hidden="true">×</span>
+                </Button>
               )}
               <datalist id={suggestionsId}>
                 {defaultRepo === undefined ? null : <option value={defaultRepo} />}

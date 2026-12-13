@@ -5,6 +5,7 @@ import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/re
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
@@ -708,14 +709,20 @@ test("a retired build leaves a hidden page whose create dialog holds a typed tit
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const user = userEvent.setup();
   window.sessionStorage.clear();
+  function CreateIssueHarness() {
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <CreateIssueDialog
+        createIssue={() => new Promise(() => undefined)}
+        onClose={() => setOpen(false)}
+      />
+    ) : null;
+  }
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <CreateIssueDialog
-            createIssue={() => new Promise(() => undefined)}
-            onClose={() => undefined}
-          />
+          <CreateIssueHarness />
           <DeploymentResilience />
         </KeymapProvider>
       </QueryClientProvider>
@@ -729,6 +736,11 @@ test("a retired build leaves a hidden page whose create dialog holds a typed tit
     expect(reload).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Ship the widgets");
+    setPageHidden(false);
+    await user.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+    expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Ship the widgets");
+    expect(reload).not.toHaveBeenCalled();
   } finally {
     restorePageVisibility();
     view.unmount();

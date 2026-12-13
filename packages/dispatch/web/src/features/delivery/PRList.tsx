@@ -6,6 +6,7 @@ import {
   type RowNoun,
   useDataTable,
 } from "@legion/design/components/DataTable";
+import { useTooltips } from "@legion/design/components/surface";
 import { type LayoutColumns, useTableLayout } from "@legion/design/components/table-layout";
 import { useKeymapScope } from "@legion/design/shell/keymap";
 import { watchFocusLeaving } from "@legion/design/shell/roving";
@@ -325,6 +326,9 @@ interface PRCellInputs {
  * values, and each cell reads what the page holds now at the moment it draws.
  */
 function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
+  const tooltips = useTooltips();
+  const tooltipAccess = useRef(tooltips);
+  tooltipAccess.current = tooltips;
   const live = useRef(inputs);
   live.current = inputs;
   return useMemo(() => {
@@ -349,7 +353,10 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
         cell: ({ row }) =>
           row.original.mergedMs === undefined ? null : (
             <Tooltip content={new Date(row.original.mergedMs).toLocaleString()}>
-              <span>{dateTime.format(row.original.mergedMs)}</span>
+              {/* biome-ignore lint/a11y/noNoninteractiveTabindex: this cell's complete date has no independent existing focus owner. */}
+              <span tabIndex={tooltipAccess.current ? 0 : undefined}>
+                {dateTime.format(row.original.mergedMs)}
+              </span>
             </Tooltip>
           ),
       },
@@ -373,13 +380,15 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
       title: {
         accessorFn: (row) => row.pr.title,
         sortingFn: byText,
-        // Plain text, as the list drew it before the shared table, and what `o`
-        // and Enter press for the row in hand: the core's keymap clicks `PR_OPEN_ATTRIBUTE`. It
-        // is no control and no stop for the focus; the press goes up to the row's own, which
-        // opens the details as a pointer press anywhere on the row does.
+        // `o` and row Enter click this marker; the event reaches the row's details handler.
         cell: ({ row }) => (
           <Tooltip content={row.original.pr.title}>
-            <span className="truncate" data-pr-open="">
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the value needs a tooltip stop, not a second row-opening control. */}
+            <span
+              className="truncate"
+              data-pr-open=""
+              tabIndex={tooltipAccess.current && row.original.pr.title.trim() ? 0 : undefined}
+            >
               {row.original.pr.title}
             </span>
           </Tooltip>
@@ -403,8 +412,10 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
         sortUndefined: "last",
         cell: ({ row }) => (
           <Tooltip content={row.original.parentAgentLabel}>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the full parent-agent label has no independent existing focus owner. */}
             <span
               className={`truncate ${row.original.parentAgentSort === undefined ? textMutedOnSurface : ""}`}
+              tabIndex={tooltipAccess.current ? 0 : undefined}
             >
               {row.original.parentAgentLabel}
             </span>
@@ -441,7 +452,10 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
         cell: ({ row }) =>
           row.original.leadTimeMinutes === undefined ? null : (
             <Tooltip content="Merge to production">
-              <span className="tabular-nums">{formatMinutes(row.original.leadTimeMinutes)}</span>
+              {/* biome-ignore lint/a11y/noNoninteractiveTabindex: this value's explanation is independent of the row's other tooltips. */}
+              <span className="tabular-nums" tabIndex={tooltipAccess.current ? 0 : undefined}>
+                {formatMinutes(row.original.leadTimeMinutes)}
+              </span>
             </Tooltip>
           ),
       },

@@ -1,4 +1,5 @@
 import { Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { dangerText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useState } from "react";
@@ -21,6 +22,7 @@ export function SourceFreshness({
   freshness: DeliveryFreshness;
   readAtMs: number;
 }): ReactNode {
+  const tooltips = useTooltips();
   const live = useLiveSocketState();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -45,10 +47,12 @@ export function SourceFreshness({
           // past the column, and a phone, whose layout follows its widest content, widens and
           // scrolls the whole page under the reader rather than clipping it (INFRA-1260).
           <Tooltip content={row.detail} key={row.name}>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: each source's complete freshness details need their own keyboard route. */}
             <span
               className={`flex max-w-xl min-w-0 items-center gap-1 ${row.red ? dangerText : textMutedOnCanvas}`}
               data-red={row.red}
               data-source={row.name}
+              tabIndex={tooltips && row.detail.trim() !== "" ? 0 : undefined}
             >
               <span
                 aria-hidden="true"

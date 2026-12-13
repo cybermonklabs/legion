@@ -36,5 +36,5 @@ export function approvalPillClassName(
   size: "compact" | "default" = "default"
 ): string {
   const height = size === "compact" ? "min-h-6 py-0 leading-[18px]" : "py-1";
-  return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center type-meta font-medium [overflow-wrap:anywhere] ${approvalPill[approvalTone(state)]}`;
+  return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center type-meta font-normal [overflow-wrap:anywhere] ${approvalPill[approvalTone(state)]}`;
 }

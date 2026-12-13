@@ -1,9 +1,9 @@
-import { Button, Row, rowIndentPx } from "@legion/design";
+import { Button, Row, RowGrid, RowMetadata, rowIndentPx } from "@legion/design";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
-import type { CSSProperties, ReactNode, Ref } from "react";
+import { type CSSProperties, type ReactNode, type Ref, useId } from "react";
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { postDeletion } from "../../refs/post-marks";
-import { Timestamp } from "../../refs/Timestamp";
+import { Timestamp, TimestampFact } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
 import { QuotableText } from "../../threads/SelectedWordsBar";
@@ -78,6 +78,7 @@ export function RecordEntry({
   readonly onReply: () => void;
   readonly post: CommentWithTrees | MessageWithTrees;
 }): ReactNode {
+  const timeFactId = useId();
   const deleted = postDeletion(post);
   return (
     <li
@@ -89,12 +90,20 @@ export function RecordEntry({
       tabIndex={focusRef === undefined ? undefined : -1}
     >
       <Row>
-        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta text-text-muted">
-          <span className="font-medium text-text-muted [overflow-wrap:anywhere]" {...authorText}>
-            {author}
-          </span>
-          <Timestamp at={post.created_at} />
-        </p>
+        <RowGrid>
+          <RowMetadata>
+            <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 type-meta text-text-muted">
+              <span
+                className="text-text-muted [overflow-wrap:anywhere]"
+                {...authorText}
+              >
+                {author}
+              </span>
+              <Timestamp at={post.created_at} describedBy={timeFactId} />
+            </p>
+          </RowMetadata>
+          <TimestampFact at={post.created_at} id={timeFactId} />
+        </RowGrid>
       </Row>
       {deleted !== null ? (
         <DeletedLine deleted={deleted} />

@@ -381,35 +381,40 @@ export function DeploymentResilience(): ReactNode {
     return () => window.removeEventListener("focus", checkForUpdate);
   }, []);
 
-  if (!updateAvailable) {
-    return null;
-  }
-
   return (
     <section
-      aria-label="A new version is available"
-      className={`design-foot-banner fixed right-4 left-4 z-notice mx-auto flex max-w-md items-center justify-between gap-3 rounded-card border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+      aria-label={updateAvailable ? "A new version is available" : undefined}
+      aria-live="polite"
+      className={
+        updateAvailable
+          ? `design-foot-banner fixed right-4 left-4 z-notice mx-auto flex max-w-md items-center justify-between gap-3 rounded-card border p-3 shadow-lg ${surfaceBg} ${borderStrong}`
+          : undefined
+      }
       ref={bannerRef}
-      role="status"
+      role={updateAvailable ? "status" : undefined}
     >
-      <p className={`type-body ${textSecondaryOnSurface}`}>
-        A new version is available - Reload to receive all updates
-      </p>
-      <div className="flex shrink-0 items-center gap-2">
-        <Button onClick={() => window.location.reload()} variant="primary">
-          Reload
-        </Button>
-        <Button
-          aria-label="Dismiss update notice"
-          onClick={() => {
-            dismissed.current = true;
-            setUpdateAvailable(false);
-          }}
-          variant="ghost"
-        >
-          Dismiss
-        </Button>
-      </div>
+      {updateAvailable ? (
+        <>
+          <p className={`type-body ${textSecondaryOnSurface}`}>
+            A new version is available - Reload to receive all updates
+          </p>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button onClick={() => window.location.reload()} variant="primary">
+              Reload
+            </Button>
+            <Button
+              aria-label="Dismiss update notice"
+              onClick={() => {
+                dismissed.current = true;
+                setUpdateAvailable(false);
+              }}
+              variant="ghost"
+            >
+              Dismiss
+            </Button>
+          </div>
+        </>
+      ) : null}
     </section>
   );
 }

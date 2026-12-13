@@ -1,5 +1,6 @@
 import { Button, Tooltip } from "@legion/design";
 import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
+import { useTooltips } from "@legion/design/components/surface";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   focusVisibleRing,
@@ -169,6 +170,7 @@ const PHONE_COUNTS = (
 ).map(([column, field]) => ({ column, field, header: PRIORITY_COLUMNS_BY_ID.get(column)?.header }));
 
 function TitleCell({ item }: { item: PriorityItem }) {
+  const tooltips = useTooltips();
   const actions = useRowActions();
   const open = actions.openId === item.priority.id;
   const {
@@ -222,10 +224,12 @@ function TitleCell({ item }: { item: PriorityItem }) {
         >
           {(excerpt) =>
             excerpt === undefined || excerpt === "" ? null : (
-              // Muted, in at most two lines that end in '…' where it runs on; the whole excerpt
-              // is its tooltip, and the open row shows the whole description in its editor.
               <Tooltip content={excerpt}>
-                <p className={`line-clamp-2 break-words type-meta ${textMutedOnCanvas}`}>
+                <p
+                  className={`line-clamp-2 break-words type-meta ${textMutedOnCanvas}`}
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: the row's timestamps need separate owners, so the excerpt keeps its own tooltip route.
+                  tabIndex={tooltips && excerpt.trim() !== "" ? 0 : undefined}
+                >
                   {excerpt}
                 </p>
               </Tooltip>
@@ -272,7 +276,7 @@ function NewestEvent({ at }: { at: string | null }) {
   return at === null ? (
     <span className={`type-meta ${textMutedOnCanvas}`}>{NEVER_MOVED}</span>
   ) : (
-    <Timestamp at={at} className={`type-meta ${textMutedOnCanvas}`} />
+    <Timestamp at={at} className={`type-meta ${textMutedOnCanvas}`} ownStop />
   );
 }
 

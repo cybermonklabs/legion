@@ -185,7 +185,7 @@ export function ProjectsSection(): ReactNode {
                       />
                     </TableCell>
                     <TableCell tone="muted">
-                      <Timestamp at={candidate.created_at} />
+                      <Timestamp at={candidate.created_at} ownStop />
                     </TableCell>
                   </TableRow>
                 ))

@@ -318,7 +318,7 @@ export function IssuePriorityLine({
     >
       {page === null ? (
         <span
-          className={`inline-flex size-5.5 items-center justify-center rounded-control border type-meta font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonGroupHoverBorder} ${secondaryButtonGroupDisabledText}`}
+          className={`inline-flex size-5.5 items-center justify-center rounded-control border type-meta ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonGroupHoverBorder} ${secondaryButtonGroupDisabledText}`}
         >
           +
         </span>

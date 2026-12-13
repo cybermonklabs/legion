@@ -45,7 +45,7 @@ import {
 } from "./issues-table-model";
 
 /** The type of a status segment, with its name or with its count alone. */
-const SEGMENT_TYPE = "type-meta font-medium whitespace-nowrap";
+const SEGMENT_TYPE = "type-meta font-normal whitespace-nowrap";
 
 /** What sets a status segment's width with its name, which the bar's hidden copy of its segments
  *  draws them with too (`IssueTableStatus`), so the copy is as wide as the segments it stands

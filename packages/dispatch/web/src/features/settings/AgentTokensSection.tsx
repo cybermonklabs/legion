@@ -430,13 +430,13 @@ export function AgentTokensSection(): ReactNode {
                       {`dsp_${token.prefix}…`}
                     </TableCell>
                     <TableCell tone="secondary">
-                      <Timestamp at={token.created_at} />
+                      <Timestamp at={token.created_at} ownStop />
                     </TableCell>
                     <TableCell tone="secondary">
                       {token.last_used_at === null ? (
                         "Never used"
                       ) : (
-                        <Timestamp at={token.last_used_at} />
+                        <Timestamp at={token.last_used_at} ownStop />
                       )}
                     </TableCell>
                     <TableCell>

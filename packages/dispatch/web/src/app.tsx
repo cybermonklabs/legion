@@ -1043,8 +1043,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             1rem from each side of the screen and is at most 28rem wide, against the right side.
             Only what it shows takes the pointer. A socket Dispatch refuses carries no status the
             page can read, so nothing in the pill is terminal: once reconnecting has gone on for
-            two minutes it offers a reload, and the page keeps trying underneath. */}
+            two minutes it offers a reload, and the page keeps trying underneath.
+            The modal library samples live-region branches on open; this host must already exist.
+            Each message owns its announcement. */}
         <div
+          aria-live="off"
           className="design-foot-status pointer-events-none fixed right-4 left-4 z-notice ml-auto flex max-w-md flex-col items-end gap-2 *:pointer-events-auto"
           ref={statusCornerRef}
         >
@@ -1053,7 +1056,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           {connection === "stuck" ? (
             <p
               aria-live="polite"
-              className={`flex items-center gap-2 rounded-full border px-3 py-1 type-meta font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
+              className={`flex items-center gap-2 rounded-full border px-3 py-1 type-meta shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
               data-testid="connection-pill"
             >
               Live updates are not reaching this page
@@ -1064,7 +1067,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           ) : connection === "reconnecting" ? (
             <p
               aria-live="polite"
-              className={`rounded-full border px-3 py-1 type-meta font-medium shadow-lg ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
+              className={`rounded-full border px-3 py-1 type-meta shadow-lg ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
               data-testid="connection-pill"
             >
               Reconnecting…

@@ -10,6 +10,7 @@
 
 import { Tooltip } from "@legion/design";
 import { DisclosureToggle } from "@legion/design/components/DisclosureToggle";
+import { useTooltips } from "@legion/design/components/surface";
 import {
   TableBody,
   TableCell,
@@ -118,6 +119,7 @@ function DefinitionCard(props: { title: string; value: string; children: ReactNo
  *  behind the "Definitions & alternatives" fold, so the timeline keeps the bulk of the page.
  *  `data` is undefined while the read is pending, when the cards show their frame. */
 export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undefined }): ReactNode {
+  const tooltips = useTooltips();
   const [open, setOpen] = useState(false);
   const show = (format: (response: DeliveryMeasuresResponse) => string): string =>
     data === undefined ? PENDING : format(data);
@@ -357,7 +359,8 @@ export function MeasuresPanel({ data }: { data: DeliveryMeasuresResponse | undef
                     .map((issue) => issue.key)
                     .join(", ")}
                 >
-                  <span className={textMutedOnSurface}>
+                  {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the remaining issue keys have no link or existing focus owner. */}
+                  <span className={textMutedOnSurface} tabIndex={tooltips ? 0 : undefined}>
                     +{(data.unowned_p0 ?? []).length - UNOWNED_P0_SHOWN} more
                   </span>
                 </Tooltip>

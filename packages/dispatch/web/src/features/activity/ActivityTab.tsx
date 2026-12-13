@@ -1,17 +1,19 @@
-import { Button, Row, Tooltip } from "@legion/design";
+import { Button, Row, RowActions, RowGrid, RowMetadata, RowWords, Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { dangerText, linkText } from "@legion/design/theme/shell-classes";
 import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useRef } from "react";
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
-import { PinButton } from "../../components/PinButton";
+import { PinIcon } from "../../components/PinButton";
 import { newDividerLine } from "../../theme/classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { isSessionActor, sessionIdTooltip } from "../refs/SessionName";
 import { Timestamp } from "../refs/Timestamp";
 import { ActivityLine } from "./ActivityLine";
 import { buildActivityItems, dateKey } from "./activity-model";
@@ -53,6 +55,16 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   // Each row's author is an `AgentName`, which reads the agent registry itself; the text form
   // here names the author in the row's `title` from what that read has cached.
   const agentText = useAgentText();
+  const tooltips = useTooltips();
+  const authorOwners = useRef(new Map<string, { current: HTMLElement | null }>());
+  const authorOwner = (id: string) => {
+    let owner = authorOwners.current.get(id);
+    if (owner === undefined) {
+      owner = { current: null };
+      authorOwners.current.set(id, owner);
+    }
+    return owner;
+  };
   // The day the reader is in, recomputed every render so a midnight rollover moves the `Today`
   // label; the model itself is rebuilt only when one of its inputs changes, since building it
   // copies, sorts, describes and re-walks the whole history.
@@ -115,43 +127,74 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
 
           const author = agentText.label(item.author);
           const pinned = isPinnedEvent(issueState.dismissed ?? [], item.event.id);
+          const pinLabel = pinned ? "Unpin" : "Pin";
+          // An untitled session's link has its own full-id tooltip; it cannot own this one too.
+          const authorStop =
+            tooltips &&
+            author.trim() !== "" &&
+            (!isSessionActor(item.author) ||
+              sessionIdTooltip(
+                agentText.sessionText(item.author.id, item.author.origin?.session_title),
+                item.author.id
+              ) !== undefined);
           return (
             <li
-              className={`flex flex-wrap items-baseline gap-x-2 px-2 type-meta ${textMutedOnCanvas}`}
+              className={`px-2 type-meta ${textMutedOnCanvas}`}
               data-event-seq={item.seq}
               key={item.id}
             >
-              {/* Who and when are one group that never breaks, so the time never wraps alone to
-                  the start of the next row when the author takes most of the line. The author
-                  truncates inside it, with the full label on hover - a live session title can
-                  be a whole sentence - and only the description wraps, with a floor so it
-                  wraps as prose rather than one word per line. */}
-              <Row
-                sizing="content"
-                className="flex max-w-full min-w-0 shrink-0 items-baseline gap-x-2 whitespace-nowrap"
-              >
-                <Tooltip content={author} keepTrigger>
-                  <span className="min-w-0 truncate font-medium">
-                    <AgentName actor={item.author} inline />
-                  </span>
-                </Tooltip>
-                <span aria-hidden="true">·</span>
-                <Timestamp at={item.at} />
+              <Row>
+                <RowGrid>
+                  {/* Who and when are one group that never breaks, so the time never wraps
+                      alone when the author takes most of the line. The author truncates inside
+                      it, with the full label on hover - a live session title can be a whole
+                      sentence. */}
+                  <RowMetadata>
+                    <span className="flex max-w-full min-w-0 items-baseline gap-x-2 whitespace-nowrap">
+                      <Tooltip content={author} keepTrigger keyboardOwner={authorOwner(item.id)}>
+                        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: plain authors have no control, and an untitled session's link already owns its full-id tooltip. */}
+                        <span
+                          className="min-w-0 truncate font-medium"
+                          ref={(node) => {
+                            authorOwner(item.id).current = authorStop
+                              ? node
+                              : (node?.querySelector<HTMLElement>(
+                                  "[data-agent-name]:not([data-agent-fallback]) a[href]"
+                                ) ?? null);
+                          }}
+                          tabIndex={authorStop ? 0 : undefined}
+                        >
+                          <AgentName actor={item.author} inline />
+                        </span>
+                      </Tooltip>
+                      <span aria-hidden="true">·</span>
+                      <Timestamp at={item.at} ownStop />
+                    </span>
+                  </RowMetadata>
+                  <RowWords className="break-words">
+                    <ActivityLine
+                      description={item.description}
+                      event={item.event}
+                      issueKey={issueKey}
+                      oneLine
+                    />
+                  </RowWords>
+                  <RowActions>
+                    <Tooltip content={pinLabel}>
+                      <Button
+                        aria-label={pinLabel}
+                        aria-pressed={pinned}
+                        className="flex min-h-[var(--size-touch-target)] min-w-[var(--size-touch-target)] shrink-0 items-center justify-center rounded-control"
+                        iconOnly
+                        onPress={() => togglePin(item.event.id)}
+                        variant={pinned ? "primary" : "ghost"}
+                      >
+                        <PinIcon pinned={pinned} />
+                      </Button>
+                    </Tooltip>
+                  </RowActions>
+                </RowGrid>
               </Row>
-              <span className="min-w-48 flex-1 break-words">
-                <ActivityLine
-                  description={item.description}
-                  event={item.event}
-                  issueKey={issueKey}
-                  oneLine
-                />
-              </span>
-              <PinButton
-                label={pinned ? "Unpin" : "Pin"}
-                onClick={() => togglePin(item.event.id)}
-                pinned={pinned}
-                quiet
-              />
             </li>
           );
         })}

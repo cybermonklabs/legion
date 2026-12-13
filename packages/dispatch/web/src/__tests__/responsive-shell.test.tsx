@@ -507,8 +507,9 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   const reviewer = await within(sheet).findByRole("link", { name: "Reviewer" });
   expect(reviewer.closest("li")).toHaveAttribute("data-view-state", "asleep");
   await user.click(within(sheet).getByRole("button", { name: "Close Planner" }));
+  // The sheet is modal, so the panes behind it are out of the accessibility tree while it is open.
   await waitFor(() =>
-    expect(screen.getByRole("region", { name: "Left pane" })).toHaveAttribute(
+    expect(screen.getByRole("region", { hidden: true, name: "Left pane" })).toHaveAttribute(
       "data-session-id",
       "reviewer-session"
     )

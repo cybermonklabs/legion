@@ -214,7 +214,11 @@ export function ArchitectureSourcesSection(): ReactNode {
                           {source.last_sync_at !== null ? (
                             <>
                               {" "}
-                              <Timestamp at={source.last_sync_at} className={textMutedOnSurface} />
+                              <Timestamp
+                                at={source.last_sync_at}
+                                className={textMutedOnSurface}
+                                ownStop
+                              />
                             </>
                           ) : null}
                         </>

@@ -1,6 +1,6 @@
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { LabelPill } from "@legion/design/components/Pill";
-import { Row } from "@legion/design/components/Row";
+import { Row, RowGrid, RowMetadata, RowState, RowWords } from "@legion/design/components/Row";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -63,43 +63,49 @@ export function BroadcastsPage(): ReactNode {
         <ul className="space-y-3">
           {broadcasts.data.map((sent) => (
             <li className={`rounded-card border ${card} ${borderDefault}`} key={sent.id}>
-              <Row sizing="content">
-                {/* The sender is drawn by `AgentName`, whose name links to its live conversation,
-                    so it sits above the row's link rather than inside it: one link never holds
-                    another. A long name wraps rather than widening the row. */}
-                <p className={`min-w-0 break-words px-3 pt-3 type-meta ${textMutedOnCanvas}`}>
-                  <AgentName actor={sent.author} />
-                </p>
-                {/* Below 1280 px, where a pointer of the device is coarse, the unlayered touch
-                    rule in `styles.css` makes the link `inline-flex` with centred items, overriding
-                    `block` and `items-*`. The row stacks its two lines explicitly and each
-                    stretches to the row's width. */}
-                <ReferenceHostIs host="control">
-                  <Link
-                    className="flex w-full flex-col px-3 pt-1 pb-3"
-                    to={`/agents/broadcasts/${sent.id}`}
+              <Row>
+                <RowGrid className="p-3">
+                  <RowMetadata
+                    className={`relative order-last pointer-events-none type-meta ${textMutedOnCanvas}`}
                   >
-                    <p
-                      className={`flex flex-wrap items-center gap-2 self-stretch type-meta ${textMutedOnCanvas}`}
-                    >
+                    <span className="pointer-events-auto">
+                      <AgentName actor={sent.author} />
+                    </span>
+                    <span id={`broadcast-${sent.id}-mode`}>
                       <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
-                      <Timestamp at={sent.created_at} />
-                      <span>
-                        {sent.replies} of {sent.recipients} answered
-                      </span>
-                    </p>
-                    {/* No `source`: why a broadcast is no record is the reading list's
-                        `broadcasts-list-body` (`DISPATCH_READING_SURFACES`). */}
-                    <MarkdownPreview
-                      className={`mt-1 self-stretch type-body ${textPrimaryOnCanvas}`}
-                      fullTitle
-                      lines={1}
-                      markdown={sent.body}
-                      surface="broadcasts-list-body"
-                      tree={sent.body_tree}
-                    />
-                  </Link>
-                </ReferenceHostIs>
+                    </span>
+                    <span id={`broadcast-${sent.id}-time`}>
+                      <Timestamp at={sent.created_at} className="pointer-events-auto" ownStop />
+                    </span>
+                  </RowMetadata>
+                  <RowState className={`pointer-events-none type-meta ${textMutedOnCanvas}`}>
+                    <span id={`broadcast-${sent.id}-answered`}>
+                      {sent.replies} of {sent.recipients} answered
+                    </span>
+                  </RowState>
+                  {/* Isolation and grid paint order keep the independent sender above the hit area. */}
+                  <RowWords className="isolate">
+                    <ReferenceHostIs host="control">
+                      <Link
+                        aria-labelledby={`broadcast-${sent.id}-mode broadcast-${sent.id}-time broadcast-${sent.id}-answered broadcast-${sent.id}-body`}
+                        className="block min-w-0 after:absolute after:inset-0 after:content-['']"
+                        to={`/agents/broadcasts/${sent.id}`}
+                      >
+                        {/* A broadcast has no record of its own for reference resolution. */}
+                        <span id={`broadcast-${sent.id}-body`}>
+                          <MarkdownPreview
+                            className={`type-body ${textPrimaryOnCanvas}`}
+                            fullTitle
+                            lines={1}
+                            markdown={sent.body}
+                            surface="broadcasts-list-body"
+                            tree={sent.body_tree}
+                          />
+                        </span>
+                      </Link>
+                    </ReferenceHostIs>
+                  </RowWords>
+                </RowGrid>
               </Row>
             </li>
           ))}

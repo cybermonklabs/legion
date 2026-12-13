@@ -330,7 +330,7 @@ export function ContentsList({
         </h2>
         <Button
           aria-pressed={focusBranch}
-          className="shrink-0 rounded-full type-meta aria-pressed:border-accent aria-pressed:text-accent"
+          className="shrink-0 rounded-full type-meta font-normal aria-pressed:border-accent aria-pressed:text-accent"
           onClick={() => onFocusBranch(current)}
           type="button"
           {...pageChrome}

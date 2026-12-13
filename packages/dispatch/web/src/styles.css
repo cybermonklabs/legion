@@ -51,7 +51,7 @@
   --color-status-done: var(--color-sky-950);
   --color-status-ink: var(--color-sky-950);
 
-  --color-details-scrim: rgb(28 25 23 / 0.25); /* fixed Details scrim at 25% alpha */
+  --color-details-scrim: rgb(28 25 23 / 0.25); /* sheet-text-light at 25% alpha */
   --color-selection-bar-tint: rgb(255 255 255 / 0.12); /* pure-white at 12% alpha */
   --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
 

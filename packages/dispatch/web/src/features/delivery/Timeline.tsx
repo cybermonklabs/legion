@@ -1,4 +1,5 @@
 import { Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useColorTokens } from "@legion/design/theme/color-tokens";
 import { borderDefault, surfaceBg } from "@legion/design/theme/shell-classes";
@@ -126,6 +127,7 @@ export function Timeline({
   onSelect,
   onBrush,
 }: Props): ReactNode {
+  const tooltips = useTooltips();
   const containerRef = useRef<HTMLDivElement | null>(null);
   // The chart instance is state, not a ref: the data effect below depends on it, so the first
   // render after `echarts.init` resolves (asynchronously, in the mount effect) always runs the
@@ -547,15 +549,22 @@ export function Timeline({
         style={{ paddingLeft: LEFT_AXIS_WIDTH, paddingRight: RIGHT_SLIDER_WIDTH }}
       >
         <Tooltip content="Successful deploys, pipeline failures, waiting-to-deploy PRs">
-          <div className="flex-1 px-1 text-center" style={{ minWidth: MIN_LANE_WIDTH_PX }}>
+          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the chart header's complete legend has no existing focus owner. */}
+          <div
+            className="flex-1 px-1 text-center"
+            style={{ minWidth: MIN_LANE_WIDTH_PX }}
+            tabIndex={tooltips ? 0 : undefined}
+          >
             Deploys/fails
           </div>
         </Tooltip>
         {laneList.map((lane) => (
           <Tooltip content={`${lane.label} (${lane.count})`} key={lane.key}>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: each lane's complete name and count need a separate keyboard route. */}
             <div
               className="min-w-0 flex-1 px-1 text-center"
               style={{ minWidth: MIN_LANE_WIDTH_PX }}
+              tabIndex={tooltips ? 0 : undefined}
             >
               <div className="line-clamp-2 break-words">{lane.label}</div>
               <div className="type-meta tabular-nums">{lane.count}</div>

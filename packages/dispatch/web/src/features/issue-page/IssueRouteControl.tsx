@@ -1,9 +1,11 @@
 import { Button } from "@legion/design/components/Button";
+import { RowBody } from "@legion/design/components/Row";
 import type { ReactNode, Ref } from "react";
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import {
   RouteReachUnknownMarker,
+  routeReachExplanation,
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "../issue/RouteReach";
@@ -92,8 +94,14 @@ export function IssueRouteControl({
       Route reach unknown: {AGENT_LIST_REFILLING}
     </span>
   ) : (
-    <RouteReachUnknownMarker className="shrink-0" testId="issue-route-unknown" />
+    <RouteReachUnknownMarker
+      className="shrink-0"
+      reason={issue.route_status_reason}
+      testId="issue-route-unknown"
+    />
   );
+  const explanation =
+    route === (issue.route ?? "") ? routeReachExplanation(issue, agentText) : undefined;
   return (
     <>
       {editing ? null : routeSession === undefined ? (
@@ -113,6 +121,17 @@ export function IssueRouteControl({
           <UnreachableRouteMarker issue={issue} testId="issue-details-route-unreachable" />
           <UnresponsiveRouteMarker issue={issue} />
           {reachUnknown}
+          {explanation === undefined ? null : (
+            <RowBody className="basis-full">
+              <p
+                className="min-w-0 max-w-full type-body [overflow-wrap:anywhere]"
+                data-route-explanation=""
+                {...pageChrome}
+              >
+                {explanation}
+              </p>
+            </RowBody>
+          )}
         </>
       ) : null}
     </>

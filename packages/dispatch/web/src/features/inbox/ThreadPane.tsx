@@ -81,7 +81,7 @@ function ThreadBodyContent({
     <div data-inbox-pane-body={body} data-inbox-pane-fallback={fallback ? "" : undefined}>
       <ThreadSubject thread={thread} />
       {textChanged ? (
-        <p className={`mt-2 type-meta font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
+        <p className={`mt-2 type-meta ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
       <ThreadBody openAtFirstUnread quote={quote} thread={thread} />
     </div>

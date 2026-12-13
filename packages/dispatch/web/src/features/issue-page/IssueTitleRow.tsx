@@ -2,7 +2,10 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { Button, FieldControl } from "@legion/design";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { hearPresses } from "@legion/design/shell/hear-presses";
+import { bgTransparent } from "@legion/design/theme/classes";
+import { borderTransparent } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { titleEditBg } from "../../theme/classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -214,7 +217,7 @@ export function IssueTitleRow({
     <div className="-mx-1 mt-px -mb-px grid min-w-0">
       <h1
         aria-hidden={editing ? true : undefined}
-        className={`${box} border-transparent ${whole ? "" : "min-[761px]:line-clamp-2"} ${
+        className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${
           editing ? "invisible" : ""
         }`}
         id={headingId}
@@ -231,7 +234,7 @@ export function IssueTitleRow({
         <Button
           aria-describedby={headingId}
           aria-label={CONTROL_LABELS.edit_title}
-          className="[grid-area:1/1] min-h-0! min-w-0 cursor-text rounded-control border border-transparent bg-transparent! p-0! hover:border-border-strong hover:bg-transparent!"
+          className={`[grid-area:1/1] min-h-0! min-w-0 cursor-text rounded-control border ${borderTransparent} ${titleEditBg} p-0! hover:border-border-strong`}
           onClick={openEdit}
           ref={editButton}
           type="button"
@@ -245,7 +248,7 @@ export function IssueTitleRow({
           as="textarea"
           aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
           aria-label="Issue title"
-          className={`${box} resize-none overflow-hidden border-transparent bg-transparent px-1! py-0! hover:border-border-strong focus:border-accent`}
+          className={`${box} resize-none overflow-hidden ${borderTransparent} ${bgTransparent} px-1! py-0! hover:border-border-strong focus:border-accent`}
           disabled={isClosed}
           maxLength={ISSUE_TITLE_MAX}
           onBlur={(event) => {

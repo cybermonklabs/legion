@@ -16,6 +16,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import {
   type Commits,
+  drawnPick,
   type HeldNotifications,
   holdNotifications,
   recordCommits,
@@ -184,15 +185,15 @@ function renderControl(
     { ...summary, repo: own.repo, resolved_repo: own.resolvedRepo },
   ]);
   const user = userEvent.setup();
-  // What the trigger's tooltip names - the issue's own repository, where it holds one - the
-  // repository its badge names, and the trigger's accessible description.
   const commits = recordCommits<string | null>(() => {
     const drawn = trigger();
-    const title = drawn.querySelector(".truncate")?.getAttribute("title");
-    const spoken = document.getElementById(
-      drawn.getAttribute("aria-describedby") ?? ""
-    )?.textContent;
-    return `${title} | ${drawn.querySelector(badge)?.textContent} | ${spoken}`;
+    const described = (drawn.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ");
+    const spoken = described || drawn.getAttribute("aria-description") || "";
+    return `${drawnPick(drawn)} | ${spoken}`;
   });
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -415,6 +416,47 @@ test("RepoControl's pattern, as a browser compiles it, takes exactly the rows th
     expect(
       GITHUB_REPOSITORY_NAMES.map(({ value }) => ({ value, takes: compiled.test(value) }))
     ).toEqual(serverTakes);
+  } finally {
+    view.unmount();
+    listProjects.mockRestore();
+  }
+});
+
+// `RepoControl` draws the box, and with it the clear control, only inside `NoTooltips`: outside it
+// the shared list draws no clear control, so no page could open a tooltip on that control. Inside
+// `NoTooltips` what clearing does is the clear control's description, and no tooltip trigger is
+// drawn on it.
+test("the repository's clear control is the box's alone, drawn only inside NoTooltips, where what clearing does is its description", async () => {
+  const outside = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
+  try {
+    await screen.findByRole("button", { name: pickNamed(REPOSITORY) });
+    expect(screen.queryByRole("button", { name: "Clear the repository of CORE-1" })).toBeNull();
+  } finally {
+    outside.unmount();
+  }
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <RepoControl
+          issueKey="CORE-1"
+          project="CORE"
+          repo="acme/gadgets"
+          resolvedRepo="acme/gadgets"
+        />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  try {
+    const clear = screen.getByRole("button", {
+      description: "Clear it, and the issue inherits a repository again",
+      name: "Clear the repository of CORE-1",
+    });
+    expect(clear).not.toHaveAttribute("data-base-ui-tooltip-trigger");
+    expect(clear).not.toHaveAttribute("title");
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -996,45 +1038,50 @@ test("the issue header's Repository trigger ends in the shared chevron, as every
   }
 });
 
-// The badge's tooltip says what the badge means rather than the picked row's text, which is
-// Inherit for every issue with no repository of its own: an inherited repository is inherited or
-// the project's default, an issue's own repository is itself, and "No repository" says all there
-// is, so it shows none. The name inside the badge ends in an ellipsis where the row is too
-// narrow for it, so its own title gives back the whole name with what it means.
 test("the issue header's Repository badge's tooltip says what the badge means, never the Inherit row's text", async () => {
-  for (const [own, want, name] of [
+  for (const [own, name] of [
     [
       { repo: null, resolvedRepo: "acme/widgets" },
-      "Inherited or the project's default",
       "acme/widgets, inherited or the project's default",
     ],
-    [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets", "acme/gadgets"],
-    [{ repo: null, resolvedRepo: null }, "", null],
+    [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
+    [{ repo: null, resolvedRepo: null }, null],
   ] as const) {
-    const { unmount } = renderControl({ ...own });
+    const { unmount, user } = renderControl({ ...own });
     try {
       const shown = await screen.findByRole("button", { name: pickNamed(REPOSITORY) });
       const which = own.repo ?? (own.resolvedRepo === null ? "no repository" : "inherited");
-      expect(shown.querySelector(".truncate"), `${which}: the trigger's text`).toHaveAttribute(
-        "title",
-        want
-      );
       const named = shown.querySelector(badge);
       expect(named?.textContent, `${which}: the badge's name`).toBe(
         own.resolvedRepo ?? "No repository"
       );
-      if (named === null) throw new Error("The repository badge is missing.");
-      await userEvent.setup().hover(named);
+      if (!(named instanceof HTMLElement)) throw new Error("The repository badge is missing.");
+      await user.tab();
+      expect(shown).toHaveFocus();
+      if (name === null) {
+        expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      } else {
+        const keyboard = await screen.findByRole("tooltip");
+        expect(keyboard.textContent).toBe(name);
+        expect(shown.getAttribute("aria-describedby")?.split(/\s+/)).toContain(keyboard.id);
+      }
+      expect(shown).toHaveAccessibleDescription(name ?? "No repository");
+      await user.hover(named);
       if (name === null) {
         expect(
           screen.queryByRole("tooltip")?.textContent ?? null,
-          `${which}: the badge's name's title`
+          `${which}: the badge's pointer facts`
         ).toBe(name);
       } else {
         expect(
           (await screen.findByRole("tooltip")).textContent,
-          `${which}: the badge's name's title`
+          `${which}: the badge's pointer facts`
         ).toBe(name);
+        await waitFor(() => expect(named).toHaveAccessibleDescription(name));
+        expect(shown).toHaveAccessibleDescription(name);
+        await user.unhover(named);
+        await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+        expect(shown).toHaveAccessibleDescription(name);
       }
     } finally {
       unmount();
@@ -1042,9 +1089,6 @@ test("the issue header's Repository badge's tooltip says what the badge means, n
   }
 });
 
-// Enter picks the repository typed into the list's text box, and from that press on the control
-// draws it in every commit, with the repository the issue then resolves to: the trigger's
-// tooltip, its badge and its accessible description.
 // The pick reaches the issue's cache in a microtask of the press, and the control's host only
 // when TanStack Query tells the cache's observers, in a browser a timer later, which the row
 // holds back: a commit before that timer that drew the repository the pick replaces is a frame
@@ -1080,7 +1124,7 @@ test("RepoControl draws the pick, and the repository it resolves to, in every co
       expect(queryClient.getQueryData<IssueDetails>(detailKey)?.last_seq).toBe(2)
     );
     expect(fromPress().map(({ drawn }) => drawn)).toEqual(
-      fromPress().map(() => "acme/gadgets | acme/gadgets | acme/gadgets")
+      fromPress().map(() => "acme/gadgets acme/gadgets | acme/gadgets")
     );
   } finally {
     notifications?.tell();

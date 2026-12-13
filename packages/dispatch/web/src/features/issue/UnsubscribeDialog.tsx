@@ -34,7 +34,7 @@ export function UnsubscribeDialog({
         <p className={`type-body ${textPrimaryOnSurface}`}>{message}</p>
         <div className="flex justify-end gap-2">
           <Button onClick={onCancel}>Cancel</Button>
-          <Button variant="danger" onClick={onConfirm}>
+          <Button variant="primary" onClick={onConfirm}>
             Confirm
           </Button>
         </div>

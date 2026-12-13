@@ -396,24 +396,95 @@ test("an agent's row opens its conversation's documents, and a pick is the docum
   );
 });
 
-// A session's row keeps its full id as its tooltip and accessible description, since two
-// sessions can share a shortened name. A role's row has neither.
-test("a session's row has its full id as its tooltip and description, and a role's row has none", async () => {
+test("a session's row keeps its own id tooltip while the active option describes every current fact", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(planner.last_seen + 10_000);
   const user = userEvent.setup();
   const input = renderThread();
-
-  await type(user, input, "@plan");
-  await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
-  const list = screen.getByRole("listbox", { name: "References" });
-  const session = within(list).getByRole("option", { name: /^Planner/ });
-  expect(session).toHaveAccessibleDescription("planner-session");
-  await user.hover(session);
-  expect((await screen.findByRole("tooltip")).textContent).toBe("planner-session");
-  await user.unhover(session);
-  await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
-  const role = within(list).getByRole("option", { name: /^planner/ });
-  expect(role).not.toHaveAccessibleDescription();
-  expect(role.hasAttribute("title")).toBe(false);
+  const inputDescriptions = input.getAttribute("aria-describedby");
+  const instant = new Date(planner.last_seen).toLocaleString();
+  try {
+    await type(user, input, "@plan");
+    await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
+    const list = screen.getByRole("listbox", { name: "References" });
+    const session = within(list).getByRole("option", { name: /^Planner/ });
+    const keyboard = await screen.findByRole("tooltip");
+    expect(input.getAttribute("aria-activedescendant")).toBe(session.id);
+    expect(keyboard).toHaveAttribute("data-tooltip-mode", "keyboard");
+    expect(keyboard).toHaveAttribute("data-tooltip-option", session.id);
+    expect(session.getAttribute("aria-describedby")?.split(/\s+/)).toContain(keyboard.id);
+    expect(
+      [...keyboard.querySelectorAll("[data-tooltip-contributor]")].map((fact) => [
+        fact.getAttribute("data-tooltip-contributor"),
+        fact.textContent,
+      ])
+    ).toEqual([
+      ["features/agent-view/ReferenceTriggers.tsx::RefRow", "planner-session"],
+      ["features/refs/SessionName.tsx::AgentStateMark", "Running · seen just now"],
+      ["features/refs/RefPickerList.tsx::RefRowDetail", "/workspaces/planner · just now"],
+      ["features/refs/Timestamp.tsx::Timestamp", instant],
+    ]);
+    expect(session).toHaveAccessibleDescription(
+      `planner-session Running · seen just now /workspaces/planner · just now ${instant}`
+    );
+    expect(input.getAttribute("aria-describedby")).toBe(inputDescriptions);
+    expect(input).toHaveFocus();
+    for (const [contributor, words] of [
+      ["features/agent-view/ReferenceTriggers.tsx::RefRow", "planner-session"],
+      ["features/refs/SessionName.tsx::AgentStateMark", "Running · seen just now"],
+      ["features/refs/RefPickerList.tsx::RefRowDetail", "/workspaces/planner · just now"],
+      ["features/refs/Timestamp.tsx::Timestamp", instant],
+    ] as const) {
+      const target =
+        contributor === "features/agent-view/ReferenceTriggers.tsx::RefRow"
+          ? session
+          : session.querySelector<HTMLElement>(`[data-tooltip-contributor="${contributor}"]`);
+      if (target === null) throw new Error(`the session row has no target for ${contributor}`);
+      await user.hover(target);
+      await waitFor(() =>
+        expect(screen.getByRole("tooltip")).toHaveAttribute("data-tooltip-mode", "pointer")
+      );
+      const pointer = screen.getByRole("tooltip");
+      expect(pointer).toHaveAttribute("data-tooltip-contributor", contributor);
+      expect(pointer).toHaveAttribute(
+        "data-tooltip-source",
+        target.getAttribute("data-tooltip-source")
+      );
+      expect(pointer.textContent).toBe(words);
+      expect(target.getAttribute("aria-describedby")?.split(/\s+/)).toContain(pointer.id);
+      expect(input.getAttribute("aria-describedby")).toBe(inputDescriptions);
+      await user.unhover(target);
+      await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+      expect(target.getAttribute("aria-describedby")?.split(/\s+/) ?? []).not.toContain(pointer.id);
+    }
+    await user.keyboard("{ArrowDown}");
+    const role = within(list).getByRole("option", { name: /^planner/ });
+    const rolePopup = await screen.findByRole("tooltip");
+    expect(input.getAttribute("aria-activedescendant")).toBe(role.id);
+    expect(rolePopup).toHaveAttribute("data-tooltip-mode", "keyboard");
+    expect(rolePopup).toHaveAttribute("data-tooltip-option", role.id);
+    expect(role.getAttribute("aria-describedby")?.split(/\s+/)).toContain(rolePopup.id);
+    expect(
+      [...rolePopup.querySelectorAll("[data-tooltip-contributor]")].map((fact) => [
+        fact.getAttribute("data-tooltip-contributor"),
+        fact.textContent,
+      ])
+    ).toEqual([
+      ["features/refs/RefPickerList.tsx::RefRowDetail", "Planner · /workspaces/planner · just now"],
+      ["features/refs/SessionName.tsx::AgentStateMark", "Running · seen just now"],
+      ["features/refs/Timestamp.tsx::Timestamp", instant],
+    ]);
+    expect(role.hasAttribute("title")).toBe(false);
+    expect(input.getAttribute("aria-describedby")).toBe(inputDescriptions);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(input).toHaveValue("@plan");
+    expect(input.getAttribute("aria-describedby")).toBe(inputDescriptions);
+    expect(pane?.sent).toEqual([]);
+  } finally {
+    cleanup();
+    clock.mockRestore();
+  }
 });
 
 // ArrowLeft closes what ArrowRight opened, as it does in every other box: the key is the list's

@@ -36,7 +36,11 @@ function fakeEditor() {
     insertions: [],
     picker: null,
   };
+  const dom = document.createElement("div");
+  dom.contentEditable = "true";
+  dom.tabIndex = 0;
   const editor = {
+    view: { dom },
     insertReference(insertion: ReferenceInsertion) {
       seen.insertions.push(insertion);
       return true;
@@ -62,16 +66,22 @@ test("a party picked after a `](` typed in a document is its mention", async () 
   ];
   const { editor, seen } = fakeEditor();
   try {
-    render(
+    const view = render(
       <MemoryRouter>
         <DocumentRefPicker editor={editor} enabled issueKey="CORE-1" />
       </MemoryRouter>
     );
+    view.container.append(editor.view.dom);
+    act(() => editor.view.dom.focus());
     await waitFor(() => expect(seen.picker).not.toBeNull());
     // One letter after the door, below what the search route takes, so the rows are the parties.
     const text = "[the plan](@p";
     act(() => seen.picker?.onCaret({ bottom: 20, left: 0, text, top: 10 }));
-    await screen.findByRole("option", { name: /^Planner\b/ });
+    const option = await screen.findByRole("option", { name: /^Planner\b/ });
+    const list = screen.getByRole("listbox");
+    expect(editor.view.dom).toHaveAttribute("aria-controls", list.id);
+    expect(editor.view.dom).toHaveAttribute("aria-activedescendant", option.id);
+    expect(editor.view.dom).toHaveFocus();
     act(() => {
       expect(seen.picker?.pressKey("Enter")).toBe(true);
     });
@@ -85,6 +95,10 @@ test("a party picked after a `](` typed in a document is its mention", async () 
         trigger: "@",
       },
     ]);
+    act(() => seen.picker?.onCaret(undefined));
+    expect(editor.view.dom).not.toHaveAttribute("aria-controls");
+    expect(editor.view.dom).not.toHaveAttribute("aria-activedescendant");
+    expect(editor.view.dom).toHaveFocus();
   } finally {
     for (const spy of restore) spy.mockRestore();
   }

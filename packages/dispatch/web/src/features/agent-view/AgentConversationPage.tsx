@@ -13,6 +13,7 @@ import {
   Tooltip,
 } from "@legion/design";
 import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
+import { useTooltips } from "@legion/design/components/surface";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -275,6 +276,7 @@ export function AgentConversationPage({
   sessionId: string;
 }): ReactNode {
   const { agents, current, isPending, refilling } = useAgents(true, true);
+  const tooltips = useTooltips();
   const agent = agents.find((candidate) => candidate.session_id === sessionId);
   // The session a list has held, while this view shows it: only a session the view has seen
   // listed can leave the list. `agents` holds only rows a read returned, kept through a failed
@@ -567,7 +569,12 @@ export function AgentConversationPage({
         </h1>
         {presence === undefined ? null : (
           <Tooltip content={presence.title} keepTrigger>
-            <span className="flex items-center gap-2" data-testid="agent-view-presence">
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the presence's whole words have no existing keyboard owner. */}
+            <span
+              className="flex items-center gap-2"
+              data-testid="agent-view-presence"
+              tabIndex={tooltips ? 0 : undefined}
+            >
               <span
                 aria-hidden="true"
                 className={`inline-block h-2 w-2 rounded-full ${presence.dot}`}
@@ -693,7 +700,7 @@ export function AgentConversationPage({
               <SelectTrigger
                 sizing="content"
                 aria-label="Delivery mode"
-                className="min-h-8 w-auto shrink-0 px-2 py-1 type-meta"
+                className="min-h-8 w-auto shrink-0 px-2 py-1 type-meta font-normal"
                 data-testid="agent-delivery-picker"
               >
                 <SelectValue />
@@ -718,9 +725,11 @@ export function AgentConversationPage({
             {agent === undefined ? null : (
               <span className="flex min-w-0 flex-1 basis-48 items-center gap-x-3">
                 <Tooltip content={`The machine this session runs on: ${agent.host}`}>
+                  {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the machine's whole words have no existing keyboard owner. */}
                   <span
                     className={`min-w-0 truncate ${textMutedOnCanvas}`}
                     data-testid="agent-footer-machine"
+                    tabIndex={tooltips ? 0 : undefined}
                   >
                     {agent.host}
                   </span>

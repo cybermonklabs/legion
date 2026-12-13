@@ -135,6 +135,8 @@
 .design-card-header-actions {
   grid-area: actions;
   justify-self: end;
+  min-inline-size: var(--action-inline-min, 0px);
+  min-block-size: var(--action-block-min, 0px);
 }
 
 /* The item row: the fold, a 16 px mark, 8 px, then the words, with the status place, the
@@ -155,8 +157,8 @@
 .design-row {
   display: grid;
   grid-template-columns:
-    auto var(--size-mark) minmax(0, 1fr) var(--size-status-place-min-width)
-    auto auto;
+    auto var(--size-mark) minmax(0, 2fr) var(--size-status-place-min-width)
+    auto var(--row-action-track, auto);
   grid-template-areas:
     "fold mark words status attribution actions"
     ". . context context context context";
@@ -164,15 +166,8 @@
   column-gap: var(--space-2);
 }
 
-@container item-row (width < 900px) {
-  .design-row {
-    grid-template-columns: auto var(--size-mark) minmax(0, 1fr) auto;
-    grid-template-areas:
-      "fold mark words words"
-      ". . status status"
-      ". . attribution actions"
-      ". . context context";
-  }
+.design-row:has(> .design-row-actions) {
+  --row-action-track: minmax(0, 1fr);
 }
 
 .design-row-fold {
@@ -191,6 +186,7 @@
 .design-row-status {
   grid-area: status;
   min-width: 0;
+  min-height: var(--size-status-place-height);
 }
 
 .design-row-attribution {
@@ -200,12 +196,141 @@
 
 .design-row-actions {
   grid-area: actions;
-  justify-self: end;
+  justify-self: stretch;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: max(var(--size-touch-target), var(--action-block-min, 0px));
 }
 
 .design-row-context {
   grid-area: context;
   min-width: 0;
+}
+/* Split places keep source order while their one owner allocates distinct visual subtracks. */
+.design-row-fragments {
+  --row-status-track-min: calc(
+    (var(--size-status-place-height) - (var(--row-status-count) - 1) * var(--space-2)) /
+    var(--row-status-count)
+  );
+  grid-template-areas: none;
+  grid-template-columns:
+    [fold-start] auto [fold-end mark-start] var(--size-mark)
+    [mark-end words-start] minmax(0, 2fr)
+    [words-end status-start] var(--size-status-place-min-width)
+    [status-end attribution-start] auto
+    [attribution-end actions-start] repeat(var(--row-action-count), minmax(0, 1fr)) [actions-end];
+  grid-template-rows: repeat(var(--row-status-count), minmax(var(--row-status-track-min), auto)) auto;
+  row-gap: var(--space-2);
+}
+
+.design-row-fragments > .design-row-fragment {
+  grid-row: 1 / span var(--row-status-count);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: start;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--size-control-fine);
+}
+
+.design-row-fragments > .design-row-fold {
+  grid-column: fold;
+}
+
+.design-row-fragments > .design-row-mark {
+  grid-column: mark;
+}
+
+.design-row-fragments > .design-row-words {
+  grid-column: words;
+}
+
+.design-row-fragments > .design-row-status {
+  grid-column: status;
+  grid-row: calc(1 + var(--row-fragment-index));
+  min-height: var(--row-status-track-min);
+}
+
+.design-row-fragments > .design-row-status > * {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.design-row-fragments > .design-row-attribution {
+  grid-column: attribution;
+}
+
+.design-row-fragments > .design-row-actions {
+  grid-column: calc(6 + var(--row-fragment-index));
+  align-self: stretch;
+}
+
+.design-row-fragments > .design-row-actions > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.design-row-fragments > .design-row-context {
+  grid-column: words-start / actions-end;
+  grid-row: calc(1 + var(--row-status-count));
+  flex-direction: column;
+  align-items: stretch;
+}
+
+@container item-row (width < 900px) {
+  .design-row {
+    grid-template-columns: auto var(--size-mark) minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "fold mark words words"
+      ". . status status"
+      ". . attribution attribution"
+      ". . actions actions"
+      ". . context context";
+  }
+
+  .design-row-fragments {
+    grid-template-areas: none;
+    grid-template-columns:
+      [fold-start] minmax(0, max-content) [fold-end mark-start] var(--size-mark)
+      [mark-end words-start status-start attribution-start actions-start]
+      repeat(var(--row-action-count), minmax(0, 1fr))
+      [words-end status-end attribution-end actions-end];
+    grid-template-rows:
+      minmax(var(--size-control-fine), auto)
+      repeat(var(--row-status-count), minmax(var(--row-status-track-min), auto))
+      minmax(var(--size-control-fine), auto)
+      minmax(var(--size-control-fine), auto) auto;
+  }
+
+  .design-row-fragments > .design-row-fold > * {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .design-row-fragments > :is(.design-row-fold, .design-row-mark, .design-row-words) {
+    grid-row: 1;
+  }
+
+  .design-row-fragments > .design-row-status {
+    grid-row: calc(2 + var(--row-fragment-index));
+  }
+
+  .design-row-fragments > .design-row-attribution {
+    grid-row: calc(2 + var(--row-status-count));
+  }
+
+  .design-row-fragments > .design-row-actions {
+    grid-column: calc(3 + var(--row-fragment-index));
+    grid-row: calc(3 + var(--row-status-count));
+  }
+
+  .design-row-fragments > .design-row-context {
+    grid-row: calc(4 + var(--row-status-count));
+  }
 }
 
 .design-row-body {

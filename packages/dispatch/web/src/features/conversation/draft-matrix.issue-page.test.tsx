@@ -41,8 +41,11 @@
  * (hidden) marks a move that keeps the composer mounted but out of sight: another tab hides the
  * Conversation's panel (`hidden={activeTab !== "conversation"}`) and keeps it drawn, so coming
  * back finds the same composer. Both are checked on return, where the field holds the draft with
- * its refusal or stopped note. The phone thread's tab move is made through the address, as the
- * browser's Back and Forward make it, since the thread view covers the tab list.
+ * its refusal or stopped note.
+ *
+ * Every move is made through the router's address, as a link or the browser's Back and Forward
+ * make it, never with a control drawn beside the page: the phone thread view is a modal dialog,
+ * which hides everything outside it from the reader, the tab list included.
  *
  * The forms the composer census found: none in `IssuePage` or `IssueDetail`, which draw the page
  * the same at every width. The layout's forms under them are `ConversationTab`'s, which the docked
@@ -55,12 +58,12 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { type MutationKey, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
@@ -88,6 +91,8 @@ import { MarginProvider } from "../margin/margin-context";
 import {
   DESKTOP_WIDTH,
   issue,
+  MarginNavigation,
+  type MarginNavigationDriver,
   PHONE_WIDTH,
   specArtifact,
   stubViewport,
@@ -137,41 +142,23 @@ function request(replyToA: boolean): SentRequest {
 
 const conversationOf = (key: string) => buildIssuePath({ key, kind: "conversation" });
 
-/** The reader's ways about: to another issue, to a comment linked under the wrong issue's key,
- *  and to another tab of CORE-1, each as the address it writes. */
-function Travel(): ReactNode {
-  const navigate = useNavigate();
+/** The reader's ways about, each as the address it writes: to another issue, back to CORE-1's
+ *  Conversation, to CORE-1's Activity tab, and to CORE-2's comment linked under CORE-1's key. */
+const OTHER_ISSUE = conversationOf(otherIssue.key);
+const FIRST_ISSUE = conversationOf(issue.key);
+const ACTIVITY_TAB = buildIssuePath({ key: issue.key, kind: "activity" });
+const WRONG_OWNER_LINK = buildIssuePath({ id: ownedComment.id, key: issue.key, kind: "comment" });
+
+/** The address the router stands at, which the owner redirect rewrites. */
+function CurrentRoute(): ReactNode {
   const { pathname } = useLocation();
-  return (
-    <>
-      <button onClick={() => navigate(conversationOf(otherIssue.key))} type="button">
-        Open the other issue
-      </button>
-      <button onClick={() => navigate(conversationOf(issue.key))} type="button">
-        Back to the first issue
-      </button>
-      <button
-        onClick={() => navigate(buildIssuePath({ key: issue.key, kind: "activity" }))}
-        type="button"
-      >
-        Open the Activity tab
-      </button>
-      <button
-        onClick={() =>
-          navigate(buildIssuePath({ id: ownedComment.id, key: issue.key, kind: "comment" }))
-        }
-        type="button"
-      >
-        Follow the wrong-owner link
-      </button>
-      <output data-testid="current-route">{pathname}</output>
-    </>
-  );
+  return <output data-testid="current-route">{pathname}</output>;
 }
 
 interface Page {
   readonly createComment: Mock<typeof api.createComment>;
   readonly getComment: Mock<typeof api.getComment>;
+  readonly navigation: MarginNavigationDriver;
   readonly restore: () => void;
   readonly user: UserEvent;
 }
@@ -245,6 +232,7 @@ async function openIssuePage(
   createComment.mockRejectedValue(REFUSAL);
   const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
   const runtime = fakeDocumentRuntime();
+  const navigation: MarginNavigationDriver = {};
   const view = render(
     <MemoryRouter
       future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
@@ -254,7 +242,8 @@ async function openIssuePage(
         <KeymapProvider>
           <DocumentRuntime.Provider value={runtime.runtime}>
             <MarginProvider>
-              <Travel />
+              <MarginNavigation driver={navigation} />
+              <CurrentRoute />
               <Routes>
                 <Route element={<IssuePage />} path="/issues/:key/*" />
               </Routes>
@@ -268,6 +257,7 @@ async function openIssuePage(
   return {
     createComment,
     getComment,
+    navigation,
     restore: () => {
       view.unmount();
       restoreViewport();
@@ -285,13 +275,19 @@ async function listed(): Promise<void> {
   );
 }
 
+/** Writes `to` through the router the page is drawn in; no press of the reader's makes it, so it
+ *  goes inside `act` itself. */
+async function travel(page: Page, to: string): Promise<void> {
+  const { navigate } = page.navigation;
+  if (navigate === undefined) throw new Error("the router has not drawn");
+  await act(async () => {
+    await navigate(to);
+  });
+}
+
 /** Goes to CORE-2's empty Conversation, or follows its comment's wrong-owner link, then back. */
-async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false): Promise<void> {
-  await user.click(
-    screen.getByRole("button", {
-      name: ownerRedirect ? "Follow the wrong-owner link" : "Open the other issue",
-    })
-  );
+async function leaveTheIssueAndComeBack(page: Page, ownerRedirect = false): Promise<void> {
+  await travel(page, ownerRedirect ? WRONG_OWNER_LINK : OTHER_ISSUE);
   await waitFor(() => expect(document.querySelector('[data-turn="comment:comment-a"]')).toBe(null));
   if (ownerRedirect) {
     await waitFor(() =>
@@ -307,15 +303,15 @@ async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false):
   } else {
     await screen.findByText("No conversations yet.");
   }
-  await user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+  await travel(page, FIRST_ISSUE);
   await listed();
 }
 
 /** The first address keeps CORE-1's mounted IssueDetail. Its cached item read immediately
  *  returns the owner redirect, which takes the old composer out of the tree. */
-async function followOwnerRedirectAndComeBack(user: UserEvent): Promise<void> {
+async function followOwnerRedirectAndComeBack(page: Page): Promise<void> {
   const composer = screen.getByRole("form", { name: "Comment composer" });
-  await leaveTheIssueAndComeBack(user, true);
+  await leaveTheIssueAndComeBack(page, true);
   expect(composer.isConnected).toBe(false);
 }
 
@@ -350,12 +346,12 @@ async function sendAfterOwnerRedirect(
 }
 
 /** Goes to CORE-1's Activity tab, which hides the Conversation's panel, and back. */
-async function openAnotherTabAndComeBack(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "Open the Activity tab" }));
+async function openAnotherTabAndComeBack(page: Page): Promise<void> {
+  await travel(page, ACTIVITY_TAB);
   await waitFor(() =>
     expect(document.getElementById("issue-conversation-panel")?.hidden).toBe(true)
   );
-  await user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+  await travel(page, FIRST_ISSUE);
   await waitFor(() =>
     expect(document.getElementById("issue-conversation-panel")?.hidden).toBe(false)
   );
@@ -403,7 +399,7 @@ for (const { move, name } of DOCKED_MOVES) {
       try {
         await holdInDocked(page, held);
         const attempts = page.createComment.mock.calls.slice();
-        await move(page.user);
+        await move(page);
         expect({ note: noteIn(docked()), text: dockedField().value }).toEqual(expectedBack(held));
         if (move === followOwnerRedirectAndComeBack) {
           await sendAfterOwnerRedirect(page, docked(), held, false, attempts);
@@ -463,7 +459,7 @@ for (const { move, name } of DOCKED_MOVES) {
       try {
         await holdInThreadA(page, held);
         const attempts = page.createComment.mock.calls.slice();
-        await move(page.user);
+        await move(page);
         const dialog = await threadAOnReturn(page.user);
         expect({ note: noteIn(dialog), text: threadField(dialog).value }).toEqual(
           expectedBack(held)

@@ -468,6 +468,16 @@ async function expand(user: UserEvent, agentCard: HTMLElement, name: string): Pr
   await user.click(within(agentCard).getByRole("button", { name }));
 }
 
+/** What `trigger`'s tooltip says while a pointer rests on it. The pointer leaves after, and the
+ *  row waits for the tooltip to go, so the next tooltip a row reads is the only one open. */
+async function tooltipWords(user: UserEvent, trigger: HTMLElement): Promise<string> {
+  await user.hover(trigger);
+  const words = (await screen.findByRole("tooltip")).textContent ?? "";
+  await user.unhover(trigger);
+  await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+  return words;
+}
+
 /**
  * Writes `value` into a field, as one edit: a card's composer is a `MentionComposer`, which
  * follows each edit, so clearing before the paste would be a delete it follows.
@@ -513,10 +523,10 @@ test("Agents lists live session activity and capability-aware actions", async ()
     // as the session list lands, a render or more before the questions the pill counts.
     expect(await within(pageRegion).findByText("Needs you 2", { exact: true })).toBeTruthy();
     expect(within(pageRegion).queryByText(/^Open asks/)).not.toBeInTheDocument();
-    // The row's state is `AgentName`'s: a listed session is running, and its mark's `title` says
+    // The row's state is `AgentName`'s: a listed session is running, and its mark's tooltip says
     // when the listener last heard it.
     const plannerState = within(card(pageRegion, "Planner")).getByRole("img", { name: "Running" });
-    expect(plannerState).toHaveAttribute("title", "Running · seen just now");
+    expect(await tooltipWords(user, plannerState)).toBe("Running · seen just now");
     expect(
       within(card(pageRegion, "Planner")).getByRole("link", {
         name: "Open live conversation with Planner",
@@ -538,6 +548,7 @@ test("Agents lists live session activity and capability-aware actions", async ()
 // and is still worth messaging. A page that dropped it, or drew it like any other row, sent a
 // person looking for a replacement for a session that was working (dispatch://INFRA-392).
 test("Agents lists an unresponsive session with its state, neither dropped nor drawn as running", async () => {
+  const user = userEvent.setup();
   const stalled = {
     ...agents[0],
     last_seen: ago(6 * 60_000),
@@ -552,10 +563,10 @@ test("Agents lists an unresponsive session with its state, neither dropped nor d
     const row = card(screen.getByRole("region", { name: "Agents" }), "Stalled");
     const note = within(row).getByTestId("agent-unresponsive");
     expect(note).toHaveTextContent("Unresponsive");
-    expect(note.getAttribute("title")).toContain("It has not ended");
+    expect(await tooltipWords(user, note)).toContain("It has not ended");
     // The name's own mark reads the row's state, never the list's membership.
     const mark = within(row).getByRole("img", { name: "Unresponsive" });
-    expect(mark.getAttribute("title")).toContain("seen 6 minutes ago");
+    expect(await tooltipWords(user, mark)).toContain("seen 6 minutes ago");
     expect(within(row).queryByRole("img", { name: "Not running" })).not.toBeInTheDocument();
     expect(within(row).queryByRole("img", { name: "Running" })).not.toBeInTheDocument();
     // A live row beside it says nothing of the kind.
@@ -1268,9 +1279,8 @@ test("Agents puts a session unseen for ten minutes in Quiet, which collapses and
     expect(quiet).toHaveAttribute("aria-expanded", "true");
     const staleCard = card(region, "Stale");
     // Still listed, so still running: the group is what says it has been quiet, and the mark's
-    // `title` says for how long.
-    expect(within(staleCard).getByRole("img", { name: "Running" })).toHaveAttribute(
-      "title",
+    // tooltip says for how long.
+    expect(await tooltipWords(user, within(staleCard).getByRole("img", { name: "Running" }))).toBe(
       "Running · seen 11 minutes ago"
     );
     expect(titles()).toEqual(["Planner", "Reviewer", "Stale"]);
@@ -4012,8 +4022,8 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     expect(chips()[1]).toBe("Reviewer ✕");
     const heading = within(composer()).getByRole("heading", { level: 2 });
     expect(heading.textContent).toBe("Broadcast to 2 of 2 selected");
-    // A narrow screen ends the heading in an ellipsis, so its whole words are its title.
-    expect(heading).toHaveAttribute("title", "Broadcast to 2 of 2 selected");
+    // A narrow screen ends the heading in an ellipsis, so its tooltip says its whole words.
+    expect(await tooltipWords(user, heading)).toBe("Broadcast to 2 of 2 selected");
     expect(within(composer()).queryByText(/Excluded:/)).not.toBeInTheDocument();
     // The Reviewer takes Aside and not BTW, so the selection goes as an Aside, and the notice says
     // why beside the Not confirmed line. The agent's name is an element of its own inside the
@@ -4123,7 +4133,7 @@ test("a queued broadcast goes out as soon as the one ahead is answered, with the
       const field = within(region).getByRole("textbox", { name: "Broadcast message" });
       await type(user, field, body);
       await user.click(within(region).getByRole("button", { name: "Send to 1" }));
-      await screen.findByTitle(body);
+      await within(await screen.findByRole("region", { name: "Sends" })).findByText(body);
     }
     const sends = screen.getByRole("region", { name: "Sends" });
     expect(within(sends).getByText("Queued: to 1 agent")).toBeTruthy();
@@ -4304,7 +4314,7 @@ test("a broadcast out or refused when the page reloads is there again after it",
       const field = within(region).getByRole("textbox", { name: "Broadcast message" });
       await type(user, field, body);
       await user.click(within(region).getByRole("button", { name: "Send to 1" }));
-      await screen.findByTitle(body);
+      await within(await screen.findByRole("region", { name: "Sends" })).findByText(body);
     }
     await waitFor(() => expect(before.createBroadcast).toHaveBeenCalledTimes(2));
     out = posted(before, 1);
@@ -4580,7 +4590,7 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
     // Every row selected, then a search that matches none of them: the checkbox is disabled.
     await user.click(header);
     await type(user, search, "nothing matches this");
-    await waitFor(() => expect(header).toHaveAttribute("aria-disabled", "true"));
+    await waitFor(() => expect(header).toBeDisabled());
     act(() => {
       clear().focus();
     });
@@ -4670,9 +4680,7 @@ test("a refused send's row shows its message formatted on one line, with its who
     expect(preview.querySelector("ol, li, p")).toBeNull();
     // The hover text is the shared projection, which writes an ordered list's item with its
     // number as a rendered body draws it (issue page decisions 66 and 88): `1. check` keeps `1.`.
-    await waitFor(() =>
-      expect(preview).toHaveAttribute("title", "Stop the deploy 1. check main 2. report back")
-    );
+    expect(await tooltipWords(user, preview)).toBe("Stop the deploy 1. check main 2. report back");
   } finally {
     page.view.unmount();
     page.restore();
@@ -6003,11 +6011,19 @@ test("the session's Agents row shows a live-view send as its own turn and can st
 test("the Agents row's Retry of a live-view send re-sends it as it was", async () => {
   const both: Agent = { ...agents[0], capabilities: ["aside", "steer"] };
   const page = await renderPlannerLiveView([both, agents[1]]);
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
-  // The pick is made before the clock is held still, so a plain user makes it.
-  await userEvent.setup().selectOptions(mode, "aside");
-  await waitFor(() => expect(mode.value).toBe("aside"));
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+  await waitFor(() => expect(mode.textContent).toBe("Send"));
+  // The pick is made before the clock is held still, so a plain user makes it, and its list has
+  // gone before the clock is held.
+  const picker = userEvent.setup();
+  await picker.click(mode);
+  await picker.click(
+    within(await screen.findByRole("listbox", { name: "Delivery mode" })).getByRole("option", {
+      name: "Aside",
+    })
+  );
+  await waitFor(() => expect(mode.textContent).toBe("Aside"));
+  await waitFor(() => expect(screen.queryByRole("listbox")).not.toBeInTheDocument());
   jest.useFakeTimers();
   const user = userOnFakeClock();
 
@@ -6086,9 +6102,14 @@ test("the Agents row's composer warns about its own message, not a live-view sen
   const page = await renderPlannerLiveView();
   const plainNotice = /does not advertise Send/;
   try {
-    const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-    await user.selectOptions(mode, "btw");
-    await waitFor(() => expect(mode.value).toBe("btw"));
+    const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+    await user.click(mode);
+    await user.click(
+      within(await screen.findByRole("listbox", { name: "Delivery mode" })).getByRole("option", {
+        name: "BTW",
+      })
+    );
+    await waitFor(() => expect(mode.textContent).toBe("BTW"));
     page.createAgentMessage.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );

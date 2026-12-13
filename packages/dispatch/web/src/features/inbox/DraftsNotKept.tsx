@@ -27,7 +27,8 @@ export function DraftsNotKept(): ReactNode {
   if (reasons.length === 0) return null;
   return (
     <div
-      className={`space-y-1 rounded-card border px-3 py-2 type-meta font-medium shadow-lg ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+      aria-live="polite"
+      className={`space-y-1 rounded-card border px-3 py-2 type-meta shadow-lg ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
       data-testid="drafts-not-kept"
       role="status"
     >

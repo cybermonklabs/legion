@@ -94,7 +94,7 @@ export function AskTurnLine({
               {...marks?.pageChrome}
             >
               {`${ASK_HAND_ON_WORDS.handed_on_by} `}
-              {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
+              {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} ownStop />
             </span>
           ) : null}
         </p>

@@ -577,7 +577,7 @@ function DeliveryControls({
               ))}
               {data === undefined ? null : (
                 <Button
-                  className={`type-meta underline ${linkText}`}
+                  className={`type-meta font-normal underline ${linkText}`}
                   variant="ghost"
                   onClick={() => setEditingGroups(true)}
                   type="button"

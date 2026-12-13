@@ -13,6 +13,7 @@ import {
 } from "@dnd-kit/core";
 import { Button, Tooltip } from "@legion/design";
 import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
+import { useTooltips } from "@legion/design/components/surface";
 import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 import { focusVisibleRing, secondaryButtonCompact } from "@legion/design/theme/shell-classes";
 import {
@@ -79,10 +80,22 @@ function PaneControls({
   const other = otherPane(pane);
   const next = workspace.nextAgent;
   const unavailable = workspace.besideUnavailable(next);
+  const tooltips = useTooltips();
+  // The wrapper stays drawn, so the button keeps its node, and a focus it holds, as it is enabled
+  // and disabled; it is a Tab stop only while the disabled button's tooltip is live.
+  const unavailableStop = tooltips && workspace.right === null && unavailable !== undefined;
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1">
       <Tooltip content={workspace.right === null ? unavailable : undefined} keepTrigger>
-        <span className="inline-flex">
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the disabled-only tooltip's stop, which leaves every workspace key to the page. */}
+        {/* biome-ignore lint/a11y/useSemanticElements: the named group announces the unavailable control without changing the header's layout. */}
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the label and named group role share the same disabled-only condition. */}
+        <span
+          aria-label={unavailableStop ? "Open next agent to the side" : undefined}
+          className="inline-flex"
+          role={unavailableStop ? "group" : undefined}
+          tabIndex={unavailableStop ? 0 : undefined}
+        >
           {workspace.right === null ? (
             <Button
               aria-description={unavailable}

@@ -20,7 +20,11 @@ import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
 import { relativeTimeLabel } from "../refs/relative-time";
-import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
+import {
+  buildDispatchReference,
+  type DispatchReferenceRoute,
+  documentItemPath,
+} from "../refs/routes";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -158,8 +162,20 @@ export function MessageByline({
               ? { word: `· ${POST_MARK_WORDS.edited}` }
               : undefined,
         }}
+        actions={
+          reference === undefined
+            ? undefined
+            : [
+                {
+                  kind: "copy",
+                  id: "copy-ref",
+                  value: buildDispatchReference(reference),
+                  what: "reference",
+                  dataAttributes: { "data-copy-ref": "" },
+                },
+              ]
+        }
       />
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
     </>
   );
 }

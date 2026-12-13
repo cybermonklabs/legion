@@ -244,10 +244,10 @@ export function IssueLabels({
       className={
         page === null
           ? chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 type-meta font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`
+            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 type-meta [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`
             : `inline-flex shrink-0 items-center whitespace-nowrap ${chipClassName}`
           : chipClassName === undefined
-            ? "inline-flex min-h-11 max-w-full items-center rounded-full border-border bg-surface px-3 py-1 type-meta font-medium text-text-muted [overflow-wrap:anywhere] sm:min-h-7 sm:px-2"
+            ? "inline-flex min-h-11 max-w-full items-center rounded-full border-border bg-surface px-3 py-1 type-meta text-text-muted [overflow-wrap:anywhere] sm:min-h-7 sm:px-2"
             : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${chipClassName}`
       }
       key={label}
@@ -296,7 +296,7 @@ export function IssueLabels({
           // Inside `NoTooltips` each colour is one of the new issue page's: a label above is
           // its label chip (the prototype's `.lchip`), and this trigger its secondary control, the
           // header control's rule and muted words on the paper, with quiet words while it is busy.
-          triggerClassName={`min-h-11 shrink-0 rounded-control border px-3 py-1 type-meta font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
+          triggerClassName={`min-h-11 shrink-0 rounded-control border px-3 py-1 type-meta whitespace-nowrap sm:min-h-7 sm:px-2 ${
             page === null
               ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
               : "border-border bg-surface text-text-muted refused:text-text-muted"

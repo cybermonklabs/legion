@@ -186,11 +186,8 @@ test("the rail lists the pinned agents, oldest pin first, with their state and u
   expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
   expect(screen.queryByRole("link", { name: "Nobody pinned me" })).toBeNull();
   const rows = pinnedRows();
-  expect(
-    within(rows[0] as HTMLElement)
-      .getByRole("img")
-      .getAttribute("aria-label")
-  ).toBe("Running");
+  // The row draws two images, its state mark and its unread count, so the mark is found by name.
+  expect(within(rows[0] as HTMLElement).getByRole("img", { name: "Running" })).toBeTruthy();
 });
 
 // The row's state mark is the registry's answer, not a pin's: a session the person pinned that

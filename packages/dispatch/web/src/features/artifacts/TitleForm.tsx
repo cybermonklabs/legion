@@ -133,7 +133,7 @@ export interface TitleFormAction {
  * The strip one title control holds, in both its states: closed it shows `idleAction`, the single
  * button the host offers; open it takes the line it is on and shows the form that types a title
  * and submits it. The control that makes a document (`CreateDocument`) and the one that corrects
- * a title (`CorrectTitle`) write the same form, and differ only in what it is called, the words
+ * a title (`useCorrectTitle`) write the same form, and differ only in what it is called, the words
  * on its submit, and what each does with the title, all of which stay with the host.
  *
  * `problem` is the answer to the press the host has, shown where the person pressed; `refusal` is

@@ -108,7 +108,7 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
             ref={triggerRef}
             render={
               <Button
-                className="min-h-8 shrink-0 gap-2 rounded-control px-2 type-meta font-medium tabular-nums"
+                className="min-h-8 shrink-0 gap-2 rounded-control px-2 type-meta font-normal tabular-nums"
                 variant="ghost"
               />
             }

@@ -1,5 +1,6 @@
 import { Button, Tooltip } from "@legion/design";
 import { heldPress } from "@legion/design/components/held-press";
+import { useTooltips } from "@legion/design/components/surface";
 import {
   primaryButtonDisabled,
   successText,
@@ -128,6 +129,7 @@ function documentWord(name: string): string {
  *  if several wait. The label wraps, and pending and failed reads contribute nothing.
  *  For one document, the tooltip and screen reader text add "awaits you" after the version. */
 export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
+  const tooltips = useTooltips();
   let firstWaiting: AskApprovalDocument | undefined;
   let waitingCount = 0;
   for (const { document, state } of documents) {
@@ -142,7 +144,11 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
     : `${waitingCount} ${APPROVAL_REQUEST_WORDS.await_you}`;
   return (
     <Tooltip content={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}>
-      <span className={approvalPillClassName("awaiting", "compact")} data-request-awaits="">
+      <span
+        className={approvalPillClassName("awaiting", "compact")}
+        data-request-awaits=""
+        tabIndex={tooltips ? 0 : undefined}
+      >
         {label}
         {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
       </span>
@@ -338,7 +344,7 @@ export function ApprovalRequestReview({
       >
         {documents.map(({ state, document }) => (
           <li data-request-document={document.artifact_id} key={document.artifact_id}>
-            <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
+            <span className={textSecondaryOnCanvas}>{document.name}</span>{" "}
             <span className={textMutedOnCanvas}>v{document.version}</span>
             {state === "pending" || state === "failed" ? null : (
               <span className={state === "approved" ? successText : textMutedOnCanvas}>

@@ -323,7 +323,7 @@ test("j and k focus table issues and o and Enter open the issue rather than its 
   expect(first).toHaveFocus();
   await user.keyboard("o");
   await waitFor(() => expect(screen.getByTestId("route").textContent).toBe("/issues/CORE-1"));
-  second.focus();
+  await act(async () => second.focus());
   await user.keyboard("{Enter}");
   await waitFor(() => expect(screen.getByTestId("route").textContent).toBe("/issues/CORE-2"));
 });
@@ -5234,8 +5234,8 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
   // with it under a press on a marked row's mark, as it always has (`yieldMarkPressTo`): nothing
   // of the bar's is out, the reader unticks the row marked last by a click, the bar staying over
   // the other mark, and within the frame and the task that click keeps its press live for, a live
-  // update takes that row off the list. The focus goes where the table's hand-off hands it, back
-  // from the row's place to the Priority of the row before it, and not to the body.
+  // update takes that row off the list. The table walks back before that row's place, to the
+  // preceding row's Created time, its last native Tab stop, rather than the bar's next mark.
   test("with no landing of the bar's owed, a click on a marked row's mark whose row a live update then takes away hands the focus on by the table's own hand-off", async () => {
     const user = userEvent.setup();
     const rows = Array.from({ length: 6 }, (_, index) => issue(`CORE-${index + 2}`));
@@ -5263,7 +5263,19 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     await waitFor(() =>
       expect(screen.queryByRole("checkbox", { name: `Select ${last}` })).toBeNull()
     );
-    expect(`${focusedRow()} ${focusedName()}`).toBe(`${before} Priority`);
+    const preceding = listMark(before).closest("tr");
+    const time = preceding?.querySelector<HTMLTimeElement>("time");
+    if (time === null || time === undefined)
+      throw new Error("the preceding row has no Created time");
+    const at = rows.find((row) => row.key === before)?.created_at;
+    if (at === undefined) throw new Error("the preceding issue has no creation instant");
+    expect(time).toHaveAttribute("datetime", at);
+    expect(time).toHaveAttribute("tabindex", "0");
+    expect(document.activeElement).toBe(time);
+    expect(focusedRow()).toBe(before);
+    const popup = await screen.findByRole("tooltip");
+    expect(popup.textContent).toBe(new Date(at).toLocaleString());
+    expect(time.getAttribute("aria-describedby")?.split(/\s+/)).toContain(popup.id);
   });
 });
 

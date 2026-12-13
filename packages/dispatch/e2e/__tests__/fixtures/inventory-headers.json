@@ -1,5 +1,43 @@
 {
   "commit": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+  "additionalHeaders": [
+    {
+      "component": "BroadcastPage",
+      "file": "features/agents/BroadcastPage.tsx",
+      "composition": "row"
+    },
+    {
+      "component": "ReviewHeading",
+      "file": "features/doc/ApprovalChip.tsx",
+      "composition": "card"
+    },
+    { "component": "MapCard", "file": "features/issue-map/IssueMap.tsx", "composition": "row" },
+    {
+      "component": "OtherRow",
+      "file": "features/issue-page/spec-filter/SpecFilterBody.tsx",
+      "composition": "row"
+    },
+    {
+      "component": "OtherRow",
+      "file": "features/issue-page/verification-filter/VerificationFilterBody.tsx",
+      "composition": "row"
+    },
+    {
+      "component": "SubscribedAgents",
+      "file": "features/issue/SubscribedAgents.tsx",
+      "composition": "row"
+    },
+    {
+      "component": "PriorityHistory",
+      "file": "features/priorities/PriorityMargin.tsx",
+      "composition": "row"
+    },
+    {
+      "component": "Result",
+      "file": "features/verification/VerificationTab.tsx",
+      "composition": "row"
+    }
+  ],
   "entries": [
     {
       "component": "AskHeader",
@@ -204,12 +242,22 @@
     {
       "component": "OpenedRecord",
       "file": "features/issue-page/threads/ThreadRecord.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "OpenedRecord",
+        "file": "features/issue-page/threads/ThreadRecord.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "RecordEntry",
       "file": "features/issue-page/threads/RecordEntry.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "RecordEntry",
+        "file": "features/issue-page/threads/RecordEntry.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "DecisionCard",
@@ -315,12 +363,22 @@
     {
       "component": "UserMessage",
       "file": "features/agent-view/AgentThread.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "UserMessage",
+        "file": "features/agent-view/AgentThread.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "AssistantMessage",
       "file": "features/agent-view/AgentThread.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "AssistantMessage",
+        "file": "features/agent-view/AgentThread.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "BroadcastsPage",
@@ -345,7 +403,12 @@
     {
       "component": "ArtifactHeader",
       "file": "features/artifacts/ArtifactHeader.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "ArtifactHeader",
+        "file": "features/artifacts/ArtifactHeader.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "TitleCell",
@@ -375,20 +438,39 @@
     {
       "component": "ServerPart",
       "file": "features/machines/MachinePage.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "ServerPart",
+        "file": "features/machines/MachinePage.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "PersonPage",
       "file": "features/people/PersonPage.tsx",
       "classification": "row"
     },
-    { "component": "TaskSection", "file": "features/steps/StepsTab.tsx", "classification": "card" },
+    {
+      "component": "TaskSection",
+      "file": "features/steps/StepsTab.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "TaskSection",
+        "file": "features/steps/StepsTab.tsx",
+        "composition": "row"
+      }
+    },
     { "component": "RunsTable", "file": "features/steps/StepsTab.tsx", "classification": "none" },
     { "component": "Task", "file": "features/plan/PlanTab.tsx", "classification": "row" },
     {
       "component": "Check",
       "file": "features/verification/VerificationTab.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "Check",
+        "file": "features/verification/VerificationTab.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "ActivityTab",
@@ -403,7 +485,12 @@
     {
       "component": "IssueCard",
       "file": "features/project/IssueBoard.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "IssueCard",
+        "file": "features/project/IssueBoard.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "renderings",
@@ -434,21 +521,63 @@
     {
       "component": "IssuePreview",
       "file": "features/refs/RefPreview.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "IssuePreview",
+        "file": "features/refs/RefPreview.tsx",
+        "composition": "row"
+      }
     },
-    { "component": "AskPreview", "file": "features/refs/RefPreview.tsx", "classification": "card" },
+    {
+      "component": "AskPreview",
+      "file": "features/refs/RefPreview.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "AskPreview",
+        "file": "features/refs/RefPreview.tsx",
+        "composition": "row"
+      }
+    },
     {
       "component": "CommentPreview",
       "file": "features/refs/RefPreview.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "CommentPreview",
+        "file": "features/refs/RefPreview.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "MessagePreview",
       "file": "features/refs/RefPreview.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "MessagePreview",
+        "file": "features/refs/RefPreview.tsx",
+        "composition": "row"
+      }
     },
-    { "component": "DispatchUnfurl", "file": "features/refs/Unfurl.tsx", "classification": "card" },
-    { "component": "GitHubUnfurl", "file": "features/refs/Unfurl.tsx", "classification": "card" },
+    {
+      "component": "DispatchUnfurl",
+      "file": "features/refs/Unfurl.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "DispatchUnfurl",
+        "file": "features/refs/Unfurl.tsx",
+        "composition": "row"
+      }
+    },
+    {
+      "component": "GitHubUnfurl",
+      "file": "features/refs/Unfurl.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "GitHubUnfurl",
+        "file": "features/refs/Unfurl.tsx",
+        "composition": "row"
+      }
+    },
     {
       "component": "RequestSummary",
       "file": "features/credentials/CredentialRequestsSection.tsx",
@@ -457,7 +586,12 @@
     {
       "component": "PendingRowLine",
       "file": "features/credentials/CredentialRequestsSection.tsx",
-      "classification": "row"
+      "classification": "row",
+      "replacedBy": {
+        "component": "PendingRowLine",
+        "file": "features/credentials/CredentialRequestsSection.tsx",
+        "headerless": true
+      }
     },
     {
       "component": "ExpiredRowLines",
@@ -510,7 +644,12 @@
     {
       "component": "DecisionCell",
       "file": "features/issue-page/spec-filter/SpecFilterBody.tsx",
-      "classification": "row"
+      "classification": "row",
+      "replacedBy": {
+        "component": "DecisionCell",
+        "file": "features/issue-page/spec-filter/SpecFilterBody.tsx",
+        "headerless": true
+      }
     },
     {
       "component": "Statement",
@@ -520,12 +659,22 @@
     {
       "component": "Statement",
       "file": "features/issue-page/verification-filter/VerificationFilterBody.tsx",
-      "classification": "row"
+      "classification": "row",
+      "replacedBy": {
+        "component": "Statement",
+        "file": "features/issue-page/verification-filter/VerificationFilterBody.tsx",
+        "headerless": true
+      }
     },
     {
       "component": "Check",
       "file": "features/issue-page/verification-filter/VerificationFilterBody.tsx",
-      "classification": "row"
+      "classification": "row",
+      "replacedBy": {
+        "component": "Check",
+        "file": "features/issue-page/verification-filter/VerificationFilterBody.tsx",
+        "headerless": true
+      }
     },
     {
       "component": "LatestResult",
@@ -634,7 +783,12 @@
     {
       "component": "ComponentDetails",
       "file": "features/architecture/ComponentDetails.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "ComponentDetails",
+        "file": "features/architecture/ComponentDetails.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "WorkRow",
@@ -763,7 +917,12 @@
     {
       "component": "GroupCard",
       "file": "features/delivery/SessionGroupsEditor.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "GroupCard",
+        "file": "features/delivery/SessionGroupsEditor.tsx",
+        "composition": "row"
+      }
     },
     {
       "component": "ProjectsSection",

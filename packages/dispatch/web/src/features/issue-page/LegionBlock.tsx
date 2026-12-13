@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useRef } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -7,6 +7,7 @@ import { legionIssueQuery } from "../../api/legion-issue";
 import { issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { standsFailed } from "../refs/reference-target";
+import { TimestampFact } from "../refs/Timestamp";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { TimeValue } from "./history-entries";
 import { type LegionPlacePart, legionBlockOf, waitReadsDocuments } from "./legion-block";
@@ -102,6 +103,7 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
  * (the plan's D8), so no other state costs a request for it.
  */
 export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
+  const timeFactId = useId();
   const query = useQuery(legionIssueQuery(issueKey));
   const documents = useQuery({
     enabled: waitReadsDocuments(query.data),
@@ -141,6 +143,7 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
             </span>{" "}
             <TimeValue at={block.since.at} />
           </p>
+          <TimestampFact at={block.since.at} id={`${timeFactId}-phase`} />
           {block.roles.length === 0 ? null : (
             <ul className="flex min-w-0 flex-col type-body text-text">
               {block.roles.map((role) => (
@@ -169,16 +172,21 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
             </p>
           )}
           {block.read === null ? null : (
-            <p
-              className={`type-meta ${block.read.failed ? "text-danger" : "text-text-muted"}`}
-              data-legion-line="read"
-            >
-              <span {...pageChrome}>
-                {block.read.failed ? LEGION.read_failed.before : LEGION.read_at}
-              </span>{" "}
-              <TimeValue at={block.read.at} />
-              {block.read.failed ? <span {...pageChrome}> {LEGION.read_failed.after}</span> : null}
-            </p>
+            <>
+              <p
+                className={`type-meta ${block.read.failed ? "text-danger" : "text-text-muted"}`}
+                data-legion-line="read"
+              >
+                <span {...pageChrome}>
+                  {block.read.failed ? LEGION.read_failed.before : LEGION.read_at}
+                </span>{" "}
+                <TimeValue at={block.read.at} />
+                {block.read.failed ? (
+                  <span {...pageChrome}> {LEGION.read_failed.after}</span>
+                ) : null}
+              </p>
+              <TimestampFact at={block.read.at} id={`${timeFactId}-read`} />
+            </>
           )}
         </>
       )}

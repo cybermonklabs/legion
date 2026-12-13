@@ -1,4 +1,13 @@
-import { Row } from "@legion/design/components/Row";
+import {
+  Row,
+  RowActions,
+  RowBody,
+  RowGrid,
+  RowMarkPart,
+  RowMetadata,
+  RowState,
+  RowWords,
+} from "@legion/design/components/Row";
 import { abortOnReaderAct } from "@legion/design/components/reader-acts";
 import { TREE_ITEM, TreeRoot } from "@legion/design/components/Tree";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
@@ -1187,21 +1196,31 @@ function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
         data-spec-group-heading=""
         role="presentation"
       >
-        <p className="min-w-0 type-meta text-text-muted [overflow-wrap:anywhere]">
-          {dotted([
-            { key: "kind", part: <span {...pageChrome}>{NODE_TYPE_NAMES[parent.type]}</span> },
-            { drawn: parent.by !== undefined, key: "author", part: <Author actor={parent.by} /> },
-            { key: "day", part: parent.at === undefined ? null : <Day at={parent.at} /> },
-          ])}
-        </p>
-        <p
-          className="min-w-0 type-prose font-semibold break-words text-text"
-          // A parent with no words is named by its kind's word, which is the page's own, never by
-          // its id; any words the parent's author wrote are theirs, whatever they say.
-          {...(parent.line === "" ? pageChrome : authorText)}
-        >
-          {parent.line === "" ? NODE_TYPE_NAMES[parent.type] : parent.line}
-        </p>
+        <RowGrid>
+          <RowMetadata>
+            <p className="min-w-0 type-meta text-text-muted [overflow-wrap:anywhere]">
+              {dotted([
+                { key: "kind", part: <span {...pageChrome}>{NODE_TYPE_NAMES[parent.type]}</span> },
+                {
+                  drawn: parent.by !== undefined,
+                  key: "author",
+                  part: <Author actor={parent.by} />,
+                },
+                { key: "day", part: parent.at === undefined ? null : <Day at={parent.at} /> },
+              ])}
+            </p>
+          </RowMetadata>
+          <RowWords>
+            <p
+              className="min-w-0 type-prose font-semibold break-words text-text"
+              // A parent with no words is named by its kind's word, which is the page's own, never by
+              // its id; any words the parent's author wrote are theirs, whatever they say.
+              {...(parent.line === "" ? pageChrome : authorText)}
+            >
+              {parent.line === "" ? NODE_TYPE_NAMES[parent.type] : parent.line}
+            </p>
+          </RowWords>
+        </RowGrid>
       </Row>
     </div>
   );
@@ -1496,9 +1515,7 @@ function Statement({
     <Row
       {...TREE_ITEM}
       aria-level={1}
-      className={`grid min-w-0 ${
-        toChecks === undefined ? STATEMENT_COLUMNS.plain : STATEMENT_COLUMNS.counted
-      } items-start gap-x-2 rounded-control py-1 pr-2 outline-none max-[761px]:gap-x-2`}
+      className="min-w-0 rounded-control py-1 pr-2 outline-none"
       data-editable={editable ? "" : undefined}
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
@@ -1519,61 +1536,57 @@ function Statement({
       selected={focused}
       tabIndex={tabStop ? 0 : -1}
     >
-      <span className="flex h-6 w-(--size-slot) items-center justify-center max-[761px]:w-(--size-mark)">
-        <i
-          aria-hidden="true"
-          className={`block size-2 rounded-full ${context ? "bg-border" : "bg-text-muted"}`}
-        />
-      </span>
-      <div className="flex min-w-0 flex-col">
-        <div
-          className={`type-prose ${context ? "text-text-muted" : "text-text"}`}
-          data-node-words=""
-          ref={words}
-        >
-          {editing !== undefined ? (
-            <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
-          ) : (
-            <>
-              <RowText
-                focused={focused}
-                markdown={node.text}
-                source={node.source}
-                tree={node.tree}
-              />
-              {/* A direct child, so the styles draw the trail after the last word. */}
-              {trail}
-            </>
-          )}
-        </div>
-        {editing !== undefined && trail !== null ? (
-          <div className="flex min-w-0 flex-wrap items-baseline">{trail}</div>
-        ) : null}
-        <Because decision={decision} statement={statement} />
-        <RowReport line={report} />
-      </div>
-      {toChecks === undefined ? null : <CheckCount count={checks} to={toChecks} />}
-      {/* No mark until its reads hold an answer; the row's last column keeps its width, so
-          the row does not move when the mark comes. */}
-      {marked ? (
-        <NodeGlyph
-          className={`mx-auto mt-1 size-(--size-mark) shrink-0 ${MARK_TONES[statement.mark]}`}
-          token={markToken(statement.mark)}
-        />
-      ) : null}
+      <RowGrid>
+        <RowMarkPart>
+          <i
+            aria-hidden="true"
+            className={`block size-2 rounded-full ${context ? "bg-border" : "bg-text-muted"}`}
+          />
+        </RowMarkPart>
+        <RowWords>
+          <div
+            className={`type-prose ${context ? "text-text-muted" : "text-text"}`}
+            data-node-words=""
+            ref={words}
+          >
+            {editing !== undefined ? (
+              <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
+            ) : (
+              <>
+                <RowText
+                  focused={focused}
+                  markdown={node.text}
+                  source={node.source}
+                  tree={node.tree}
+                />
+                {/* A direct child, so the styles draw the trail after the last word. */}
+                {trail}
+              </>
+            )}
+          </div>
+          {editing !== undefined && trail !== null ? (
+            <div className="flex min-w-0 flex-wrap items-baseline">{trail}</div>
+          ) : null}
+        </RowWords>
+        <RowBody>
+          <Because decision={decision} statement={statement} />
+          <RowReport line={report} />
+        </RowBody>
+        <RowActions>
+          {toChecks === undefined ? null : <CheckCount count={checks} to={toChecks} />}
+        </RowActions>
+        <RowState>
+          {marked ? (
+            <NodeGlyph
+              className={`mx-auto mt-1 size-(--size-mark) shrink-0 ${MARK_TONES[statement.mark]}`}
+              token={markToken(statement.mark)}
+            />
+          ) : null}
+        </RowState>
+      </RowGrid>
     </Row>
   );
 }
-
-/** The columns of a statement's row: its bullet, its words, which take whatever the row leaves
- *  (`minmax(0,1fr)`) so no run of words widens the row past its box, then its count of checks,
- *  as wide as its own words, where it draws one, and its mark; each narrower below 761 px. */
-const STATEMENT_COLUMNS = {
-  counted:
-    "grid-cols-[var(--size-slot)_minmax(0,1fr)_auto_var(--size-control-fine)] max-[761px]:grid-cols-[var(--size-mark)_minmax(0,1fr)_auto_var(--size-slot)]",
-  plain:
-    "grid-cols-[var(--size-slot)_minmax(0,1fr)_var(--size-control-fine)] max-[761px]:grid-cols-[var(--size-mark)_minmax(0,1fr)_var(--size-slot)]",
-} as const;
 
 /**
  * The count of the checks that serve a statement, at the right end of its first line before its
@@ -1648,17 +1661,28 @@ function OtherRow({
         selected={focused}
         tabIndex={tabStop ? 0 : -1}
       >
-        <p className="type-meta text-text-muted" {...pageChrome}>
-          {NODE_TYPE_NAMES[node.type]}
-        </p>
-        {editing !== undefined ? (
-          <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
-        ) : (
-          <div className="type-prose text-text" data-node-words="" ref={words}>
-            <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
-          </div>
-        )}
-        <RowReport line={report} />
+        <RowGrid>
+          <RowMetadata>
+            <p className="type-meta text-text-muted" {...pageChrome}>
+              {NODE_TYPE_NAMES[node.type]}
+            </p>
+          </RowMetadata>
+          <RowWords>
+            {editing !== undefined ? (
+              <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
+            ) : (
+              <div className="type-prose text-text" data-node-words="" ref={words}>
+                <RowText
+                  focused={focused}
+                  markdown={node.text}
+                  source={node.source}
+                  tree={node.tree}
+                />
+              </div>
+            )}
+            <RowReport line={report} />
+          </RowWords>
+        </RowGrid>
       </Row>
     </div>
   );

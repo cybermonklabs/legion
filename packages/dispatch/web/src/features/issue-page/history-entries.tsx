@@ -1,10 +1,12 @@
+import { Time as TimeForm, Tooltip } from "@legion/design";
 import { Button } from "@legion/design/components/Button";
-import { Row } from "@legion/design/components/Row";
+import { Row, RowActions, RowGrid, RowMetadata, RowWords } from "@legion/design/components/Row";
+import { useTooltips } from "@legion/design/components/surface";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, HandoffSummary } from "../../api/types";
-import { PinButton } from "../../components/PinButton";
+import { PinButton, PinFact, PinIcon } from "../../components/PinButton";
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
@@ -15,7 +17,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
+import { fullTimeLabel, Timestamp, TimestampFact } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { Identifier, Time } from "../steps/StepsTab";
@@ -32,7 +34,7 @@ import type {
 import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { useOutlineWriter } from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";
@@ -53,6 +55,12 @@ const AUTHOR = "font-semibold text-text";
 
 /** An agent's words (`.hb`): body size, 4 px under the entry's line. */
 const WORDS = "mt-1 min-w-0 type-body [overflow-wrap:anywhere] text-text";
+
+/** An entry's Pin keeps the 44 px target on every breakpoint, as `PinButton`'s quiet form does,
+ *  so an entry's height never depends on its asynchronously drawn words. */
+const PIN =
+  "flex min-h-[var(--size-touch-target)] min-w-[var(--size-touch-target)] shrink-0 items-center justify-center rounded-control";
+
 /**
  * The key each run of uploads among `days` is drawn under, by the run's id. The model names a
  * run by its newest upload (`HistoryEntry`), so a newer upload that joins a run renames it;
@@ -118,6 +126,8 @@ export function Entry({
   onPin: (eventId: number) => void;
   pinned: (eventId: number) => boolean;
 }): ReactNode {
+  const timeFactId = useId();
+  const tooltips = useTooltips();
   if (entry.kind === "unread") {
     return (
       <li
@@ -187,45 +197,66 @@ export function Entry({
       </li>
     );
   }
-  // What a dated entry opens with (`.hev`): when, then who, then what they did.
-  const head = (
-    <Row className="inline" sizing="content">
-      <Timestamp at={entry.at} className={TIME} />
-      <span className={AUTHOR}>
-        <AgentName actor={entry.author} inline />
-      </span>{" "}
-    </Row>
-  );
   if (entry.kind === "event") {
     const isPinned = pinned(entry.event.id);
+    const pinLabel = isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin;
     return (
       <li
-        className={`${ENTRY} flex min-w-0 flex-wrap items-baseline gap-x-2`}
+        className={`${ENTRY} flex min-w-0 flex-col`}
         data-event-seq={entry.seq}
         {...{ [HISTORY_ENTRY_ATTRIBUTE]: drawnId }}
       >
-        {/* Marked as a node's words, so any link an inline renderer draws inside a quoted text
-            (an approval request's question, a resolution's reason) takes the words' own ink and
-            underline (`styles.css`), never the old application's link blue. */}
-        <span className="min-w-40 flex-1 break-words" data-node-words="">
-          {head}
-          {/* `main`'s line links a document's name in the application's link blue, which
-              Details draws in no line: those two lines are the history's own. So is a line that
-              names a block by its node's words, where `main`'s names it by its id. */}
-          {entry.event.type === "artifact.created" || entry.event.type === "artifact.renamed" ? (
-            <DocumentLine artifact={entry.event.payload.artifact} description={entry.description} />
-          ) : entry.block === undefined ? (
-            <ActivityLine description={entry.description} event={entry.event} issueKey={issueKey} />
-          ) : (
-            <BlockLine block={entry.block} description={entry.description} />
-          )}
-        </span>
-        <PinButton
-          label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
-          onClick={() => onPin(entry.event.id)}
-          pinned={isPinned}
-          quiet
-        />
+        <Row className="min-w-0">
+          <RowGrid>
+            {/* What a dated entry opens with (`.hev`): when, then who, then what they did. */}
+            <RowMetadata>
+              <Timestamp at={entry.at} className={TIME} describedBy={timeFactId} />
+              <span className={AUTHOR}>
+                <AgentName actor={entry.author} inline />
+              </span>
+            </RowMetadata>
+            {/* Marked as a node's words, so any link an inline renderer draws inside a quoted
+                text (an approval request's question, a resolution's reason) takes the words' own
+                ink and underline (`styles.css`), never the old application's link blue. */}
+            <RowWords className="break-words" data-node-words="">
+              {/* `main`'s line links a document's name in the application's link blue, which
+                  Details draws in no line: those two lines are the history's own. So is a line
+                  that names a block by its node's words, where `main`'s names it by its id. */}
+              {entry.event.type === "artifact.created" ||
+              entry.event.type === "artifact.renamed" ? (
+                <DocumentLine
+                  artifact={entry.event.payload.artifact}
+                  description={entry.description}
+                />
+              ) : entry.block === undefined ? (
+                <ActivityLine
+                  description={entry.description}
+                  event={entry.event}
+                  issueKey={issueKey}
+                />
+              ) : (
+                <BlockLine block={entry.block} description={entry.description} />
+              )}
+            </RowWords>
+            <RowActions>
+              <Tooltip content={pinLabel}>
+                <Button
+                  aria-describedby={tooltips ? undefined : `${timeFactId}-pin`}
+                  aria-label={pinLabel}
+                  aria-pressed={isPinned}
+                  className={PIN}
+                  iconOnly
+                  onPress={() => onPin(entry.event.id)}
+                  variant={isPinned ? "primary" : "ghost"}
+                >
+                  <PinIcon pinned={isPinned} />
+                </Button>
+              </Tooltip>
+            </RowActions>
+            <TimestampFact at={entry.at} id={timeFactId} />
+          </RowGrid>
+          <PinFact id={`${timeFactId}-pin`} label={pinLabel} />
+        </Row>
       </li>
     );
   }
@@ -242,16 +273,28 @@ export function Entry({
         {...{ [HISTORY_ENTRY_ATTRIBUTE]: drawnId }}
         data-history-uploads={entry.files.length}
       >
-        <span className="min-w-0 break-words">
-          {head}
-          <span {...pageChrome}>{CONTROL_LABELS.history_uploaded}</span>
-        </span>
+        <Row className="min-w-0 break-words">
+          <RowGrid>
+            {/* When, then who, then what they did, as every dated entry opens. */}
+            <RowMetadata>
+              <Timestamp at={entry.at} className={TIME} describedBy={timeFactId} />
+              <span className={AUTHOR}>
+                <AgentName actor={entry.author} inline />
+              </span>
+            </RowMetadata>
+            <RowWords>
+              <span {...pageChrome}>{CONTROL_LABELS.history_uploaded}</span>
+            </RowWords>
+            <TimestampFact at={entry.at} id={timeFactId} />
+          </RowGrid>
+        </Row>
         <ul className="flex min-w-0 flex-col">
           {entry.files.map((file) => {
             const isPinned = pinned(file.id);
+            const pinLabel = isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin;
             return (
               <li
-                className="flex min-w-0 items-center gap-x-2"
+                className="flex min-w-0 flex-wrap items-center gap-x-2"
                 {...{ [HISTORY_ENTRY_ATTRIBUTE]: `file:${file.id}` }}
                 key={file.id}
               >
@@ -268,11 +311,13 @@ export function Entry({
                   )}
                 </span>
                 <PinButton
-                  label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
+                  describedBy={`${timeFactId}-pin-${file.id}`}
+                  label={pinLabel}
                   onClick={() => onPin(file.id)}
                   pinned={isPinned}
                   quiet
                 />
+                <PinFact id={`${timeFactId}-pin-${file.id}`} label={pinLabel} />
               </li>
             );
           })}
@@ -338,24 +383,46 @@ function HandoffParts({
   pinned: (eventId: number) => boolean;
   recorded: number | undefined;
 }): ReactNode {
+  const timeFactId = useId();
+  const tooltips = useTooltips();
   const isPinned = recorded !== undefined && pinned(recorded);
+  const pinLabel = isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin;
   return (
     <>
-      <Row className="min-w-40 flex-1 break-words" data-handoff-line={handoff.id} sizing="content">
-        <Timestamp at={handoff.created_at} className={TIME} />
-        <span className={AUTHOR}>
-          <AgentName actor={handoff.author} inline />
-        </span>{" "}
-        <SentenceParts parts={handoffLine(handoff)} />
+      <Row className="min-w-40 flex-1 break-words" data-handoff-line={handoff.id}>
+        <RowGrid>
+          <RowMetadata>
+            <Timestamp at={handoff.created_at} className={TIME} describedBy={timeFactId} />
+            <span className={AUTHOR}>
+              <AgentName actor={handoff.author} inline />
+            </span>
+          </RowMetadata>
+          <RowWords>
+            <span>
+              <SentenceParts parts={handoffLine(handoff)} />
+            </span>
+          </RowWords>
+          {recorded === undefined ? null : (
+            <RowActions>
+              <Tooltip content={pinLabel}>
+                <Button
+                  aria-describedby={tooltips ? undefined : `${timeFactId}-pin`}
+                  aria-label={pinLabel}
+                  aria-pressed={isPinned}
+                  className={PIN}
+                  iconOnly
+                  onPress={() => onPin(recorded)}
+                  variant={isPinned ? "primary" : "ghost"}
+                >
+                  <PinIcon pinned={isPinned} />
+                </Button>
+              </Tooltip>
+            </RowActions>
+          )}
+          <TimestampFact at={handoff.created_at} id={timeFactId} />
+        </RowGrid>
+        {recorded === undefined ? null : <PinFact id={`${timeFactId}-pin`} label={pinLabel} />}
       </Row>
-      {recorded === undefined ? null : (
-        <PinButton
-          label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
-          onClick={() => onPin(recorded)}
-          pinned={isPinned}
-          quiet
-        />
-      )}
       <HistoryHandoff
         bodies={bodies}
         folded={fold.folded(handoff.id)}
@@ -440,6 +507,30 @@ export function TimeValue({ at }: { at: string | null }): ReactNode {
   );
 }
 
+/** The whole instant a run's start or end stands for, drawn after its short form where no
+ *  tooltip carries it (`NoTooltips`), as the history's other times draw theirs (`TimestampFact`).
+ *  Its own label-and-value group keeps the run's started and ended values as they read. */
+function RunTimeFact({ at, field }: { at: string | null; field: "started" | "ended" }): ReactNode {
+  const tooltips = useTooltips();
+  if (tooltips || at === null) return null;
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  const full = fullTimeLabel(date);
+  return (
+    <div className="grid min-w-0 grid-cols-[88px_minmax(0,1fr)] gap-2" data-step-field-fact={field}>
+      <dt className="text-text-muted" {...pageChrome}>
+        {PROPERTY_LABELS.time}
+      </dt>
+      <dd className="min-w-0 break-words text-text">
+        <TimeForm
+          focusableWhenNoTooltips={false}
+          value={{ dateTime: at, full, relative: full, dataAttributes: authorText }}
+        />
+      </dd>
+    </div>
+  );
+}
+
 /**
  * One run's task and the ten values the Steps section drew of it (the plan's D10), as a list of
  * labelled values rather than a row of a table, so each value has the width of Details to wrap
@@ -482,9 +573,11 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
       <RunField field="started" label={STEP_FIELDS.started}>
         <TimeValue at={row.started} />
       </RunField>
+      <RunTimeFact at={row.started} field="started" />
       <RunField field="ended" label={STEP_FIELDS.ended}>
         <TimeValue at={row.ended} />
       </RunField>
+      <RunTimeFact at={row.ended} field="ended" />
       <RunField field="result" label={STEP_FIELDS.result}>
         <StateWords shown={row} />
       </RunField>
@@ -577,11 +670,11 @@ function BlockName({ block }: { block: HistoryBlock }): ReactNode {
 
 /**
  * One turn of a thread the history holds: when, who, and ` · edited` after the author where
- * the author edited it (`EditedMark`); its words whole at any length, or, where its author
- * deleted it, the deleted line in their place, as the outline's rows draw it (`DeletedLine`);
- * and Reply, which a deleted turn has not, as Dispatch takes no reply to it, and which no turn
- * draws under Threads, where the page mounts no box at the foot for it to aim
- * (`useThreadsOpen`).
+ * the author edited it (`EditedMark`), with Reply in the line's actions; then its words whole
+ * at any length, or, where its author deleted it, the deleted line in their place, as the
+ * outline's rows draw it (`DeletedLine`). A deleted turn has no Reply, as Dispatch takes no
+ * reply to it, and no turn draws one under Threads, where the page mounts no box at the foot
+ * for it to aim (`useThreadsOpen`).
  */
 function Turn({
   issueKey,
@@ -596,6 +689,8 @@ function Turn({
   const drawer = useMarginDrawer();
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const threads = useThreadsOpen();
+  const timeFactId = useId();
+  const tooltips = useTooltips();
   return (
     <article
       aria-current={marked ? "true" : undefined}
@@ -604,21 +699,49 @@ function Turn({
       data-history-kind={turn.kind}
       data-issue-comment-result={turn.kind === "comment" ? turn.id : undefined}
     >
-      <Row className="min-w-0" sizing="content">
-        <p className="min-w-0 break-words">
-          <Link
-            className={`dispatch-inline-link ${TIME} hover:text-text hover:underline`}
-            data-history-time=""
-            to={buildIssuePath({ id: turn.id, key: issueKey, kind: turn.kind })}
-            {...{ [KEEPS_DETAILS_ATTRIBUTE]: "" }}
-          >
-            <Timestamp at={turn.at} />
-          </Link>
-          <span className={AUTHOR}>
-            <AgentName actor={turn.author} inline />
-          </span>
-          <EditedMark at={turn.editedAt} deleted={turn.deleted} marks={pageChrome} />
-        </p>
+      <Row className="min-w-0">
+        <RowGrid>
+          <RowMetadata className="break-words">
+            <Link
+              aria-describedby={tooltips ? undefined : timeFactId}
+              className={`dispatch-inline-link ${TIME} hover:text-text hover:underline`}
+              data-history-time=""
+              to={buildIssuePath({ id: turn.id, key: issueKey, kind: turn.kind })}
+              {...{ [KEEPS_DETAILS_ATTRIBUTE]: "" }}
+            >
+              <Timestamp at={turn.at} describedBy={timeFactId} />
+            </Link>
+            <span className={AUTHOR}>
+              <AgentName actor={turn.author} inline />
+            </span>
+            <EditedMark at={turn.editedAt} deleted={turn.deleted} marks={pageChrome} />
+          </RowMetadata>
+          {writer === undefined || threads || turn.deleted !== null ? null : (
+            <RowActions>
+              <Button
+                className="dispatch-inline-link min-h-0! px-0 py-0 type-meta font-normal text-text-muted hover:text-text hover:underline"
+                data-history-reply={turn.id}
+                onClick={() => {
+                  // On a phone Details covers the outline whose foot the line is at, so it
+                  // closes for the reader to write there.
+                  if (phone) drawer?.setOpen(false, "reader");
+                  writer.replyTo({
+                    author: turn.author,
+                    id: turn.id,
+                    kind: turn.kind,
+                    text: turn.body,
+                  });
+                }}
+                type="button"
+                variant="ghost"
+                {...pageChrome}
+              >
+                {CONTROL_LABELS.reply}
+              </Button>
+            </RowActions>
+          )}
+        </RowGrid>
+        <TimestampFact at={turn.at} id={timeFactId} />
       </Row>
       {/* Marked as a node's words, so `styles.css` keeps a wide table or line of code scrolling
           sideways inside itself and gives the words the rhythm, links, chips and pictures of a
@@ -635,30 +758,6 @@ function Turn({
           <DeletedLine deleted={turn.deleted} />
         )}
       </div>
-      {writer === undefined || threads || turn.deleted !== null ? null : (
-        <p>
-          <Button
-            className="dispatch-inline-link min-h-0! px-0 py-0 type-meta font-medium text-text-muted hover:text-text hover:underline"
-            data-history-reply={turn.id}
-            onClick={() => {
-              // On a phone Details covers the outline whose foot the line is at, so it closes
-              // for the reader to write there.
-              if (phone) drawer?.setOpen(false, "reader");
-              writer.replyTo({
-                author: turn.author,
-                id: turn.id,
-                kind: turn.kind,
-                text: turn.body,
-              });
-            }}
-            type="button"
-            variant="ghost"
-            {...pageChrome}
-          >
-            {CONTROL_LABELS.reply}
-          </Button>
-        </p>
-      )}
     </article>
   );
 }

@@ -1706,8 +1706,6 @@ test("opening the picker refetches the live agents", async () => {
   }
 });
 
-// A session's last activity is a relative `<Timestamp>`, as every other surface shows a time,
-// with the exact time on its `title`.
 test("the mention picker shows a session's last activity as a relative timestamp", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
@@ -1715,6 +1713,7 @@ test("the mention picker shows a session's last activity as a relative timestamp
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    const inputDescriptions = field.getAttribute("aria-describedby");
     await user.click(field);
     await user.paste("@");
     const option = await screen.findByRole("option", { name: /^Planner\b/ });
@@ -1722,8 +1721,38 @@ test("the mention picker shows a session's last activity as a relative timestamp
     const shown = option.querySelector("time");
     expect(shown?.getAttribute("datetime")).toBe(seen.toISOString());
     if (!(shown instanceof HTMLElement)) throw new Error("option timestamp missing");
+    const keyboard = await screen.findByRole("tooltip");
+    const age = relativeTimeLabel(seen, Date.now()) ?? "";
+    expect(keyboard).toHaveAttribute("data-tooltip-mode", "keyboard");
+    expect(keyboard).toHaveAttribute("data-tooltip-option", option.id);
+    expect(option.getAttribute("aria-describedby")?.split(/\s+/)).toContain(keyboard.id);
+    expect(
+      [...keyboard.querySelectorAll("[data-tooltip-contributor]")].map((fact) => [
+        fact.getAttribute("data-tooltip-contributor"),
+        fact.textContent,
+      ])
+    ).toEqual([
+      ["features/refs/RefPickerList.tsx::RefPickerList", planner.session_id],
+      ["features/refs/SessionName.tsx::AgentStateMark", `Running · seen ${age}`],
+      ["features/refs/RefPickerList.tsx::RefRowDetail", `/workspaces/planner · ${age}`],
+      ["features/refs/Timestamp.tsx::Timestamp", seen.toLocaleString()],
+    ]);
+    expect(field.getAttribute("aria-describedby")).toBe(inputDescriptions);
+    expect(field).toHaveFocus();
     await user.hover(shown);
-    expect((await screen.findByRole("tooltip")).textContent).toBe(seen.toLocaleString());
+    await waitFor(() =>
+      expect(screen.getByRole("tooltip")).toHaveAttribute("data-tooltip-mode", "pointer")
+    );
+    const pointer = screen.getByRole("tooltip");
+    expect(pointer).toHaveAttribute("data-tooltip-mode", "pointer");
+    expect(pointer).toHaveAttribute(
+      "data-tooltip-contributor",
+      "features/refs/Timestamp.tsx::Timestamp"
+    );
+    expect(pointer.textContent).toBe(seen.toLocaleString());
+    expect(shown.getAttribute("aria-describedby")?.split(/\s+/)).toContain(pointer.id);
+    expect(field.getAttribute("aria-describedby")).toBe(inputDescriptions);
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
     expect(shown.textContent).toBe(relativeTimeLabel(seen, Date.now()) ?? "");
     expect(option.textContent).toContain("/workspaces/planner");
   } finally {

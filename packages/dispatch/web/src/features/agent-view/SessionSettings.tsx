@@ -10,6 +10,7 @@ import {
   Tooltip,
 } from "@legion/design";
 import { pillClassName } from "@legion/design/components/Pill";
+import { useTooltips } from "@legion/design/components/surface";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { type ReactNode, useMemo, useRef, useState } from "react";
@@ -22,7 +23,7 @@ import type { SwitchRequest, SwitchStatus } from "./use-session-switch";
 /** A long model id is clipped only in the trigger; each option keeps the full id. The pickers
  *  stay together while the directory beside them takes the remaining room (INFRA-812, R6). */
 const selectClasses =
-  "min-h-8 w-auto max-w-56 min-w-0 shrink-0 truncate px-2 py-1 type-meta refused:opacity-50";
+  "min-h-8 w-auto max-w-56 min-w-0 shrink-0 truncate px-2 py-1 type-meta font-normal refused:opacity-50";
 
 /** The values a picker offers: the session's list, with the current value added when the list
  *  lacks it (a fallback model can be one the session does not list), so the picker always shows
@@ -328,6 +329,7 @@ function ThinkingControl({
   pending: boolean;
   thinking: AgentStreamSettingsReported["thinking"];
 }): ReactNode {
+  const tooltips = useTooltips();
   if (thinking === null) {
     return (
       <span
@@ -341,7 +343,12 @@ function ThinkingControl({
   if (!offered) {
     return (
       <Tooltip content="Thinking level">
-        <span className={`${pillClassName("label")} shrink-0`} data-testid="agent-session-thinking">
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the pill's tooltip names what its level is, and no existing control owns it. */}
+        <span
+          className={`${pillClassName("label")} shrink-0`}
+          data-testid="agent-session-thinking"
+          tabIndex={tooltips ? 0 : undefined}
+        >
           {thinking.level ?? "model default"}
         </span>
       </Tooltip>

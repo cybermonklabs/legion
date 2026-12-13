@@ -115,7 +115,7 @@ export function useBarScope(
           role="status"
         >
           <span className="min-w-0">
-            Acting on <span className="font-medium">{scope}</span>
+            Acting on <span>{scope}</span>
           </span>
           {canNarrow ? (
             <span className={`inline-flex items-center gap-1 ${textMutedOnSurface}`}>

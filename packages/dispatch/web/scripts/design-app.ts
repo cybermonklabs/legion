@@ -6,6 +6,7 @@ import type {
   HeaderCardState,
   HeaderPlace,
 } from "@legion/design/checks/design-app";
+import { TOOLTIP_CALLERS } from "./tooltip-callers";
 
 const source = join(import.meta.dir, "../src");
 const localSwatch = (symbol: string) => ({
@@ -37,6 +38,7 @@ export const designApp: DesignApp = {
   classModules: [join(source, "theme/shell-classes.ts"), join(source, "theme/classes.ts")],
   builtDir: join(import.meta.dir, "../dist"),
   functionBranches: [SHELL_CLASS_FUNCTION_BRANCHES],
+  tooltipCallers: TOOLTIP_CALLERS,
   headerCards: [
     header(
       "DrawnAskHeader",
@@ -49,49 +51,49 @@ export const designApp: DesignApp = {
       "InboxCardRow",
       "features/inbox/Inbox.tsx",
       "row",
-      ["issue", "urgency", "kind", "who", "status", "actions"],
+      ["issue", "kind", "status", "actions"],
       writeStates
     ),
     header(
       "ShortRowFrame",
       "features/inbox/Inbox.tsx",
       "row",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
+      ["issue", "kind", "time", "actions"],
       writeStates
     ),
     header(
       "ThreadRowCard",
       "features/inbox/ThreadRowCard.tsx",
       "card",
-      ["issue", "urgency", "kind", "time", "actions"],
+      ["urgency", "time"],
       writeStates
     ),
     header(
       "ReadingPaneHead",
       "features/inbox/ReadingPaneHead.tsx",
       "card",
-      ["issue", "urgency", "status", "actions"],
+      ["status", "actions"],
       writeStates
     ),
     header(
       "ThreadPaneHead",
       "features/inbox/ReadingPaneHead.tsx",
       "card",
-      ["issue", "status", "actions"],
+      ["time", "actions"],
       writeStates
     ),
-    header("ThreadTurnView", "features/inbox/ThreadBody.tsx", "card", [
-      "issue",
+    header("ThreadTurnView", "features/inbox/ThreadBody.tsx", "card", ["who", "time", "status"]),
+    header("AskReply", "features/inbox/AskThread.tsx", "card", [
       "who",
       "time",
       "status",
+      "actions",
     ]),
-    header("AskReply", "features/inbox/AskThread.tsx", "card", ["issue", "who", "time", "actions"]),
     header(
       "NodeRow",
       "features/issue-page/NodeRow.tsx",
       "row",
-      ["issue", "kind", "who", "time", "status", "actions"],
+      ["issue", "kind", "who", "time", "status"],
       writeStates
     ),
     header("ThreadRow", "features/issue-page/threads/ThreadRow.tsx", "row", [
@@ -101,16 +103,12 @@ export const designApp: DesignApp = {
       "time",
       "status",
     ]),
-    header("OpenedRecord", "features/issue-page/threads/ThreadRecord.tsx", "card", [
-      "issue",
-      "kind",
-      "actions",
-    ]),
+    header("OpenedRecord", "features/issue-page/threads/ThreadRecord.tsx", "row", ["kind"]),
     header(
       "RecordEntry",
       "features/issue-page/threads/RecordEntry.tsx",
-      "card",
-      ["who", "time", "actions"],
+      "row",
+      ["who", "time"],
       writeStates
     ),
     header(
@@ -120,7 +118,12 @@ export const designApp: DesignApp = {
       ["kind", "who", "time", "status", "actions"],
       writeStates
     ),
-    header("CommentBody", "features/margin/ThreadCard.tsx", "card", ["who", "time", "actions"]),
+    header("CommentBody", "features/margin/ThreadCard.tsx", "card", [
+      "who",
+      "time",
+      "status",
+      "actions",
+    ]),
     header("PinnedConversation", "features/margin/PinnedTab.tsx", "card", [
       "who",
       "time",
@@ -130,7 +133,7 @@ export const designApp: DesignApp = {
       "HandoffTurn",
       "features/conversation/HandoffTurn.tsx",
       "card",
-      ["issue", "kind", "who", "time", "status", "actions"],
+      ["issue", "who", "time", "status"],
       writeStates
     ),
     header(
@@ -144,7 +147,7 @@ export const designApp: DesignApp = {
       "ReplyTurn",
       "features/conversation/ReplyTurn.tsx",
       "card",
-      ["who", "time", "status", "actions"],
+      ["who", "time", "status"],
       writeStates
     ),
     header("EntryView", "features/dashboard/ThreadItem.tsx", "row", ["who", "time"]),
@@ -159,25 +162,20 @@ export const designApp: DesignApp = {
       "DecisionsRow",
       "features/issue-page/decisions-filter/DecisionsRow.tsx",
       "row",
-      ["issue", "kind", "who", "time", "status", "actions"],
+      ["issue", "kind", "who", "time", "status"],
       writeStates
     ),
     header(
       "AgentRow",
       "features/agents/AgentsPage.tsx",
       "row",
-      ["issue", "kind", "who", "time", "status", "actions"],
+      ["issue", "time", "status", "actions"],
       writeStates
     ),
-    header(
-      "UserMessage",
-      "features/agent-view/AgentThread.tsx",
-      "card",
-      ["issue", "who", "status"],
-      writeStates
-    ),
-    header("AssistantMessage", "features/agent-view/AgentThread.tsx", "card", ["who", "status"]),
+    header("UserMessage", "features/agent-view/AgentThread.tsx", "row", ["issue", "who"]),
+    header("AssistantMessage", "features/agent-view/AgentThread.tsx", "row", ["who", "status"]),
     header("BroadcastsPage", "features/agents/BroadcastsPage.tsx", "row", [
+      "issue",
       "kind",
       "who",
       "time",
@@ -187,14 +185,13 @@ export const designApp: DesignApp = {
       "BroadcastRecipientRow",
       "features/agents/BroadcastPage.tsx",
       "row",
-      ["who", "time", "status", "actions"],
+      ["who"],
       writeStates
     ),
     header("DocumentRow", "features/project/DocumentList.tsx", "row", [
       "issue",
       "kind",
       "time",
-      "status",
       "actions",
     ]),
     header(
@@ -207,16 +204,12 @@ export const designApp: DesignApp = {
     header(
       "ArtifactHeader",
       "features/artifacts/ArtifactHeader.tsx",
-      "card",
+      "row",
       ["issue", "who", "status", "actions"],
       writeStates
     ),
     header("MachineList", "features/machines/ui/MachineList.tsx", "row", ["issue", "status"]),
-    header("ServerPart", "features/machines/MachinePage.tsx", "card", [
-      "issue",
-      "status",
-      "actions",
-    ]),
+    header("ServerPart", "features/machines/MachinePage.tsx", "row", ["issue"]),
     header("PersonPage", "features/people/PersonPage.tsx", "row", [
       "issue",
       "kind",
@@ -224,53 +217,43 @@ export const designApp: DesignApp = {
       "status",
       "actions",
     ]),
-    header("TaskSection", "features/steps/StepsTab.tsx", "card", ["issue", "kind", "status"]),
+    header("TaskSection", "features/steps/StepsTab.tsx", "row", ["issue"]),
     header("Task", "features/plan/PlanTab.tsx", "row", ["issue"]),
-    header("Check", "features/verification/VerificationTab.tsx", "card", [
-      "issue",
-      "who",
-      "status",
-    ]),
+    header("Check", "features/verification/VerificationTab.tsx", "row", ["issue", "who", "status"]),
     header(
       "ActivityTab",
       "features/activity/ActivityTab.tsx",
       "row",
-      ["who", "time", "actions"],
+      ["issue", "who", "time", "actions"],
       writeStates
     ),
     header(
       "AnswerRow",
       "features/answers/AnswersPage.tsx",
       "row",
-      ["issue", "time", "status", "actions"],
+      ["issue", "time", "status"],
       writeStates
     ),
     header(
       "IssueCard",
       "features/project/IssueBoard.tsx",
-      "card",
-      ["issue", "urgency", "who", "status", "actions"],
+      "row",
+      ["issue", "who", "time"],
       writeStates
     ),
     header("ChildrenTab", "features/issue/ChildrenTab.tsx", "row", ["issue", "time", "status"]),
-    header("IssuePreview", "features/refs/RefPreview.tsx", "card", ["issue", "urgency", "status"]),
-    header("AskPreview", "features/refs/RefPreview.tsx", "card", ["issue", "status"]),
-    header("CommentPreview", "features/refs/RefPreview.tsx", "card", ["who", "status"]),
-    header("MessagePreview", "features/refs/RefPreview.tsx", "card", ["who", "status"]),
-    header("DispatchUnfurl", "features/refs/Unfurl.tsx", "card", ["issue", "status"]),
-    header("GitHubUnfurl", "features/refs/Unfurl.tsx", "card", ["issue", "status"]),
+    header("IssuePreview", "features/refs/RefPreview.tsx", "row", ["issue", "kind", "status"]),
+    header("AskPreview", "features/refs/RefPreview.tsx", "row", ["issue", "status"]),
+    header("CommentPreview", "features/refs/RefPreview.tsx", "row", ["who", "status"]),
+    header("MessagePreview", "features/refs/RefPreview.tsx", "row", ["who", "status"]),
+    header("DispatchUnfurl", "features/refs/Unfurl.tsx", "row", ["issue", "status"]),
+    header("GitHubUnfurl", "features/refs/Unfurl.tsx", "row", ["issue"]),
     header("RequestSummary", "features/credentials/CredentialRequestsSection.tsx", "row", [
       "issue",
       "kind",
       "time",
     ]),
-    header(
-      "PendingRowLine",
-      "features/credentials/CredentialRequestsSection.tsx",
-      "row",
-      ["issue", "kind", "time", "actions"],
-      writeStates
-    ),
+    header("PendingRowLine", "features/credentials/CredentialRequestsSection.tsx", "row", []),
     header(
       "ExpiredRowLines",
       "features/credentials/CredentialRequestsSection.tsx",
@@ -287,21 +270,19 @@ export const designApp: DesignApp = {
       writeStates
     ),
     header("RelatedItemRow", "features/issue/RelatedItems.tsx", "row", ["issue", "kind", "status"]),
-    header("Row", "features/issue-page/IssueCollaboratorList.tsx", "row", ["who"]),
-    header("Row", "features/issue/CollaboratorsTab.tsx", "row", ["who"]),
+    header("Row", "features/issue-page/IssueCollaboratorList.tsx", "row", [
+      "who",
+      "time",
+      "status",
+    ]),
+    header("Row", "features/issue/CollaboratorsTab.tsx", "row", ["who", "time", "status"]),
     header("GroupHeading", "features/issue-page/spec-filter/SpecFilterBody.tsx", "row", [
       "issue",
       "kind",
       "who",
       "time",
     ]),
-    header(
-      "DecisionCell",
-      "features/issue-page/spec-filter/SpecFilterBody.tsx",
-      "row",
-      ["issue", "kind", "who", "time", "status", "actions"],
-      writeStates
-    ),
+    header("DecisionCell", "features/issue-page/spec-filter/SpecFilterBody.tsx", "row", []),
     header(
       "Statement",
       "features/issue-page/spec-filter/SpecFilterBody.tsx",
@@ -313,15 +294,13 @@ export const designApp: DesignApp = {
       "Statement",
       "features/issue-page/verification-filter/VerificationFilterBody.tsx",
       "row",
-      ["issue", "status", "actions"],
-      writeStates
+      []
     ),
     header(
       "Check",
       "features/issue-page/verification-filter/VerificationFilterBody.tsx",
       "row",
-      ["issue", "status", "actions"],
-      writeStates
+      []
     ),
     header(
       "LatestResult",
@@ -331,8 +310,7 @@ export const designApp: DesignApp = {
     ),
     header("BarRow", "features/issue-page/plan-filter/PlanFilterBody.tsx", "row", [
       "issue",
-      "urgency",
-      "kind",
+      "status",
     ]),
     header("CycleLine", "features/issue-page/plan-filter/PlanFilterBody.tsx", "row", ["issue"]),
     header("CycleRow", "features/issue-page/plan-filter/PlanFilterBody.tsx", "row", ["issue"]),
@@ -340,28 +318,22 @@ export const designApp: DesignApp = {
       "Entry",
       "features/issue-page/history-entries.tsx",
       "row",
-      ["issue", "kind", "who", "time", "actions"],
+      ["issue", "who", "time", "actions"],
       writeStates
     ),
     header(
       "HandoffParts",
       "features/issue-page/history-entries.tsx",
       "row",
-      ["issue", "kind", "who", "time", "actions"],
+      ["issue", "who", "time", "actions"],
       writeStates
     ),
-    header(
-      "Turn",
-      "features/issue-page/history-entries.tsx",
-      "row",
-      ["who", "time", "actions"],
-      writeStates
-    ),
+    header("Turn", "features/issue-page/history-entries.tsx", "row", ["who", "time", "actions"]),
     header(
       "AgentTargetedMessage",
       "features/agents/AgentsPage.tsx",
       "card",
-      ["who", "time", "status", "actions"],
+      ["who", "time", "status"],
       writeStates
     ),
     header("ComponentRow", "features/architecture/ArchitecturePage.tsx", "row", [
@@ -369,7 +341,7 @@ export const designApp: DesignApp = {
       "status",
       "actions",
     ]),
-    header("ComponentDetails", "features/architecture/ComponentDetails.tsx", "card", [
+    header("ComponentDetails", "features/architecture/ComponentDetails.tsx", "row", [
       "issue",
       "status",
     ]),
@@ -393,43 +365,39 @@ export const designApp: DesignApp = {
       ["issue", "status", "actions"],
       writeStates
     ),
-    header("ReferenceLinkRow", "features/artifacts/ArtifactsTab.tsx", "row", [
-      "issue",
-      "kind",
-      "status",
-    ]),
+    header("ReferenceLinkRow", "features/artifacts/ArtifactsTab.tsx", "row", ["issue", "kind"]),
     header(
       "GroupCard",
       "features/delivery/SessionGroupsEditor.tsx",
-      "card",
-      ["issue", "who", "status", "actions"],
+      "row",
+      ["issue", "who", "actions"],
       writeStates
     ),
-    header("BroadcastPage", "features/agents/BroadcastPage.tsx", "row", ["who", "time", "status"]),
-    header("ReviewHeading", "features/doc/ApprovalChip.tsx", "card", ["who", "time", "status"]),
-    header("MapCard", "features/issue-map/IssueMap.tsx", "row", [
-      "issue",
-      "urgency",
-      "who",
-      "status",
-    ]),
-    header("OtherRow", "features/issue-page/spec-filter/SpecFilterBody.tsx", "row", [
-      "issue",
+    header("BroadcastPage", "features/agents/BroadcastPage.tsx", "row", [
       "kind",
+      "who",
+      "time",
       "status",
     ]),
+    header("ReviewHeading", "features/doc/ApprovalChip.tsx", "card", ["who", "time", "status"]),
+    header("MapCard", "features/issue-map/IssueMap.tsx", "row", ["issue", "time", "who", "status"]),
+    header(
+      "OtherRow",
+      "features/issue-page/spec-filter/SpecFilterBody.tsx",
+      "row",
+      ["issue", "kind"],
+      writeStates
+    ),
     header(
       "OtherRow",
       "features/issue-page/verification-filter/VerificationFilterBody.tsx",
       "row",
-      ["issue", "kind", "status"]
+      ["issue", "kind", "time"]
     ),
-    header("ClaimChip", "features/issue/ClaimChip.tsx", "row", ["who", "time", "status"]),
     header("SubscribedAgents", "features/issue/SubscribedAgents.tsx", "row", [
       "who",
       "time",
       "status",
-      "actions",
     ]),
     header("PriorityHistory", "features/priorities/PriorityMargin.tsx", "row", ["who", "time"]),
     header("Result", "features/verification/VerificationTab.tsx", "row", ["who", "time", "status"]),

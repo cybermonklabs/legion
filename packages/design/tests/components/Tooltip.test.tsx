@@ -1,11 +1,11 @@
 import { expect, mock, test } from "bun:test";
 import { TooltipsProvider } from "@legion/design/components/surface";
-import { Tooltip } from "@legion/design/components/Tooltip";
+import { Tooltip, VirtualOptionTooltips } from "@legion/design/components/Tooltip";
 import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, useRef, useState } from "react";
+import { createRef, type RefObject, useRef, useState } from "react";
 
 function Trigger() {
   return (
@@ -312,7 +312,6 @@ test("a trigger whose element around it becomes a link, with no remount, answers
     const user = userOnFakeClock();
     const drawn = (linked: boolean) => (
       <>
-        {/* biome-ignore lint/a11y/useValidAnchor: the anchor gains its address in the rerender under test. */}
         <a href={linked ? "/broadcasts/1" : undefined}>
           Broadcast{" "}
           <Tooltip content="The whole message">
@@ -903,6 +902,413 @@ test("a focused explicit owner becoming inert outside React closes and removes i
       expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
       expect(owner.current).toHaveAttribute("aria-describedby", "owner-note");
     } finally {
+      view.unmount();
+    }
+  }));
+
+function VirtualFacts({
+  owner,
+  active,
+  name,
+  detail,
+  changed,
+  replaceOption,
+}: {
+  owner: RefObject<HTMLInputElement | null>;
+  active: boolean;
+  name: string;
+  detail: boolean;
+  changed: boolean;
+  replaceOption: boolean;
+}) {
+  const option = useRef<HTMLDivElement>(null);
+  return (
+    <VirtualOptionTooltips keyboardOwner={owner} option={option} active={active}>
+      <div
+        key={replaceOption ? "replacement" : "original"}
+        ref={option}
+        role="option"
+        tabIndex={-1}
+        id={`facts-${name}`}
+        aria-label={name}
+        aria-selected={active}
+        aria-describedby={`${name}-note`}
+      >
+        <Tooltip content={`${name} full identifier`} contributorId="identity">
+          <span>{name}</span>
+        </Tooltip>
+        <Tooltip
+          content={changed ? `${name} is waiting for approval` : `${name} is running`}
+          contributorId="state"
+        >
+          <span>{name} state</span>
+        </Tooltip>
+        {detail && (
+          <Tooltip content={`${name} on worker-host`} contributorId="detail">
+            <span>
+              {name} details{" "}
+              <Tooltip content="13 December 2026 at 10:11:12 UTC" contributorId="instant">
+                <span>{name} seen</span>
+              </Tooltip>
+            </span>
+          </Tooltip>
+        )}
+      </div>
+    </VirtualOptionTooltips>
+  );
+}
+
+function VirtualFactsHost({
+  detail = true,
+  changed = false,
+  replaceOption = false,
+  shown = true,
+  enabled = true,
+  disabled = false,
+}: {
+  detail?: boolean;
+  changed?: boolean;
+  replaceOption?: boolean;
+  shown?: boolean;
+  enabled?: boolean;
+  disabled?: boolean;
+}) {
+  const owner = useRef<HTMLInputElement>(null);
+  const [active, setActive] = useState(-1);
+  const [accepted, setAccepted] = useState("");
+  return (
+    <TooltipsProvider enabled={enabled}>
+      <span id="input-note">Search description</span>
+      <span id="Planner-note">Planner description</span>
+      <span id="Builder-note">Builder description</span>
+      <input
+        ref={owner}
+        role="combobox"
+        aria-label="Facts"
+        aria-controls="fact-options"
+        aria-expanded="true"
+        aria-activedescendant={
+          active < 0 ? undefined : `facts-${active === 0 ? "Planner" : "Builder"}`
+        }
+        aria-describedby="input-note  retained-input-note"
+        disabled={disabled}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") setActive((current) => Math.min(current + 1, 1));
+          if (event.key === "ArrowUp") setActive((current) => Math.max(current - 1, 0));
+          if (event.key === "Enter") setAccepted(active === 0 ? "Planner" : "Builder");
+          if (event.key === "Escape") setActive(-1);
+        }}
+      />
+      <div id="fact-options" role="listbox" aria-label="Facts choices">
+        {shown &&
+          ["Planner", "Builder"].map((name, index) => (
+            <VirtualFacts
+              key={name}
+              owner={owner}
+              active={active === index}
+              name={name}
+              detail={detail}
+              changed={changed}
+              replaceOption={replaceOption}
+            />
+          ))}
+      </div>
+      <output aria-label="Accepted">{accepted}</output>
+      <button type="button">After facts</button>
+    </TooltipsProvider>
+  );
+}
+
+test("virtual option tooltips show every live contributor on the actual active option without describing the input", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(<VirtualFactsHost />);
+    try {
+      const input = screen.getByRole("combobox");
+      const planner = screen.getByRole("option", { name: "Planner" });
+      const builder = screen.getByRole("option", { name: "Builder" });
+      await user.tab();
+      await tick(0);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      await user.keyboard("{ArrowDown}");
+      await tick(0);
+      const popup = screen.getByRole("tooltip");
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(popup).toHaveAttribute("data-tooltip-mode", "keyboard");
+      expect(popup).toHaveAttribute("data-tooltip-option", planner.id);
+      for (const [contributor, words] of [
+        ["identity", "Planner full identifier"],
+        ["state", "Planner is running"],
+        ["detail", "Planner on worker-host"],
+        ["instant", "13 December 2026 at 10:11:12 UTC"],
+      ] as const) {
+        const fact = popup.querySelector(`[data-tooltip-contributor="${contributor}"]`);
+        expect(fact).toHaveTextContent(words);
+        const source = fact?.getAttribute("data-tooltip-source");
+        expect(source).toBeTruthy();
+        expect(planner.querySelector(`[data-tooltip-source="${source}"]`)).toHaveAttribute(
+          "data-tooltip-contributor",
+          contributor
+        );
+      }
+      expect(planner).toHaveAttribute("aria-describedby", `Planner-note ${popup.id}`);
+      expect(builder).toHaveAttribute("aria-describedby", "Builder-note");
+      expect(input).toHaveFocus();
+      expect(input).toHaveAttribute("aria-describedby", "input-note  retained-input-note");
+      planner.setAttribute("aria-describedby", `Planner-note ${popup.id} later-note`);
+      await user.keyboard("{ArrowDown}{Enter}");
+      await tick(0);
+      expect(screen.getByLabelText("Accepted")).toHaveTextContent("Builder");
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Builder full identifier");
+      expect(screen.getByRole("tooltip")).not.toHaveTextContent("Planner full identifier");
+      expect(planner).toHaveAttribute("aria-describedby", "Planner-note later-note");
+      expect(builder).toHaveAttribute(
+        "aria-describedby",
+        `Builder-note ${screen.getByRole("tooltip").id}`
+      );
+      expect(input).toHaveFocus();
+      expect(input).toHaveAttribute("aria-describedby", "input-note  retained-input-note");
+      await user.keyboard("{Escape}");
+      await tick(0);
+      expect(input).not.toHaveAttribute("aria-activedescendant");
+      expect(input).toHaveFocus();
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      expect(builder).toHaveAttribute("aria-describedby", "Builder-note");
+      await user.tab();
+      expect(screen.getByRole("button", { name: "After facts" })).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("virtual option tooltips update contributors and replacement nodes and clean up an unmounted active option", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(<VirtualFactsHost />);
+    try {
+      await user.tab();
+      await user.keyboard("{ArrowDown}");
+      await tick(0);
+      const input = screen.getByRole("combobox");
+      const oldOption = screen.getByRole("option", { name: "Planner" });
+      const id = screen.getByRole("tooltip").id;
+      oldOption.setAttribute("aria-describedby", `Planner-note ${id} live-note`);
+      view.rerender(<VirtualFactsHost changed detail={false} />);
+      await tick(0);
+      expect(screen.getByRole("option", { name: "Planner" })).toBe(oldOption);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Planner is waiting for approval");
+      expect(screen.getByRole("tooltip")).not.toHaveTextContent("Planner is running");
+      expect(screen.getByRole("tooltip")).not.toHaveTextContent("Planner on worker-host");
+      expect(screen.getByRole("tooltip")).not.toHaveTextContent("13 December 2026");
+      view.rerender(<VirtualFactsHost changed detail={false} replaceOption />);
+      await tick(0);
+      const current = screen.getByRole("option", { name: "Planner" });
+      expect(current).not.toBe(oldOption);
+      expect(oldOption).toHaveAttribute("aria-describedby", "Planner-note live-note");
+      expect(current).toHaveAttribute("aria-describedby", `Planner-note ${id}`);
+      view.rerender(<VirtualFactsHost changed replaceOption />);
+      await tick(0);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Planner on worker-host");
+      expect(screen.getByRole("tooltip")).toHaveTextContent("13 December 2026 at 10:11:12 UTC");
+      view.rerender(<VirtualFactsHost shown={false} />);
+      await tick(0);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      expect(current).toHaveAttribute("aria-describedby", "Planner-note");
+      expect(input).toHaveFocus();
+      expect(input).toHaveAttribute("aria-describedby", "input-note  retained-input-note");
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("virtual option hover keeps each caller's own words and excludes keyboard and sibling pointer popups", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(<VirtualFactsHost />);
+    try {
+      await user.tab();
+      await user.keyboard("{ArrowDown}");
+      await tick(0);
+      const input = screen.getByRole("combobox");
+      const planner = screen.getByRole("option", { name: "Planner" });
+      await user.hover(screen.getByText("Builder seen"));
+      await tick(300);
+      const popup = screen.getByRole("tooltip");
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(popup).toHaveTextContent("13 December 2026 at 10:11:12 UTC");
+      expect(popup).not.toHaveTextContent("Builder on worker-host");
+      expect(popup).not.toHaveTextContent("Planner full identifier");
+      expect(screen.getByText("Builder seen")).toHaveAttribute("aria-describedby", popup.id);
+      expect(planner).toHaveAttribute("aria-describedby", "Planner-note");
+      expect(input).toHaveFocus();
+      expect(input).toHaveAttribute("aria-describedby", "input-note  retained-input-note");
+      await user.unhover(screen.getByText("Builder seen"));
+      await user.keyboard("{ArrowDown}");
+      await tick(0);
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Builder on worker-host");
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test.each([
+  "disabled",
+  "inert",
+  "identity",
+  "option-focus",
+  "tabstop",
+  "role",
+  "tooltips",
+] as const)(
+  "virtual option tooltips remove only their option description when %s invalidates the route",
+  (change) =>
+    onFakeClock(async () => {
+      const user = userOnFakeClock();
+      const view = render(<VirtualFactsHost />);
+      try {
+        await user.tab();
+        await user.keyboard("{ArrowDown}");
+        await tick(0);
+        const input = screen.getByRole("combobox");
+        const option = screen.getByRole("option", { name: "Planner" });
+        const popupId = screen.getByRole("tooltip").id;
+        option.setAttribute("aria-describedby", `Planner-note ${popupId} live-note`);
+        if (change === "disabled") view.rerender(<VirtualFactsHost disabled />);
+        if (change === "tooltips") view.rerender(<VirtualFactsHost enabled={false} />);
+        if (change === "inert")
+          await act(async () => {
+            option.setAttribute("inert", "");
+          });
+        if (change === "identity")
+          await act(async () => {
+            input.setAttribute("aria-activedescendant", "unrelated-option");
+          });
+        if (change === "option-focus")
+          await act(async () => {
+            option.focus();
+          });
+        if (change === "tabstop")
+          await act(async () => {
+            option.tabIndex = 0;
+          });
+        if (change === "role")
+          await act(async () => {
+            option.setAttribute("role", "button");
+          });
+        await tick(0);
+        expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+        expect(option).toHaveAttribute("aria-describedby", "Planner-note live-note");
+        expect(input).toHaveAttribute("aria-describedby", "input-note  retained-input-note");
+      } finally {
+        view.unmount();
+      }
+    })
+);
+
+test("a tooltip-free virtual option leaves the original triggers bare and native keys intact", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(<VirtualFactsHost enabled={false} />);
+    try {
+      const trigger = screen.getByText("Planner state");
+      const attributes = trigger.outerHTML;
+      await user.tab();
+      await user.keyboard("{ArrowDown}{Enter}");
+      await user.hover(trigger);
+      await tick(400);
+      expect(screen.getByRole("combobox")).toHaveFocus();
+      expect(screen.getByLabelText("Accepted")).toHaveTextContent("Planner");
+      expect(screen.getByRole("option", { name: "Planner" })).toHaveAttribute(
+        "aria-describedby",
+        "Planner-note"
+      );
+      expect(screen.getByText("Planner state")).toBe(trigger);
+      expect(trigger.outerHTML).toBe(attributes);
+      expect(trigger).not.toHaveAttribute("data-base-ui-tooltip-trigger");
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("virtual option tooltips keep equal words as separate current callers even without a supplied contributor identity", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const owner = createRef<HTMLInputElement>();
+    const option = createRef<HTMLDivElement>();
+    const view = render(
+      <>
+        <input
+          ref={owner}
+          aria-label="Repeated facts"
+          role="combobox"
+          aria-controls="repeated-options"
+          aria-expanded="true"
+          aria-activedescendant="repeated-facts"
+          aria-describedby="unchanged-input-note"
+        />
+        <div role="listbox" id="repeated-options" aria-label="Repeated options">
+          <VirtualOptionTooltips keyboardOwner={owner} option={option} active>
+            <div ref={option} id="repeated-facts" role="option" tabIndex={-1}>
+              <Tooltip content="Full repeated identifier" contributorId="outer-identity">
+                <span>Outer identifier</span>
+              </Tooltip>
+              <Tooltip content="Full repeated identifier">
+                <span>Fallback identifier</span>
+              </Tooltip>
+            </div>
+          </VirtualOptionTooltips>
+        </div>
+      </>
+    );
+    const received: [string, boolean][] = [];
+    const hear = (event: KeyboardEvent) => {
+      received.push([event.key, event.defaultPrevented]);
+    };
+    window.addEventListener("keydown", hear);
+    try {
+      await user.tab();
+      await tick(0);
+      const popup = screen.getByRole("tooltip");
+      expect(popup.querySelectorAll("[data-tooltip-source]")).toHaveLength(2);
+      const outer = screen.getByText("Outer identifier");
+      const fallback = screen.getByText("Fallback identifier");
+      for (const trigger of [outer, fallback]) {
+        const source = trigger.getAttribute("data-tooltip-source");
+        expect(source).toBeTruthy();
+        expect(popup.querySelector(`[data-tooltip-source="${source}"]`)).toHaveTextContent(
+          "Full repeated identifier"
+        );
+      }
+      expect(outer.getAttribute("data-tooltip-source")).not.toBe(
+        fallback.getAttribute("data-tooltip-source")
+      );
+      expect(fallback).toHaveAttribute(
+        "data-tooltip-contributor",
+        fallback.getAttribute("data-tooltip-source")
+      );
+      expect(owner.current).toHaveAttribute("aria-describedby", "unchanged-input-note");
+      await user.keyboard("{ArrowDown}{Enter}{Escape}");
+      await tick(0);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      await user.hover(outer);
+      await tick(300);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Full repeated identifier");
+      await user.keyboard("{Escape}");
+      await tick(0);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      expect(received).toEqual([
+        ["Tab", false],
+        ["ArrowDown", false],
+        ["Enter", false],
+        ["Escape", false],
+        ["Escape", false],
+      ]);
+      expect(owner.current).toHaveFocus();
+      expect(owner.current).toHaveAttribute("aria-describedby", "unchanged-input-note");
+    } finally {
+      window.removeEventListener("keydown", hear);
       view.unmount();
     }
   }));

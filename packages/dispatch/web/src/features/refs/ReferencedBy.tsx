@@ -355,7 +355,7 @@ function Excerpt({
         <Button
           variant="ghost"
           aria-expanded={expanded}
-          className={`type-meta ${tokens.link}`}
+          className={`type-meta font-normal ${tokens.link}`}
           onClick={() => setExpanded((open) => !open)}
         >
           {expanded ? "Show less" : "Show more"}
@@ -528,7 +528,7 @@ export function ReferencedBy({
               data-reference-card={paged === undefined ? undefined : ""}
               key={group.key}
             >
-              <div className={`type-meta font-medium ${tokens.line}`}>
+              <div className={`type-meta font-semibold ${tokens.line}`}>
                 {group.path === undefined ? (
                   <span>{group.label}</span>
                 ) : (
@@ -568,7 +568,7 @@ export function ReferencedBy({
                           </>
                         )}
                         {row === undefined ? (
-                          <Timestamp at={edge.created_at} />
+                          <Timestamp at={edge.created_at} ownStop />
                         ) : (
                           <Link
                             {...referenceTriggerProps(row.route)}

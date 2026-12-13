@@ -152,7 +152,7 @@ export async function headControls(page: Page): Promise<Locator> {
     }
     await clickExpandedControl("the reading view's More", more, "open");
   }
-  return readingView(page).locator("[data-inbox-more-menu] header");
+  return page.locator("[data-inbox-more-menu] header").first();
 }
 
 /** A question's own head (`headControls`), once its row is picked. */

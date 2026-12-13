@@ -62,9 +62,9 @@ export function rowActionSelector(action: RowAction): string {
 }
 
 /** Keep stays filled and Change outlined, so the two actions remain distinct without colour. */
-const DECISION_BUTTON = "px-3 py-1 type-meta font-semibold";
+const DECISION_BUTTON = "px-3 py-1 type-meta font-normal";
 
-const LINE_BUTTON = "px-1 type-meta";
+const LINE_BUTTON = "px-1 type-meta font-normal";
 
 /**
  * Moves the focus off `control` onto its decision's own row, where `control` holds it, before

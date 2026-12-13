@@ -73,6 +73,7 @@ export function ConnectionDot({
   // of unacknowledged edits are readings of the document, not words of the page.
   return (
     <Tooltip content={label}>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the status has no existing focus owner, so it takes a stop of its own while its name is a tooltip. */}
       <span
         aria-label={label}
         className={
@@ -81,6 +82,7 @@ export function ConnectionDot({
             : "inline-flex items-center gap-1"
         }
         role="status"
+        tabIndex={tooltips ? 0 : undefined}
       >
         <span
           aria-hidden

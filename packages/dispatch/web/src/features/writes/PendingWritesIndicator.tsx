@@ -327,7 +327,7 @@ export function PendingWritesIndicator(): ReactNode {
       ref={panel}
     >
       {out.length === 0 ? null : (
-        <p aria-live="polite" className={`font-medium ${textSecondaryOnSurface}`} role="status">
+        <p aria-live="polite" className={textSecondaryOnSurface} role="status">
           {late ? `Dispatch has not confirmed ${count} — still trying` : `Saving ${count}…`}
         </p>
       )}

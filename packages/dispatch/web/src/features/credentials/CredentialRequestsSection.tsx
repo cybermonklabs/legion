@@ -1,5 +1,5 @@
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { Button, Row } from "@legion/design";
+import { Button, Row, RowActions, RowGrid, RowMetadata, RowState, RowWords } from "@legion/design";
 import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
 import { LabelPill } from "@legion/design/components/Pill";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -28,7 +28,7 @@ import { useMachineCodePage } from "./logic/capabilities";
 import { credentialSessionNamesAnyone } from "./logic/session";
 import { type CredentialRequests, credentialPendingQuery } from "./pending";
 
-const rowLineClass = "flex flex-wrap items-center gap-2 type-body";
+const rowLineClass = "flex w-full flex-wrap items-center gap-2 type-body";
 const rowLinkClass = `${rowLineClass} rounded-control outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /** What a request's kind is called on its line. A machine login's record whose `dispatch_scopes`
@@ -50,11 +50,19 @@ function requestIdentifiers(row: CredentialPendingRow): string {
 function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
   const asked = signInScopes(row);
   return (
-    <Row className="contents">
-      <LabelPill>{requestKindLabel(row)}</LabelPill>
-      <span>{requestIdentifiers(row)}</span>
-      {asked === null ? null : <span>asks for {signInScopesText(asked)}</span>}
-      <Timestamp at={row.requested_at} className={textMutedOnCanvas} />
+    <Row className="min-w-0 flex-1" data-credential-summary="">
+      <RowGrid>
+        <RowMetadata className="type-body">
+          <LabelPill>{requestKindLabel(row)}</LabelPill>
+          <Timestamp at={row.requested_at} className={textMutedOnCanvas} ownStop />
+        </RowMetadata>
+        <RowWords>
+          <div className="flex flex-wrap items-center gap-2 type-body">
+            <span>{requestIdentifiers(row)}</span>
+            {asked === null ? null : <span>asks for {signInScopesText(asked)}</span>}
+          </div>
+        </RowWords>
+      </RowGrid>
     </Row>
   );
 }
@@ -86,13 +94,13 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
   if (row.kind === "launcher_credential") {
     if (!machineCodePage) {
       return (
-        <Row>
+        <Row data-credential-pending="">
           <div className={rowLineClass}>{summary}</div>
         </Row>
       );
     }
     return (
-      <Row>
+      <Row data-credential-pending="">
         <Link className={rowLinkClass} to="/credentials/machine">
           {summary}
         </Link>
@@ -102,13 +110,13 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
   const page = brokerPage(row.approve_url);
   if (page === null) {
     return (
-      <Row>
+      <Row data-credential-pending="">
         <div className={rowLineClass}>{summary}</div>
       </Row>
     );
   }
   return (
-    <Row>
+    <Row data-credential-pending="">
       <a className={rowLinkClass} href={page}>
         {summary}
       </a>
@@ -171,29 +179,43 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
   });
 
+  const asked = signInScopes(row);
   return (
-    <Row>
-      <div className={rowLineClass}>
-        <RequestSummary row={row} />
-        <LabelPill selected>Expired</LabelPill>
-        <Button
-          aria-label={label}
-          className="type-meta"
-          held={dismiss.isPending}
-          onPress={() =>
-            submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
-          }
-          variant="secondary"
-        >
-          Dismiss
-        </Button>
-      </div>
+    <Row data-credential-expired="">
+      <RowGrid>
+        <RowMetadata className="type-body">
+          <LabelPill>{requestKindLabel(row)}</LabelPill>
+          <Timestamp at={row.requested_at} className={textMutedOnCanvas} ownStop />
+        </RowMetadata>
+        <RowWords>
+          <div className="flex flex-wrap items-center gap-2 type-body">
+            <span>{requestIdentifiers(row)}</span>
+            {asked === null ? null : <span>asks for {signInScopesText(asked)}</span>}
+          </div>
+        </RowWords>
+        <RowState>
+          <LabelPill selected>Expired</LabelPill>
+        </RowState>
+        <RowActions>
+          <Button
+            aria-label={label}
+            className="type-meta font-normal"
+            held={dismiss.isPending}
+            onPress={() =>
+              submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
+            }
+            variant="secondary"
+          >
+            Dismiss
+          </Button>
+        </RowActions>
+      </RowGrid>
       <p className={`mt-1 type-meta ${textMutedOnCanvas}`}>
         {row.expires_at === undefined ? (
           "Its deadline passed"
         ) : (
           <>
-            Its deadline passed <Timestamp at={row.expires_at} />
+            Its deadline passed <Timestamp at={row.expires_at} ownStop />
           </>
         )}
       </p>

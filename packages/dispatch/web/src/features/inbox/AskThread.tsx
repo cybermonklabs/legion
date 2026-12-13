@@ -26,12 +26,10 @@ import { useSending } from "../../hooks/useSending";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { useAgentPerson } from "../refs/AgentName";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
-import { EditedMark } from "../refs/PostMarks";
-import { postDeletion } from "../refs/post-marks";
+import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
 import { relativeTimeLabel } from "../refs/relative-time";
-import { type DocumentOwner, itemRoute } from "../refs/routes";
+import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -86,6 +84,7 @@ function AskReply({
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
   const author = useAgentPerson(comment.author);
+  const deleted = postDeletion(comment);
   useRelativeTimeTick();
   const at = new Date(comment.created_at);
   return (
@@ -97,7 +96,7 @@ function AskReply({
     >
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
-          deleted={postDeletion(comment)}
+          deleted={deleted}
           markdown={comment.body}
           source={textSourceOf("comment", comment.id, comment.issue_key)}
           surface="ask-thread-reply"
@@ -112,16 +111,33 @@ function AskReply({
             full: at.toLocaleString(),
             dateTime: comment.created_at,
           }}
+          status={{
+            wording:
+              comment.edited_at != null && deleted === null
+                ? { word: `· ${POST_MARK_WORDS.edited}` }
+                : undefined,
+          }}
+          actions={
+            reference === undefined
+              ? undefined
+              : [
+                  {
+                    kind: "copy",
+                    id: "copy-ref",
+                    value: buildDispatchReference(reference),
+                    what: "reference",
+                    dataAttributes: { "data-copy-ref": "" },
+                  },
+                ]
+          }
         />
-        <div className={`flex flex-wrap items-center gap-2 type-meta ${textMutedOnSurfaceMuted}`}>
-          <span>
-            <ThreadOn owner={threadOn} />
-            <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
-          </span>
-          {/* A reply is a node like any other, so it carries the one copy control for its own
-            reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do. */}
-          {reference === undefined ? null : <CopyRefButton route={reference} />}
-        </div>
+        {threadOn != null ? (
+          <div className={`flex flex-wrap items-center gap-2 type-meta ${textMutedOnSurfaceMuted}`}>
+            <span>
+              <ThreadOn owner={threadOn} />
+            </span>
+          </div>
+        ) : null}
       </div>
     </li>
   );

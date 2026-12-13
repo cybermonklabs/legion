@@ -7,7 +7,15 @@ import {
 import { Tooltip } from "@legion/design";
 import { useTooltips } from "@legion/design/components/surface";
 import { focusVisibleRing, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
-import { createContext, type MouseEventHandler, type ReactNode, useContext } from "react";
+import {
+  createContext,
+  type MouseEventHandler,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
@@ -173,6 +181,23 @@ export const STATE_WORDS: AgentStateWords = {
   seen: " · seen ",
 };
 
+export function agentStateReading(
+  state: AgentState,
+  lastSeen: number | undefined,
+  words: AgentStateWords = STATE_WORDS,
+  now = Date.now()
+): string {
+  const seen =
+    (state === "running" || state === "unresponsive") && lastSeen !== undefined
+      ? relativeTimeLabel(new Date(lastSeen), now)
+      : undefined;
+  return `${words.labels[state]}${seen === undefined ? "" : `${words.seen}${seen}`}${words.notes[state]}`;
+}
+
+export function sessionIdTooltip(name: string, sessionId: string): string | undefined {
+  return name === shortSessionId(sessionId) && sessionId.trim() !== "" ? sessionId : undefined;
+}
+
 function AgentStateMark({
   lastSeen,
   state,
@@ -183,17 +208,17 @@ function AgentStateMark({
   words?: AgentStateWords;
 }): ReactNode {
   const tooltips = useTooltips();
-  const seen =
-    (state === "running" || state === "unresponsive") && lastSeen !== undefined
-      ? relativeTimeLabel(new Date(lastSeen), Date.now())
-      : undefined;
-  const reading = `${words.labels[state]}${seen === undefined ? "" : `${words.seen}${seen}`}${words.notes[state]}`;
+  const reading = agentStateReading(state, lastSeen, words);
   // Inside `NoTooltips` (`components/tooltips.tsx`) the whole reading - the state, how long ago
   // a running or unresponsive session was seen, and what an unresponsive one's state means - is
   // the mark's accessible name instead, so nothing is kept for a pointer alone; the shape says
   // the state to everyone either way.
   return (
-    <Tooltip content={reading} keepTrigger>
+    <Tooltip
+      content={reading}
+      contributorId="features/refs/SessionName.tsx::AgentStateMark"
+      keepTrigger
+    >
       <span
         aria-label={tooltips ? words.labels[state] : reading}
         className={STATE_MARK_CLASS[state]}
@@ -268,6 +293,25 @@ function SessionSpan({
   stateWords: AgentStateWords | undefined;
 }): ReactNode {
   const { fallbackMark, lastSeen, name, page, sessionId, state } = session;
+  const tooltips = useTooltips();
+  const root = useRef<HTMLSpanElement>(null);
+  const nameOwner = useRef<HTMLElement | null>(null);
+  const [ownStop, setOwnStop] = useState(false);
+  const fallback = sessionIdTooltip(name, sessionId) !== undefined;
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null) return;
+    // An Agents row already has a keyboard route; its name disclosure has its own tooltip.
+    const row = element.closest<HTMLElement>("[data-agent-row]");
+    const control = element.querySelector<HTMLElement>(
+      "a[href]:not([data-session-live]), button, input, select, textarea"
+    );
+    const surrounding = element.parentElement?.closest<HTMLElement>(
+      'a[href], button, [role="option"], [role="listbox"], [role="menu"], [role="tablist"], [contenteditable="true"]'
+    );
+    nameOwner.current = row ?? control ?? surrounding ?? null;
+    setOwnStop(tooltips && fallback && nameOwner.current === null);
+  });
   // The name never widens its host: a flex item may shrink below its text (`min-w-0`), and a
   // long title with no space breaks mid-word; a host's `truncate` (nowrap) still ellipsizes.
   // The short form `session:<8>…` does not tell sessions apart (ids minted in the same minute
@@ -276,11 +320,19 @@ function SessionSpan({
   // issue page declares, so the span carries that mark; where the page's word stands for an
   // agent nothing names, only what follows it carries the mark.
   return (
-    <Tooltip content={name === shortSessionId(sessionId) ? sessionId : undefined} keepTrigger>
+    <Tooltip
+      content={fallback ? sessionId : undefined}
+      contributorId="features/refs/SessionName.tsx::SessionSpan"
+      keepTrigger
+      keyboardOwner={ownStop ? root : nameOwner}
+    >
       <span
         className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
         data-agent-name={sessionId}
+        data-agent-fallback={fallback ? "" : undefined}
         data-agent-state={state}
+        ref={root}
+        tabIndex={tooltips && fallback && ownStop ? 0 : undefined}
         {...(fallbackMark === undefined ? page?.authorText : undefined)}
       >
         <AgentStateMark lastSeen={lastSeen} state={state} words={stateWords} />
@@ -409,6 +461,7 @@ export function SessionAgentControl({
         <WorkspaceLink
           aria-label={openLabel}
           className={`ml-1 px-1 ${linkClass}`}
+          data-session-live=""
           to={agentLiveHref(sessionId)}
         >
           <span aria-hidden="true">↗</span>

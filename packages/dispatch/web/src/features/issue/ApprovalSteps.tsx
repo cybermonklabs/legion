@@ -308,7 +308,7 @@ export function ApprovalSteps({
             data-approval-step={entry.step}
             key={entry.step}
           >
-            <span className="type-meta font-medium text-text-muted">{entry.label}</span>
+            <span className="type-meta text-text-muted">{entry.label}</span>
             <StepState
               actions={actions}
               actionsOn={actionsOn}

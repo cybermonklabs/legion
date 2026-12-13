@@ -5,7 +5,7 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
-import { Row } from "@legion/design";
+import { Row, RowGrid, RowMetadata, RowState, RowWords } from "@legion/design";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { pillClassName, pillShapeClassName } from "@legion/design/components/Pill";
 import { successText, textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -112,7 +112,7 @@ function Fact({
 }): ReactNode {
   return (
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-      <dt className={`type-meta font-medium ${textMutedOnSurface}`}>{label}</dt>
+      <dt className={`type-meta ${textMutedOnSurface}`}>{label}</dt>
       <dd
         className={`min-w-0 type-body [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
         data-testid={testId}
@@ -165,7 +165,7 @@ function Basis({ basis }: { basis: CheckBasis }): ReactNode {
       {basis.learned_at === undefined ? null : (
         <span className={textMutedOnSurface}>
           {" ("}
-          {LEARNED_AT_WORDS[basis.learned_at.kind]} <Timestamp at={basis.learned_at.at} />)
+          {LEARNED_AT_WORDS[basis.learned_at.kind]} <Timestamp at={basis.learned_at.at} ownStop />)
         </span>
       )}
     </>
@@ -210,6 +210,10 @@ function checkWordsText(result: CheckResult, checkVersion: number): string | und
     : `This check's words (version ${result.check_version})`;
 }
 
+/** One result: its verdict and whether it was retracted in the row's status place, and who
+ *  recorded it and when - then, for a retracted result, who retracted it and when - in its `who`
+ *  and `time` places; then its facts, the retraction's reason, its screenshots and why it counts
+ *  for nothing where the server says so. */
 function Result({
   checkVersion,
   result,
@@ -221,24 +225,34 @@ function Result({
   const notCounted = result.not_counted ?? "";
   return (
     <li className="space-y-2" data-testid="verification-result">
-      <div
-        className={`flex flex-wrap items-center gap-x-2 gap-y-1 type-body ${textMutedOnSurface}`}
-      >
-        <span
-          className={`${pillShapeClassName} ${surfaceMutedBg} ${result.verdict === "pass" ? successText : dangerText}`}
-          data-testid="verification-result-verdict"
-        >
-          {result.verdict === "pass" ? "Pass" : "Fail"}
-        </span>
-        {retracted === undefined ? null : (
-          <span className={pillClassName("label")} data-testid="verification-result-retracted">
-            Retracted
-          </span>
-        )}
-        <span data-testid="verification-result-role">{resultRoleWords(result)}</span>
-        <span aria-hidden="true">·</span>
-        <Timestamp at={result.created_at} />
-      </div>
+      <Row>
+        <RowGrid>
+          <RowState className="gap-x-2">
+            <span
+              className={`${pillShapeClassName} ${surfaceMutedBg} ${result.verdict === "pass" ? successText : dangerText}`}
+              data-testid="verification-result-verdict"
+            >
+              {result.verdict === "pass" ? "Pass" : "Fail"}
+            </span>
+            {retracted === undefined ? null : (
+              <span className={pillClassName("label")} data-testid="verification-result-retracted">
+                Retracted
+              </span>
+            )}
+          </RowState>
+          <RowMetadata className={`gap-x-2 type-body ${textMutedOnSurface}`}>
+            <span data-testid="verification-result-role">{resultRoleWords(result)}</span>
+            <span aria-hidden="true">·</span>
+            <Timestamp at={result.created_at} ownStop />
+            {retracted === undefined ? null : (
+              <span>
+                retracted by <AgentName actor={retracted.actor} inline /> ·{" "}
+                <Timestamp at={retracted.created_at} ownStop />
+              </span>
+            )}
+          </RowMetadata>
+        </RowGrid>
+      </Row>
       <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
         <Fact label="Surface" testId="verification-result-surface">
           {result.surface}
@@ -276,20 +290,14 @@ function Result({
         </Fact>
       </dl>
       {retracted === undefined ? null : (
-        <Row>
-          <p className={`type-body ${dangerText}`} data-testid="verification-result-retraction">
-            {/* As the characters it is: the reading list's `check-retraction-reason`. */}
-            Retracted: {retracted.reason}{" "}
-            <span className={textMutedOnSurface}>
-              · <AgentName actor={retracted.actor} inline /> ·{" "}
-              <Timestamp at={retracted.created_at} />
-            </span>
-          </p>
-        </Row>
+        <p className={`type-body ${dangerText}`} data-testid="verification-result-retraction">
+          {/* As the characters it is: the reading list's `check-retraction-reason`. */}
+          Retracted: {retracted.reason}
+        </p>
       )}
       {(result.screenshots ?? []).length === 0 ? null : (
         <div className={`flex flex-wrap items-center gap-x-2 type-body ${textMutedOnSurface}`}>
-          <span className="type-meta font-medium">Screenshots</span>
+          <span className="type-meta">Screenshots</span>
           {(result.screenshots ?? []).map((reference) => (
             <Screenshot key={reference} reference={reference} />
           ))}
@@ -358,12 +366,11 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
   );
 }
 
-/** One check of the Verification document. Its head line's groups, in this order: its standing
- *  (whether its pass stands, and from whom, which is the list the head rows and `dispatch
- *  results` name them from: each role, then a session with no role of the issue where the server
- *  says the pass of one stands, `passFromWords`), then its words; when the line is too narrow
- *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
- *  of names and values, then its results. */
+/** One check of the Verification document. Its head row holds its standing (whether its pass
+ *  stands) in the status place, from whom in the `who` place, which is the list the head rows and
+ *  `dispatch results` name them from: each role, then a session with no role of the issue where
+ *  the server says the pass of one stands (`passFromWords`), and its words in the row's words.
+ *  Its facts follow as a list of names and values, then its results. */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
   const from = passFromWords(check.pass_stands);
@@ -374,27 +381,33 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
       data-pass-stands={stands}
       data-testid="verification-check"
     >
-      <Row className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="inline-flex flex-wrap items-baseline gap-x-2">
-          <span
-            className={`${pillShapeClassName} ${surfaceMutedBg} ${PASS_STANDS_TEXT[stands]}`}
-            data-testid="verification-check-pass-stands"
-          >
-            {PASS_STANDS_LABELS[stands]}
-          </span>
-          {from === "" ? null : (
+      <Row>
+        <RowGrid>
+          <RowState>
             <span
-              className={`type-body ${textMutedOnSurface}`}
-              data-testid="verification-check-roles"
+              className={`${pillShapeClassName} ${surfaceMutedBg} ${PASS_STANDS_TEXT[stands]}`}
+              data-testid="verification-check-pass-stands"
             >
-              {from}
+              {PASS_STANDS_LABELS[stands]}
             </span>
+          </RowState>
+          {from === "" ? null : (
+            <RowMetadata>
+              <span
+                className={`type-body ${textMutedOnSurface}`}
+                data-testid="verification-check-roles"
+              >
+                {from}
+              </span>
+            </RowMetadata>
           )}
-        </span>
-        {/* A check's words are shown as the characters they are, and so are its negative
-            control, a result's reading and a retraction's reason below: the reading list's
-            `check-text` (`DISPATCH_READING_SURFACES`) says why. */}
-        <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{check.text}</span>
+          {/* A check's words are shown as the characters they are, and so are its negative
+              control, a result's reading and a retraction's reason below: the reading list's
+              `check-text` (`DISPATCH_READING_SURFACES`) says why. */}
+          <RowWords>
+            <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{check.text}</span>
+          </RowWords>
+        </RowGrid>
       </Row>
       <Heads check={check} />
       <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">

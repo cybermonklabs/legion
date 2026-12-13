@@ -1,4 +1,4 @@
-import { Row } from "@legion/design";
+import { Row, RowActions, RowGrid, RowMetadata, RowState, RowWords } from "@legion/design";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { LabelPill } from "@legion/design/components/Pill";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -86,42 +86,48 @@ export function PersonPage(): ReactNode {
                 key={`${row.kind}:${row.id}`}
               >
                 <Row>
-                  <div
-                    className={`flex flex-wrap items-center gap-2 type-meta ${textMutedOnCanvas}`}
-                  >
-                    <Timestamp at={row.created_at} />
-                    <span>
-                      {row.kind}
-                      <EditedMark at={row.edited_at} deleted={deleted} />
-                    </span>
-                    {(row.relations ?? []).map((relation) => (
-                      <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
-                    ))}
-                  </div>
-                  <PostPreview
-                    className="mt-2 type-body"
-                    deleted={deleted}
-                    fullTitle
-                    lines={2}
-                    markdown={row.title}
-                    source={textSourceOf(
-                      textSourceKind(row.kind),
-                      row.id,
-                      // The row carries no issue key; a comment on an issue links to that issue's
-                      // conversation, so a role reference in its line is read by that issue.
-                      // An address of the new issue page alone, which no row's link is, names no
-                      // issue here, as on `main` (`unknownToShell`).
-                      unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
-                    )}
-                    surface="person-node-title"
-                    tree={row.title_tree}
-                  />
-                  <Link
-                    className={`mt-2 inline-block min-h-11 py-2 type-body ${linkText} ${linkHoverText}`}
-                    to={row.href}
-                  >
-                    Open
-                  </Link>
+                  <RowGrid>
+                    <RowMetadata className={`type-meta ${textMutedOnCanvas}`}>
+                      <Timestamp at={row.created_at} ownStop />
+                      <span>
+                        {row.kind}
+                        <EditedMark at={row.edited_at} deleted={deleted} />
+                      </span>
+                    </RowMetadata>
+                    <RowState>
+                      {(row.relations ?? []).map((relation) => (
+                        <LabelPill key={relation}>
+                          {RELATION_LABELS[relation] ?? relation}
+                        </LabelPill>
+                      ))}
+                    </RowState>
+                    <RowWords>
+                      <PostPreview
+                        className="mt-2 type-body"
+                        deleted={deleted}
+                        fullTitle
+                        lines={2}
+                        markdown={row.title}
+                        source={textSourceOf(
+                          textSourceKind(row.kind),
+                          row.id,
+                          // A person's list has no issue of its own; only the row's target can
+                          // supply the issue that resolves a role in its words.
+                          unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
+                        )}
+                        surface="person-node-title"
+                        tree={row.title_tree}
+                      />
+                    </RowWords>
+                    <RowActions>
+                      <Link
+                        className={`mt-2 inline-block min-h-11 py-2 type-body ${linkText} ${linkHoverText}`}
+                        to={row.href}
+                      >
+                        Open
+                      </Link>
+                    </RowActions>
+                  </RowGrid>
                 </Row>
               </li>
             );

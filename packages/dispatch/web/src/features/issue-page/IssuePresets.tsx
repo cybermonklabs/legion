@@ -1,7 +1,7 @@
 import { Button } from "@legion/design";
 import { DisplayMenu } from "@legion/design/components/DisplayMenu";
 import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
-import { focusVisibleRing } from "@legion/design/theme/shell-classes";
+import { borderTransparent, focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { keepFocusOnPress } from "../conversation/MentionComposer";
@@ -257,7 +257,7 @@ export function IssuePresets({
             // both, ink and semibold for the one on.
             <span
               className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 type-body ${
-                on ? "border-accent font-medium text-text" : "border-transparent text-text-muted"
+                on ? "border-accent font-medium text-text" : `${borderTransparent} text-text-muted`
               }`}
               key={preset}
             >

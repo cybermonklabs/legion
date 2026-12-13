@@ -180,7 +180,7 @@ export function DeliveryStatus({
     <>
       <p className="mt-2 type-body text-text">
         <AgentParts parts={headline.parts} />
-        {headline.asking ? <Timestamp at={delivery?.createdAt ?? ""} /> : null}
+        {headline.asking ? <Timestamp at={delivery?.createdAt ?? ""} ownStop /> : null}
       </p>
       {deliveries.length > 1 ? (
         <div className="mt-2 flex flex-col gap-1 type-meta text-text-muted">

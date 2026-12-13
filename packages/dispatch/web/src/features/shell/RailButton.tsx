@@ -29,7 +29,7 @@ export function RailButton({
     >
       <span className="flex w-full items-center justify-between gap-2">
         <span>{label}</span>
-        <kbd className={`rounded-control px-1 type-meta font-medium ${kbdHint}`}>{shortcut}</kbd>
+        <kbd className={`rounded-control px-1 type-meta ${kbdHint}`}>{shortcut}</kbd>
       </span>
     </Button>
   );

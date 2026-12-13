@@ -5,7 +5,7 @@ import type { ArchitectureTreeComponent } from "../../api/types";
 import { usePageWords } from "../../components/tooltips";
 
 const PAGE_TRIGGER =
-  "min-h-11 shrink-0 rounded-control border border-border bg-surface px-3 py-1 type-meta font-medium whitespace-nowrap text-text-muted refused:text-text-muted sm:min-h-7 sm:px-2";
+  "min-h-11 shrink-0 rounded-control border border-border bg-surface px-3 py-1 type-meta whitespace-nowrap text-text-muted refused:text-text-muted sm:min-h-7 sm:px-2";
 
 export interface ComponentPickerProps {
   /** The trigger's text; defaults to `Components`. */

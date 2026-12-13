@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../../api/client";
@@ -103,15 +103,32 @@ test("a row's first line reads a reference in its root's words as its target's n
   }
 });
 
-test("a row draws its last activity in one time element with no nested time", () => {
-  const shown = record("18ddeb81");
+test("a row keeps one inline activity time and a full-time description without changing its name", async () => {
+  const base = record("18ddeb81");
+  const shown = {
+    ...base,
+    lastActivity: new Date(Date.parse(base.root.created_at) + 86_445_000).toISOString(),
+  };
   const view = drawRow(shown);
   try {
-    const times = view.container.querySelectorAll("time");
-    expect(times.length, "the row drew more or fewer than one time element").toBe(1);
-    const activityTime = view.container.querySelector("[data-thread-activity] time[datetime]");
+    const times = view.container.querySelectorAll("[data-thread-activity] time");
+    expect(times.length, "the original activity carrier keeps one inline time").toBe(1);
+    const activityTime = times[0];
     expect(activityTime?.getAttribute("datetime")).toBe(shown.lastActivity);
+    expect(activityTime).not.toHaveAttribute("tabindex");
+    const full = new Date(shown.lastActivity).toLocaleString();
+    const fullValue = view.getByText(full, { exact: true });
+    expect(fullValue).toHaveAttribute("datetime", shown.lastActivity);
+    expect(fullValue).not.toHaveAttribute("tabindex");
+    expect(shown.lastActivity).not.toBe(shown.root.created_at);
     expect(view.container.querySelector("time time")).toBeNull();
+    const link = view.getByRole("link");
+    await waitFor(() => expect(link).toHaveAccessibleName(/The list reads three routes\./u));
+    const fullPattern = new RegExp(full.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u");
+    expect(link).not.toHaveAccessibleName(fullPattern);
+    expect(link).toHaveAccessibleDescription(fullPattern);
+    expect(within(document.body).queryByRole("tooltip")).toBeNull();
+    expect(view.getAllByRole("link")).toEqual([link]);
   } finally {
     view.unmount();
   }

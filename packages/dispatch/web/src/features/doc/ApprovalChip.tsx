@@ -1,14 +1,25 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, CardHeader, Dialog, DialogPopup, DialogTitle, Tooltip } from "@legion/design";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useTooltips } from "@legion/design/components/surface";
 import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
 import { focusIsLoose } from "@legion/design/shell/roving";
 import { growingField } from "@legion/design/theme/classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import {
   api,
   apiErrorMessage,
+  type ApiError,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
   isCapExceeded,
@@ -29,7 +40,7 @@ import { textSourceOf } from "../refs/text-references";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import { keptNote, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { keptNote, type KeyedWriteResult, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
@@ -117,13 +128,18 @@ function ReviewHeading({ review }: { review: ArtifactReview }): ReactNode {
     <CardHeader
       who={{
         author,
-        afterAuthor: ` ${review.state === "approved" ? "approved" : "requested changes on"} v${review.version} ·`,
         avatar: false,
       }}
       time={{
         relative: relativeTimeLabel(at, Date.now()) ?? review.created_at,
         full: at.toLocaleString(),
         dateTime: review.created_at,
+      }}
+      status={{
+        record: {
+          word: `${review.state === "approved" ? "approved" : "requested changes on"} v${review.version} ·`,
+          tone: "muted",
+        },
       }}
     />
   );
@@ -409,19 +425,17 @@ interface DocumentReview {
  * It holds the review it made and the change-request dialog, with the reason typed into it, so a
  * host that draws it for one document after another keys it by the document (`ArtifactHeader`).
  */
-export function ApprovalChip({
+export function useApprovalChip({
   actionsDocument,
   approve = true,
   artifact,
-  keepActionsTogether = false,
-  layout = "inline",
   onReviewFailed,
   onReviewSent,
   onReviewed,
   size = "default",
   variant = "list",
   showActions = variant === "header",
-}: ApprovalChipProps): ReactNode {
+}: ApprovalChipProps): ApprovalController | null {
   const { approval } = artifact;
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [requestChangesOpen, setRequestChangesOpen] = useState(false);
@@ -443,10 +457,17 @@ export function ApprovalChip({
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersions);
   const refusalSurface = useRefusalSurface();
   const chipRef = useRef<HTMLDivElement>(null);
+  const chipButton = useRef<HTMLButtonElement>(null);
+  const chipRoot = useCallback(
+    () => chipRef.current ?? chipButton.current?.closest<HTMLDivElement>("[data-row-fragment]") ?? null,
+    []
+  );
   const changePopup = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const page = usePageWords();
+  const tooltips = useTooltips();
+  const factsId = useId();
 
   const review = useKeyedWrite({
     drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
@@ -551,21 +572,20 @@ export function ApprovalChip({
       true,
       (node, by) =>
         (by === "focus" && node === document.body) ||
-        chipRef.current?.contains(node) === true ||
+        chipRoot()?.contains(node) === true ||
         changePopup.current?.contains(node) === true
     );
   };
   const approveButton = useRef<HTMLButtonElement>(null);
   const requestChangesButton = useRef<HTMLButtonElement>(null);
-  const chipButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (sentReview === null || pending) return;
     setSentReview(null);
     const owed = sentWatch.take() !== undefined;
     if (requestChangesOpen || !owed) return;
     const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
-    if (sentButton.current === null && focusIsLoose(chipRef.current)) chipButton.current?.focus();
-  }, [sentReview, pending, requestChangesOpen, sentWatch]);
+    if (sentButton.current === null && focusIsLoose(chipRoot())) chipButton.current?.focus();
+  }, [sentReview, pending, requestChangesOpen, sentWatch, chipRoot]);
 
   // The press a refusal answers keeps the focus on Approve while it is out (`heldPress` below),
   // and a header that its host drew again while the press was out takes the focus it owes,
@@ -574,10 +594,10 @@ export function ApprovalChip({
   // document shows the refusal and takes no focus.
   useEffect(() => {
     if (formRefusal === undefined) return;
-    if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current)) {
+    if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRoot())) {
       approveButton.current?.focus();
     }
-  }, [formRefusal, formRefusalKey, refusalSurface]);
+  }, [formRefusal, formRefusalKey, refusalSurface, chipRoot]);
   if (approval === undefined || approval.state === "draft") {
     return null;
   }
@@ -596,11 +616,121 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
+  const tooltip = approval.state === "stale"
+    ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
+    : undefined;
 
-  /** What the chip says under its actions of the reader's reviews, the first that holds: a form
-   *  refusal of Approve; an Approve of its own the reader stopped, with Retry of that press; an
-   *  Approve a reload kept, with Retry and Discard; or Dispatch's refusal of that kept one's
-   *  Retry. */
+  return {
+    artifact,
+    approval,
+    chipRef,
+    chipButton,
+    approveButton,
+    requestChangesButton,
+    changePopup,
+    pending,
+    drawsActions,
+    showApprove: drawsActions && approve && approval.state !== "approved",
+    approveLabel,
+    actionNames,
+    size,
+    artifactMark: page === null ? undefined : artifact.id,
+    review,
+    reviewsOpen,
+    requestChangesOpen,
+    formRefusal,
+    keptRefusal,
+    tooltip,
+    factsId: !tooltips && tooltip !== undefined ? factsId : undefined,
+    label: approvalLabel(approval, page?.CONTROL_LABELS.approval_latest),
+    openReviews(event: MouseEvent<HTMLButtonElement>) {
+      // Safari does not focus a pointer-pressed button; the dialog must retain this opener.
+      event.currentTarget.focus();
+      setReviewsOpen(true);
+    },
+    closeReviews: () => setReviewsOpen(false),
+    openChanges(event: MouseEvent<HTMLButtonElement>) {
+      if (event.detail > 0 && !pending) event.currentTarget.focus();
+      setRequestChangesOpen(true);
+    },
+    closeChanges() {
+      // A closed tooltip-free dialog must not release a review still being sent.
+      if (page === null || !pending) review.reset();
+      setRequestChangesOpen(false);
+    },
+    approve() {
+      submitGuard.guard(() => {
+        setKeptRefusal(null);
+        setFormRefusal(formRefusalKey, undefined);
+        if (page !== null) sendWatched("approved");
+        onReviewSent?.();
+        const chip = chipRoot();
+        review.mutate({
+          artifact,
+          at: pressOn(refusalSurface, formRefusalVersions, (node) => chip?.contains(node) === true),
+          input: { state: "approved" },
+          refusalKey: formRefusalKey,
+        });
+      });
+    },
+    submitChanges(reason: string) {
+      submitGuard.guard(() => {
+        setKeptRefusal(null);
+        if (page !== null) sendWatched("changes_requested");
+        onReviewSent?.();
+        review.mutate({ artifact, input: { reason, state: "changes_requested" }, refusalKey: formRefusalKey });
+      });
+    },
+    retry: () => submitGuard.retryLast(review),
+    retryKept() {
+      const kept = review.kept;
+      if (kept === undefined) return;
+      const chip = chipRoot();
+      pressOn(refusalSurface, formRefusalVersions, (node) => chip?.contains(node) === true, {
+        id: kept.id,
+        queryClient,
+      });
+      kept.retry();
+    },
+  };
+}
+
+export interface ApprovalController {
+  readonly artifact: Artifact;
+  readonly approval: ArtifactApproval;
+  readonly chipRef: RefObject<HTMLDivElement | null>;
+  readonly chipButton: RefObject<HTMLButtonElement | null>;
+  readonly approveButton: RefObject<HTMLButtonElement | null>;
+  readonly requestChangesButton: RefObject<HTMLButtonElement | null>;
+  readonly changePopup: RefObject<HTMLDivElement | null>;
+  readonly pending: boolean;
+  readonly drawsActions: boolean;
+  readonly showApprove: boolean;
+  readonly approveLabel: string;
+  readonly actionNames: { readonly approve: string; readonly requestChanges: string } | undefined;
+  readonly size: "compact" | "default";
+  readonly artifactMark: string | undefined;
+  readonly review: Pick<KeyedWriteResult<unknown, DocumentReview, unknown>,
+    "variables" | "late" | "kept" | "isError" | "error" | "stop" | "method">;
+  readonly reviewsOpen: boolean;
+  readonly requestChangesOpen: boolean;
+  readonly formRefusal: ApiError | undefined;
+  readonly keptRefusal: { readonly artifactId: string; readonly error: Error } | null;
+  readonly tooltip: string | undefined;
+  readonly factsId: string | undefined;
+  readonly label: string;
+  readonly openReviews: (event: MouseEvent<HTMLButtonElement>) => void;
+  readonly closeReviews: () => void;
+  readonly openChanges: (event: MouseEvent<HTMLButtonElement>) => void;
+  readonly closeChanges: () => void;
+  readonly approve: () => void;
+  readonly submitChanges: (reason: string) => void;
+  readonly retry: () => void;
+  readonly retryKept: () => void;
+}
+
+export function ApprovalFeedback({ controller }: { controller: ApprovalController }): ReactNode {
+  const { artifact, drawsActions, review, requestChangesOpen, reviewsOpen, pending, formRefusal, keptRefusal } = controller;
   const reviewNotice = (): ReactNode => {
     if (formRefusal !== undefined) {
       return (
@@ -619,11 +749,7 @@ export function ApprovalChip({
     if (stopped !== undefined) {
       return (
         <div className="basis-full min-w-0">
-          <QueryError
-            message={stopped}
-            onRetry={() => submitGuard.retryLast(review)}
-            retrying={pending}
-          />
+          <QueryError message={stopped} onRetry={controller.retry} retrying={pending} />
         </div>
       );
     }
@@ -635,14 +761,7 @@ export function ApprovalChip({
           className="basis-full min-w-0"
           message={keptNote(kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
           onDiscard={kept.discard}
-          onRetry={() => {
-            const chip = chipRef.current;
-            pressOn(refusalSurface, formRefusalVersions, (node) => chip?.contains(node) === true, {
-              id: kept.id,
-              queryClient,
-            });
-            kept.retry();
-          }}
+          onRetry={controller.retryKept}
         />
       );
     }
@@ -660,93 +779,16 @@ export function ApprovalChip({
   };
 
   return (
-    <div
-      className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
-      ref={chipRef}
-    >
-      <Tooltip
-        keepTrigger
-        content={
-          approval.state === "stale"
-            ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
-            : undefined
-        }
-      >
-        <Button
-          aria-haspopup="dialog"
-          className={approvalPillClassName(approval.state, size)}
-          // Inside `NoTooltips`, the document whose approval this is, which an approval request's
-          // own address puts the focus on.
-          data-approval-artifact={page === null ? undefined : artifact.id}
-          onClick={(event) => {
-            // Safari focuses no button a pointer presses: take focus before opening the dialog
-            // so the foundation can give it back here.
-            event.currentTarget.focus();
-            setReviewsOpen(true);
-          }}
-          ref={chipButton}
-          variant="ghost"
+    <>
+      {controller.factsId === undefined ? null : (
+        <p
+          className="basis-full min-w-0 type-body whitespace-pre-line [overflow-wrap:anywhere] text-text-muted"
+          data-approval-facts={artifact.id}
+          id={controller.factsId}
         >
-          {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
-        </Button>
-      </Tooltip>
-      {variant === "header" && showActions ? (
-        <ActionsGroup together={keepActionsTogether}>
-          {!approve || approval.state === "approved" ? null : (
-            // Approve is the header's one filled action. While its write or its read is out,
-            // the foundation holds it without disabling it, so it keeps the reader's focus.
-            <Button
-              aria-label={actionNames?.approve}
-              className={size === "compact" ? "shrink-0 type-meta" : undefined}
-              held={pending}
-              variant="primary"
-              onPress={() =>
-                submitGuard.guard(() => {
-                  // Each press is answered on its own: the refusal of the last one goes with it.
-                  setKeptRefusal(null);
-                  setFormRefusal(formRefusalKey, undefined);
-                  if (page !== null) sendWatched("approved");
-                  onReviewSent?.();
-                  // The surface pressed is the chip with its actions and its dialogs.
-                  const chip = chipRef.current;
-                  review.mutate({
-                    artifact,
-                    at: pressOn(
-                      refusalSurface,
-                      formRefusalVersions,
-                      (node) => chip?.contains(node) === true
-                    ),
-                    input: { state: "approved" },
-                    refusalKey: formRefusalKey,
-                  });
-                })
-              }
-              ref={approveButton}
-              type="button"
-            >
-              {approveLabel}
-            </Button>
-          )}
-          <Button
-            // Held, not disabled: the dialog gives its opener the focus back when it closes.
-            aria-label={actionNames?.requestChanges}
-            className={size === "compact" ? "shrink-0 type-meta" : undefined}
-            held={pending}
-            onClick={(event) => {
-              // The dialog gives the focus back to what held it as it opened. A pointer's press
-              // (`detail` counts its clicks) puts it here first, since Safari's focuses no button;
-              // Shift+R on the chip presses with a click of no count and leaves it on the chip.
-              if (event.detail > 0 && !pending) event.currentTarget.focus();
-              setRequestChangesOpen(true);
-            }}
-            ref={requestChangesButton}
-            type="button"
-          >
-            {requestChangesLabel}
-          </Button>
-        </ActionsGroup>
-      ) : null}
-      {/* Its own item of the chip's line, outside the actions' box, which does not wrap. */}
+          {controller.tooltip}
+        </p>
+      )}
       {drawsActions && !requestChangesOpen && review.late !== undefined ? (
         <LateStatus
           className="basis-full"
@@ -762,7 +804,7 @@ export function ApprovalChip({
         <ReviewsDialog
           artifactId={artifact.id}
           issueKey={artifact.issue_key}
-          onClose={() => setReviewsOpen(false)}
+          onClose={controller.closeReviews}
         />
       ) : null}
       {requestChangesOpen ? (
@@ -777,38 +819,67 @@ export function ApprovalChip({
           initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
           late={review.late}
-          onClose={() => {
-            // Escape and the backdrop close the dialog at any time, and so does its Close inside
-            // `NoTooltips`, which stands in Cancel's place while the write is out; outside, Cancel
-            // is held then (`RequestChangesDialog`). Outside `NoTooltips` closing lets go of
-            // the write (`reset`), as on `main`. Inside, a write that is out goes on, and Approve
-            // and Request changes stay refused until it lands and its read is drawn, or until it
-            // ends without landing: `reset` would let them be pressed again before it lands. A
-            // refusal that comes later is shown by the shell's write indicator, as every write's
-            // is. A write that keeps trying never holds the reader in the dialog, whose focus trap
-            // would keep the indicator's Stop trying out of reach. With nothing out, closing
-            // clears the refusal the dialog showed, on both sides.
-            if (page === null || !pending) review.reset();
-            setRequestChangesOpen(false);
-          }}
+          onClose={controller.closeChanges}
           onStop={review.stop}
-          onSubmit={(reason) =>
-            submitGuard.guard(() => {
-              setKeptRefusal(null);
-              if (page !== null) sendWatched("changes_requested");
-              onReviewSent?.();
-              review.mutate({
-                artifact,
-                input: { reason, state: "changes_requested" },
-                refusalKey: formRefusalKey,
-              });
-            })
-          }
-          popupRef={changePopup}
+          onSubmit={controller.submitChanges}
+          popupRef={controller.changePopup}
           project={artifact.project}
           saving={pending}
         />
       ) : null}
+    </>
+  );
+}
+
+export function ApprovalChip(props: ApprovalChipProps): ReactNode {
+  const controller = useApprovalChip(props);
+  if (controller === null) return null;
+  return (
+    <div
+      className={props.layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
+      ref={controller.chipRef}
+    >
+      <Tooltip keepTrigger content={controller.tooltip}>
+        <Button
+          aria-describedby={controller.factsId}
+          aria-haspopup="dialog"
+          className={approvalPillClassName(controller.approval.state, controller.size)}
+          data-approval-artifact={controller.artifactMark}
+          onClick={controller.openReviews}
+          ref={controller.chipButton}
+          variant="ghost"
+        >
+          {controller.label}
+        </Button>
+      </Tooltip>
+      {controller.drawsActions ? (
+        <ActionsGroup together={props.keepActionsTogether ?? false}>
+          {controller.showApprove ? (
+            <Button
+              aria-label={controller.actionNames?.approve}
+              className={controller.size === "compact" ? "shrink-0 type-meta font-normal" : undefined}
+              held={controller.pending}
+              variant="primary"
+              onPress={controller.approve}
+              ref={controller.approveButton}
+              type="button"
+            >
+              {controller.approveLabel}
+            </Button>
+          ) : null}
+          <Button
+            aria-label={controller.actionNames?.requestChanges}
+            className={controller.size === "compact" ? "shrink-0 type-meta font-normal" : undefined}
+            held={controller.pending}
+            onClick={controller.openChanges}
+            ref={controller.requestChangesButton}
+            type="button"
+          >
+            Request changes
+          </Button>
+        </ActionsGroup>
+      ) : null}
+      <ApprovalFeedback controller={controller} />
     </div>
   );
 }

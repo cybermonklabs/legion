@@ -11,6 +11,7 @@ import { rowEntryLoads } from "../../../__tests__/row-entry-loads";
 import { api } from "../../../api/client";
 import { issueQuery } from "../../../api/queries";
 import { loadDashboardEntry } from "../../../lib/dashboard-entry";
+import { addressPath, copyAddress } from "../../../lib/page-address";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ErrorBoundary } from "../../shell/ErrorBoundary";
 import { historyLogKey } from "../history-log";
@@ -122,8 +123,10 @@ test("the cold new-page entry reveals ThreadRecord text and controls together", 
         within(body).queryByRole("button", { name: "More actions" }) !== null,
     });
   }
+  const query = copyAddress();
+  query.set("issue_page", "new");
   const view = render(
-    <MemoryRouter initialEntries={[`${threadsAt(first.id)}?issue_page=new`]}>
+    <MemoryRouter initialEntries={[addressPath(threadsAt(first.id), query)]}>
       <AppProviders client={client}>
         <Profiler id="cold-thread-entry" onRender={observe}>
           <div data-cold-thread-proof="">

@@ -4,6 +4,7 @@
  */
 
 import { Kind, Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import { badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
 import { badgeBlocking } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
@@ -50,6 +51,7 @@ export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
  *  beside an inherited one, so the tag says where it comes from in its name and its tooltip
  *  instead: "P0, from ACME-1" (`inheritedPriorityWords`). */
 export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactNode {
+  const tooltips = useTooltips();
   const { from, level } = priority;
   if (level === null) return null;
   const tone = priorityBadge[level];
@@ -59,6 +61,7 @@ export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactN
       <span
         className={`inline-flex shrink-0 items-center rounded-control px-2 py-1 type-meta font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
         data-inbox-priority={`P${level}`}
+        tabIndex={tooltips && words !== undefined ? 0 : undefined}
         {...(words === undefined ? {} : { "aria-label": words, role: "img" })}
       >
         P{level}
@@ -74,7 +77,7 @@ export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): Rea
   const tone = URGENCY_BADGES[urgency];
   return (
     <span
-      className={`inline-flex shrink-0 items-center rounded-full px-2 py-1 type-meta font-medium whitespace-nowrap ${tone.bg} ${tone.text}`}
+      className={`inline-flex shrink-0 items-center rounded-full px-2 py-1 type-meta whitespace-nowrap ${tone.bg} ${tone.text}`}
       data-inbox-urgency={urgency}
     >
       {URGENCY_LABELS[urgency]}

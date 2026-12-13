@@ -52,6 +52,7 @@ test("AskRecipients names the count in its heading and lists every session at on
           route={null}
           routeHolder={null}
           routeStatus={null}
+          routeStatusReason={null}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -66,6 +67,49 @@ test("AskRecipients names the count in its heading and lists every session at on
     view.unmount();
     listAgents.mockRestore();
     getIssueSubscribers.mockRestore();
+  }
+});
+
+test("tooltip-free recipients replace stale thread explanations and clear removed routes", async () => {
+  const page = await renderRecipients({
+    tooltips: false,
+    props: {
+      followers: followers.slice(0, 1),
+      route: "role:thread-reader",
+      routeHolder: null,
+      routeStatus: "unknown",
+      routeStatusReason: "refilling",
+    },
+  });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const fact = () =>
+      screen
+        .queryByRole("region", { name: "Recipients" })
+        ?.querySelector("[data-recipient-route-facts]") ?? null;
+    expect(fact()).toHaveTextContent(
+      "The Envoy listener is refilling its agent list, so Dispatch cannot tell yet whether anyone receives this route."
+    );
+    expect(fact()).toBeVisible();
+    page.rerender({ routeStatusReason: null });
+    expect(fact()).toHaveTextContent(
+      "The Envoy listener did not answer, so Dispatch cannot tell whether anyone receives this route."
+    );
+    page.rerender({
+      route: "role:replacement-reader",
+      routeStatus: "no_holder",
+      routeStatusReason: null,
+    });
+    expect(fact()).toHaveTextContent("No running session holds role:replacement-reader right now");
+    expect(fact()).not.toHaveTextContent("thread-reader");
+    page.rerender({ route: null, routeStatus: null, routeStatusReason: null });
+    expect(fact()).toBeNull();
+    expect(section).toBeVisible();
+    page.rerender({ followers: [], route: null, routeStatus: null, routeStatusReason: null });
+    expect(screen.queryByRole("region", { name: "Recipients" })).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  } finally {
+    page.unmount();
   }
 });
 
@@ -427,6 +471,7 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
             route={null}
             routeHolder={null}
             routeStatus={null}
+            routeStatusReason={null}
           />
         </QueryClientProvider>
       </MemoryRouter>
@@ -580,6 +625,7 @@ test("AskRecipients never asks for subscribers unless the signed-in principal is
           route={null}
           routeHolder={null}
           routeStatus={null}
+          routeStatusReason={null}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -727,8 +773,9 @@ test("AskRecipients marks a role route the listener did not judge as reach unkno
     );
     await expectTooltip(page.user, within(row).getByText("role:reviewer"), "role:reviewer");
     expect(within(row).getByText("via route")).toBeTruthy();
-    expect(within(row).getByText("Route reach unknown")).toHaveAttribute(
-      "title",
+    await expectTooltip(
+      page.user,
+      within(row).getByText("Route reach unknown"),
       "The Envoy listener did not answer, so Dispatch cannot tell whether anyone receives this route."
     );
     expect(within(row).queryByRole("img")).not.toBeInTheDocument();

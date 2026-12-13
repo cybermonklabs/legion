@@ -17,6 +17,7 @@ const REASONS = {
   8: "8. The workspace derives the title and transfers keyboard focus after a pane closes or the view narrows. These branches focus an existing pane or area, or hold the reader's press until the measured width commits. They do not re-key that pane's composer or change the shell's route or margin.",
   9: "9. The divider sets only the share of the measured pane area. The next-agent control appears only in one pane with another open row. Neither branch draws, hides, or moves a draft field.",
   10: "10. The workspace checks whether an agent can open beside the current pane. The same rule gates the row control, its shortcut and pane navigation. It does not hide or re-key a composer. A rejected open keeps both the pane assignment and its drafts.",
+  11: "11. `useOverlayFinalFocus` adds an open overlay's existing return record to `liveReturns` and removes it when closed or cleaned up (`if (open)`). This registry prevents a closing overlay from taking focus out of another open overlay. It renders no content and changes no composer mount, draft address or send name.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -99,6 +100,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("useOverlayFinalFocus | - | form | if (open && !wasOpen.current)", {
     reason: REASONS[4],
   }),
+  ...answers("useOverlayFinalFocus | - | form | if (open)", { reason: REASONS[11] }),
   ...answers("AppShell | - | form | ((issueFrame && !railFits) || inboxOnPhone) ? …", {
     reason: REASONS[5],
   }),

@@ -7,7 +7,15 @@ import type {
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "@legion/proof-editor";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
@@ -75,6 +83,7 @@ export function DocumentRefPicker({
    *  document's body where it is left out. */
   writing?: DispatchWritingBoxRow;
 }): ReactNode {
+  const listboxId = useId();
   const [caret, setCaret] = useState<ReferencePickerCaret | undefined>(undefined);
   const picker = useRefPicker({
     caret: caret?.text.length ?? 0,
@@ -126,6 +135,21 @@ export function DocumentRefPicker({
       setCaret(undefined);
     };
   }, [bridge, editor, enabled]);
+  useLayoutEffect(() => {
+    if (!enabled || caret === undefined || !picker.open || editor === undefined) return;
+    const element = editor.view.dom;
+    const controls = element.getAttribute("aria-controls");
+    const active = element.getAttribute("aria-activedescendant");
+    element.setAttribute("aria-controls", listboxId);
+    if (picker.activeId === undefined) element.removeAttribute("aria-activedescendant");
+    else element.setAttribute("aria-activedescendant", picker.activeId);
+    return () => {
+      if (controls === null) element.removeAttribute("aria-controls");
+      else element.setAttribute("aria-controls", controls);
+      if (active === null) element.removeAttribute("aria-activedescendant");
+      else element.setAttribute("aria-activedescendant", active);
+    };
+  }, [caret, editor, enabled, listboxId, picker.activeId, picker.open]);
 
   if (!enabled || caret === undefined || !picker.open) return null;
   return (
@@ -136,6 +160,8 @@ export function DocumentRefPicker({
       style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
     >
       <RefPickerList
+        id={listboxId}
+        keyboardOwner={editor?.view.dom}
         onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
         picker={picker}
       />

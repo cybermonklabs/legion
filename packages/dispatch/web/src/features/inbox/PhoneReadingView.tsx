@@ -1,6 +1,7 @@
 import { Button } from "@legion/design";
 import { Popover, PopoverPopup, PopoverTrigger } from "@legion/design/components/Popover";
 import type { HoldPanel } from "@legion/design/components/panel-nesting";
+import { useFocusGrant } from "@legion/design/components/reader-acts";
 import { placeInView, putTheBoxAt } from "@legion/design/shell/readers-place";
 import { canvasText, card } from "@legion/design/theme/shell-classes";
 import {
@@ -139,13 +140,18 @@ export function PhoneReadingView({
   const menu = menuSlot?.menu ?? null;
   const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
   const menuOpen = menuFor === id;
+  const menuReady = useRef(false);
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
   const stripHidden = stripHiddenFor === id && !menuOpen;
   const openMenu = useCallback(() => {
+    menuReady.current = false;
     setMenuFor(id);
     setStripHiddenFor(undefined);
   }, [id]);
-  const closeMenu = useCallback(() => setMenuFor(undefined), []);
+  const closeMenu = useCallback(() => {
+    menuReady.current = false;
+    setMenuFor(undefined);
+  }, []);
   useLayoutEffect(() => {
     if (selectionShown) {
       closeMenu();
@@ -158,6 +164,14 @@ export function PhoneReadingView({
     setMenuSlot(node === null ? null : { menu: node, hold });
   }, []);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const [view, setView] = useState<HTMLDivElement | null>(null);
+  const holdView = useCallback(
+    (node: HTMLDivElement | null) => {
+      setView(node);
+      return viewRef(node);
+    },
+    [viewRef]
+  );
   const onMenuOpenChange = useCallback(
     (open: boolean) => (open ? openMenu() : closeMenu()),
     [closeMenu, openMenu]
@@ -166,28 +180,38 @@ export function PhoneReadingView({
     () => ({ closeMenu, holdPanels: menuSlot?.hold ?? null, mark, menu }),
     [closeMenu, menuSlot, mark, menu]
   );
-  // What a key asked of More, run in the commit that shows it, once its controls can take focus.
+  // Controlled open commits before Base UI makes a kept popup's children focusable.
   const afterShown = useRef<(() => void) | null>(null);
+  const landing = useFocusGrant();
   useImperativeHandle(
     more,
     () => ({
       reach: (element, act) => {
-        if (menuOpen || panelRef.current?.contains(element) !== true) {
+        if ((menuOpen && menuReady.current) || panelRef.current?.contains(element) !== true) {
+          afterShown.current = null;
+          landing.take();
           act(element);
           return;
         }
-        afterShown.current = () => act(element);
-        openMenu();
+        landing.grant((into) => panelRef.current?.contains(into) === true);
+        afterShown.current = () => {
+          if (landing.take()) act(element);
+        };
+        if (!menuOpen) openMenu();
       },
     }),
-    [menuOpen, openMenu]
+    [landing, menuOpen, openMenu]
   );
-  useLayoutEffect(() => {
-    const then = afterShown.current;
-    if (!menuOpen || then === null) return;
-    afterShown.current = null;
-    then();
-  }, [menuOpen]);
+  const afterMenuTransition = useCallback(
+    (open: boolean) => {
+      menuReady.current = open;
+      const then = afterShown.current;
+      afterShown.current = null;
+      if (open) then?.();
+      else landing.take();
+    },
+    [landing]
+  );
   const body = useRef<HTMLDivElement>(null);
   useKeyboardFrame(body, true, keepTypingInView);
   // The pane's one scroller does not bubble its scroll, so the body hears it as it is captured.
@@ -266,12 +290,16 @@ export function PhoneReadingView({
     </>
   );
   return (
-    <Popover open={menuOpen} onOpenChange={onMenuOpenChange}>
+    <Popover
+      open={menuOpen}
+      onOpenChange={onMenuOpenChange}
+      onOpenChangeComplete={afterMenuTransition}
+    >
       <div
         className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
         data-inbox-reading-row={id}
         data-testid="inbox-reading-view"
-        ref={viewRef}
+        ref={holdView}
       >
         {selectionShown ? null : (
           <div
@@ -293,6 +321,8 @@ export function PhoneReadingView({
           anchor={triggerRef}
           aria-label="More"
           className={`w-[calc(100vw-var(--space-4))] max-h-[calc(100dvh-var(--size-touch-target))] overflow-y-auto rounded-card border p-3 shadow-lg ${card}`}
+          // The view's keys and deferred landings find the head through its existing DOM scope.
+          container={view}
           closeOnOutsidePointerDown
           data-inbox-more-menu=""
           id={menuId}

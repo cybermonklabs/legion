@@ -48,7 +48,7 @@ export function FoundationChip({
   );
   return (
     <span
-      className={[look, selected ? "font-medium" : undefined, className].filter(Boolean).join(" ")}
+      className={[look, className].filter(Boolean).join(" ")}
       data-selected={selected || undefined}
       data-tone={tone}
     >

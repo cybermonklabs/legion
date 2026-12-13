@@ -13,6 +13,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, Artifact } from "../../../api/types";
+import { canvasFade } from "../../../theme/classes";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -247,7 +248,7 @@ export function DecisionsRow({
             {clamped && !clamp.pictures ? (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-linear-to-b from-transparent to-bg"
+                className={`pointer-events-none absolute inset-x-0 bottom-0 h-8 ${canvasFade}`}
               />
             ) : null}
           </div>
@@ -466,7 +467,7 @@ export function DecisionsRow({
             ) : null}
             {entry.path === undefined ? null : (
               <Link
-                className="dispatch-inline-link type-meta font-medium text-accent underline decoration-border-strong underline-offset-4"
+                className="dispatch-inline-link type-meta text-accent underline decoration-border-strong underline-offset-4"
                 data-entry-link=""
                 tabIndex={-1}
                 to={entry.path}

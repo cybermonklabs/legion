@@ -81,12 +81,17 @@ export {
   ItemRow,
   ROW_MAX_DEPTH,
   Row,
+  RowActionFragment,
+  type RowActionFragmentProps,
   RowActions,
   RowBody,
   type RowContextLine,
   type RowFold,
   RowFoldControl,
   type RowFoldControlProps,
+  RowFragment,
+  type RowFragmentPlace,
+  type RowFragmentProps,
   RowGrid,
   type RowGridProps,
   type RowMark,
@@ -112,7 +117,11 @@ export {
   SelectValue,
 } from "./components/Select";
 export { Switch } from "./components/Switch";
-export { Tooltip } from "./components/Tooltip";
+export {
+  Tooltip,
+  VirtualOptionTooltips,
+  type VirtualOptionTooltipsProps,
+} from "./components/Tooltip";
 export {
   TREE_ITEM,
   Tree,

@@ -1,5 +1,8 @@
 import { AttentionBadge } from "@legion/design/components/Badge";
+import { Button } from "@legion/design/components/Button";
 import { CappedGroup } from "@legion/design/components/CappedGroup";
+import { CardHeader } from "@legion/design/components/CardHeader";
+import { Checkbox } from "@legion/design/components/Checkbox";
 import { Chip } from "@legion/design/components/Chip";
 import { ConfirmDialog } from "@legion/design/components/ConfirmDialog";
 import {
@@ -12,13 +15,18 @@ import {
 } from "@legion/design/components/DataTable";
 import { Dialog, DialogPopup, DialogTitle } from "@legion/design/components/Dialog";
 import { EmptyState } from "@legion/design/components/EmptyState";
+import { Field } from "@legion/design/components/Field";
+import { Link } from "@legion/design/components/forms/Link";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { Pager } from "@legion/design/components/Pager";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { Row, RowActionFragment, RowFragment, RowGrid } from "@legion/design/components/Row";
 import { SearchBox } from "@legion/design/components/SearchBox";
 import { SegmentedControl } from "@legion/design/components/SegmentedControl";
 import { SelectionBar } from "@legion/design/components/SelectionBar";
+import { TooltipsProvider } from "@legion/design/components/surface";
 import { Tabs } from "@legion/design/components/Tabs";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { useTableLayout } from "@legion/design/components/table-layout";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import * as palette from "@legion/design/theme/palette";
@@ -388,6 +396,244 @@ function SampleDialogs() {
     </>
   );
 }
+function SampleCompoundRow({ tooltips }: { tooltips: boolean }) {
+  const [version, setVersion] = useState("2");
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [reviewsOpen, setReviewsOpen] = useState(false);
+  const [diff, setDiff] = useState(false);
+  const approval = useRef<HTMLButtonElement>(null);
+  const stale = version === "2";
+  const facts = `Approved version 1; current version ${version}`;
+  return (
+    <TooltipsProvider enabled={tooltips}>
+      <Row data-testid={tooltips ? "compound-row" : "compound-row-suppressed"}>
+        <RowGrid composition="fragments">
+          <RowFragment id="identity" place="words">
+            <span>{tooltips ? "Sample document" : "Tooltip-free sample document"}</span>
+          </RowFragment>
+          <RowActionFragment
+            id="copy"
+            action={{
+              kind: "copy",
+              id: "copy-document",
+              what: "sample document",
+              value: "sample/document",
+              text: "Copy",
+            }}
+          />
+          <RowFragment id="approval" place="actions">
+            <Tooltip keepTrigger content={stale ? facts : undefined}>
+              <Button ref={approval} onPress={() => setReviewsOpen(true)}>
+                Approved v1
+              </Button>
+            </Tooltip>
+          </RowFragment>
+          <RowFragment id="connection" place="status">
+            <span>Connected</span>
+          </RowFragment>
+          <RowFragment id="activity" place="attribution">
+            <span data-consumer-row-activity="">9 December 2026</span>
+          </RowFragment>
+          <RowFragment id="saved" place="status">
+            <span>Saved</span>
+          </RowFragment>
+          <RowFragment id="document-controls" place="actions">
+            <MultiSelect
+              mode="single"
+              label="Sample version"
+              searchLabel="Search sample versions"
+              emptyMessage="No sample version matches."
+              open={versionsOpen}
+              onOpenChange={setVersionsOpen}
+              options={["1", "2"]}
+              optionLabel={(value) => `Version ${value}`}
+              value={version}
+              onPick={setVersion}
+            >
+              Version {version}
+            </MultiSelect>
+            <Button aria-pressed={diff} onPress={() => setDiff((value) => !value)}>
+              Diff
+            </Button>
+          </RowFragment>
+          {tooltips ? null : (
+            <RowFragment id="facts" place="context">
+              <span data-consumer-approval-facts="">{facts}</span>
+            </RowFragment>
+          )}
+        </RowGrid>
+      </Row>
+      <Dialog
+        open={reviewsOpen}
+        onOpenChange={setReviewsOpen}
+        restoreFocusTo={() => approval.current}
+      >
+        <DialogPopup aria-label="Sample reviews">
+          <DialogTitle>Sample reviews</DialogTitle>
+          <p>Approved version 1</p>
+          <Button onPress={() => setReviewsOpen(false)}>Close sample reviews</Button>
+        </DialogPopup>
+      </Dialog>
+    </TooltipsProvider>
+  );
+}
+
+function SampleRows() {
+  const [selected, setSelected] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [copyTitle, setCopyTitle] = useState(true);
+  return (
+    <>
+      <Row
+        data-testid="default-row"
+        title="Default item row"
+        mark={{ bullet: true }}
+        status={{ state: pinned ? "saving" : "idle" }}
+        time={{
+          relative: "2 d",
+          full: "9 December 2026, 10:00 UTC",
+          dateTime: "2026-12-09T10:00:00Z",
+        }}
+        actions={[
+          {
+            kind: "button",
+            id: "edit-default",
+            label: "Edit default",
+            onPress: () => setExpanded(true),
+          },
+        ]}
+      />
+      <Row data-testid="fragment-row" selected={selected}>
+        <RowGrid composition="fragments">
+          <RowFragment id="selection" place="fold">
+            <Checkbox
+              label="Select sample agent"
+              checked={selected}
+              onCheckedChange={setSelected}
+            />
+          </RowFragment>
+          <RowFragment id="identity" place="words">
+            <Button aria-expanded={expanded} onPress={() => setExpanded((value) => !value)}>
+              Sample agent
+            </Button>
+            <Link href="/sample/live">Live sample</Link>
+          </RowFragment>
+          <RowActionFragment
+            id="copy-id"
+            action={{
+              kind: "copy",
+              id: "copy-id",
+              what: "sample ID",
+              value: "sample-123",
+              text: "ID",
+            }}
+          />
+          {copyTitle && (
+            <RowActionFragment
+              id="copy-title"
+              action={{
+                kind: "copy",
+                id: "copy-title",
+                what: "sample title",
+                value: "Sample agent",
+                text: "title",
+              }}
+            />
+          )}
+          <RowFragment id="environment" place="context">
+            <span>
+              <Link href="/sample/machine">Sample machine</Link> · /workspaces/sample
+            </span>
+            <CappedGroup
+              name="sample-roles"
+              label="sample roles"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {[
+                "reviewer",
+                "builder",
+                "writer",
+                "planner",
+                "tester",
+                "reader",
+                "keeper",
+                "runner",
+                "owner",
+                "helper",
+                "observer",
+              ].map((role) => (
+                <span key={role}>{role}</span>
+              ))}
+            </CappedGroup>
+          </RowFragment>
+          <RowFragment id="liveness" place="status">
+            <span>Unresponsive</span>
+          </RowFragment>
+          <RowFragment id="activity" place="attribution">
+            <span data-consumer-row-activity="">No activity</span>
+          </RowFragment>
+          <RowFragment id="counts" place="status">
+            <Button onPress={() => setExpanded(true)}>Unread 2</Button>
+            <Link href="/sample/needs-you">Needs you 1</Link>
+            <Link href="/sample/waiting">Waiting on agent 1</Link>
+          </RowFragment>
+          <RowActionFragment
+            id="pin"
+            action={{
+              kind: "button",
+              id: "pin",
+              label: pinned ? "Unpin sample" : "Pin sample",
+              iconOnly: true,
+              glyph: "M5 2.5h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.25V8.5H3.5v-1L5 5.5z",
+              pressed: pinned,
+              onPress: () => setPinned((value) => !value),
+            }}
+          />
+        </RowGrid>
+        <div hidden={!expanded}>
+          <Field label="Sample draft" />
+        </div>
+      </Row>
+      <Button onPress={() => setCopyTitle((value) => !value)}>Toggle title copy</Button>
+      <SampleCompoundRow tooltips />
+      <SampleCompoundRow tooltips={false} />
+    </>
+  );
+}
+
+function SampleHeaders() {
+  const [outcome, setOutcome] = useState<"Waiting" | "Kept" | "Discarded">("Waiting");
+  return (
+    <CardHeader
+      data-testid="conditional-header"
+      issue={{ kind: "item", title: "Sample decision", href: "#sample-decision" }}
+      urgency={{ level: 1 }}
+      kind={{ kind: "decision", word: "Decision" }}
+      who={{ author: { kind: "agent", name: "Sample reviewer" }, avatar: false }}
+      time={{
+        relative: "now",
+        full: "13 December 2026, 12:00 UTC",
+        dateTime: "2026-12-13T12:00:00Z",
+      }}
+      status={{ record: { word: outcome } }}
+      actions={
+        outcome !== "Waiting"
+          ? []
+          : [
+              { kind: "button", id: "keep", label: "Keep", onPress: () => setOutcome("Kept") },
+              {
+                kind: "button",
+                id: "discard",
+                label: "Discard",
+                onPress: () => setOutcome("Discarded"),
+              },
+            ]
+      }
+    />
+  );
+}
+
 function Providers({ children }: { children: ReactNode }) {
   return (
     <MemoryRouter>
@@ -417,6 +663,8 @@ const contents = {
   selection: SampleSelection,
   empty: SampleEmpty,
   dialogs: SampleDialogs,
+  rows: SampleRows,
+  headers: SampleHeaders,
 };
 export const families = {
   tables: family(SampleTable),
@@ -431,6 +679,8 @@ export const families = {
   selection: family(SampleSelection),
   empty: family(SampleEmpty),
   dialogs: family(SampleDialogs),
+  rows: family(SampleRows),
+  headers: family(SampleHeaders),
 };
 export function Showcase() {
   return (

@@ -7,7 +7,7 @@ export const FOCUS_RING_CLASS =
 export const FOCUS_RING_INSET_CLASS =
   "focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-accent";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "ghost";
 
 export const BUTTON_BASE_CLASS = `inline-flex items-center justify-center gap-2 rounded-control type-body font-medium select-none cursor-pointer min-h-[var(--size-control-fine)] pointer-coarse:min-h-[var(--size-control-coarse)] aria-disabled:opacity-60 aria-disabled:cursor-default disabled:opacity-60 disabled:cursor-default ${FOCUS_RING_CLASS}`;
 
@@ -15,7 +15,6 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary: `bg-primary text-on-primary border ${borderTransparent}`,
   secondary: "bg-surface text-text border border-border-strong hover:bg-surface-hover",
   ghost: `${bgTransparent} text-text border ${borderTransparent} hover:bg-surface-hover`,
-  danger: "bg-surface text-danger border border-danger hover:bg-surface-hover",
 };
 
 export function buttonClassName(
@@ -33,7 +32,8 @@ export const POPUP_SURFACE_CLASS =
 export const MENU_LIST_CLASS = `${POPUP_SURFACE_CLASS} flex flex-col gap-1 min-w-0`;
 export const MENU_ITEM_CLASS =
   "flex w-full items-center gap-2 rounded-control px-2 py-1 type-body text-text hover:bg-surface-hover data-[highlighted]:bg-surface-hover data-[selected]:font-medium cursor-pointer select-none";
-export const FIELD_LABEL_CLASS = "type-meta font-medium text-text-muted";
+export const GROUP_LABEL_CLASS = "px-2 py-1 type-meta font-semibold text-text-muted";
+export const FIELD_LABEL_CLASS = "type-meta text-text-muted";
 export const FIELD_INPUT_BASE_CLASS = `rounded-control border border-border-strong bg-bg px-2 py-1 type-body text-text placeholder:text-text-muted ${FOCUS_RING_CLASS}`;
 export const FIELD_INPUT_CLASS = `w-full ${FIELD_INPUT_BASE_CLASS}`;
 export const FIELD_ERROR_INPUT_CLASS = "border-danger";

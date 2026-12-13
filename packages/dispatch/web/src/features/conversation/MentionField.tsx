@@ -456,6 +456,7 @@ export function MentionField({
         // fitted height or of the chips moves it. Targets are addresses, which hold no space.
         <RefPickerList
           id={listboxId}
+          keyboardOwner={element}
           layoutAbove={`${inlineHeight} ${parties.join(" ")}`}
           onTake={takePick}
           picker={picker}
@@ -467,7 +468,13 @@ export function MentionField({
         // content's min-content width (`min-width: auto`), so the wrapper takes `min-w-0`: a picker
         // row's long label, cut to one line, would otherwise widen the page past a phone's screen.
         <div className="order-last min-w-0 basis-full">
-          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+          <RefPickerList
+            id={listboxId}
+            keyboardOwner={element}
+            onTake={takePick}
+            picker={picker}
+            words={pickerWords}
+          />
         </div>
       ) : null}
       {description === undefined ? null : (

@@ -74,8 +74,8 @@ const FORM_FIELDS = ["button", "textarea", "input", "select"];
  *  whole. */
 const IN_TAB_ORDER = ':not([tabindex="-1"])';
 
-/** An element given a Tab stop of its own: any `tabindex` but -1. */
-const TAB_STOP = `[tabindex]${IN_TAB_ORDER}`;
+/** A native disabled control takes no focus even when a library gives it `tabindex="0"`. */
+const TAB_STOP = `[tabindex]${IN_TAB_ORDER}:not(:disabled)`;
 
 /** A disclosure's summary: the first `<summary>` of a `<details>`, which the keyboard reaches as
  *  it reaches a button, to open and close its disclosure. */
@@ -429,8 +429,10 @@ function rowsAround(element: Element): Element[] {
 }
 
 /** The one checkbox a row draws for its mark (the project List's `Select <key>`, the Inbox's
- *  mark): the reader empties a selection from a row by it, from the bar itself otherwise. */
-const MARK = 'input[type="checkbox"]';
+ *  mark): the reader empties a selection from a row by it, from the bar itself otherwise. It is a
+ *  native checkbox, or the shared `Checkbox`'s own element (`role="checkbox"`), whose form input
+ *  beside it is no control of its own (`pressedControl`). */
+const MARK = 'input[type="checkbox"], [role="checkbox"]';
 
 /** Whether `element` is a row's mark: the one checkbox a row draws (`MARK`), inside a row by
  *  `row-marker.ts`'s one rule (`ROW_SELECTOR`). A press on one is read apart (`pressOnRowMark`),
@@ -1120,7 +1122,8 @@ interface ArmedPress {
   readonly blankInBar: (pressed: Element) => boolean;
   /** The control the press landed on: the nearest of the element it landed on and the elements
    *  around it that a row holds as a control by markup (`ROW_CONTROL`) - the button a span or an
-   *  icon of it is drawn in - else that element. */
+   *  icon of it is drawn in - and for a form input kept beside a control, that control
+   *  (`pressedControl`), else that element. */
   readonly control: Element;
   /** Ends the press now: its timers, its watch, its listeners and its frame loop stop. */
   readonly end: () => void;
@@ -1196,18 +1199,19 @@ let armed: ArmedPress | null = null;
  * the main element holding it, else none), whether that control was already held (`heldBefore`),
  * and the focused element with the region around it (`note`). A second press while one is armed
  * ends the one before it, save two, which add only the root they are armed at. A press on the
- * armed control again - a checkbox's `click` and then its `change`, or the same click heard at a
- * component's root inside another's - restarts nothing. Nor does a press on a control the armed
- * press holds now by a hold that began after it, or on anything inside that control (`holds`):
- * its own control, a control of a root it was armed at that was not held as it was armed, or,
- * for a press armed at a selection bar, such a control in a marked row of the list the bar stands
- * over (`markedListAround`) or in a marked row of the `rows` it was handed, which counts for
- * nothing else. A double click or a repeated Enter on a held control takes the press without a
- * write, so the first press stays the cause, with its bounds as they were: a second Enter on the
- * Inbox bar's Snooze selected asks, held while the snooze picked in its list is out, though that
- * pick took the list's text box it was made in away, a double click on a marked Inbox card's own
- * Snooze, which that snooze holds too, and a press on the Snooze in the head of the Inbox's
- * reading view, which the bar's Snooze holds over the row the view shows. A
+ * armed control again - a checkbox's `click` and then its `change`, the click and `change` a Base
+ * UI checkbox sends the form input beside its own element (`pressedControl`), or the same click
+ * heard at a component's root inside another's - restarts nothing. Nor does a press on a control
+ * the armed press holds now by a hold that began after it, or on anything inside that control
+ * (`holds`): its own control, a control of a root it was armed at that was not held as it was
+ * armed, or, for a press armed at a selection bar, such a control in a marked row of the list the
+ * bar stands over (`markedListAround`) or in a marked row of the `rows` it was handed, which
+ * counts for nothing else. A double click or a repeated Enter on a held control takes the press
+ * without a write, so the first press stays the cause, with its bounds as they were: a second
+ * Enter on the Inbox bar's Snooze selected asks, held while the snooze picked in its list is
+ * out, though that pick took the list's text box it was made in away, a double click on a
+ * marked Inbox card's own Snooze, which that snooze holds too, and a press on the Snooze in the
+ * head of the Inbox's reading view, which the bar's Snooze holds over the row the view shows. A
  * press on a control held before the arm is the reader's next act, and arms anew, and so is any
  * other press in that list: another row's own Dismiss, a row's link, a control in a marked row
  * the bar's action does not hold. A press on a control the armed press holds outside its own
@@ -1263,7 +1267,7 @@ export function armHandOff(
   rows?: () => readonly Element[]
 ): void {
   const { sendMs, requestMs } = designConfig().actionBounds;
-  const control = pressed.closest(ROW_CONTROL) ?? pressed;
+  const control = pressedControl(pressed) ?? pressed;
   const before = armed;
   if (
     before !== null &&
@@ -1588,7 +1592,7 @@ function armPress(
     if (!writeOut() || pastBound) return false;
     for (const each of roots) {
       if (each.matches(SELECTION_BAR) && each.contains(pressed)) {
-        const hit = pressed.closest(ROW_CONTROL);
+        const hit = pressedControl(pressed);
         return hit === null || !each.contains(hit);
       }
     }
@@ -1878,11 +1882,26 @@ function goneFrom(spot: Spot, within: Element): boolean {
 
 /** What a row holds as its controls, by markup alone: what the focus can reach (`FOCUSABLE`), and
  *  a button or form field disabled now as well, which keeps its place in the row (`rowControls`).
- *  The control a press landed on is the nearest of these around it (`armHandOff`). */
+ *  The control a press landed on is the nearest of these around it (`pressedControl`). */
 const ROW_CONTROL = [
   ...["a[href]", SUMMARY, ...FORM_FIELDS].map((tag) => `${tag}${IN_TAB_ORDER}`),
   TAB_STOP,
 ].join(", ");
+
+/** Base UI forwards a visible checkable root's click through its off-tab-order form input. */
+const AUXILIARY_INPUT =
+  'input:is([type="checkbox"], [type="radio"])[aria-hidden="true"][tabindex="-1"]';
+
+function pressedControl(pressed: Element): Element | null {
+  if (pressed.matches(AUXILIARY_INPUT)) {
+    for (let at = pressed.previousElementSibling; at !== null; at = at.previousElementSibling) {
+      if (at.matches('[role="checkbox"], [role="radio"], [role="switch"]')) return at;
+      // An unchecked root may keep a separate hidden-value input before its checkable input.
+      if (!at.matches('input[type="hidden"]')) break;
+    }
+  }
+  return pressed.closest(ROW_CONTROL);
+}
 
 /** The controls `row` holds, in order, by markup alone (`ROW_CONTROL`): the row itself first
  *  where it is one, then each inside it. Counted by markup and not by what the page draws, so

@@ -36,7 +36,7 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
     <section aria-label="Blob version comparison" className="space-y-2">
       <div className="grid grid-cols-2 gap-2">
         <div className={`rounded-card p-3 ${borderDefault} ${surfaceMutedBg}`}>
-          <p className={`type-meta font-medium ${textMutedOnSurfaceMuted}`}>
+          <p className={`type-meta ${textMutedOnSurfaceMuted}`}>
             From · Version {before.number}
           </p>
           <p className={`mt-1 type-body ${textSecondaryOnSurface}`}>
@@ -47,7 +47,7 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
           </p>
         </div>
         <div className={`rounded-card p-3 ${borderDefault} ${surfaceMutedBg}`}>
-          <p className={`type-meta font-medium ${textMutedOnSurfaceMuted}`}>
+          <p className={`type-meta ${textMutedOnSurfaceMuted}`}>
             To · Version {after.number}
           </p>
           <p className={`mt-1 type-body ${textSecondaryOnSurface}`}>
@@ -84,7 +84,7 @@ function CompareVersionSelect({
     versions.map((version) => [String(version.number), versionLabel(version)])
   );
   return (
-    <div className={`type-meta font-medium ${textSecondaryOnSurface}`}>
+    <div className={`type-meta ${textSecondaryOnSurface}`}>
       <span aria-hidden="true">{label}</span>
       <MultiSelect
         emptyMessage="No version matches that."
@@ -168,7 +168,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                   Download version {version.number}
                 </a>
                 <span className={`w-full break-all type-meta ${textMutedOnSurface}`}>
-                  <Timestamp at={version.created_at} />
+                  <Timestamp at={version.created_at} ownStop />
                   {version.size === undefined ? null : ` · ${formatArtifactBytes(version.size)}`}
                   {artifact.kind === "doc" ? null : ` · SHA-256 ${version.sha256 ?? "unavailable"}`}
                 </span>

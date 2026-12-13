@@ -2,6 +2,7 @@ import "@legion/design/components/table-meta";
 import { Checkbox, Tooltip } from "@legion/design";
 import { AttentionBadge } from "@legion/design/components/Badge";
 import { StatusPill } from "@legion/design/components/Pill";
+import { useTooltips } from "@legion/design/components/surface";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import type { LayoutColumns } from "@legion/design/components/table-layout";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -62,10 +63,17 @@ export const AllInContext = createContext(true);
 
 /** A row's place in Legion's queue, drawn once every issue is in (`AllInContext`). */
 function QueuePlace({ place }: { readonly place: number | undefined }): ReactNode {
+  const tooltips = useTooltips();
   const allIn = useContext(AllInContext);
   return !allIn || place === undefined ? null : (
     <Tooltip content="Legion starts issues in this order">
-      <span className="font-semibold tabular-nums">#{place}</span>
+      <span
+        className="font-semibold tabular-nums"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the row owns Unread; its queue explanation needs a separate tooltip route.
+        tabIndex={tooltips ? 0 : undefined}
+      >
+        #{place}
+      </span>
     </Tooltip>
   );
 }
@@ -288,7 +296,7 @@ const renderings = (
       // same row of `IssuesTable.test.tsx` reads.
       const at = createdAt(row.original.issue);
       return at === undefined ? null : (
-        <Timestamp at={at} className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`} />
+        <Timestamp at={at} className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`} ownStop />
       );
     },
   },
@@ -301,6 +309,7 @@ const renderings = (
       <Timestamp
         at={getValue<string>()}
         className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`}
+        ownStop
       />
     ),
   },
@@ -395,7 +404,11 @@ const LISTING_COLUMNS: readonly {
         const { moved_at: at, moved_by: by } = row.original.issue;
         return at === undefined ? null : (
           <span className="flex flex-wrap items-center gap-1">
-            <Timestamp at={at} className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`} />
+            <Timestamp
+              at={at}
+              className={`whitespace-nowrap type-meta ${textMutedOnCanvas}`}
+              ownStop
+            />
             {by === undefined ? null : <AgentName actor={by} />}
           </span>
         );

@@ -6,6 +6,11 @@ import {
   FieldControl,
   FoundationChip,
   Row,
+  RowActions,
+  RowBody,
+  RowGrid,
+  RowMetadata,
+  RowWords,
   Tooltip,
 } from "@legion/design";
 import { CappedGroup } from "@legion/design/components/CappedGroup";
@@ -204,125 +209,136 @@ function GroupCard({
       className={`grid gap-2 rounded-card border p-3 ${borderDefault}`}
     >
       <Row>
-        <div className="flex items-center gap-2">
-          <label className="sr-only" htmlFor={`${id}-name`}>
-            Name
-          </label>
-          <FieldControl
-            as="input"
-            className="min-w-0 flex-1"
-            id={`${id}-name`}
-            onChange={(event) => setRename({ draft: event.target.value, sent: null })}
-            value={name}
-          />
-          <Button
-            held={held || nothingToRename}
-            onPress={() => {
-              // This Rename, by identity: its own landing, and no rename that arrives meanwhile,
-              // clears the draft, and only while the draft is still as this Rename sent it.
-              const press = {};
-              setRename({ draft: name, sent: { press } });
-              send(
-                {
+        <RowGrid>
+          <RowWords>
+            <label className="sr-only" htmlFor={`${id}-name`}>
+              Name
+            </label>
+            <FieldControl
+              as="input"
+              className="min-w-0 flex-1"
+              id={`${id}-name`}
+              onChange={(event) => setRename({ draft: event.target.value, sent: null })}
+              value={name}
+            />
+          </RowWords>
+          <RowActions>
+            <Button
+              held={held || nothingToRename}
+              onPress={() => {
+                // This Rename, by identity: its own landing, and no rename that arrives meanwhile,
+                // clears the draft, and only while the draft is still as this Rename sent it.
+                const press = {};
+                setRename({ draft: name, sent: { press } });
+                send(
+                  {
+                    group,
+                    method: "PATCH",
+                    run: (bounds) =>
+                      api.updateDeliverySessionGroup(group.id, { name: name.trim() }, bounds),
+                    what: `the rename of the group ${group.name}`,
+                  },
+                  {
+                    onError: () =>
+                      setRename((now) =>
+                        now.sent?.press === press ? { ...now, sent: null } : now
+                      ),
+                    onSuccess: (answer) => {
+                      if (answer === null) {
+                        // Dispatch took the Rename and had no answer to give for it. The group stands
+                        // as the reads this landing starts answer it - the editor's own `onSuccess`
+                        // asks the delivery reads again, the write store reads every query again for
+                        // a landing with no answer, and Dispatch sends its delta - so the draft stays
+                        // as typed until a version other than the one in effect now arrives, and
+                        // never takes that one back. A rename from another tab that arrived while
+                        // this one was out is that version, and no answer to this Rename.
+                        const over = currentRef.current;
+                        setRename((now) =>
+                          now.sent?.press === press ? { ...now, sent: { over, press } } : now
+                        );
+                        return;
+                      }
+                      // A rename's answer is the group as renamed (`updateDeliverySessionGroup`),
+                      // written into the page's groups reads as Dispatch's delta for it will be.
+                      const renamed = answer as DeliverySessionGroup;
+                      writeGroup(queryClient, renamed);
+                      land(press, renamed);
+                    },
+                  }
+                );
+              }}
+              type="button"
+            >
+              Rename
+            </Button>
+          </RowActions>
+          <RowMetadata>
+            <CappedGroup
+              className="flex flex-wrap gap-1 [&>li]:min-w-0 [&>li]:max-w-full"
+              label="sessions"
+              list={`Sessions in ${group.name}`}
+              name="group-sessions"
+            >
+              {(group.sessions ?? []).map((session) => (
+                <FoundationChip
+                  className="min-w-0 max-w-full"
+                  held={held}
+                  key={session}
+                  onRemove={() =>
+                    send({
+                      group,
+                      method: "PATCH",
+                      run: (bounds) =>
+                        api.updateDeliverySessionGroup(group.id, { remove: [session] }, bounds),
+                      what: `the removal of ${text.sessionText(session, storedTitle(session))} from ${group.name}`,
+                    })
+                  }
+                  removeLabel={`Remove ${text.sessionText(session, storedTitle(session))}`}
+                >
+                  <AgentName sessionId={session} storedTitle={storedTitle(session)} />
+                </FoundationChip>
+              ))}
+            </CappedGroup>
+          </RowMetadata>
+        </RowGrid>
+        <RowBody>
+          <div className="flex gap-2">
+            <Button
+              held={held || addable.length === 0}
+              onPress={() =>
+                send({
                   group,
                   method: "PATCH",
                   run: (bounds) =>
-                    api.updateDeliverySessionGroup(group.id, { name: name.trim() }, bounds),
-                  what: `the rename of the group ${group.name}`,
-                },
-                {
-                  onError: () =>
-                    setRename((now) => (now.sent?.press === press ? { ...now, sent: null } : now)),
-                  onSuccess: (answer) => {
-                    if (answer === null) {
-                      // Dispatch took the Rename and had no answer to give for it. The group stands
-                      // as the reads this landing starts answer it - the editor's own `onSuccess`
-                      // asks the delivery reads again, the write store reads every query again for
-                      // a landing with no answer, and Dispatch sends its delta - so the draft stays
-                      // as typed until a version other than the one in effect now arrives, and
-                      // never takes that one back. A rename from another tab that arrived while
-                      // this one was out is that version, and no answer to this Rename.
-                      const over = currentRef.current;
-                      setRename((now) =>
-                        now.sent?.press === press ? { ...now, sent: { over, press } } : now
-                      );
-                      return;
-                    }
-                    // A rename's answer is the group as renamed (`updateDeliverySessionGroup`),
-                    // written into the page's groups reads as Dispatch's delta for it will be.
-                    const renamed = answer as DeliverySessionGroup;
-                    writeGroup(queryClient, renamed);
-                    land(press, renamed);
-                  },
-                }
-              );
-            }}
-            type="button"
-          >
-            Rename
-          </Button>
-        </div>
+                    api.updateDeliverySessionGroup(group.id, { add: addable }, bounds),
+                  what: `the sessions added to ${group.name}`,
+                })
+              }
+              type="button"
+            >
+              Add selected
+            </Button>
+            <Button
+              variant="ghost"
+              held={held}
+              onPress={() =>
+                send({
+                  group,
+                  method: "DELETE",
+                  run: (bounds) => api.deleteDeliverySessionGroup(group.id, bounds),
+                  what: `the deletion of the group ${group.name}`,
+                })
+              }
+              type="button"
+            >
+              Delete group
+            </Button>
+          </div>
+          {undrawn === undefined ? null : (
+            <QueryError message={`${SESSION_GROUPS_NOT_LOADED} ${undrawn}.`} />
+          )}
+        </RowBody>
       </Row>
-      <CappedGroup
-        className="flex flex-wrap gap-1 [&>li]:min-w-0 [&>li]:max-w-full"
-        label="sessions"
-        list={`Sessions in ${group.name}`}
-        name="group-sessions"
-      >
-        {(group.sessions ?? []).map((session) => (
-          <FoundationChip
-            className="min-w-0 max-w-full"
-            held={held}
-            key={session}
-            onRemove={() =>
-              send({
-                group,
-                method: "PATCH",
-                run: (bounds) =>
-                  api.updateDeliverySessionGroup(group.id, { remove: [session] }, bounds),
-                what: `the removal of ${text.sessionText(session, storedTitle(session))} from ${group.name}`,
-              })
-            }
-            removeLabel={`Remove ${text.sessionText(session, storedTitle(session))}`}
-          >
-            <AgentName sessionId={session} storedTitle={storedTitle(session)} />
-          </FoundationChip>
-        ))}
-      </CappedGroup>
-      <div className="flex gap-2">
-        <Button
-          held={held || addable.length === 0}
-          onPress={() =>
-            send({
-              group,
-              method: "PATCH",
-              run: (bounds) => api.updateDeliverySessionGroup(group.id, { add: addable }, bounds),
-              what: `the sessions added to ${group.name}`,
-            })
-          }
-          type="button"
-        >
-          Add selected
-        </Button>
-        <Button
-          variant="danger"
-          held={held}
-          onPress={() =>
-            send({
-              group,
-              method: "DELETE",
-              run: (bounds) => api.deleteDeliverySessionGroup(group.id, bounds),
-              what: `the deletion of the group ${group.name}`,
-            })
-          }
-          type="button"
-        >
-          Delete group
-        </Button>
-      </div>
-      {undrawn === undefined ? null : (
-        <QueryError message={`${SESSION_GROUPS_NOT_LOADED} ${undrawn}.`} />
-      )}
     </fieldset>
   );
 }
@@ -370,6 +386,11 @@ export function SessionGroupsEditor({
   const id = useId();
   const queryClient = useQueryClient();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const sessionCheckboxesRef = useRef<Map<string, { current: HTMLButtonElement | null }> | null>(
+    null
+  );
+  if (sessionCheckboxesRef.current === null) sessionCheckboxesRef.current = new Map();
+  const sessionCheckboxes = sessionCheckboxesRef.current;
   const [selected, setSelected] = useState<string[]>([]);
   const [name, setName] = useState("");
   // The editor shows a refusal itself, as the server wrote it.
@@ -468,6 +489,11 @@ export function SessionGroupsEditor({
           </h3>
           <ul aria-labelledby={`${id}-sessions`} className="grid gap-1">
             {sessions.map((session) => {
+              let checkboxOwner = sessionCheckboxes.get(session);
+              if (checkboxOwner === undefined) {
+                checkboxOwner = { current: null };
+                sessionCheckboxes.set(session, checkboxOwner);
+              }
               const count = counts[session] ?? 0;
               const inGroup = groupOf.get(session);
               // No count while the answer on screen is not the one for the address's window
@@ -483,12 +509,14 @@ export function SessionGroupsEditor({
                   >
                     <span className="min-w-0 flex-1 [&>span]:flex [&>span]:min-w-0 [&_label]:min-w-0">
                       <Checkbox
+                        ref={checkboxOwner}
                         checked={selected.includes(session)}
                         label={
                           // The name shortens to an ellipsis in a narrow editor, so its tooltip
                           // is its whole shown name and the full session id.
                           <Tooltip
                             content={`${text.sessionShown(session, storedTitle(session))} (${session})`}
+                            keyboardOwner={checkboxOwner}
                           >
                             <span className="block min-w-0 truncate">
                               <AgentControlName />

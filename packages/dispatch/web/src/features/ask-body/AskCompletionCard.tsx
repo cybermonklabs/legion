@@ -97,11 +97,11 @@ export function AskEditHistory({
     <div className={`mt-2 type-meta ${tones.quiet}`}>
       <p>
         {`${ASK_RECORD_WORDS.edited} `}
-        <Timestamp at={ask.edited_at} />
+        <Timestamp at={ask.edited_at} ownStop />
       </p>
       {edits.length === 0 ? null : (
         <details className="mt-1">
-          <summary className={`cursor-pointer font-medium ${tones.link}`}>
+          <summary className={`cursor-pointer ${tones.link}`}>
             {edits.length === 1
               ? ASK_RECORD_WORDS.previous_version
               : `${ASK_RECORD_WORDS.previous_versions.before} ${edits.length} ${ASK_RECORD_WORDS.previous_versions.after}`}
@@ -130,7 +130,7 @@ export function AskEditHistory({
                 <p className="mt-1">
                   {`${ASK_RECORD_WORDS.reworded_by} `}
                   <AskAgent actor={edit.edited_by} agentNames={agentNames} inline /> ·{" "}
-                  <Timestamp at={edit.at} />
+                  <Timestamp at={edit.at} ownStop />
                 </p>
               </div>
             ))}
@@ -168,10 +168,10 @@ export function AskAnswerHistory({
     <div className={`mt-2 type-meta ${tones.answeredQuiet}`}>
       <p>
         {`${ASK_RECORD_WORDS.changed} `}
-        <Timestamp at={latest.at} />
+        <Timestamp at={latest.at} ownStop />
       </p>
       <details className="mt-1">
-        <summary className={`cursor-pointer font-medium underline ${tones.answeredInk}`}>
+        <summary className={`cursor-pointer underline ${tones.answeredInk}`}>
           {earlier.length === 1
             ? ASK_RECORD_WORDS.earlier_answer
             : `${ASK_RECORD_WORDS.earlier_answers.before} ${earlier.length} ${ASK_RECORD_WORDS.earlier_answers.after}`}
@@ -215,7 +215,8 @@ export function AskAnswerHistory({
                   />
                 )}
                 <p className="mt-1">
-                  {actorActText(previous.user, previous.act)} · <Timestamp at={previous.at} />
+                  {actorActText(previous.user, previous.act)} ·{" "}
+                  <Timestamp at={previous.at} ownStop />
                 </p>
               </div>
             );
@@ -246,7 +247,7 @@ export function OrphanedAnchorNotice({
     return null;
   }
   return (
-    <p className={`mb-2 type-meta font-medium ${TONES[palette].warning}`}>
+    <p className={`mb-2 type-meta ${TONES[palette].warning}`}>
       {ownWords(marks, ASK_LINK_WORDS.text_changed)}{" "}
       {ask.issue_key === null ? null : (
         <Link
@@ -411,7 +412,7 @@ function AnsweredAsk({
             >
               {actorActText(answer.user, answer.act)}
             </span>{" "}
-            <Timestamp at={answer.at} />
+            <Timestamp at={answer.at} ownStop />
           </p>
         )}
         <AskAnswerHistory

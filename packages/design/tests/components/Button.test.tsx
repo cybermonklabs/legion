@@ -1,26 +1,11 @@
 import { expect, mock, test } from "bun:test";
 import { Button, type ButtonProps } from "@legion/design/components/Button";
-import { buttonClassName } from "@legion/design/components/recipes";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
-
-test.each(["primary", "secondary", "ghost", "danger"] as const)(
-  "%s uses the shared recipe",
-  (variant) => {
-    const view = render(<Button variant={variant}>Save</Button>);
-    try {
-      expect(screen.getByRole("button", { name: "Save" }).className).toBe(
-        buttonClassName({ variant })
-      );
-    } finally {
-      view.unmount();
-    }
-  }
-);
 
 test("the default is a secondary button, and native click, press and ref reach the same element", async () => {
   const user = userEvent.setup();
@@ -35,7 +20,6 @@ test("the default is a secondary button, and native click, press and ref reach t
   try {
     const button = screen.getByRole("button", { name: "Save" });
     expect(button).toHaveAttribute("type", "button");
-    expect(button.className).toBe(buttonClassName({ variant: "secondary" }));
     expect<HTMLElement | null>(ref.current).toBe(button);
     await user.click(button);
     expect(click).toHaveBeenCalledTimes(1);

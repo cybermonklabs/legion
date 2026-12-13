@@ -71,12 +71,12 @@ function AskEventBody({
       />
       <AskOptionList options={optionsWithTrees} selected={answer?.selected ?? []} source={source} />
       <p className={`mt-2 type-meta ${textMutedOnSurface}`}>
-        Opened <Timestamp at={created_at} />
+        Opened <Timestamp at={created_at} ownStop />
       </p>
       {answer === null ? null : (
         <>
           <p className={`mt-1 type-meta ${textMutedOnSurface}`}>
-            Answered by {actorActText(answer.user, answer.act)} <Timestamp at={answer.at} />
+            Answered by {actorActText(answer.user, answer.act)} <Timestamp at={answer.at} ownStop />
           </p>
           {answer.text === null || answer.text === "" ? null : (
             <div className="mt-2">
@@ -144,7 +144,7 @@ function AskEventBody({
               />
             </>
           )}{" "}
-          <Timestamp at={resolution.at} />
+          <Timestamp at={resolution.at} ownStop />
         </p>
       )}
     </>

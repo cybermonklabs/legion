@@ -458,6 +458,55 @@ test("a page whose build Dispatch retired stops its live socket and offers Reloa
   }
 });
 
+// SLOW(>=2s): the retirement check outlasts the live socket's reconnect spread.
+test("a retired build preserves an unsent create dialog and its accessible notice @webkit", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Retirement with an unsent issue" });
+  const alice = await asUser(browser, "alice");
+  let retired = false;
+  try {
+    const page = await alice.newPage();
+    let loads = 0;
+    page.on("load", () => loads++);
+    const sockets = watchLiveSockets(page);
+    await page.goto(`/issues/${issue.key}/activity`);
+    await untilFeedStarts(sockets);
+    await page.locator("body").focus();
+    await page.keyboard.press("c");
+    const dialog = page.getByRole("dialog", { name: "Create issue" });
+    const title = dialog.getByRole("textbox", { name: "Title" });
+    const spec = dialog.getByRole("textbox", { name: "Spec (optional)" });
+    await title.fill("Keep this unsent issue");
+    await spec.fill("Keep its unsent specification");
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    retired = true;
+    expect(await retireTheServedBuild(), "the builds this stack's live processes serve").toBe(1);
+    const notice = await expectRetirementNotice(page, sockets);
+    await expect(dialog).toBeVisible();
+    await expect(title).toHaveValue("Keep this unsent issue");
+    await expect(spec).toHaveValue("Keep its unsent specification");
+    expect(loads, "retirement did not reload the unsent dialog").toBe(1);
+    await testInfo.attach("retirement-notice-over-unsent-dialog", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+    await notice.getByRole("button", { name: "Dismiss update notice" }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await expect(title).toHaveValue("Keep this unsent issue");
+    await expect(spec).toHaveValue("Keep its unsent specification");
+    expect(loads, "dismissing the notice did not reload the unsent dialog").toBe(1);
+  } finally {
+    if (retired) await restoreRetiredBuilds();
+    await alice.close();
+  }
+});
+
 // @webkit: Each engine keeps a tab's storage across a reload and asks before it unloads its own way.
 // SLOW(>=2s): Two Conversation loads and the real quiet window after the notice, which outlasts
 // the socket's first reconnect spread.

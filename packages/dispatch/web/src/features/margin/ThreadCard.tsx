@@ -56,7 +56,6 @@ import { capabilitiesForTarget } from "../conversation/TargetedMessageDelivery";
 import { useTabAgents } from "../conversation/tab-values";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import { AgentName, type AgentPart, AgentParts, useAgentPerson } from "../refs/AgentName";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostBody, PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -65,7 +64,7 @@ import { sessionOfAddress } from "../refs/party-mention";
 import { POST_MARK_WORDS, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { relativeTimeLabel } from "../refs/relative-time";
-import { issueArtifactItemPath, itemRoute } from "../refs/routes";
+import { buildDispatchReference, issueArtifactItemPath, itemRoute } from "../refs/routes";
 import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
@@ -285,7 +284,7 @@ function CommentBody({
           : issueArtifactItemPath(comment.issue_key, artifactSlug, anchor.version, item);
     orphanNotice =
       originalPath === undefined ? null : (
-        <p className={`mb-2 type-meta font-medium ${inlineWarningText}`}>
+        <p className={`mb-2 type-meta ${inlineWarningText}`}>
           Text changed.{" "}
           <Link className="underline" to={originalPath}>
             View original text
@@ -305,6 +304,19 @@ function CommentBody({
                 ? { word: `· ${POST_MARK_WORDS.edited}` }
                 : undefined,
           }}
+          actions={
+            showReference && reference !== undefined
+              ? [
+                  {
+                    kind: "copy",
+                    id: "copy-ref",
+                    value: buildDispatchReference(reference),
+                    what: "reference",
+                    dataAttributes: { "data-copy-ref": "" },
+                  },
+                ]
+              : undefined
+          }
         />
       ) : null}
       {anchor === null ? null : (
@@ -340,11 +352,6 @@ function CommentBody({
         </div>
       ) : null}
       {children}
-      {showReference && reference !== undefined ? (
-        <div className="mt-2">
-          <CopyRefButton route={reference} />
-        </div>
-      ) : null}
     </>
   );
 }
@@ -472,6 +479,7 @@ export function ThreadCard({
   const { focusBlock } = useMargin();
   const active = expanded || selected;
   const root = thread.root.comment;
+  const reference = itemRoute("comment", root, owner.kind === "document" ? owner : undefined);
   const rootDeleted = postDeletion(root);
   const rootSuggestion = root.suggestion;
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
@@ -691,8 +699,19 @@ export function ThreadCard({
             : undefined,
         write: pendingAction ? { word: "Saving…", role: "status" } : undefined,
       }}
-      actions={
-        actionableSuggestion
+      actions={[
+        ...(showReference && reference !== undefined
+          ? [
+              {
+                kind: "copy" as const,
+                id: "copy-ref",
+                value: buildDispatchReference(reference),
+                what: "reference",
+                dataAttributes: { "data-copy-ref": "" },
+              },
+            ]
+          : []),
+        ...(actionableSuggestion
           ? [
               ...(root.anchor === null
                 ? []
@@ -702,21 +721,21 @@ export function ThreadCard({
                       id: "accept",
                       label: "Accept",
                       accessibleLabel: "Accept suggestion",
-                      variant: "secondary" as const,
+                      variant: "ghost" as const,
                       onPress: () => onAction(root.id, "accept"),
                     },
                   ]),
               {
-                kind: "button",
+                kind: "button" as const,
                 id: "reject",
                 label: "Reject",
                 accessibleLabel: "Reject suggestion",
-                variant: "danger",
+                variant: "ghost" as const,
                 onPress: () => onAction(root.id, "reject"),
               },
             ]
-          : undefined
-      }
+          : []),
+      ]}
     />
   );
 
@@ -904,7 +923,7 @@ export function ThreadCard({
               {rootSuggestion !== null && root.anchor !== null ? (
                 <>
                   {root.anchor.orphaned ? (
-                    <p className={`mb-2 type-meta font-medium ${inlineWarningText}`}>
+                    <p className={`mb-2 type-meta ${inlineWarningText}`}>
                       Text changed.
                     </p>
                   ) : null}
@@ -937,7 +956,9 @@ export function ThreadCard({
                 <p className={`mt-2 type-meta ${textMutedOnSurfaceMuted}`}>
                   {thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"} · last
                   reply{" "}
-                  {thread.lastReplyAt === undefined ? null : <Timestamp at={thread.lastReplyAt} />}
+                  {thread.lastReplyAt === undefined ? null : (
+                    <Timestamp at={thread.lastReplyAt} ownStop />
+                  )}
                 </p>
               )}
             </span>

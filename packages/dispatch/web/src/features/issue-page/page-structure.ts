@@ -94,7 +94,9 @@ export const PROPERTY_LABELS = freeze({
   /** Where a message on this issue goes, said rather than named (R11). */
   route: "Messages go to",
   status: "Status",
+  session_id: "Session ID",
   subscribers: "Subscribers",
+  subscription: "Unsubscribe",
   /** The checklist of the issue's spec, its Markdown task list: how many of its items are
    *  checked, which the header drew as a chip before Details held it (R13). */
   tasks: "Checklist",

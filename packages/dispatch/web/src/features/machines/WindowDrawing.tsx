@@ -1,4 +1,5 @@
 import { Tooltip } from "@legion/design";
+import { useTooltips } from "@legion/design/components/surface";
 import {
   inlineWarningText,
   surfaceMutedStrongBg,
@@ -196,6 +197,7 @@ function PaneBody({
   pane: MachinePane | undefined;
   paneIndex: number;
 }): ReactNode {
+  const tooltips = useTooltips();
   const agentText = useAgentText();
   if (pane === undefined) {
     return (
@@ -229,7 +231,8 @@ function PaneBody({
             .map((other) => agentText.sessionText(other.session_id, other.title))
             .join(", ")}`}
         >
-          <span data-testid="window-pane-others">
+          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: these other session names are not inside the primary session's link. */}
+          <span data-testid="window-pane-others" tabIndex={tooltips ? 0 : undefined}>
             {pane.otherSessions.length === 1
               ? "1 other session names this pane"
               : `${pane.otherSessions.length} other sessions name this pane`}

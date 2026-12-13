@@ -376,7 +376,8 @@ test("a short row's cut texts retain their whole text: the ask's question and th
 
   // The question keeps its full text, and the session's foundation tooltip reveals its cut name.
   const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-long"]') as HTMLElement;
-  expect(askRow.querySelector(`[title="${CSS.escape(question)}"]`)?.textContent).toBe(question);
+  const askHead = askRow.querySelector<HTMLElement>("[data-inbox-row-head]") as HTMLElement;
+  expect(within(askHead).getByText(question)).not.toHaveAttribute("title");
   const owner = within(
     document.querySelector<HTMLElement>(
       '[data-inbox-row="agent:message-1"] [data-inbox-row-context]'

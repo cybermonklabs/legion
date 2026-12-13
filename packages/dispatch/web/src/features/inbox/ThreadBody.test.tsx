@@ -447,7 +447,7 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
 function turnHeads(body: HTMLElement): string[] {
   return [...body.querySelectorAll("[data-inbox-thread-turn]")].map((turn) => {
     const name = turn.querySelector('[data-place="who"] > span > :nth-child(2)')?.textContent ?? "";
-    const owner = turn.querySelector("header + div")?.textContent ?? "";
+    const owner = turn.querySelector("[data-inbox-thread-on]")?.textContent ?? "";
     const time = turn.querySelector('[data-place="time"] time')?.textContent ?? "";
     return `${name}${owner} · ${time}`;
   });

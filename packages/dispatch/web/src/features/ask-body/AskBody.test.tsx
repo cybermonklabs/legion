@@ -18,6 +18,7 @@ import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
+import { AskHeader } from "./AskHeader";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
 
 // The ask body drawn on its own, as a caller with no card around it draws it: with the form
@@ -760,6 +761,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
 });
 
 test("a rewrite's badge stands in the header's wording subplace after the time", async () => {
+  const user = userEvent.setup();
   const rewritten = openAsk({
     rewrite: {
       at: "2026-10-08T00:05:00Z",
@@ -776,15 +778,187 @@ test("a rewrite's badge stands in the header's wording subplace after the time",
       .getByText("question", { exact: true })
       .closest<HTMLElement>(".design-card-header-frame");
     if (end === null) throw new Error("the kind stands in no foundation header");
-    const wording = end.querySelector('[data-status-subplace="wording"]');
+    const wording = end.querySelector<HTMLElement>('[data-status-subplace="wording"]');
     if (wording === null) throw new Error("the header draws no wording subplace");
     const time = end.querySelector("time");
     if (time === null) throw new Error("the header draws no time");
     expect(end.contains(badge)).toBe(true);
     expect(wording.contains(badge)).toBe(true);
     expect(precedes(time, badge)).toBe(true);
+    expect(badge).toHaveAttribute("aria-pressed", "false");
+    expect(within(wording).getAllByRole("button")).toEqual([badge]);
+    await user.hover(badge);
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent(
+      "Show the original wording (w)"
+    );
+    await user.unhover(badge);
+    await user.click(badge);
+    const original = await within(wording).findByRole("button", { name: "Original" });
+    expect(original).toHaveAttribute("aria-pressed", "true");
+    await user.unhover(original);
+    await user.hover(original);
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent(
+      "Show the rewrite (w)"
+    );
+    await user.unhover(original);
+    await user.click(original);
+    expect(await within(wording).findByRole("button", { name: "Rewritten" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
   } finally {
     card.unmount();
+  }
+});
+
+test("the production header draws a running rewrite as status and no control, including the reader's pending press", () => {
+  for (const running of [false, true]) {
+    const view = draw(
+      <AskHeader
+        place="card"
+        rewriteBadge={{
+          onToggle: () => {},
+          rewrite: running ? undefined : { state: "rewriting" },
+          running,
+          showingOriginal: false,
+        }}
+      />
+    );
+    try {
+      expect(within(view.container).getByRole("status")).toHaveTextContent("Rewriting…");
+      expect(within(view.container).queryAllByRole("button")).toHaveLength(0);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("the production header draws no wording badge for no rewrite or an unknown rewrite state", () => {
+  for (const rewrite of [undefined, { state: "queued" }]) {
+    const view = draw(
+      <AskHeader
+        place="card"
+        rewriteBadge={{ onToggle: () => {}, rewrite, showingOriginal: false }}
+      />
+    );
+    try {
+      expect(within(view.container).queryAllByRole("button")).toHaveLength(0);
+      expect(within(view.container).queryAllByRole("status")).toHaveLength(0);
+      for (const word of ["Rewriting…", "Rewritten", "Original", "Rewrite failed"]) {
+        expect(within(view.container).queryByText(word, { exact: true })).toBeNull();
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("the production header's original toggle has no key hint when its caller supplies none", async () => {
+  const user = userEvent.setup();
+  function Header(): ReactNode {
+    const [showingOriginal, setShowingOriginal] = useState(false);
+    return (
+      <AskHeader
+        place="card"
+        rewriteBadge={{
+          onToggle: () => setShowingOriginal((value) => !value),
+          rewrite: { state: "rewritten" },
+          showingOriginal,
+        }}
+      />
+    );
+  }
+  const view = draw(<Header />);
+  try {
+    const rewritten = within(view.container).getByRole("button", { name: "Rewritten" });
+    expect(rewritten).toHaveAttribute("aria-pressed", "false");
+    await user.hover(rewritten);
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent(
+      /^Show the original wording$/u
+    );
+    await user.unhover(rewritten);
+    await user.click(rewritten);
+    const original = within(view.container).getByRole("button", { name: "Original" });
+    expect(original).toHaveAttribute("aria-pressed", "true");
+    await user.unhover(original);
+    await user.hover(original);
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent(
+      /^Show the rewrite$/u
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the production header's failed rewrite keeps its reason in the tooltip and its retry as the only wording control", async () => {
+  const user = userEvent.setup();
+  const onRetry = mock(() => {});
+  const reason = "The rewrite changed an option's label.";
+  const view = draw(
+    <AskHeader
+      place="card"
+      rewriteBadge={{
+        onRetry,
+        onToggle: () => {},
+        rewrite: { reason, state: "failed" },
+        showingOriginal: false,
+      }}
+    />
+  );
+  try {
+    const badge = within(view.container).getByRole("button", { name: "Rewrite failed" });
+    expect(within(view.container).getAllByRole("button")).toEqual([badge]);
+    expect(within(view.container).queryAllByRole("status")).toHaveLength(0);
+    expect(within(view.container).queryByText(reason, { exact: true })).toBeNull();
+    await user.tab();
+    expect(badge).toHaveFocus();
+    expect(await within(document.body).findByRole("tooltip")).toHaveTextContent(
+      `${reason} Try again (r)`
+    );
+    await user.keyboard("{Enter}");
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    await user.tab();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("inside NoTooltips the production header keeps the full original, rewrite and failure facts as descriptions", async () => {
+  for (const [state, showingOriginal, name, description] of [
+    ["rewritten", false, "Rewritten", "Show the original wording (w)"],
+    ["rewritten", true, "Original", "Show the rewrite (w)"],
+    ["failed", false, "Rewrite failed", "The rewrite left out a fact. Try again (r)"],
+  ] as const) {
+    const user = userEvent.setup();
+    const view = draw(
+      <TooltipsProvider enabled={false}>
+        <AskHeader
+          place="card"
+          rewriteBadge={{
+            onRetry: () => {},
+            onToggle: () => {},
+            rewrite: { reason: "The rewrite left out a fact.", state },
+            showingOriginal,
+            toggleKey: "w",
+          }}
+        />
+      </TooltipsProvider>
+    );
+    try {
+      const badge = within(view.container).getByRole("button", { name, description });
+      expect(within(view.container).getAllByRole("button")).toEqual([badge]);
+      await user.hover(badge);
+      expect(within(document.body).queryByRole("tooltip")).toBeNull();
+      await user.unhover(badge);
+      await user.tab();
+      expect(badge).toHaveFocus();
+      expect(badge).toHaveAccessibleDescription(description);
+      await user.tab();
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      view.unmount();
+    }
   }
 });
 

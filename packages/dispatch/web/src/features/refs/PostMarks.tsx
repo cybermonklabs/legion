@@ -69,10 +69,10 @@ export function DeletedBody({
       )}{" "}
       ·{" "}
       {marks === undefined ? (
-        <Timestamp at={deleted.at} />
+        <Timestamp at={deleted.at} ownStop />
       ) : (
         <span {...marks.theirs}>
-          <Timestamp at={deleted.at} />
+          <Timestamp at={deleted.at} ownStop />
         </span>
       )}
     </Attribution>
