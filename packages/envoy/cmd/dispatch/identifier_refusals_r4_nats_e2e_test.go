@@ -219,32 +219,41 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 			}
 			requests.Store(fields[2], r4NativeNATSRequest{subject: fields[1], rule: rule, matched: rule != nil && rule.match(fields[1], body)})
 		}
+		var cutRule *r4NativeNATSCutRule
+		if !clientToServer && (fields[0] == "MSG" || fields[0] == "HMSG") {
+			if stored, ok := requests.LoadAndDelete(fields[1]); ok {
+				req := stored.(r4NativeNATSRequest)
+				p.mu.Lock()
+				p.replied = append(p.replied, req.subject)
+				rule := p.rule
+				if rule != nil && rule == req.rule && req.matched {
+					rule.left--
+					if rule.left == 0 {
+						p.cut = true
+						p.rule = nil
+						cutRule = rule
+					}
+				}
+				p.mu.Unlock()
+			}
+		}
+		if cutRule != nil {
+			combined := make([]byte, len(frame.line)+len(frame.payload))
+			copy(combined, frame.line)
+			copy(combined[len(frame.line):], frame.payload)
+			_, _ = dst.Write(combined)
+			_ = dst.Close()
+			p.mu.Lock()
+			p.cutLocked()
+			p.mu.Unlock()
+			close(cutRule.fired)
+			return
+		}
 		if _, err := io.Copy(dst, bytes.NewReader(frame.line)); err != nil {
 			return
 		}
 		if _, err := io.Copy(dst, bytes.NewReader(frame.payload)); err != nil {
 			return
-		}
-		if !clientToServer && (fields[0] == "MSG" || fields[0] == "HMSG") {
-			stored, ok := requests.LoadAndDelete(fields[1])
-			if !ok {
-				continue
-			}
-			req := stored.(r4NativeNATSRequest)
-			p.mu.Lock()
-			p.replied = append(p.replied, req.subject)
-			rule := p.rule
-			if rule != nil && rule == req.rule && req.matched {
-				rule.left--
-				if rule.left == 0 {
-					p.cutLocked()
-					close(rule.fired)
-					p.rule = nil
-					p.mu.Unlock()
-					return
-				}
-			}
-			p.mu.Unlock()
 		}
 	}
 }
@@ -353,6 +362,15 @@ func TestR4NativeNATSProxy(t *testing.T) {
 	}
 	if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
 		t.Fatalf("read after cut=%v, want EOF", err)
+	}
+	reconn, err := net.DialTimeout("tcp", strings.TrimPrefix(p.URL(), "nats://"), 5*time.Second)
+	if err == nil {
+		_ = reconn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var one [1]byte
+		if n, rerr := reconn.Read(one[:]); n != 0 || rerr == nil {
+			t.Fatalf("reconnect while cut remained open: n=%d err=%v", n, rerr)
+		}
+		_ = reconn.Close()
 	}
 	if err := <-serverErr; err != nil {
 		t.Fatal(err)
