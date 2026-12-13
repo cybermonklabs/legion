@@ -23,6 +23,7 @@ const REASONS = {
   10: "10. A refused or stopped send holds the box on its own target (the writer's `redirectedReplyTarget` and `keptOnTarget`), so the box keeps nothing away for that target and has no kept line whose way back can go; only a typed draft is kept for a target the box moved away from, the typed cells of the gone rows.",
   11: "11. Threads draws no box at the foot, at rest or with a held target (dispatch://INFRA-5704 R16): a record opened there has a box of its own. So under Threads the foot mounts no box, which ends the box's mount as leaving the issue does; the box drawn again once the reader leaves Threads is the one the issue-left rows draw again on return.",
   12: "12. On a phone the writer opens Details again for a landing in the history (`opensDetails`, decision 581): it does so once the send has landed, so the box holds no draft of that write, and Details is a sheet over the page, so the box stays mounted at the foot with its address and any draft typed since.",
+  13: "13. The `opensDetails` and `act === undefined` branches choose the reader-act watch for a landing's `mayFocus`, so a later act stops it from moving the focus. Neither branch changes a composer's address, draft or mount; opening the phone's sheet is (12)'s.",
 } as const;
 
 const WRITE_MOUNT = "WriteLine <MentionComposer mutationKey={writer.sendKey}>";
@@ -167,30 +168,51 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("IssueComposer | EditLine | form | place={place}", { reason: REASONS[7] }),
 
-  // The foot slot and the page above the box.
+  // The foot's contents, the foot slot and the page above the box.
   ...answers(
-    "FootSlot | IssueComposer | address prop | documentOpen={place.documentOpen}",
+    "FootContents | IssueComposer | address prop | documentOpen={place.documentOpen}",
     cells(`${HOST} · a document opened, then back`)
   ),
   ...answers(
-    "FootSlot | IssueComposer | address prop | isClosed={issue.closed_at !== null}",
+    "FootContents | IssueComposer | address prop | isClosed={issue.closed_at !== null}",
     cells(`${HOST} · the issue closed, then open again`)
   ),
   ...answers(
-    "FootSlot | IssueComposer | address prop | issueKey={issue.key}",
+    "FootContents | IssueComposer | address prop | issueKey={issue.key}",
     cells(`${HOST} · issue left, then back`),
     cells(`${EDITING} · issue left, then Edit again`)
   ),
   ...answers(
-    "FootSlot | IssueComposer | address prop | viewOn={place.viewOn}",
+    "FootContents | IssueComposer | address prop | viewOn={place.viewOn}",
     cells(`${HOST} · a view, then back`)
   ),
   ...answers(
-    "FootSlot | IssueComposer | address prop | tree={readsHeld && namesHeld ? root : undefined}",
+    "FootContents | IssueComposer | address prop | tree={readsHeld && namesHeld ? root : undefined}",
     GONE_ROWS,
     { reason: REASONS[10] }
   ),
-  ...answers("FootSlot | IssueComposer | conditional | !(threads) ? …", { reason: REASONS[11] }),
+  ...answers("FootContents | IssueComposer | conditional | !(threads) ? …", {
+    reason: REASONS[11],
+  }),
+  ...answers(
+    "FootSlot | FootContents | address prop | documentOpen={address.document !== undefined}",
+    cells(`${HOST} · a document opened, then back`)
+  ),
+  ...answers(
+    "FootSlot | FootContents | address prop | issue={issue}",
+    cells(`${HOST} · the issue closed, then open again`),
+    cells(`${HOST} · issue left, then back`),
+    cells(`${EDITING} · issue left, then Edit again`),
+    GONE_ROWS,
+    { reason: REASONS[10] }
+  ),
+  ...answers('FootSlot | FootContents | address prop | threads={address.preset === "threads"}', {
+    reason: REASONS[11],
+  }),
+  ...answers(
+    'FootSlot | FootContents | address prop | viewOn={address.preset !== "conversation"}',
+    cells(`${HOST} · a view, then back`)
+  ),
   ...answers(
     "IssueOutline | FootSlot | address prop | <FootSlot {...props}>",
     cells(`${HOST} · issue left, then back`),
@@ -222,9 +244,12 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · a view, then back`),
     cells(`${HOST} · a document opened, then back`)
   ),
-  ...answers(
-    'IssuePage | IssueOutlinePage | conditional | (useIssuePageChoice()[0] === "outline") ? …',
-    { reason: REASONS[6] }
-  ),
+  ...answers('IssuePage | IssueOutlinePage | conditional | (choice === "outline") ? …', {
+    reason: REASONS[6],
+  }),
   ...answers("OutlineWriterProvider | - | form | if (opensDetails)", { reason: REASONS[12] }),
+  ...answers("OutlineWriterProvider | - | form | (opensDetails) ? …", { reason: REASONS[13] }),
+  ...answers("OutlineWriterProvider | - | form | (act === undefined) ? …", {
+    reason: REASONS[13],
+  }),
 ];

@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,20 +14,23 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
-// testnats.URL hands t, where no earlier test made a CI bucket.
+// testnats.URL hands t, where no earlier test made a CI bucket. The connection is a fixture's
+// (bustest.Connect), so Open creates the bucket it finds missing.
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := bustest.Connect(t, testnats.URL(t))
 	return conn, conn.Close
 }
 
@@ -171,13 +173,14 @@ func getState(t *testing.T, s *Store, owner, repo, number, sha string) State {
 }
 
 // useKV rebuilds the store's watcher over kv, a wrapper of its bucket handle that watches through
-// the handle's own jetstream one, so the store writes through kv from here on. The replaced watcher
-// is stopped first.
+// the handle's own jetstream one, so the store writes through kv from here on. A write the store
+// sends under its caller's context goes through the jetstream handle, so kv's jetstream twin is
+// installed there when kv has one (watchHandleFor). The replaced watcher is stopped first.
 func useKV(t testing.TB, s *Store, kv natsgo.KeyValue) {
 	t.Helper()
 	base := s.watcher.KV()
 	s.watcher.Stop()
-	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), ciCache{s})
+	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), ciCache{s})
 	s.watcher.Start()
 	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)
@@ -463,7 +466,7 @@ func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 	if !claimed {
 		t.Fatal("claim settlement did not claim completed state")
 	}
-	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState.Generation)
+	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}
@@ -607,6 +610,29 @@ func TestDottedRepositoriesRecordUnderTheirOwnKeys(t *testing.T) {
 	}
 }
 
+// The marks' repository spellings use Key's lossless segments but compare letter case aside.
+// A dotted name stays separate from the name with an underscore, and each match keeps the case
+// actually stored so a caller can read the bucket under that spelling.
+func TestTheMarksKeepCaseAndDottedRepositorySpellings(t *testing.T) {
+	var spellings KeySpellings
+	for _, repo := range []string{".GitHub..v2.", ".github..V2.", "_GitHub__v2_"} {
+		spellings.add(Key("Example-Org", repo, "42", "abc"))
+	}
+	found := map[string]bool{}
+	for owner, repo := range spellings.Of("example-org", ".GITHUB..V2.") {
+		if Key(owner, repo, "42", "abc") != owner+"."+repo+".pr42.abc" {
+			t.Fatalf("the stored spelling %s/%s is rewritten by Key", owner, repo)
+		}
+		found[owner+"/"+repo] = true
+	}
+	if len(found) != 2 || !found["Example-Org/=GitHub==v2="] || !found["Example-Org/=github==V2="] {
+		t.Fatalf("the dotted repository's spellings are %v, want both stored letter cases and no underscore spelling", found)
+	}
+	for range spellings.Of("another-org", ".github..v2.") {
+		t.Fatal("the spellings of another owner matched")
+	}
+}
+
 // A record written before a dot in a key segment became `=` sits under its old key until the TTL,
 // and the summary loop addresses every cached record by the key its identity builds now: the cache
 // holds a record only under that key, so an old-key record is never cached, claimed or published,
@@ -643,7 +669,7 @@ func TestARecordUnderAnOldKeySpellingIsNotCached(t *testing.T) {
 	}
 	waitCacheChecks(t, s, owner, "example-repo", number, sha, 1)
 
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	for range 3 {
 		runSummaryTick(s, pub, 0, logging.NewWithWriter("test", &logs))
 	}
@@ -889,7 +915,7 @@ func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testin
 	if err != nil || !ok {
 		t.Fatalf("claim initial settlement = (%+v, %t, %v), want claimed state", claimed, ok, err)
 	}
-	released, err := s.ReleaseClaim(key, claimed.Generation)
+	released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ID, claimed.Claim.ClaimedAt)
 	if err != nil || !released {
 		t.Fatalf("release settlement claim = (%t, %v), want released", released, err)
 	}
@@ -971,7 +997,7 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 		},
 	})
 
-	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState.Generation)
+	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}

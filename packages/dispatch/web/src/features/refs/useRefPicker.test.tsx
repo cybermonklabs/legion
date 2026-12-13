@@ -443,10 +443,10 @@ test("whole search keeps the keyword highlight on the same item when the order c
 });
 
 /** A document hit for `notes` as the keyword half answers it: the document alone, with no
- *  `block_id`. A search of the present answers a document by its words alone, so its whole answer
- *  names the document the same way; a search at a past time, and a build whose present search
- *  reads document windows by meaning, name the block the matched window covers as well
- *  (`block_id`, and the `#b-` fragment its `href` carries). */
+ *  `block_id`. A search of the present finds a document by its words alone, and its whole answer
+ *  names the block its nearest window covers (`block_id`, and the `#b-` fragment its `href`
+ *  carries) only for a document among the first matches whose windows fit in the search's window
+ *  budget; a search at a past time names the block of the window its meaning arm matched. */
 const notesDocumentHit: SearchResult = {
   artifact: { name: "notes.md", slug: "notes-md" },
   href: "/issues/CORE-2/artifacts/notes-md?q=notes",
@@ -467,7 +467,7 @@ const notesIssueHit: SearchResult = {
   snippet: "<mark>Notes</mark>",
 };
 
-test("a whole answer naming a document's block, as a past-time search's does, keeps the document's row and highlight, and adds the block's own row", async () => {
+test("a whole answer naming a document's block, as a present search's does within its window budget, keeps the document's row and highlight, and adds the block's own row", async () => {
   const user = userEvent.setup();
   const whole = Promise.withResolvers<void>();
   renderHost({
@@ -515,7 +515,7 @@ test("a whole answer naming a document's block, as a past-time search's does, ke
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md#b-intro"));
 });
 
-test("a whole answer that names no document block, as a present search's does, keeps the document's row and adds no block row", async () => {
+test("a whole answer that names no document block, as a present search's does past its window budget, keeps the document's row and adds no block row", async () => {
   const user = userEvent.setup();
   const whole = Promise.withResolvers<void>();
   renderHost({
@@ -570,8 +570,14 @@ test("the matched part of a document-backed ask links to the part, not the docum
 });
 
 for (const [code, message] of [
-  ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
-  ["SEARCH_TIMEOUT", "Search took too long. Try a narrower query."],
+  [
+    "SEARCH_BUSY",
+    "every meaning-search slot was held, so the meaning half of this search never ran, and a search by keywords alone found nothing: its result is unknown, and this is not an empty result",
+  ],
+  [
+    "SEARCH_TIMEOUT",
+    "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
+  ],
 ] as const) {
   test(`a whole search that returns ${code} reports the failure without hiding keyword results`, async () => {
     const user = userEvent.setup();
@@ -800,18 +806,18 @@ test("typing that keeps the active option's id and position does not scroll it a
     await user.keyboard("@");
     await waitFor(() => expect(drawnRows()).toHaveLength(6));
 
-    const first = screen.getByRole("option", { selected: true });
+    const first = screen.getByRole("row", { selected: true });
     expect(placed).toHaveBeenLastCalledWith(first, { block: "nearest" });
     placed.mockClear();
 
     // Filtering redraws the list, but Planner remains the active option.
     await user.keyboard("plann");
-    expect(screen.getByRole("option", { selected: true })).toBe(first);
+    expect(screen.getByRole("row", { selected: true })).toBe(first);
     expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]);
     expect(placed).not.toHaveBeenCalled();
 
     await user.keyboard("{ArrowDown}");
-    const second = screen.getByRole("option", { selected: true });
+    const second = screen.getByRole("row", { selected: true });
     expect(second.id).not.toBe(first.id);
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(second, { block: "nearest" });
@@ -836,9 +842,9 @@ test("a kept active option scrolls again when a refreshed party list moves its p
     await waitFor(() => expect(drawnRows()).toHaveLength(6));
     await user.keyboard("{ArrowDown}");
 
-    const active = screen.getByRole("option", { selected: true });
+    const active = screen.getByRole("row", { selected: true });
     expect(active).toHaveTextContent("Worker");
-    expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
+    expect(pickerTestRows().indexOf(active)).toBe(1);
     placed.mockClear();
 
     // A newly seen agent sorts ahead of both existing sessions; the selected session stays.
@@ -863,8 +869,8 @@ test("a kept active option scrolls again when a refreshed party list moves its p
       ])
     );
 
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(screen.getAllByRole("option").indexOf(active)).toBe(2);
+    expect(screen.getByRole("row", { selected: true })).toBe(active);
+    expect(pickerTestRows().indexOf(active)).toBe(2);
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
   } finally {
@@ -882,10 +888,10 @@ test("a kept active option scrolls when a preceding directory grows at the same 
     await user.keyboard("@");
     await waitFor(() => expect(drawnRows()).toHaveLength(6));
     await user.keyboard("{ArrowDown}");
-    const active = screen.getByRole("option", { selected: true });
-    const before = screen.getAllByRole("option")[0];
+    const active = screen.getByRole("row", { selected: true });
+    const before = pickerTestRows()[0];
     expect(active).toHaveTextContent("Worker");
-    expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
+    expect(pickerTestRows().indexOf(active)).toBe(1);
     expect(before).toHaveTextContent(planner.dir);
     expect(before?.querySelector("[title]")).toBeNull();
     placed.mockClear();
@@ -896,9 +902,9 @@ test("a kept active option scrolls when a preceding directory grows at the same 
       await page.client.refetchQueries({ queryKey: ["agents"] });
     });
     await waitFor(() => expect(before).toHaveTextContent(directory));
-    expect(screen.getAllByRole("option")[0]).toBe(before);
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
+    expect(pickerTestRows()[0]).toBe(before);
+    expect(screen.getByRole("row", { selected: true })).toBe(active);
+    expect(pickerTestRows().indexOf(active)).toBe(1);
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
 
@@ -918,8 +924,8 @@ test("a kept active option scrolls when a preceding directory grows at the same 
       await page.client.refetchQueries({ queryKey: ["agents"] });
     });
     await waitFor(() => expect(active).toHaveTextContent(directory));
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
+    expect(screen.getByRole("row", { selected: true })).toBe(active);
+    expect(pickerTestRows().indexOf(active)).toBe(1);
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
   } finally {

@@ -5,7 +5,10 @@ go_library(
     srcs = ["modelpace.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/modelpace",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["@org_golang_x_time//rate"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "@org_golang_x_time//rate",
+    ],
 )
 
 go_test(

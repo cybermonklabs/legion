@@ -52,10 +52,10 @@
 -- release of a pod and when, so copy both out before the way back
 -- (docs/rollbacks/20261207034849_workspace_no_reader.md says how). Run the way back, the last
 -- paragraph of this header (migrations.WayBack), with every project's daemon on the database
--- stopped and before the earlier image is pinned, through psql '<postgres_dsn>' -X -v
--- ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it goes past newest first, and
--- this one before 20261123050533's, whose way back drops idle_release_declines. Each statement runs
--- again with no error.
+-- stopped and before the earlier image is pinned, through PGPASSFILE=<pgpass file>
+-- psql '<postgres_url>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations
+-- it goes past newest first, and this one before 20261123050533's, whose way back drops
+-- idle_release_declines. Each statement runs again with no error.
 --
 -- begin;
 -- delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'workspace-no-reader';

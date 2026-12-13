@@ -16,6 +16,8 @@
 #                         test`: Bun gives the flags to the script's last command), as
 #                         .github/scripts/bun_test_run.py appends it in CI's steps today
 #   --tmpdir-left-empty   fail when the command leaves anything in its own $TMPDIR
+#   --output-file PATH    keep this file, relative to the command's directory, in Bazel's
+#                         $TEST_UNDECLARED_OUTPUTS_DIR after the command, pass or fail; repeatable
 #   --checkout            run in the checkout itself, with no copy and no install: for a target
 #                         tagged no-sandbox that reads git's index of the whole tree (its data is
 #                         //:tree), which no copy holds; the checkout is where //:bazel_pins'
@@ -40,10 +42,20 @@ tmpdir_left_empty=false
 checkout=false
 git_index=false
 store_in_copy=false
+output_files=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
     --tmpdir-left-empty) tmpdir_left_empty=true ;;
+    --output-file)
+      [ "$#" -gt 1 ] || { echo "runner.sh: --output-file needs a path" >&2; exit 2; }
+      shift
+      if [[ -z "$1" || "$1" = /* || "/$1/" = */../* ]]; then
+        printf 'runner.sh: --output-file needs a relative file path with no .. component: %s\n' "$1" >&2
+        exit 2
+      fi
+      output_files+=("$1")
+      ;;
     --checkout) checkout=true ;;
     --git-index) git_index=true ;;
     --store-in-copy) store_in_copy=true ;;
@@ -150,6 +162,20 @@ fi
 cd "$ws/$directory"
 status=0
 "${command[@]}" || status=$?
+
+for output_file in "${output_files[@]}"; do
+  if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+    echo "runner.sh: --output-file requires TEST_UNDECLARED_OUTPUTS_DIR" >&2
+  elif [ ! -f "$output_file" ] || [ ! -r "$output_file" ]; then
+    printf 'runner.sh: requested output file is missing or unreadable: %s\n' "$output_file" >&2
+  elif ! mkdir -p -- "$(dirname -- "$TEST_UNDECLARED_OUTPUTS_DIR/$output_file")" ||
+    ! cp -T -- "$output_file" "$TEST_UNDECLARED_OUTPUTS_DIR/$output_file"; then
+    printf 'runner.sh: could not retain output file: %s\n' "$output_file" >&2
+  else
+    continue
+  fi
+  [ "$status" -ne 0 ] || status=1
+done
 
 if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$TMPDIR/")" ]; then
   echo "runner.sh: the command left these in its TMPDIR ($TMPDIR):" >&2

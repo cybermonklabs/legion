@@ -103,6 +103,7 @@ type PromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
 	AgentInvoked bool
+	Status       string
 	Error        string
 	Retryable    bool
 	HTTPStatus   int

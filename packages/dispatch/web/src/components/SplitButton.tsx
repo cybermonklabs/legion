@@ -306,7 +306,7 @@ export function SplitButton({
                       aria-describedby={described ? `${reasonId}-${item.id}` : undefined}
                       aria-disabled={item.refused !== undefined}
                       aria-haspopup={item["aria-haspopup"]}
-                      aria-keyshortcuts={item.hotkey === "Esc" ? "Escape" : item.hotkey}
+                      aria-keyshortcuts={item.hotkey}
                       aria-label={`${item.label} ${item.hotkey}`}
                       className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm focus-visible:outline-hidden sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}

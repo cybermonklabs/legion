@@ -124,11 +124,13 @@ var (
 // Shortening it costs broker requests in that proportion; lengthening it leaves a revoked token
 // accepted for longer, which is the other half of the trade and why the window is seconds.
 //
-// The window runs from the broker's answer, not from the revocation: an answer is remembered
-// when the introspection that produced it completes, and an introspection already in flight
-// when the token is revoked may take up to introspectTimeout to complete. So a revoked token
-// stops resolving within this window of the last introspection that called it live, which is up
-// to introspectTimeout later than the revocation itself.
+// The window runs from the broker's answer, not from revocation. An answer is remembered when
+// its introspection completes. An introspection already in flight when the broker ends a token
+// may take up to introspectTimeout to complete. A revoked broker token, a read-only one included,
+// therefore stops resolving within ten seconds of revocation: this five-second window plus the
+// five-second introspectTimeout. This bounds token resolution, not when an open socket closes.
+// Dispatch's whileCallerResolves checks sockets on StreamHeartbeat. Expiration of this cache
+// window does not itself close a socket.
 const AffirmativeCacheTTL = 5 * time.Second
 
 // AffirmativeCacheSize bounds how many answers are remembered at once, so a flood of distinct
@@ -183,10 +185,10 @@ var proofAlgorithmNames = func() []string {
 
 // Caller is who a verified token names, whether that token only reads, only writes results
 // (ResultsOnly), is an approve-only token (ApproveOnly) or a confirmed box sign-in's token that
-// holds approve (Approve), and whether it holds the scope legion-status: what a writer is
-// recorded under, and whether Dispatch holds its person, and nothing else the broker's answer
-// carries. It never carries the token. A Dispatch sign-in's Caller also carries its non-nil
-// Consented scope set.
+// holds approve (Approve), and whether it holds the scope legion-status (LegionStatus) or
+// issue-create (IssueCreate): what a writer is recorded under, and whether Dispatch holds its
+// person, and nothing else the broker's answer carries. It never carries the token. A Dispatch
+// sign-in's Caller also carries its non-nil Consented scope set.
 type Caller struct {
 	// Session is the session the writes are recorded as, which a Caller always names: an answer
 	// naming none is ErrNotASession and never reaches one.
@@ -225,9 +227,9 @@ type Caller struct {
 	// ProjectScopePublic only comes beside a Service and no Person.
 	ProjectScope string
 	// Consented is non-nil exactly for a consented token: callerOf copies the token's scopes here,
-	// an empty approval included, and shapeOf admits that shape only when every word is
-	// consentable. SignIn is then the sign-in it was traded from (oauthwire.Introspection.SignIn),
-	// never empty (consentedToken), and empty for every other token; Principal reads both.
+	// an empty approval included. SignIn is then the sign-in it was traded from
+	// (oauthwire.Introspection.SignIn), never empty (consentedToken), and empty for every other token;
+	// Principal reads both.
 	Consented []string
 	SignIn    string
 	// ReadOnly is true exactly when the verifier accepted a read-only token (shapeReadOnly,
@@ -272,6 +274,12 @@ type Caller struct {
 	// word and decides nothing with it: the reader decides what it allows (Dispatch,
 	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
 	LegionStatus bool
+	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
+	// ordinary (non-consented) token. The broker grants that scope to a marked project
+	// controller's own account entry alone. This package reads the word and decides nothing with
+	// it: the reader decides what it allows (Dispatch, brokerTokenActor). A Dispatch sign-in's
+	// consented token carries its approved scopes in Consented instead.
+	IssueCreate bool
 }
 
 // Options is what a Verifier needs. BrokerURL, Account, Origins, Replay and Address are required.

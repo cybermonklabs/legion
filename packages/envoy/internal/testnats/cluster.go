@@ -31,6 +31,9 @@ type Cluster struct {
 	// StartClusterWithCallout cluster reloaded with ReloadMember must keep that user in its
 	// configuration, or AwaitReady waits on it until the test's deadline.
 	readySeed string
+	// fileStoreLimit is the file store limit every member's configuration gives it, which
+	// ReloadMember keeps, or noFileStoreLimit.
+	fileStoreLimit FileStoreLimit
 }
 
 // StartCluster runs a cluster of n servers with JetStream, each with a store of its own, shut down
@@ -57,15 +60,53 @@ func StartCluster(t testing.TB, n int) *Cluster {
 // a no_auth_user whose account has JetStream.
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := startCluster(t, n, config)
+	cluster := noFileStoreLimit.startCluster(t, n, config)
 	cluster.AwaitReady(t)
 	return cluster
 }
 
-// startCluster starts the n members StartClusterConfig describes, each member's relay listening on
-// a loopback address of its own (testport.ListenLoopback), and returns without waiting for
-// JetStream.
-func startCluster(t testing.TB, n int, config string) *Cluster {
+// FileStoreLimit is a file store limit in bytes, which each member of a cluster started through
+// its methods takes as its JetStream max_file_store. A member started without one (StartCluster)
+// takes 75% of the free disk of its store's directory, which nats-server reads as it starts
+// (dynJetStreamConfig and diskAvailable, nats-server v2.15.1 server/jetstream.go:2820-2825 and
+// server/disk_avail.go:23-37), and the meta leader places no stream on a member whose store lacks
+// room for the stream's byte limit (selectPeerGroup, server/jetstream_cluster.go:10809-10838). So a
+// test whose streams declare byte limits past what a test machine's disk gives, as three copies of
+// a production stream's do, gives its members a limit: nats-server takes an explicit limit as
+// given, with no read of the disk (server/jetstream.go:2820-2822), and a stream reserves its byte
+// limit in the store without writing it.
+type FileStoreLimit int64
+
+// LargeFileStoreLimit is a limit nats-server takes as given, above the revisions stream's
+// reservation on each member.
+const LargeFileStoreLimit FileStoreLimit = 1 << 40
+
+// noFileStoreLimit is the limit of a cluster StartCluster, StartClusterConfig or
+// StartClusterWithCallout starts: its members' configurations name none, as `jetstream {}`.
+const noFileStoreLimit FileStoreLimit = 0
+
+// StartCluster is StartCluster with each member taking l as its file store limit.
+func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
+	t.Helper()
+	l.require(t)
+	cluster := l.startCluster(t, n, "")
+	cluster.AwaitReady(t)
+	return cluster
+}
+
+// require fails t unless l is a limit of at least one byte: nats-server reads a max_file_store of 0
+// as no file store at all, not as the default a cluster with no limit takes.
+func (l FileStoreLimit) require(t testing.TB) {
+	t.Helper()
+	if l <= 0 {
+		t.Fatalf("a member's file store limit is a number of bytes above 0, not %d", int64(l))
+	}
+}
+
+// startCluster starts the n members StartClusterConfig describes, each taking l as its file store
+// limit, or none for noFileStoreLimit, and each member's relay listening on a loopback address of
+// its own (testport.ListenLoopback), and returns without waiting for JetStream.
+func (l FileStoreLimit) startCluster(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
@@ -97,9 +138,9 @@ func startCluster(t testing.TB, n int, config string) *Cluster {
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
 	for i := range n {
-		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String())+config, []string{"-js"})
+		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server
@@ -107,15 +148,16 @@ func startCluster(t testing.TB, n int, config string) *Cluster {
 	return cluster
 }
 
-// clusterConfig is the configuration of member i of a cluster whose route relays listen at routes.
-// The member's own route listener takes host, the address of its route relay (testport.LoopbackIP).
-func clusterConfig(i int, routes []string, host string) string {
+// clusterConfig is the configuration of member i of a cluster whose route relays listen at routes,
+// and whose members take limit as their file store limit (jetStreamConfig). The member's own route
+// listener takes host, the address of its route relay (testport.LoopbackIP).
+func clusterConfig(i int, routes []string, host string, limit FileStoreLimit) string {
 	urls := make([]string, len(routes))
 	for j, route := range routes {
 		urls[j] = fmt.Sprintf("%q", "nats-route://"+route)
 	}
 	return fmt.Sprintf(`server_name: %q
-jetstream {}
+%s
 cluster {
   name: "envoy-test"
   listen: %q
@@ -123,7 +165,16 @@ cluster {
   no_advertise: true
   routes: [ %s ]
 }
-`, memberName(i), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+`, memberName(i), limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+}
+
+// jetStreamConfig is the JetStream block of a member's configuration: `jetstream {}` with
+// noFileStoreLimit, and `jetstream { max_file_store: <l> }` with a limit.
+func (l FileStoreLimit) jetStreamConfig() string {
+	if l == noFileStoreLimit {
+		return "jetstream {}"
+	}
+	return fmt.Sprintf("jetstream { max_file_store: %d }", int64(l))
 }
 
 // memberName is member i's server_name.
@@ -385,6 +436,29 @@ func (c *Cluster) MetaLeader() int {
 	return -1
 }
 
+// AwaitMetaApplied waits, for as long as the test may run (testDeadline), until every running
+// member has applied the JetStream meta group's entries up to the meta leader's commit index as read
+// once a leader answers. A test calls it after a delete of a stream or a consumer has answered,
+// before a request about that stream or consumer that the test cannot send again, such as one the
+// code under test sends.
+//
+// A delete is answered by the leader of the stream's or the consumer's own group once that member
+// has applied the removal (nats-server v2.15.1 processClusterDeleteStream,
+// processClusterDeleteConsumer), so the meta leader can apply it after the delete answered. Until it
+// does, it holds the assignment, and while its own copy still counts the deleted leader as the
+// group's it answers no read of the stream or the consumer; the members that applied the removal
+// hold no assignment, which only the meta leader answers as not found (jsStreamInfoRequest,
+// jsConsumerInfoRequest). The removal was committed before the delete answered, so it is at or below
+// the commit index read after. Unlike AwaitStreamApplied, it needs no member to lead a stream.
+func (c *Cluster) AwaitMetaApplied(t testing.TB) {
+	t.Helper()
+	var commit uint64
+	until(t, boundOf(t), "the JetStream meta group's committed entries to be applied by every running member", func() (error, bool) {
+		err := c.metaApplied(&commit)
+		return err, err == nil
+	})
+}
+
 // AwaitStreamApplied waits, for as long as the test may run (testDeadline), until every running
 // member has applied the JetStream meta group's entries up to the meta leader's commit index as read
 // once a leader answers, and one running member leads stream of account. A test calls it after a
@@ -412,6 +486,20 @@ func (c *Cluster) AwaitStreamApplied(t testing.TB, account, stream string) {
 // the meta leader's commit index, which it reads first while *commit is 0, or why no running member
 // leads stream of account; nil once both hold.
 func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
+	if err := c.metaApplied(commit); err != nil {
+		return err
+	}
+	for _, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil && srv.JetStreamIsStreamLeader(account, stream) {
+			return nil
+		}
+	}
+	return fmt.Errorf("no running member leads stream %s", stream)
+}
+
+// metaApplied reports why the running members have not all applied the meta group to *commit,
+// the meta leader's commit index, which it reads first while *commit is 0.
+func (c *Cluster) metaApplied(commit *uint64) error {
 	if *commit == 0 {
 		leader := c.MetaLeader()
 		if leader < 0 {
@@ -423,7 +511,6 @@ func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
 		}
 		*commit = group.Committed
 	}
-	led := false
 	for i, server := range c.Servers {
 		srv := server.natsServer()
 		if srv == nil {
@@ -436,10 +523,6 @@ func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
 			}
 			return fmt.Errorf("member %s has applied the meta group to %d, short of the leader's commit %d", c.Name(i), applied, *commit)
 		}
-		led = led || srv.JetStreamIsStreamLeader(account, stream)
-	}
-	if !led {
-		return fmt.Errorf("no running member leads stream %s", stream)
 	}
 	return nil
 }

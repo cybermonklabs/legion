@@ -31,21 +31,14 @@ func onConnection[T any](ctx context.Context, client *bus.Client, request func(c
 
 // readDurable is the take-over's read of the durable's state, under its consumer lease (readHeld).
 func (d *heldDurable) readDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-	return readHeld(ctx, d, "NATS consumer read", d.consumerInfo)
+	return readHeld(ctx, d, d.consumerInfo)
 }
 
-// readHeld makes read, one of the take-over's reads under its consumer lease, on the client's
-// connection (onConnection). A read that ends with bus.ErrRequestLostWithConnection is sent again
-// at once while this intake holds its hold: the loss says nothing about what it reads. what names
-// the read in the INFO line that says so.
-func readHeld[T any](ctx context.Context, d *heldDurable, what string, read func(context.Context) (T, error)) (T, error) {
-	for {
-		answer, err := onConnection(ctx, d.nats, read)
-		if !errors.Is(err, bus.ErrRequestLostWithConnection) || !d.holds() {
-			return answer, err
-		}
-		d.tuning.log.Info("dispatch delivery: the "+what+" was lost with its connection; reading it again", "name", d.name)
-	}
+// readHeld makes one take-over read under its consumer lease, with a pre-send connection watch but
+// no admission wait or retry (bus.RequestOnConnectionWithoutWait). A refusal or connection loss
+// ends the take-over, so attempt releases the lease before its next lookup waits for a reconnect.
+func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Context) (T, error)) (T, error) {
+	return bus.RequestOnConnectionWithoutWait(ctx, d.nats, read)
 }
 
 // takeOver makes the durable deliver to this intake, under the hold and the durable's consumer
@@ -138,7 +131,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 // context, and so no such bound.
 //
 // takeOverFirstRetry and takeOverLastRetry are the waits between tries, on the hold's clock, that
-// retryHeld starts at and doubles up to.
+// retryHeld reads from takeOverBackoff, starting at the first and doubling up to the last.
 const (
 	takeOverFinishWithin = 10 * time.Second
 	takeOverCallTimeout  = 3 * time.Second
@@ -340,16 +333,12 @@ var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 // It returns nil once step succeeds, and otherwise the last try's error, or errHoldNotHeld.
 // attributes are the caller's own on that ERROR line.
 func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
-	wait := takeOverFirstRetry
+	wait := takeOverBackoff.Next(0)
 	for {
 		if !d.holds() {
 			return d.failedStep(doing, errHoldNotHeld, attributes)
 		}
-		deadline := d.holdClock.Now().Add(takeOverCallTimeout)
-		if lost := d.hold.Deadline(); lost.Before(deadline) {
-			deadline = lost
-		}
-		call, cancel := d.holdClock.WithDeadline(finish, deadline)
+		call, cancel := d.withinHold(finish, takeOverCallTimeout)
 		err := step(call)
 		cancel()
 		if err == nil {
@@ -370,7 +359,7 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 			return d.failedStep(doing, err, attributes)
 		}
 		if retryIn > 0 {
-			wait = min(2*wait, takeOverLastRetry)
+			wait = takeOverBackoff.Next(wait)
 		}
 	}
 }

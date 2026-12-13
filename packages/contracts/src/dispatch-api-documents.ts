@@ -139,6 +139,12 @@ export const artifactFields = {
   versions: z.array(VersionSchema),
   /** Document approval, derived from version-pinned reviews; absent for non-document artifacts. */
   approval: ArtifactApprovalSchema.optional(),
+  /** When the document was deleted, and who deleted it: the mark a delete writes and a restore
+   *  clears. Only a list read with `include_deleted=true` carries a deleted document, so both are
+   *  absent on every other read and on a live document. A read of a deleted document by its id,
+   *  slug or filename is refused `410 ARTIFACT_DELETED`, whose body carries the same two members. */
+  deleted_at: z.string().optional(),
+  deleted_by: ActorSchema.optional(),
 };
 
 export const ArtifactSchema = z.strictObject(artifactFields).readonly();
@@ -171,13 +177,36 @@ export const ArtifactRenamedEventPayloadSchema = z
 
 export type ArtifactRenamedEventPayload = z.output<typeof ArtifactRenamedEventPayloadSchema>;
 
-/** `artifact.removed`: a document of an issue that was still untouched is gone. `artifact` is the
- *  document as it stood when it was removed; nothing of it is left to read. */
+/** `artifact.removed`: a document of an issue or a project was deleted. `artifact` is the
+ *  document as it stood before the delete, and the event's actor and time say who deleted it and
+ *  when. Dispatch keeps its rows: `artifact.restored` brings it back. */
 export const ArtifactRemovedEventPayloadSchema = z
   .strictObject({ artifact: ArtifactSchema })
   .readonly();
 
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;
+
+/** `artifact.restored`: a deleted document came back with every version, comment, ask, review
+ *  and link it had. `artifact` is the document as the restore left it, live; the event's actor
+ *  and time say who restored it and when. */
+export const ArtifactRestoredEventPayloadSchema = z
+  .strictObject({ artifact: ArtifactSchema })
+  .readonly();
+
+export type ArtifactRestoredEventPayload = z.output<typeof ArtifactRestoredEventPayloadSchema>;
+
+/** A late block index publishes previously unlisted mentions at its own ownerless event. */
+export const ReferencesPublishedEventPayloadSchema = z
+  .strictObject({
+    artifact_id: z.string(),
+    version: z.number().int(),
+    version_event_id: z.number().int().nullable(),
+  })
+  .readonly();
+
+export type ReferencesPublishedEventPayload = z.output<
+  typeof ReferencesPublishedEventPayloadSchema
+>;
 
 export const artifactVersionEventPayloadFields = {
   artifact_id: z.string(),
@@ -283,8 +312,8 @@ export const WrittenArtifactReviewEventPayloadSchema = z
 export type ArtifactReviewEventPayload = z.output<typeof WrittenArtifactReviewEventPayloadSchema>;
 
 /** What a reader of the bus makes of an `artifact.approved` or `artifact.changes_requested`
- *  payload: every field optional, and the reviewer's `kind` an open string, since a frame
- *  retained from an earlier release may name a kind this one does not. */
+ *  payload: every field optional, because a frame is untrusted and a missing one must not
+ *  discard the event, and the actor an inbound writer, whose extra fields ride along. */
 export const ArtifactReviewEventPayloadSchema = z.object({
   artifact_id: artifactReviewEventPayloadFields.artifact_id.optional(),
   name: artifactReviewEventPayloadFields.name.optional(),
@@ -351,6 +380,7 @@ export const DocumentRetiredEventPayloadSchema = z
       .strictObject({
         review_id: z.string(),
         approved_version: z.number().int(),
+        carries_version: artifactReviewEventPayloadFields.carries_version,
         approved_by: ActorSchema,
         kind: ArtifactReviewKindSchema,
       })

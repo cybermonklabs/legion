@@ -38,6 +38,7 @@ go_test(
         "grow_test.go",
         "issue_sessions_test.go",
         "main_reads_oracle_test.go",
+        "observations_oracle_test.go",
         "observed_partition_test.go",
         "out_of_workflow_test.go",
         "population_test.go",
@@ -54,6 +55,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":metrics"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/benchtime",

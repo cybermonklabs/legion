@@ -1038,7 +1038,9 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
     const roles = SEEDED_LEGION.roles.filter((role) => role.state !== "retired");
     // Dashboard's own words, and the words of the ask body, the decision card and a thread item
     // that the first five items draw between them. The ask body draws no "Asked of" label: its
-    // hand-on is an item of its split button's menu.
+    // hand-on is an item of its split button's menu. Its action reads Ask back on the first five's
+    // asks, which offer options and have none picked, and Answer on the question asked in words,
+    // which is below them.
     const labels = [
       DASHBOARD_WORDS.parts.phase,
       DASHBOARD_WORDS.parts.waiting,
@@ -1051,7 +1053,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       PRESET_NAMES.verification,
       ASK_APPROVAL_WORDS.requested,
       ASK_LINE_WORDS.kind,
-      ASK_FORM_WORDS.answer,
+      ASK_FORM_WORDS.ask_back,
       DECISION_STATE_WORDS.waiting_review,
       DECISION_ACT_WORDS.keep,
     ];
@@ -1082,7 +1084,12 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       await expectItemsDrawn(waiting, seed.items, `every item ${at}`);
       await expectMarked(page, seed, `every item ${at}`, {
         author: [...values, seed.asks.byOption.option, ...authorLine.author],
-        chrome: [...labels, ASK_LINE_WORDS.urgency.high, ...authorLine.chrome],
+        chrome: [
+          ...labels,
+          ASK_FORM_WORDS.answer,
+          ASK_LINE_WORDS.urgency.high,
+          ...authorLine.chrome,
+        ],
       });
     }
   });

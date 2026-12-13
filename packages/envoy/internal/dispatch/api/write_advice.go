@@ -596,6 +596,9 @@ type decisionBlockCheck struct {
 type supersededApproval struct {
 	// ApprovedVersion is the version that approval pinned, the one this write superseded.
 	ApprovedVersion int `json:"approved_version"`
+	// CarriesVersion is the version the person approved when Dispatch carried that
+	// approval to ApprovedVersion, and null when the review is no carry.
+	CarriesVersion *int `json:"carries_version"`
 	// Version is the version this write stored.
 	Version int `json:"version"`
 	// ApprovedBy is who gave that approval, as its review records the actor's id.
@@ -768,6 +771,7 @@ func supersededBy(review *model.ArtifactReview, version int) *supersededApproval
 	}
 	return &supersededApproval{
 		ApprovedVersion: review.Version,
+		CarriesVersion:  review.CarriesVersion,
 		Version:         version,
 		ApprovedBy:      review.Actor.ID,
 	}
@@ -913,7 +917,7 @@ func movedApprovalArtifacts(
 	// and cost the whole report, where this read simply returns no row for it.
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where id::text = any($1::text[])
+		from artifacts`+docs.ArtifactDeletionJoin+` where id::text = any($1::text[])
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)

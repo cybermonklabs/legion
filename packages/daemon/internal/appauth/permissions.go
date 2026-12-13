@@ -36,6 +36,11 @@ import (
 // the implement App declares. No role of either App posts a commit status: a tester's verdict is a
 // check run and a comment (docs/solutions/legion/one-role-keyed-table-decides-which-github-app-acts.md).
 //
+// workflows:write is in both sets because a role of either App may push a commit that touches
+// `.github/workflows`, and the review App's architect queues pull requests (GraphQL
+// `enqueuePullRequest`), which GitHub refuses from an App token without it when the pull
+// request's diff changes a file there, whichever App pushed that file.
+//
 // attestations:read is in both sets, because a role reads the attestations of an artifact, such
 // as to check that an image was built from the default branch, and no role makes one: a release
 // workflow does. Neither set asks for more than read of it (readPermissions says where a token
@@ -63,11 +68,12 @@ import (
 // does: the review App's set asks for write and the implement App's for read, its roles reading
 // which alerts stand on a head. The write is what a dismissal of an alert whose code is right
 // needs, and the set is keyed by App rather than by workflow role, so the token serves every role
-// the review App mints for — architect, planner, tester and reviewer, and each role the
-// deployment defines whose github_app is review, its default (AppRoleFor, identity.go) — and each
-// of them can dismiss an alert, upload SARIF or delete an analysis. A dismissal names the App in
-// its dismissed_by, whichever of those roles made it, so which role acted is readable only where
-// the comment the dismissal carries says so; an upload or a deletion leaves neither.
+// the review App mints for — architect, planner, tester, reviewer, acceptance, each role the
+// deployment defines whose github_app is review (its default) and each role of an issue's plan of
+// any type but implementation (AppRoleFor, identity.go) — and each of them can dismiss an alert,
+// upload SARIF or delete an analysis. A dismissal names the App in its dismissed_by, whichever of
+// those roles made it, so which role acted is readable only where the comment the dismissal
+// carries says so; an upload or a deletion leaves neither.
 //
 // It is here because, in key mode, a token minted without it is refused those reads whatever the
 // installation holds: measured on 2026-11-10, every code-scanning read of both role Apps answered
@@ -78,7 +84,7 @@ import (
 // docs/deployment.md gives name this set (deployment_doc_test.go holds them to it).
 var writePermissions = map[AppRole]map[string]string{
 	Implement: {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "write", "workflows": "write"},
-	Review:    {"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read"},
+	Review:    {"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"},
 }
 
 // readPermissions is the read set: what a read lease asks GitHub for, each permission at read. It

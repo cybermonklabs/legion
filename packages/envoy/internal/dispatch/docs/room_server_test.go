@@ -172,7 +172,7 @@ func TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction(t *testing.T) {
 		letGo()
 		recoverRoom()
 		testwait.Receive(t, "server.Apply to return once it was released", applied)
-		testwait.Returns(t, "the failed room's eviction goroutine to return", service.evictWG.Wait)
+		testwait.Returns(t, "the failed room's eviction goroutine to return", service.evictions.Wait)
 		// testwait.Context registers its cancel as a cleanup of its own, which testing runs after
 		// this one, so the context is live for the shutdown.
 		if err := server.Shutdown(testwait.Context(t)); err != nil {

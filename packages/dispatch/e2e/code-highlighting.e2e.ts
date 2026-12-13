@@ -24,6 +24,7 @@ import {
   referenceSession,
   SESSION_ID,
 } from "./reference-surfaces";
+import { searchable } from "./search";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { endSelectionHold, holdSelectionReads, keepDocumentView, readCarets } from "./unread-caret";
 import { asUser } from "./users";
@@ -264,6 +265,8 @@ test("a search hit keeps the matched word marked inside highlighted code", async
   const comment = await createComment(issue.key, {
     body: "Look here:\n\n```python\nzebrawombat = 42  # value\n```",
   });
+  // The palette finds the comment by its word, so it is searchable before the palette searches.
+  await searchable("zebrawombat", "comment", comment.id);
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();

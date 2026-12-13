@@ -79,6 +79,12 @@ func (pauseState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise
 	return api.State{}, nil, nil
 }
 
+// Claim is the project's stored claim of token, read through tx from the store State reads the
+// project's claims from.
+func (s pauseState) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
+	return s.store.ClaimOfProjectTx(ctx, tx, "legion", token)
+}
+
 // pauseCommandDaemon is a daemon of project LEGION as `legion project` and `legion state` reach it:
 // the real api.NewServer with the real pause service (internal/pause) over a database of the
 // test's own, on a loopback port.

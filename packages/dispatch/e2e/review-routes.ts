@@ -586,6 +586,33 @@ const REVIEW_DEFINITION = "The selected words identify the subject of this quest
 export const REVIEW_REWRITE_QUESTION = "Which sign-in path should the browser use?";
 const REVIEW_REWRITTEN_QUESTION = "Which sign-in path should the browser use for this review?";
 
+/** Words `ask-back-open` types into a card's box: a question, so an ask that offers no options
+ *  puts them to the question-shaped choice, and with no `@`, `#` or `[[`, so no picker opens. */
+export const REVIEW_QUESTION_BACK = "Which deploy window should this follow?";
+
+/** The card's open question back, while its box holds the reader's words. An ask that offers
+ *  options, with none picked, names its box for the question back and keeps its action at
+ *  Ask back, which takes the words (`useAskCardMenu`'s `asksBack`); an ask that offers none holds
+ *  Answer's question-shaped words in the choice whose first action is Ask back instead
+ *  (`useAskAnswerForm`'s `questionChoice`). Both are the form's state, drawn whatever holds the
+ *  focus: the action's name and enabled state, and the choice, change only with the words or a
+ *  pick. */
+function openQuestionBack(card: Locator): Locator {
+  const page = card.page();
+  const sendable = card
+    .filter({
+      has: page.getByRole("textbox", { exact: true, name: "Ask a question back" }),
+    })
+    .filter({
+      has: page.locator('[data-ask-action]:not([aria-disabled="true"])').filter({
+        hasText: /^Ask back$/u,
+      }),
+    });
+  return sendable.or(
+    card.getByRole("group", { exact: true, name: "Your answer reads as a question" })
+  );
+}
+
 /** The settled definition, including a settled agent answer wherever Define asked a live session. */
 function definedAsk(page: Page): Locator {
   return page.locator("[data-define-popover]").filter({ hasText: REVIEW_DEFINITION });
@@ -669,20 +696,37 @@ function askCardActionStates(host: AskCardStateHost): readonly ReviewState[] {
     },
     {
       covers: {
-        none: "Ask back is a menuitem with no popup mark; it changes the answer field in place.",
+        none: "Typed words open it, and on an ask with no options Answer's press of them: the split button's action, which no opener mark carries.",
       },
       coversOn,
-      // Focus can leave the field without ending Ask back.
+      // The question back is the form's state: moving the focus leaves it open.
       focusInWitness: true,
       name: `${prefix}ask-back-open`,
       open: async (page) => {
         await enter?.(page);
-        await openAskMenu(card(page));
-        await askMenuItem(page, "ask-back").click();
-        await expect(card(page).locator("[data-ask-action]")).toHaveText("Ask back");
+        const root = card(page);
+        const field = root.locator("[data-ask-answer]");
+        const action = root.locator("[data-ask-action]");
+        // The action reads Ask back on an ask that offers options while none is picked, and
+        // Answer on one that offers none (`useAskCardMenu`'s `asksBack`).
+        const offers = await settledState(`${prefix}ask-back-open: the card's action`, [
+          ["options", action.filter({ hasText: /^Ask back$/u })],
+          ["no options", action.filter({ hasText: /^Answer$/u })],
+        ]);
+        await field.fill(REVIEW_QUESTION_BACK);
+        await expect(field).toHaveValue(REVIEW_QUESTION_BACK);
+        if (offers === "no options") {
+          await action.click();
+          await expect(
+            root.getByRole("button", { exact: true, name: "Ask back instead" })
+          ).toBeFocused();
+        } else {
+          await expect(field).toBeFocused();
+        }
+        await expect(openQuestionBack(root)).toBeVisible();
       },
-      opened: (page) => card(page).locator('[data-ask-answer][data-asking-back="true"]'),
-      opens: ["components/SplitButton.tsx"],
+      opened: (page) => openQuestionBack(card(page)),
+      opens: [],
     },
     ...[false, true].map(
       (original): ReviewState => ({
@@ -729,8 +773,9 @@ function askCardActionStates(host: AskCardStateHost): readonly ReviewState[] {
  *  (`pickerFieldSelector`), which every reference field below holds. */
 const REFERENCES_FIELD = pickerFieldSelector(PICKER.references);
 
-/** The reading column's answer field of the ask card it shows (`AskBody.tsx`, `MentionField.tsx`). */
-const PANE_ANSWER_FIELD = `[data-testid="inbox-pane"] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
+/** The reading column's answer/question-back field (`AskBody.tsx`, `MentionField.tsx`), whose
+ *  accessible name follows the current pick while `data-ask-answer` keeps its ownership. */
+const PANE_ANSWER_FIELD = `[data-testid="inbox-pane"] textarea[data-ask-answer]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog the reading column's card draws in place
  *  (`DeclineControl.tsx`, `MentionField.tsx`). */
@@ -1207,6 +1252,31 @@ const SPEC_EDITOR_TABS: readonly string[] = ["issue-plan", "issue-verification"]
 /** The document editor's contenteditable field (`ProofDocument.tsx`, `DocumentRefPicker.tsx`). */
 const DOCUMENT_EDITOR_FIELD = `article[aria-label="Document"] [role="textbox"][aria-label="Document editor"]${REFERENCES_FIELD}`;
 
+/** The document editor's one block control (`@legion/proof-editor`'s `outliner-controls.ts`): a
+ *  button the editor draws beside the document, outside the editable. It serves the block under
+ *  the pointer, else the editor's caret block while the editable or the control holds the focus
+ *  or, in a document that takes no edit, while the page's selection is inside the document: in
+ *  the Inbox's reading column a focused box of the question's card inside the document is enough
+ *  to draw it. Beside a heading whose section holds more than the heading, or a list item that
+ *  holds more than its first block, it is that block's fold, "Fold block" or "Unfold block" with
+ *  `aria-expanded`, which this names. Beside any other block of a document that takes edits it is
+ *  "Move block", with no `aria-expanded`, which the opener inventory does not read; a document
+ *  that takes no edit draws it only as a fold. */
+const DOCUMENT_BLOCK_FOLD =
+  'article[aria-label="Document"] .proof-outline-controls > button[aria-expanded]';
+
+/** The entries other than `issue-spec` whose pages draw a document through `ProofDocument`, and so
+ *  draw its editor's block control (`DOCUMENT_BLOCK_FOLD`) the same: the other issue document
+ *  tabs, the project document's page, and the Inbox, whose reading column draws the live document
+ *  of a question written as a decision block, or of a thread in a document (`PaneDocument.tsx`).
+ *  The state is named on `issue-spec`, which draws fixed or sticky parts of its own, as every page
+ *  it covers but the Inbox does (`ownFixedParts`). */
+const BLOCK_FOLD_DOCUMENTS: readonly string[] = [
+  ...OTHER_DOCUMENT_TABS,
+  "inbox",
+  "project-document",
+];
+
 /** The reason field of the Request changes dialog (`ApprovalChip.tsx`, `MentionField.tsx`). */
 const REQUEST_CHANGES_REASON_FIELD = `[role="dialog"][aria-label="Request changes"] textarea[aria-label="Reason"]${REFERENCES_FIELD}`;
 
@@ -1214,8 +1284,8 @@ const REQUEST_CHANGES_REASON_FIELD = `[role="dialog"][aria-label="Request change
  *  `DecisionCard.tsx`, `MentionField.tsx`). */
 const MARGIN_DECISION_CHANGE_FIELD = `#review-margin article[data-margin-item][aria-label^="Decision: "] form[aria-label^="Change "] textarea${REFERENCES_FIELD}`;
 
-/** The answer field of an ask block card inside the document editor (`AskBlockCard.tsx`). */
-const DOC_ANSWER_FIELD = `article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
+/** The answer/question-back field of an editor ask block (`AskBlockCard.tsx`). */
+const DOC_ANSWER_FIELD = `article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card] textarea[data-ask-answer]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog drawn in place inside a document editor ask block card
  *  (`AskBlockCard.tsx`, `DeclineControl.tsx`). */
@@ -1225,10 +1295,25 @@ const DOC_DECLINE_NOTE_FIELD = `article[aria-label="Document"] [data-dispatch-as
  *  card in the margin names once the reference graph has answered. */
 const SHAPED_BLOCK_WORDS = "One command, a seeded corpus, a signed-in browser.";
 
+/** The heading of the seeded spec (`e2e/workspace.ts`'s workflow issue), whose section holds the
+ *  paragraph `SHAPED_BLOCK_WORDS` and the decision block after it, to the document's end. */
+const SPEC_HEADING = "Local testing workflow";
+
+/** The spec's heading while the editor folds its section: a block after it carries the mark the
+ *  fold puts on each block it hides, beside `hidden="until-found"` (`data-outline-hidden`,
+ *  `OUTLINE_HIDDEN_ATTR` in `@legion/proof-editor`'s `fold-anchor.ts`). The section runs to the
+ *  document's end, so any hidden block after the heading is one its fold hides. */
+function foldedSpecHeading(page: Page): Locator {
+  return page
+    .getByRole("article", { exact: true, name: "Document" })
+    .getByRole("heading", { level: 1, name: SPEC_HEADING })
+    .and(page.locator("h1:has(~ [data-outline-hidden])"));
+}
+
 /** The Spec tab's states: its version list, its header's Request changes and reviews, its
- *  margin's askers and the margin shown again, its toolbar Name version, picture lightbox, margin
- *  decision card, document-tabs shortcut list, ask block card, and each reference picker it
- *  hosts. */
+ *  margin's askers and the margin shown again, its toolbar Name version, picture lightbox, its
+ *  document editor's block fold, margin decision card, document-tabs shortcut list, ask block
+ *  card, and each reference picker it hosts. */
 const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
   multiSelectState({
     // The Spec toolbar's one version list in the tab row (`SpecToolbar.tsx`, `MultiSelect`).
@@ -1340,6 +1425,37 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.getByRole("dialog", { exact: true, name: "shot.png" }),
     opens: ["features/refs/picture-lightbox.ts"],
     prepare: (writes, seed) => writes.specPicture(seed),
+  },
+  {
+    // The document editor's block control (`DOCUMENT_BLOCK_FOLD`) as the fold of the spec's
+    // heading. It is one control of the editor `ProofDocument` draws, so each page of
+    // `BLOCK_FOLD_DOCUMENTS` draws it the same.
+    covers: [DOCUMENT_BLOCK_FOLD],
+    coversOn: BLOCK_FOLD_DOCUMENTS,
+    name: "block-folded",
+    // A click on the heading puts the caret and the pointer on it, so the control serves the
+    // heading, and no caret stands inside the section: a fold that would hide the caret opens
+    // again. The control's press folds the section, which the control then reads as folded: the
+    // heading stays, and the paragraph and the decision block under it are hidden until found.
+    open: async (page) => {
+      const spec = page.getByRole("article", { exact: true, name: "Document" });
+      const heading = spec.getByRole("heading", { level: 1, name: SPEC_HEADING });
+      await expect(heading).toBeVisible();
+      await heading.click();
+      const fold = page.locator(DOCUMENT_BLOCK_FOLD);
+      await expect(fold).toBeVisible();
+      await expect(fold).toHaveAccessibleName("Fold block");
+      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await fold.click();
+      await expect(fold).toHaveAccessibleName("Unfold block");
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await expect(spec.getByText(SHAPED_BLOCK_WORDS)).toBeHidden();
+      await expect(docAskCard(page)).toBeHidden();
+    },
+    // The fold is the editor's own state, not the focus's or the pointer's: Tab moves neither the
+    // caret into the section nor the fold, so the folded heading stays drawn.
+    opened: foldedSpecHeading,
+    opens: [],
   },
   {
     // Every decision card's "Change" toggle in the Spec tab's margin (`margin/DecisionCard.tsx`,
@@ -1611,9 +1727,9 @@ const OTHER_ISSUES_TABLES: readonly string[] = [
 /** The table pages that draw the same `Pager` component as `project-issues`. */
 const OTHER_PAGED_TABLES: readonly string[] = [...OTHER_ISSUES_TABLES, "priorities"];
 
-/** The answer field of an open ask card inside the Inbox drawer (`AskBody.tsx`,
+/** The answer/question-back field of an open ask card in the drawer (`AskBody.tsx`,
  *  `MentionField.tsx`). */
-const DRAWER_ANSWER_FIELD = `[data-testid="inbox-drawer"] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
+const DRAWER_ANSWER_FIELD = `[data-testid="inbox-drawer"] textarea[data-ask-answer]${REFERENCES_FIELD}`;
 
 /** The decline dialog's note field inside the Inbox drawer (`DeclineControl.tsx`,
  *  `MentionField.tsx`). */
@@ -1949,16 +2065,14 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
 
   // --- Reference pickers in the shell (`coversOn: "every-route"`) ---
   referencePickerState({
-    // Every open ask card's "Your answer" field inside the Inbox drawer (`AskBody.tsx`,
+    // Every open ask card's answer/question-back field inside the Inbox drawer (`AskBody.tsx`,
     // `MentionField.tsx`).
     coversOn: "every-route",
     field: DRAWER_ANSWER_FIELD,
     name: "drawer-answer-ref-picker-open",
     open: async (page) => {
-      const drawer = await openInboxDrawer(page);
-      await openRefPickerByTyping(
-        drawer.locator(`textarea[aria-label="Your answer"]${REFERENCES_FIELD}`).first()
-      );
+      await openInboxDrawer(page);
+      await openRefPickerByTyping(page.locator(DRAWER_ANSWER_FIELD).first());
     },
   }),
   referencePickerState({
@@ -2424,8 +2538,8 @@ function referencePickerState(state: {
   };
 }
 
-/** The margin ask card's answer field. */
-const MARGIN_ANSWER_FIELD = `#review-margin article[data-ask-card] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
+/** The margin ask card's answer/question-back field. */
+const MARGIN_ANSWER_FIELD = `#review-margin article[data-ask-card] textarea[data-ask-answer]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog the margin ask card draws in place. */
 const MARGIN_DECLINE_NOTE_FIELD = `#review-margin [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
@@ -2439,8 +2553,8 @@ const TURN_THREAD_REPLY_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="comment:
 /** The docked Conversation composer's field (`MentionComposer.tsx`). */
 const COMPOSER_FIELD = `form[aria-label="Comment composer"] textarea[aria-label="Comment"]${REFERENCES_FIELD}`;
 
-/** The Conversation list's ask card's answer field. */
-const TURN_ANSWER_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
+/** The Conversation list's ask card's answer/question-back field. */
+const TURN_ANSWER_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] textarea[data-ask-answer]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog the Conversation list's ask card draws in place. */
 const TURN_DECLINE_NOTE_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
@@ -2610,14 +2724,9 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
   ),
   declineState(marginAskHost),
   referencePickerState({
-    alsoCovers: [
-      // An approval-request ask card in the margin (drawn on `issue-spec` once
-      // `requestSpecApproval` runs) mounts the same `AskBody.tsx` `askAnswer` `MentionField` as
-      // the answer field, with `aria-label="Reason"` in place of "Your answer".
-      `#review-margin article[data-ask-card] textarea[data-ask-answer]${REFERENCES_FIELD}`,
-    ],
     coversOn: OTHER_ISSUE_PAGES,
-    // The margin ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
+    // Every margin ask's same AskBody/MentionField, including an approval request's reason
+    // after Request changes is picked; its name changes, but data-ask-answer does not.
     field: MARGIN_ANSWER_FIELD,
     name: "margin-answer-ref-picker-open",
     open: async (page) => {
@@ -2770,8 +2879,8 @@ const waitingAskHost: AskCardStateHost = {
   scope: WAITING_QUESTION,
 };
 
-/** The waiting question's answer field. */
-const WAITING_ANSWER_FIELD = `${WAITING_QUESTION} textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
+/** The waiting question's answer/question-back field. */
+const WAITING_ANSWER_FIELD = `${WAITING_QUESTION} textarea[data-ask-answer]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog the waiting question draws in place. */
 const WAITING_DECLINE_NOTE_FIELD = `${WAITING_QUESTION} [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
@@ -5001,7 +5110,10 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     ownFixedParts: false,
     path: (seed) => `/machines/${encodeURIComponent(seed.machine)}`,
     pattern: "/machines/:machine",
-    ready: (page) => [page.getByRole("heading", { level: 1 })],
+    // Scoped to the page's own root: the shell draws a heading too in the fallback it shows while
+    // this lazy page loads (`IssuePageFallback`, web/src/app.tsx), and `MachinePage` draws its
+    // root only once the registry has answered.
+    ready: (page) => [page.getByTestId("machine-page").getByRole("heading", { level: 1 })],
     states: { none: `${NO_OPENER_OF_ITS_OWN} ${GENERIC_PARTS}` },
   },
   {
@@ -5195,7 +5307,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
       "priorities-in-flight/column-filter-dialog-open",
       "priorities-backlog/column-filter-dialog-open",
     ],
-    text: "title={`Filter ",
+    text: "title={named}",
   },
   {
     dialog: "components/PanelTrigger.tsx",
@@ -5872,6 +5984,34 @@ const REVIEW_ARCHITECTURE_COMMIT = createHash("sha1")
  *  it (`e2e/workspace.ts`). */
 export const REVIEW_UNATTACHED_TITLE = "Snooze an Inbox row until tomorrow";
 
+/** The route group of `route`: the first segment of the router path it stands for, so the pages
+ *  of one part of the dashboard share a row; the catch-all route `*` is a group of its own. */
+export function routeGroup(route: ReviewedRoute): string {
+  return route.pattern.split("/")[1] ?? route.pattern;
+}
+
+/** Every reviewed route of `reviewRoutes`, in rows of at most `perRow`, in the list's order: a
+ *  group's routes (`routeGroup`) share a row, consecutive groups share one while they fit, and a
+ *  group larger than a row is split into rows of its own, whose last part may share the next
+ *  group's row. No route is left out. */
+export function routeRows(perRow: number): ReviewedRoute[][] {
+  const groups = new Map<string, ReviewedRoute[]>();
+  for (const route of reviewedRoutes) {
+    const group = routeGroup(route);
+    groups.set(group, [...(groups.get(group) ?? []), route]);
+  }
+  const rows: ReviewedRoute[][] = [];
+  for (const group of groups.values()) {
+    for (let start = 0; start < group.length; start += perRow) {
+      const part = group.slice(start, start + perRow);
+      const last = rows.at(-1);
+      if (last !== undefined && last.length + part.length <= perRow) last.push(...part);
+      else rows.push(part);
+    }
+  }
+  return rows;
+}
+
 /** Waits until `route`'s page has settled, which is more than drawn.
  *
  *  A page that drew is a page whose first frame reached the screen. A page that settled is one
@@ -5954,16 +6094,18 @@ const INBOX_COUNT_QUIET_MS = 500;
 const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 /** Whether a request to `url` feeds the shell's one Inbox number
- *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are the asks
- *  (`GET /api/v1/inbox`) counted for the viewer `/auth/whoami` names, the pending credential
- *  requests, and the unread total of `GET /api/v1/me/replies`. The writes are the viewer's own read
- *  state under `/api/v1/me/`: the broadcast page's read mark (`PUT /api/v1/me/agents/{session}/state`,
- *  `useMarkShownRepliesRead` in `web/src/features/agents/unread.ts`) is one, and the reads under
- *  that prefix answer the number too. */
+ *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its three parts: the
+ *  count of the asks waiting on the viewer (`GET /api/v1/me/asks/waiting-count`, asked once
+ *  `/auth/whoami` says the viewer is a person), the pending credential requests the viewer may
+ *  still decide, and the unread total of `GET /api/v1/me/replies`. No page's number reads the
+ *  Inbox's own list (`GET /api/v1/inbox`), which only the Inbox page and its drawer read. The
+ *  writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's read mark
+ *  (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
+ *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix, the waiting
+ *  count among them, answer the number too. */
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   return (
-    pathname === "/api/v1/inbox" ||
     pathname === "/api/v1/credential-requests" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")

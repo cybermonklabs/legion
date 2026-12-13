@@ -19,6 +19,7 @@ import { api } from "../../api/client";
 import { pageComposer } from "../../theme/classes";
 import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { pickerTestRows } from "../refs/ref-picker-fixture";
 import { MentionField, type MentionFieldHandle } from "./MentionField";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -268,25 +269,25 @@ test("a growing inline field re-places an unchanged active option but same-heigh
     });
     await user.click(field);
     await user.keyboard("@pl");
-    await screen.findByRole("option", PLANNER_ROW);
-    const active = screen.getByRole("option", { selected: true });
+    await screen.findByRole("row", PLANNER_ROW);
+    const active = screen.getByRole("row", { selected: true });
     expect(active).toHaveTextContent("Planner");
-    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
+    expect(pickerTestRows().indexOf(active)).toBe(0);
     expect(field.style.height).toBe("26px");
     placed.mockClear();
 
     await user.keyboard("a");
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getByRole("row", { selected: true })).toBe(active);
     expect(placed).not.toHaveBeenCalled();
-    const content = screen.getAllByRole("option").map((row) => row.textContent);
+    const content = pickerTestRows().map((row) => row.textContent);
 
     // Replace the draft in one input, leaving the open door's query and every row unchanged.
     field.setSelectionRange(0, field.value.length);
     await user.paste(`${"Already written words. ".repeat(4)}@pla`);
     expect(field.style.height).toBe("78px");
-    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
+    expect(pickerTestRows().map((row) => row.textContent)).toEqual(content);
+    expect(screen.getByRole("row", { selected: true })).toBe(active);
+    expect(pickerTestRows().indexOf(active)).toBe(0);
     expect(field).toHaveAttribute("aria-activedescendant", active.id);
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
@@ -294,7 +295,7 @@ test("a growing inline field re-places an unchanged active option but same-heigh
     placed.mockClear();
     await user.keyboard("n");
     expect(field.style.height).toBe("78px");
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getByRole("row", { selected: true })).toBe(active);
     expect(placed).not.toHaveBeenCalled();
   } finally {
     host.restore();
@@ -311,9 +312,9 @@ test("a same-height paste that adds or removes a party link re-places the active
     Object.defineProperty(field, "scrollHeight", { configurable: true, get: () => 26 });
     await user.click(field);
     await user.keyboard("@pla");
-    await screen.findByRole("option", PLANNER_ROW);
-    const active = screen.getByRole("option", { selected: true });
-    const content = screen.getAllByRole("option").map((row) => row.textContent);
+    await screen.findByRole("row", PLANNER_ROW);
+    const active = screen.getByRole("row", { selected: true });
+    const content = pickerTestRows().map((row) => row.textContent);
     expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
     expect(field.style.height).toBe("26px");
     placed.mockClear();
@@ -323,14 +324,14 @@ test("a same-height paste that adds or removes a party link re-places the active
     await user.paste("[@Planner](dispatch://agent/planner-session) @pla");
     expect(screen.getByRole("list", { name: "Mention targets" })).toBeInTheDocument();
     expect(field.style.height).toBe("26px");
-    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(pickerTestRows().map((row) => row.textContent)).toEqual(content);
+    expect(screen.getByRole("row", { selected: true })).toBe(active);
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
 
     placed.mockClear();
     await user.keyboard("n");
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getByRole("row", { selected: true })).toBe(active);
     expect(placed).not.toHaveBeenCalled();
 
     // Removing the only link takes the chip row away, which moves the list back up.
@@ -338,7 +339,7 @@ test("a same-height paste that adds or removes a party link re-places the active
     await user.paste("@plan");
     expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
     expect(field.style.height).toBe("26px");
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getByRole("row", { selected: true })).toBe(active);
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
   } finally {

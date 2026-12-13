@@ -87,6 +87,8 @@
 # terminal rate-limit/deadline failure; 1 for unknown failure or an exhausted transient ladder.
 # Failed stdout is suppressed. Every attempt keeps gh's own stderr, without a classifier line.
 # Retrying callers consume 77 at their retry boundary, not by parsing HTTP diagnostics again.
+# Except dispatch-worker-image.sh's first reads of a run it just dispatched, and of its jobs: they
+# retry gh's "(HTTP 404)", GitHub's lag, alone; 77's 401, 410, 403 and NOT_FOUND stay one request.
 # GH_READ_PERMANENT names a private marker throughout the wrapped command, including a nested
 # wait if used. Completed gh calls own it sequentially: each clears it, then a permanent answer
 # writes one fixed word. The last completed gh decides it. Current callers neither background

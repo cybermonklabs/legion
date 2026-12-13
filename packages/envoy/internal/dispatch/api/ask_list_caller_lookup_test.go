@@ -65,7 +65,7 @@ func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 			response := countedGet(t, asPerson, read.target)
 			// Work the read detached runs on a context of the request's, so its statements are
 			// the read's own: they are counted once it has ended.
-			served.detached.wait()
+			served.detached.Wait()
 			trips, batched := counter.takeBatched()
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d body=%s", read.route, response.Code, response.Body.String())

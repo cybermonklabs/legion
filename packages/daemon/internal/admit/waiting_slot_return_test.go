@@ -57,7 +57,7 @@ func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	t.Helper()
 	var free bool
 	inTx(t, pool, func(tx pgx.Tx) {
-		judged, err := admission.finalJudgement(context.Background(), tx)
+		judged, err := (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
 		if err != nil {
 			t.Fatalf("read whether a slot stands free: %v", err)
 		}

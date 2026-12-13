@@ -180,13 +180,15 @@ func asOfAbsentDescription(name string) string {
 		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
 }
 
-// asOfCallerDescription is what GET /api/v1/whoami (asOfCaller) says of as_of and of a read-only
-// token that carries a cut (asOfGate, refuseLimitedToken).
+// asOfCallerDescription is what the two reads of kind asOfCaller say of as_of and of a
+// read-only token that carries a cut (asOfGate, refuseLimitedToken).
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
 	"A route that answers as_of answers such a token as of its cut. " +
-	"Every other read of the read class, and GET /ws/live, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+	"GET /api/v1/whoami and GET /api/v2/me both report the caller's current identity for this token. " +
+	"Other GET routes that do not write or serve history refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
+	"GET /ws/live also returns that refusal."
 
 // asOfNoHistoryDescription is what a read (readWritesNothing) that holds no history
 // (asOfNoHistory) says of as_of and of a read-only token that carries a cut (asOfGate,
@@ -206,7 +208,7 @@ const asOfSearchAtACut = "At a cut the search reads the text that each item had 
 	"and the document leg reads each document's newest version at the cut. " +
 	"The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded by then with the query's model. " +
 	"A post deleted after the cut gives no hit and no snippet. " +
-	"A search at a cut does not broaden a query that matches nothing. " +
+	"Its keyword legs match what websearch_to_tsquery matches, so a keyword hit holds each plain word of a query that writes no OR, and its meaning legs hold their hits to none of the query's words; total counts every match, with no cap and no total_capped. " +
 	"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + contracts.DispatchAsOfSearchNotFilled + ". " +
 	"Its " + contracts.DispatchAsOfFilledThroughHeader + " header names the time that the fill reached, where the fill reached a time."
 
@@ -225,12 +227,15 @@ const (
 )
 
 // asOfRemovedDocumentAtACut is what a read of one document or file answers at a cut for one that
-// did not exist then.
-const asOfRemovedDocumentAtACut = "A document made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal keeps no row of the document."
+// did not exist then, or stood deleted then: the mark is read as of the cut (the artifacts
+// shadow), so a document deleted after the cut reads as it stood.
+const asOfRemovedDocumentAtACut = "A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; " +
+	"a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood."
 
-// asOfRemovedDocumentNotListed is what a list of documents answers at a cut for one removed after
-// the cut.
-const asOfRemovedDocumentNotListed = "A document removed after the cut is not listed: a removal keeps no row of the document."
+// asOfRemovedDocumentNotListed is what a list of documents answers at a cut for one deleted then,
+// or removed by an earlier build.
+const asOfRemovedDocumentNotListed = "A document deleted at the cut is not listed, and one deleted after the cut, or restored by then, is listed as it stood; " +
+	"a document that an earlier build removed kept no row and is not listed."
 
 // asOfDocumentAtACut is what a read of one document answers at a cut.
 const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then, its approval at the cut, and " +
