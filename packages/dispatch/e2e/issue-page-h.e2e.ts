@@ -90,6 +90,7 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { assigneeTrigger } from "./issue-page-p";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { canonicalRoleRgb, readElementPaint, rgbMatches } from "./palette-paint";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { settledValue } from "./settled";
@@ -137,12 +138,6 @@ const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
  *  named from inside `NoTooltips` (`labelsControlName`, `repoTextControlName`,
  *  `dueDateTextControlName`). */
 const CONTROL_NAME_WORDS = { ANSWER_LINES, CONTROL_LABELS };
-
-/** The page's ink, the grey of a link's underline, as the prototype's `.lnk` draws them, and
- *  the quieter grey of a row's name. */
-const INK = "rgb(28, 25, 23)";
-const UNDERLINE = "rgb(168, 162, 158)";
-const QUIET = "rgb(120, 113, 108)";
 
 /** The page's reads of Dispatch from now on: every URL it asked for, decoded, and whether none
  *  is still out. Only `fetch` and `xhr` count, so the live socket never holds a read open. */
@@ -920,10 +915,13 @@ test("every property with a value is visible in Details at every width @phone", 
     await expect(referencesPanel.getByRole("listitem").first()).toBeVisible();
 
     if (!desktopProject) return;
-    // (7) At 1440 px, the prototype's sizes and the page's own colours.
+    // Geometry stays independent of the canonical sheet paint oracle.
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, `/issues/${one}/conversation`);
     await openDetails(page);
+    const scheme = await page.evaluate(() =>
+      matchMedia("(prefers-color-scheme: dark)").matches ? ("dark" as const) : ("light" as const)
+    );
     const row = await detailsRow(page, PROPERTY_LABELS.parent).evaluate((element) => {
       const style = getComputedStyle(element);
       const name = element.firstElementChild;
@@ -933,7 +931,6 @@ test("every property with a value is visible in Details at every width @phone", 
         fontSize: style.fontSize,
         lineHeight: style.lineHeight,
         name: Math.round(name?.getBoundingClientRect().width ?? 0),
-        nameColour: name === null ? "" : getComputedStyle(name).color,
         paddingBottom: style.paddingBottom,
         paddingTop: style.paddingTop,
       };
@@ -944,10 +941,15 @@ test("every property with a value is visible in Details at every width @phone", 
       fontSize: "14px",
       lineHeight: "20px",
       name: 112,
-      nameColour: QUIET,
       paddingBottom: "8px",
       paddingTop: "8px",
     });
+    const propertyName = detailsRow(page, PROPERTY_LABELS.parent).locator(":scope > :first-child");
+    await propertyName.scrollIntoViewIfNeeded();
+    expect(
+      rgbMatches((await readElementPaint(propertyName)).text, canonicalRoleRgb("text-muted", scheme)),
+      "Details' property name uses secondary text"
+    ).toBe(true);
     const chip = await detailsRow(page, PROPERTY_LABELS.labels)
       .getByText(TWENTY_LABELS[0] ?? "", { exact: true })
       .evaluate((element) => {
@@ -993,19 +995,18 @@ test("every property with a value is visible in Details at every width @phone", 
       ["Referenced by's control", referencedBy],
     ];
     for (const [what, link] of links) {
-      const colours = await link.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return {
-          colour: style.color,
-          offset: style.textUnderlineOffset,
-          underline: style.textDecorationColor,
-        };
-      });
-      expect(colours, `${what} is not the ink, underlined in the grey 3 px under it`).toEqual({
-        colour: INK,
-        offset: "3px",
-        underline: UNDERLINE,
-      });
+      await link.scrollIntoViewIfNeeded();
+      const paint = await readElementPaint(link);
+      expect(
+        rgbMatches(paint.text, canonicalRoleRgb("text", scheme)),
+        `${what} uses the text role`
+      ).toBe(true);
+      expect(paint.textDecorationLine, `${what} keeps its underline`).toContain("underline");
+      expect(paint.textUnderlineOffset, `${what} keeps its underline offset`).toBe("3px");
+      expect(
+        rgbMatches(paint.textDecoration, canonicalRoleRgb("border-strong", scheme)),
+        `${what} underline uses border-strong`
+      ).toBe(true);
     }
     // Who opened the issue and who holds its claim are drawn by `AgentName`, which draws a
     // session's link in the ink inside `NoTooltips` (its underline is `AgentName`'s own, which
@@ -1024,15 +1025,20 @@ test("every property with a value is visible in Details at every width @phone", 
         }),
       ],
     ] as const) {
+      await name.scrollIntoViewIfNeeded();
       expect(
-        await name.evaluate((element) => getComputedStyle(element).color),
-        `${what} in Details is not the ink`
-      ).toBe(INK);
+        rgbMatches((await readElementPaint(name)).text, canonicalRoleRgb("text", scheme)),
+        `${what} in Details uses the text role`
+      ).toBe(true);
     }
+    await documents.first().scrollIntoViewIfNeeded();
     expect(
-      await documents.first().evaluate((element) => getComputedStyle(element).color),
-      "a document's entry in Details is not the ink"
-    ).toBe(INK);
+      rgbMatches(
+        (await readElementPaint(documents.first())).text,
+        canonicalRoleRgb("text", scheme)
+      ),
+      "a document's entry in Details uses the text role"
+    ).toBe(true);
     expect(
       await documents.evaluateAll((entries) =>
         entries.map((entry) => getComputedStyle(entry).textDecorationLine)
@@ -1043,12 +1049,16 @@ test("every property with a value is visible in Details at every width @phone", 
       exact: true,
       name: "Approve",
     });
+    await approve.scrollIntoViewIfNeeded();
+    const approvePaint = await readElementPaint(approve);
     expect(
-      await approve.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return { background: style.backgroundColor, colour: style.color };
-      })
-    ).toEqual({ background: INK, colour: "rgb(255, 255, 255)" });
+      rgbMatches(approvePaint.background, canonicalRoleRgb("primary", scheme)),
+      "Approve fill uses primary"
+    ).toBe(true);
+    expect(
+      rgbMatches(approvePaint.text, canonicalRoleRgb("on-primary", scheme)),
+      "Approve ink uses on-primary"
+    ).toBe(true);
     const axe = await new AxeBuilder({ page })
       .withTags(AXE_TAGS)
       .include("aside[data-details]")

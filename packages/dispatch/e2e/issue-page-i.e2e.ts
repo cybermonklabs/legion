@@ -109,9 +109,7 @@ import {
 } from "./issue-page-g";
 import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
-  branchMoreIndents,
   branchMoreRows,
-  bulletBoxes,
   caretInNode,
   caretInRowBlock,
   childRow,
@@ -128,6 +126,8 @@ import {
   keysListLines,
   nodeBodies,
   onScreen,
+  type OutlineGeometry,
+  outlineGeometry,
   outlineRows,
   pageStatus,
   pickPreset,
@@ -943,53 +943,127 @@ test("with no filter the page is the conversation, each node edited once, folded
  *  width above a phone's (`PHONE_VIEWPORT_QUERY` is under 768 px). */
 const ONE_LINE_WIDTHS = [320, 390, 760, 761, 768] as const;
 
-/** How a deeper branch's one line is indented at `width`: per level and past its level's
- *  bullet, the phone's 17 px and 22 px at 760 px and below, and the desktop's 23 px and 26 px
- *  above (`TreeRows.tsx`'s `BranchMore`). */
-function branchMoreIndent(width: number): { readonly inset: number; readonly step: number } {
-  return width <= 760 ? { inset: 22, step: 17 } : { inset: 26, step: 23 };
+// Sheet v4's tree-level indent is independent of the renderer's rowIndentPx.
+const TREE_LEVEL_INDENT = 28;
+const TREE_VISUAL_DEPTH_CAP = 6;
+const ROW_PLACE_GAP = 8;
+const GEOMETRY_ROUNDING = 1;
+
+function expectOutlineGeometry(
+  reading: OutlineGeometry,
+  width: number
+): void {
+  expect(reading.width).toBe(width);
+  expect(reading.rows.length, "the outline draws no measured rows").toBeGreaterThan(0);
+  const controlSize = reading.coarsePointer ? 36 : 28;
+  const close = (actual: number, expected: number, label: string) =>
+    expect(Math.abs(actual - expected), label).toBeLessThanOrEqual(GEOMETRY_ROUNDING);
+  for (const row of reading.rows) {
+    const label = `${row.id ?? row.text} at ${width} px`;
+    const depth = row.level - 1;
+    close(
+      row.fold.left - row.grid.left,
+      Math.min(depth, TREE_VISUAL_DEPTH_CAP) * TREE_LEVEL_INDENT,
+      `${label}: level indent`
+    );
+    expect(row.fold.width, `${label}: allocated fold width`).toBeGreaterThanOrEqual(controlSize);
+    expect(row.fold.height, `${label}: allocated fold height`).toBeGreaterThanOrEqual(controlSize);
+    close(row.mark.width, 16, `${label}: mark width, not the tree indent`);
+    close(row.mark.left - row.fold.right, ROW_PLACE_GAP, `${label}: fold-to-mark gap`);
+    close(row.words.left - row.mark.right, ROW_PLACE_GAP, `${label}: mark-to-words gap`);
+    expect(row.grid.left, `${label}: grid starts inside its frame`).toBeGreaterThanOrEqual(
+      row.frame.left - GEOMETRY_ROUNDING
+    );
+    expect(row.grid.right, `${label}: grid ends inside its frame`).toBeLessThanOrEqual(
+      row.frame.right + GEOMETRY_ROUNDING
+    );
+    expect(row.words.right, `${label}: words fit the allocated frame`).toBeLessThanOrEqual(
+      row.frame.right + GEOMETRY_ROUNDING
+    );
+    expect(row.firstText.left, `${label}: first text starts inside words`).toBeGreaterThanOrEqual(
+      row.wordsContentLeft - GEOMETRY_ROUNDING
+    );
+    expect(row.firstText.right, `${label}: first text ends inside words`).toBeLessThanOrEqual(
+      row.wordsContentRight + GEOMETRY_ROUNDING
+    );
+    expect(row.guides, `${label}: one guide for each visually indented ancestor`).toHaveLength(
+      Math.min(depth, TREE_VISUAL_DEPTH_CAP)
+    );
+    for (const [at, guide] of row.guides.entries()) {
+      close(guide.width, 1, `${label}: guide width`);
+      close(
+        guide.left,
+        row.grid.left + controlSize + ROW_PLACE_GAP + 8 + at * TREE_LEVEL_INDENT,
+        `${label}: guide ${at} aligns with its ancestor's mark centre`
+      );
+    }
+    if (row.button !== null) {
+      const minimum = row.branch && reading.anyCoarsePointer && width < 1280 ? 44 : controlSize;
+      expect(row.button.width, `${label}: button target width`).toBeGreaterThanOrEqual(minimum);
+      expect(row.button.height, `${label}: button target height`).toBeGreaterThanOrEqual(minimum);
+      expect(row.button.left, `${label}: button stays on the page`).toBeGreaterThanOrEqual(0);
+      if (row.branch) {
+        close(row.button.left, row.wordsContentLeft, `${label}: open button follows words edge`);
+        expect(row.buttonContentLeft, `${label}: button content edge`).not.toBeNull();
+        close(
+          row.firstText.left,
+          row.buttonContentLeft as number,
+          `${label}: branch text follows button content edge`
+        );
+        expect(row.button.right, `${label}: open button fits words`).toBeLessThanOrEqual(
+          row.wordsContentRight + GEOMETRY_ROUNDING
+        );
+      } else {
+        expect(row.button.right, `${label}: fold covers no word`).toBeLessThanOrEqual(
+          row.words.left
+        );
+      }
+    }
+  }
 }
 
-/**
- * The two gaps at a phone's bullet. Between a node's bullet column and its words stands the
- * row's own 6 px (`NODE_ROW_LAYOUT.box`, `NodeRow.tsx`) and no inset of the tree's box: at most
- * 7 px, a pixel for rounding, read on each row whose node holds no other, where the bullet is
- * the column itself, and whose words are not the reader's own, which stand inside their ink rule
- * (the row's second left edge). A node that holds others draws its 24 px fold control
- * reaching past that column on both sides (`NODE_ROW_LAYOUT.foldControl`): it ends before its
- * words, so it covers none of them, and it stays inside the page.
- */
+/** The shared mark and words places are 8 px apart; actual text must follow the content edge. */
 async function expectPhoneBulletGaps(page: Page, spec: string, where: string): Promise<void> {
-  // Its one caller waited for every read of the load to settle and for the rows to draw, so the
-  // rows' layout is read as it stands now; the two counts at the foot fail a reading of no row.
   const layouts = await rowLayouts(page, spec);
-  const bullets = await bulletBoxes(page);
+  const reading = await outlineGeometry(page);
+  const rows = reading.rows.filter((row) => !row.branch);
   expect(
-    bullets.map((bullet) => bullet.id),
-    `${where}: the bullets were read off other rows than the rows' layouts`
+    rows.map((row) => row.id),
+    `${where}: the geometry was read off other rows than the rows' layouts`
   ).toEqual(layouts.map((row) => row.id));
   let leaves = 0;
   let holders = 0;
-  for (const [at, row] of layouts.entries()) {
-    const bullet = bullets[at];
-    if (row.fold === null) {
+  for (const row of rows) {
+    if (!row.holds) {
       if (row.own) continue;
       leaves += 1;
-      const gap = row.wordsLeft - (bullet?.right ?? Number.NEGATIVE_INFINITY);
+      const gap = row.words.left - row.mark.right;
+      expect(gap, `${where}: ${row.id} mark-place-to-words-place gap`).toBeGreaterThanOrEqual(
+        ROW_PLACE_GAP - GEOMETRY_ROUNDING
+      );
+      expect(gap, `${where}: ${row.id} mark-place-to-words-place gap`).toBeLessThanOrEqual(
+        ROW_PLACE_GAP + GEOMETRY_ROUNDING
+      );
       expect(
-        gap,
-        `${where}: the words of ${row.id} start ${gap} px right of its bullet column`
-      ).toBeLessThanOrEqual(7);
+        Math.abs(row.firstText.left - row.wordsContentLeft),
+        `${where}: ${row.id} first text aligns with the words content edge`
+      ).toBeLessThanOrEqual(GEOMETRY_ROUNDING);
+      expect(row.firstText.right, `${where}: ${row.id} first text fits words`).toBeLessThanOrEqual(
+        row.wordsContentRight + GEOMETRY_ROUNDING
+      );
+      expect(row.mark.left, `${where}: ${row.id} mark stays on the page`).toBeGreaterThanOrEqual(0);
       continue;
     }
     holders += 1;
+    expect(row.button, `${where}: ${row.id} has a real fold target`).not.toBeNull();
+    if (row.button === null) throw new Error(`${row.id}: missing fold target`);
     expect(
-      bullet?.right ?? Number.POSITIVE_INFINITY,
-      `${where}: the fold control of ${row.id} ends at ${bullet?.right} px, over its words, which start at ${row.wordsLeft} px`
-    ).toBeLessThanOrEqual(row.wordsLeft);
+      row.button.right,
+      `${where}: the fold control of ${row.id} ends before its words`
+    ).toBeLessThanOrEqual(row.words.left);
     expect(
-      bullet?.left ?? Number.NEGATIVE_INFINITY,
-      `${where}: the fold control of ${row.id} reaches past the page's left edge, to ${bullet?.left} px`
+      row.button.left,
+      `${where}: the fold control of ${row.id} stays inside the page`
     ).toBeGreaterThanOrEqual(0);
   }
   expect(leaves, `${where} draws no row of a node that holds no other`).toBeGreaterThan(0);
@@ -1065,6 +1139,7 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
       );
       // No row makes the page scroll sideways at any of these widths.
       await assertPageFits(page);
+      expectOutlineGeometry(await outlineGeometry(page), width);
       if (width === PHONE.width) {
         await expectPhoneBulletGaps(page, specSlug, `the page at ${width} px`);
       }
@@ -1082,15 +1157,9 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
           message: `opening the first requirement at ${width} px draws no deeper branch's line`,
         })
         .toBeGreaterThan(0);
-      const { inset, step } = branchMoreIndent(width);
-      // The poll above waited until the opened branch drew its deeper lines, so this read walks
-      // at least one of them.
-      for (const line of await branchMoreIndents(page)) {
-        expect(
-          line.padding,
-          `a deeper branch's line at depth ${line.depth} is indented ${line.padding} px at ${width} px`
-        ).toBe(line.depth * step + inset);
-      }
+      const geometry = await outlineGeometry(page);
+      expect(geometry.rows.filter((row) => row.branch).length).toBeGreaterThan(0);
+      expectOutlineGeometry(geometry, width);
       // The count and its words are one line of words, the space between them drawn: below
       // 1280 px the line's button is a flex box (`styles.css`), and on a long issue the line
       // read "21more rows below".
@@ -1368,6 +1437,17 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
       level: String(Number(items[second]?.level) + 1),
       more: `1 ${CONTROL_LABELS.deeper_row}`,
     });
+    const geometry = await outlineGeometry(page);
+    const thread = geometry.rows.filter(
+      (row) => row.branch || [seeded.head, seeded.first, seeded.second].includes(row.id ?? "")
+    );
+    expect(thread.map(({ id, level, branch }) => ({ id, level, branch }))).toEqual([
+      { id: seeded.head, level: 1, branch: false },
+      { id: seeded.first, level: 2, branch: false },
+      { id: seeded.second, level: 3, branch: false },
+      { id: null, level: 4, branch: true },
+    ]);
+    expectOutlineGeometry({ ...geometry, rows: thread }, DESKTOP.width);
 
     await branchMoreRows(page).getByRole("button").click();
     await expect(
@@ -1382,6 +1462,18 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
       level: String(Number(opened[parent]?.level) + 1),
       more: null,
     });
+    const openedGeometry = await outlineGeometry(page);
+    const openedThread = openedGeometry.rows.filter((row) =>
+      [seeded.head, seeded.first, seeded.second, seeded.third].includes(row.id ?? "")
+    );
+    expect(openedThread.map(({ id, level }) => ({ id, level }))).toEqual([
+      { id: seeded.head, level: 1 },
+      { id: seeded.first, level: 2 },
+      { id: seeded.second, level: 3 },
+      { id: seeded.third, level: 4 },
+    ]);
+    expectOutlineGeometry({ ...openedGeometry, rows: openedThread }, DESKTOP.width);
+    await assertPageFits(page);
   });
 });
 
@@ -5474,6 +5566,92 @@ test("a held Conversation chord yields after the reader moves to a parent link t
         await expectStillOnBody(page, offsets, before, "the expired Conversation chord resumed");
       } finally {
         await releaseFrames(page);
+      }
+    }
+  );
+});
+
+// SLOW(>=2s): a nine-level stored reply chain is opened and measured at every boundary width.
+test("tree levels 6, 7 and 8 keep model depth while horizontal indent reaches its plateau @phone", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      const seeded = await seedReplyNesting();
+      const chain = [seeded.head, seeded.first, seeded.second, seeded.third];
+      for (let level = 5; level <= 9; level += 1) {
+        const parent = chain.at(-1);
+        if (parent === undefined) throw new Error("the indent fixture has no parent");
+        const comment = await createComment(
+          seeded.key,
+          { body: `Indent boundary level ${level}.`, reply_to: parent },
+          level % 2 === 0 ? { login: "alice" } : asPlanner
+        );
+        chain.push(comment.id);
+      }
+      return { ...seeded, chain };
+    },
+    async (page, seeded) => {
+      for (const width of [1440, ...ONE_LINE_WIDTHS]) {
+        await page.setViewportSize({ width, height: 900 });
+        const settling = watchApiRequests(page);
+        await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+        await expectIssuePageDrawn(page);
+        await expectLoadSettled(settling);
+        await expectOpeningLanded(page);
+        await unfoldEveryBranch(page);
+        const geometry = await outlineGeometry(page);
+        const thread = geometry.rows.filter((row) => seeded.chain.includes(row.id ?? ""));
+        expect(thread.map(({ id, level }) => ({ id, level }))).toEqual(
+          seeded.chain.map((id, index) => ({ id, level: index + 1 }))
+        );
+        expectOutlineGeometry({ ...geometry, rows: thread }, width);
+        for (const [index, id] of seeded.chain.entries()) {
+          expect(await parentOfRow(page, id), `${width} px: parent of level ${index + 1}`).toBe(
+            index === 0 ? null : seeded.chain[index - 1]
+          );
+        }
+        const boundaries = thread.filter((row) => row.level >= 6);
+        expect(boundaries.map((row) => row.level)).toEqual([6, 7, 8, 9]);
+        const indents = boundaries.map((row) => row.fold.left - row.grid.left);
+        expect(indents.map(Math.round), `${width} px: independent approved indent boundaries`).toEqual(
+          [140, 168, 168, 168]
+        );
+        expect(Math.abs((indents[1] ?? NaN) - (indents[0] ?? NaN) - 28)).toBeLessThanOrEqual(1);
+        expect(Math.abs((indents[2] ?? NaN) - (indents[1] ?? NaN))).toBeLessThanOrEqual(1);
+        expect(boundaries.some((row) => row.own), "the boundary fixture includes own-word insets").toBe(
+          true
+        );
+        expect(boundaries.some((row) => !row.own), "the boundary fixture includes plain words").toBe(
+          true
+        );
+        for (const row of boundaries) {
+          const fixedSlots = row.fold.width + ROW_PLACE_GAP + row.mark.width + ROW_PLACE_GAP;
+          expect(
+            Math.abs(row.words.left - row.grid.left - fixedSlots - (row.fold.left - row.grid.left)),
+            `${width} px: level ${row.level} words follow the fixed slots, not an extra indent`
+          ).toBeLessThanOrEqual(1);
+          expect(
+            Math.abs(row.firstText.left - row.wordsContentLeft),
+            `${width} px: level ${row.level} text follows its own-word content inset`
+          ).toBeLessThanOrEqual(1);
+          const ownInset = row.wordsContentLeft - row.words.left;
+          if (row.own) {
+            expect(ownInset, `${width} px: level ${row.level} has a separate own-word inset`).toBeGreaterThan(0);
+          } else {
+            expect(ownInset, `${width} px: level ${row.level} has no own-word inset`).toBe(0);
+          }
+        }
+        await assertPageFits(page);
+        const deepest = seeded.chain.at(-1);
+        if (deepest === undefined) throw new Error("the indent fixture has no deepest row");
+        await nodeRow(page, deepest).focus();
+        await expect(nodeRow(page, deepest)).toBeFocused();
+        await page.keyboard.press("ArrowLeft");
+        expect(await focusedNodeId(page), `${width} px: Left follows the real level-9 parent`).toBe(
+          seeded.chain.at(-2)
+        );
       }
     }
   );

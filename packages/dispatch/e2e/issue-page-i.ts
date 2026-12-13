@@ -196,29 +196,6 @@ export function placeInStage(
   }, SELECTORS);
 }
 
-/** The box of each visible row's bullet, in document order, as `issue-page-g.ts`'s `rowLayouts`
- *  reads the rows: the bullet's column on a node that holds no other, and its fold control on
- *  one that does. That reader gives the left of the bullet's dot, which stands where every
- *  bullet's does, and not the edges of the box it stands in. */
-export function bulletBoxes(
-  page: Page
-): Promise<{ readonly id: string; readonly left: number; readonly right: number }[]> {
-  return page.evaluate(
-    (selectors) =>
-      [...document.querySelectorAll(`${selectors.issuePage} ${selectors.nodeRow}`)]
-        .filter((row) => row.getClientRects().length > 0)
-        .map((row) => {
-          const box = row.querySelector(selectors.nodeBullet)?.getBoundingClientRect();
-          return {
-            id: row.getAttribute("data-node-id") ?? "",
-            left: box?.left ?? -1,
-            right: box?.right ?? -1,
-          };
-        }),
-    SELECTORS
-  );
-}
-
 /** Every item the tree draws, in order, with its `aria-level`: a node's row by its node's id,
  *  and the one line a branch below the drawn levels folds to by its text, which counts what it
  *  holds. */
@@ -244,24 +221,178 @@ export function drawnItems(
   );
 }
 
-/** Each deeper branch's one line: the `--row-depth` it is drawn at and its computed left
- *  padding, in pixels, which is its indent (`TreeRows.tsx`'s `BranchMore`). */
-export function branchMoreIndents(
-  page: Page
-): Promise<{ readonly depth: number; readonly padding: number }[]> {
-  return page.evaluate(
-    (selectors) =>
-      [...document.querySelectorAll(`${selectors.issuePage} ${selectors.branchMore}`)].map(
-        (line) => {
-          const style = getComputedStyle(line);
-          return {
-            depth: Number.parseFloat(style.getPropertyValue("--row-depth")),
-            padding: Number.parseFloat(style.paddingLeft),
-          };
-        }
+export interface OutlineRect {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface OutlineRowGeometry {
+  readonly id: string | null;
+  readonly branch: boolean;
+  readonly level: number;
+  readonly own: boolean;
+  readonly holds: boolean;
+  readonly frame: OutlineRect;
+  readonly grid: OutlineRect;
+  readonly fold: OutlineRect;
+  readonly mark: OutlineRect;
+  readonly words: OutlineRect;
+  readonly wordsContentLeft: number;
+  readonly wordsContentRight: number;
+  readonly firstText: OutlineRect;
+  readonly button: OutlineRect | null;
+  readonly buttonContentLeft: number | null;
+  readonly guides: readonly OutlineRect[];
+  readonly text: string;
+}
+
+export interface OutlineGeometry {
+  readonly width: number;
+  readonly coarsePointer: boolean;
+  readonly anyCoarsePointer: boolean;
+  readonly rows: readonly OutlineRowGeometry[];
+}
+
+/** One layout read keeps row identity, pointer media, allocated frames and text in the same frame. */
+export function outlineGeometry(page: Page): Promise<OutlineGeometry> {
+  return page.evaluate((selectors) => {
+    const rect = (element: Element | null, label: string): OutlineRect => {
+      if (element === null) throw new Error(`${label}: missing geometry`);
+      const box = element.getBoundingClientRect();
+      const value = {
+        left: box.left,
+        right: box.right,
+        top: box.top,
+        bottom: box.bottom,
+        width: box.width,
+        height: box.height,
+      };
+      if (
+        !Object.values(value).every(Number.isFinite) ||
+        box.width <= 0 ||
+        box.height <= 0
+      ) {
+        throw new Error(`${label}: empty or non-finite geometry`);
+      }
+      return value;
+    };
+    const number = (value: string, label: string) => {
+      const parsed = Number.parseFloat(value);
+      if (!Number.isFinite(parsed)) throw new Error(`${label}: non-finite ${value}`);
+      return parsed;
+    };
+    const rows = [
+      ...document.querySelectorAll(
+        `${selectors.issuePage} :is(${selectors.outlineRow}, ${selectors.branchMore})`
       ),
-    SELECTORS
-  );
+    ]
+      .filter((row) => row.getClientRects().length > 0)
+      .map((row): OutlineRowGeometry => {
+        const id = row.getAttribute("data-node-id");
+        const branch = row.matches(selectors.branchMore);
+        const label = id ?? "deeper branch";
+        const grids = row.querySelectorAll(":scope > .design-row");
+        if (grids.length !== 1) throw new Error(`${label}: expected one inner RowGrid`);
+        const grid = grids[0];
+        if (grid === undefined) throw new Error(`${label}: missing inner RowGrid`);
+        const fold = grid.querySelector(':scope > [data-row-part="fold"]');
+        const mark = grid.querySelector(':scope > [data-row-part="mark"]');
+        const words = grid.querySelector(':scope > [data-row-part="words"]');
+        const wordsBox = rect(words, `${label} words`);
+        if (words === null) throw new Error(`${label}: missing words place`);
+        const wordsStyle = getComputedStyle(words);
+        const button = branch ? words.querySelector("button") : fold?.querySelector("button");
+        if (branch && !button) throw new Error(`${label}: missing open button`);
+        const textRoot = branch
+          ? button
+          : words.querySelector("[data-node-first-line], [data-node-words]");
+        if (!textRoot) throw new Error(`${label}: missing node text`);
+        const walker = document.createTreeWalker(textRoot, NodeFilter.SHOW_TEXT);
+        let firstText: OutlineRect | null = null;
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          const text = node.textContent ?? "";
+          const start = text.search(/\S/u);
+          if (start < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, text.trimEnd().length);
+          const box = [...range.getClientRects()].find((one) => one.width > 0 && one.height > 0);
+          if (box === undefined) continue;
+          firstText = {
+            left: box.left,
+            right: box.right,
+            top: box.top,
+            bottom: box.bottom,
+            width: box.width,
+            height: box.height,
+          };
+          if (!Object.values(firstText).every(Number.isFinite)) {
+            throw new Error(`${label}: non-finite first text`);
+          }
+          break;
+        }
+        if (firstText === null) throw new Error(`${label}: no rendered first text`);
+        const level = Number(row.getAttribute("aria-level"));
+        if (!Number.isInteger(level) || level < 1) throw new Error(`${label}: missing tree level`);
+        const guides = [...grid.children]
+          .filter(
+            (child) =>
+              child.getAttribute("aria-hidden") === "true" &&
+              getComputedStyle(child).position === "absolute"
+          )
+          .map((guide) => {
+            const style = getComputedStyle(guide);
+            if (
+              style.visibility !== "visible" ||
+              Number(style.opacity) <= 0 ||
+              style.backgroundColor === "rgba(0, 0, 0, 0)"
+            ) {
+              throw new Error(`${label}: unpainted tree guide`);
+            }
+            return rect(guide, `${label} guide`);
+          });
+        return {
+          id,
+          branch,
+          level,
+          own: words.hasAttribute("data-node-own"),
+          holds: row.hasAttribute("aria-expanded"),
+          frame: rect(row, `${label} frame`),
+          grid: rect(grid, `${label} grid`),
+          fold: rect(fold, `${label} fold`),
+          mark: rect(mark, `${label} mark`),
+          words: wordsBox,
+          wordsContentLeft:
+            wordsBox.left +
+            number(wordsStyle.borderLeftWidth, label) +
+            number(wordsStyle.paddingLeft, label),
+          wordsContentRight:
+            wordsBox.right -
+            number(wordsStyle.borderRightWidth, label) -
+            number(wordsStyle.paddingRight, label),
+          firstText,
+          button: button ? rect(button, `${label} button`) : null,
+          buttonContentLeft: button
+            ? button.getBoundingClientRect().left +
+              number(getComputedStyle(button).borderLeftWidth, label) +
+              number(getComputedStyle(button).paddingLeft, label)
+            : null,
+          guides,
+          text: (textRoot.textContent ?? "").replace(/\s+/gu, " ").trim(),
+        };
+      });
+    if (rows.length === 0) throw new Error("the outline draws no geometry");
+    return {
+      width: innerWidth,
+      coarsePointer: matchMedia("(pointer: coarse)").matches,
+      anyCoarsePointer: matchMedia("(any-pointer: coarse)").matches,
+      rows,
+    };
+  }, SELECTORS);
 }
 
 /** The `data-enabled` of each line of the open Keys list (`ShortcutHelp.tsx`) whose keys are

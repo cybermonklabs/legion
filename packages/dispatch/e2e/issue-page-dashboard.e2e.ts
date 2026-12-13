@@ -73,7 +73,6 @@ import {
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
-import { PAGE_COLORS } from "../web/src/theme/classes";
 import { getComment, getIssue } from "./api";
 import {
   ASK_TODAY,
@@ -135,6 +134,7 @@ import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
+import { canonicalPaletteRgb, type PaletteScheme } from "./palette-paint";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -1095,29 +1095,21 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   });
 });
 
-/**
- * Reads the text, background and border colours of each element Dashboard draws, against the
- * values `PAGE_COLORS` resolves to on this page in the active scheme. Fully transparent
- * colours and elements with no box, such as options of a closed select, draw nothing.
- * Name any off-palette colour with its nearest item, element and first words.
- */
-function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
+/** Canonical sheet bytes, not this page's own variables, are the palette oracle. */
+function offPalette(page: Page, scheme: PaletteScheme): Promise<{ items: string[]; off: string[] }> {
   const region = issuePage(page).locator("[data-dashboard]");
-  return region.evaluate((root, tokens) => {
-    const probe = document.createElement("i");
-    root.append(probe);
-    const palette = new Set(
-      tokens.map((token) => {
-        probe.style.color = `var(--color-${token})`;
-        return getComputedStyle(probe).color;
-      })
-    );
-    probe.remove();
+  return region.evaluate((root, palette) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (context === null) throw new Error("Dashboard paint needs a 2D colour parser");
     const items = [...root.querySelectorAll('[data-testid^="dashboard-item-"]')];
     const off: string[] = [];
     for (const element of [root, ...root.querySelectorAll("*")]) {
       if (element.getClientRects().length === 0) continue;
       const style = getComputedStyle(element);
+      if (style.visibility !== "visible") continue;
       const words = (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
       const item = element.closest('[data-testid^="dashboard-item-"]');
       const colours = {
@@ -1129,21 +1121,32 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
         "left border": style.borderLeftColor,
       };
       for (const [what, value] of Object.entries(colours)) {
-        if (palette.has(value) || /^rgba\(\d+, \d+, \d+, 0\)$|\/ 0\)$/.test(value)) continue;
+        if (!CSS.supports("color", value)) throw new Error(`Unparseable Dashboard colour: ${value}`);
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = value;
+        context.fillRect(0, 0, 1, 1);
+        const rgba = context.getImageData(0, 0, 1, 1).data;
+        if (rgba[3] === 0) continue;
+        if (
+          rgba[3] === 255 &&
+          palette.some((colour) =>
+            colour.every((channel, index) => Math.abs(channel - (rgba[index] ?? -999)) <= 3)
+          )
+        ) continue;
         off.push(
           `${item?.getAttribute("data-testid") ?? "Dashboard"} <${element.localName}> "${words}": ${what} ${value}`
         );
       }
     }
     return { items: items.map((item) => item.getAttribute("data-testid") ?? ""), off };
-  }, Object.keys(PAGE_COLORS));
+  }, canonicalPaletteRgb(scheme));
 }
 
 // On the new page at 1440 px, with every item drawn,
-// Dashboard uses only page colours. First check that the controls are present:
+// Dashboard uses only sheet colours. First check that the controls are present:
 // the decision's heading, author, dot, time, state, statement link and actions; the ask's
 // options, descriptions and its split button - Answer, and the chevron whose menu holds Decline
-// to answer. On the old runtime these draw off the palette.
+// to answer.
 // SLOW(>=2s): the whole Dashboard seed, then one load of the bare address, one press of the
 // control under the first five, and in each scheme a read polled until its colours settle.
 test("Dashboard draws only the page's colours, in light and in dark", async ({ browser }) => {
@@ -1184,7 +1187,7 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       await expect
-        .poll(() => offPalette(page), {
+        .poll(() => offPalette(page, colorScheme), {
           message: `in ${colorScheme} Dashboard draws a colour off the page's palette`,
         })
         .toEqual({ items: read, off: [] });
