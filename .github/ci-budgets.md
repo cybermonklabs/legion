@@ -1,7 +1,7 @@
 # CI budgets, and the notes behind them
 
 The arithmetic every retried step and job of this repository's CI is budgeted by, and the derivations behind the budgets whose figures dispatch://INFRA-1545 set.
-These notes were moved out of `.github/workflows/ci.yaml` when that file neared GitHub's 500 KB cap; since main's #3675 the derivations and histories of each workflow's own jobs and steps are in `.github/ci-notes/<workflow>.md` (`.github/ci-notes/README.md` says how), the router's own notes - how it selects jobs, what it caches and which runner a job takes - among them in `.github/ci-notes/ci.md`.
+Per-workflow derivations are in `.github/ci-notes/<workflow>.md`, as `.github/ci-notes/README.md` describes; the router has no notes file.
 What stays here is what many files cite: the Retries note and the Budgets note, and the budgets whose arithmetic is derived once for several steps or jobs.
 Each step's and each job's own arithmetic stays on its line in the workflow file, where a reader judging that budget sees it.
 
@@ -47,7 +47,7 @@ The unpack after the download takes no network and stays bare, so an attempt the
 The index read carries `-o APT::Update::Error-Mode=any`, which makes a failed index read fail the command instead of warning and exiting 0:
 without it retry_fetch has nothing to retry.
 A bound is per attempt, so a step's `timeout-minutes` is a sum of them fitted within its job's limit, as the Budgets note of this note sets out.
-.github/workflows/ci-caches.yaml, which fills the families the Caches paragraph of .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs lists, carries the same rule at every download of its own.
+.github/workflows/ci-caches.yaml fills the families listed in .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners and .github/ci-notes/ci-caches.md#the-entries-that-are-no-go-family, and carries the same rule at every download of its own.
 Each surviving native `bun install --frozen-lockfile` step retries through `.github/scripts/ci-retry.sh` at 180 s per attempt.
 Two lanes prove all of it against the fault it answers, rather than by reading, the jobs of .github/workflows/ci-job-download-retry.yaml, which ci.yaml's one download-retry job calls:
 download-retry runs each of those sites — a curl of a release asset, install-omp's curl of its release archive through `retry_fetch` (a `mise install` until main's #4877), `bun add`, `bun install --frozen-lockfile`, `go mod download`, `bunx playwright install` and a `gh api` read
@@ -58,10 +58,10 @@ ci.yaml already calls close to as many unique reusable workflows as `.github/scr
 Their step-file declaration (target //.github/ci/jobs:download-retry_steps in .github/ci/jobs/BUILD.bazel) holds the retry loop, the fault proxy, the rig, the composite actions, the four Dockerfiles, and runtime inputs such as packages/envoy/go.mod.
 That declaration records what the jobs read; it does not admit the manual-only caller through Bazel graph reach.
 The job that proves a version is the one that builds with it.
-The lanes, 118.6 minutes at the 90th percentile of the successful runs of dispatch://INFRA-1545's pull request (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), run in a hand-started run alone, since R3 of dispatch://INFRA-4858/spec bars a pull-request job of 45 minutes or more:
+The lanes, 118.6 minutes at the 90th percentile of the successful runs of dispatch://INFRA-1545's pull request (.github/ci-notes/ci-job-download-retry.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run), run in a hand-started run alone, since R3 of dispatch://INFRA-4858/spec bars a pull-request job of 45 minutes or more:
 `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true` starts all four jobs, with ci.yaml and ci-job-download-retry.yaml as they stand at that ref, and off main its ci-ok reports as `ci-ok (dispatch)`.
 download_retry, download_retry_sites and download_retry_images are 'true' there and 'false' on every other run, whatever the change touches: a pull request, a merge group, ci.yaml's daily scheduled run (`schedule`), and a dispatch without that input, `every-job=true` and a dispatch of main or a tag among them
-(.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+(.github/ci-notes/ci-job-download-retry.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 download-retry took 116.5 minutes at the head of dispatch://INFRA-1545's pull request, and a queue that waited for its two hours would hold every group behind it that long.
 A change to a bound or a budget is proved against the fault by a hand-started run at its head, about two hours of it; at a pull request's head that run drives checks #0946ed09, #23856666 and #55bc6685 (dispatch://INFRA-1545, T7).
 The test is in those outputs rather than in the job's `if:` because an `if:` that declines a run leaves the job selected and skipped, and .github/scripts/ci-ok.sh fails a selected job whose result is not success, reading that skip as a disagreement between the filter and the `if:` the author must fix;
@@ -377,7 +377,7 @@ What this repository measured is a bracket around GitHub's own threshold rather 
 a run STARTED at 501,500 bytes (run 42710088044) and STARTED NOTHING at 525,100 (run 42739729814).
 So the gate sits below a size GitHub was seen to tolerate, deliberately, and the margin between 500,000 and 501,500 is not somewhere to spend.
 `ci.yaml` reached 500,593 bytes merged with main during dispatch://INFRA-1545 and took three of its own jobs red with it, which is why the background behind the budgets of that file and of the job workflows it calls lives in notes:
-`ci.yaml`'s priced sentences are in `.github/ci-notes/ci.md`, in the sections its `# why:` lines name, and a job workflow keeps a step's own priced sentence beside its key, where the reader of that step needs it, with the measurements, run ids and reasoning behind it in this note or in `.github/ci-notes/<workflow>.md`.
+The router keeps each step's priced sentence beside its key, with shared derivations in this note; a job workflow keeps the arithmetic beside its key and its measurements and reasoning in this note or `.github/ci-notes/<workflow>.md`.
 
 ## The tool-fallback job's budget, part by part
 

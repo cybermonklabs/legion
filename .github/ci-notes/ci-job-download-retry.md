@@ -6,6 +6,8 @@ jobs' rigs are and how they work is in `.github/ci-budgets.md`, "The download-re
 "The download-retry-images job's rig"; the second rig serves the download-retry-images,
 download-retry-images-apk and download-retry-images-worker jobs.
 
+## The four jobs that prove the retries run only in a hand-started run
+
 The proof lanes run only in a run of `.github/workflows/ci.yaml` started by hand with
 `download-retry=true`:
 
@@ -35,8 +37,66 @@ limits the entire workflow to the proof jobs.
 They use the workflow files at that ref and report ci-ok as `ci-ok (dispatch)` off main; no
 filter, label, merge group, scheduled run or dispatch without the enabling flag starts the proof.
 A hand-started run at a pull request's head drives that head's checks #0946ed09, #23856666 and
-#55bc6685 (dispatch://INFRA-1545, T7;
-`.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run`).
+#55bc6685 (dispatch://INFRA-1545, T7).
+
+The two lanes took 118.6 minutes at the 90th percentile over the 30 successful attempt-1 runs
+of the retry pull request through 2026-11-23 (run 44624765546).
+They run in no pull request, merge group or daily scheduled run: R3 of
+`dispatch://INFRA-4858/spec` bars a pull-request job of 45 minutes or more, and waiting for the
+proof in the merge queue would hold every group behind it for about two hours.
+
+The `changes` outputs `download_retry` and `download_retry_images` require
+`inputs.download-retry`; `download_retry_sites` also requires `inputs.download-retry-scope == 'all'`.
+Each boolean is the string `'true'` when its condition holds and `'false'` otherwise.
+`download_retry_scope` is `inputs.download-retry-scope || 'all'`.
+These outputs read neither `steps.select` nor any label.
+The enabling condition belongs in the outputs: gating the caller's `if:` alone would leave a
+selected job skipped, which `.github/scripts/ci-ok.sh` fails.
+A false output instead leaves the proof unselected, whose skip ci-ok accepts.
+`.github/scripts/ci-ok.jq#hand_run` keeps it off the list of work a pull request held back.
+When the enabling flag is true, ci-ok requires the caller's selected child jobs to succeed.
+
+`.github/scripts/ci-ok.test.sh` evaluates the four outputs, the caller's `if:` and all four child
+gates for each scope, main and branch dispatches, and `every-job`, with the planner's outputs
+all true and then all false.
+It also covers pull requests, merge groups, schedules, dispatches without the flag or with it
+false, and scope alone.
+Its negative controls let `download_retry` fall through to `steps.select`, drop the sites
+output's scope condition or its `images-main` exclusion, or misspell the enabling input.
+The harness also checks `hand_run` and ci-ok's selected and unselected verdicts.
+The scope string is not a boolean selection and does not enter ci-ok's verdict.
+
+## download_retry_sites: The retry loop, the fault, the rig and the composite actions whose downloads it proves
+
+This policy-only output covers the retry helper (`.github/scripts/ci-retry.sh`) and log guard (`.github/scripts/ci-log-guard.sh`),
+the fault proxy and rig (`.github/scripts/ci-fault-proxy.py` and
+`.github/scripts/download-retry-proof.sh`), the workflow's site steps, and the composite actions
+whose downloads the lane proves: `install-changie`, `install-omp`, `install-claude-code` and
+`setup-bun`, the last unfaulted beneath the others.
+It selects nothing from Bazel graph reach and is true only with `download-retry=true` and scope
+`all`.
+
+## download_retry_images: The four Dockerfiles whose network RUN lines carry the inline retry
+
+This policy-only output covers the image steps, proxy and rig, and the four Dockerfiles whose
+network RUN lines carry the inline retry: the worker (`packages/daemon/docker/worker.Dockerfile`),
+Envoy (`packages/envoy/docker/Dockerfile`), held-port (`packages/envoy/infra/host/heldportwrapper/Dockerfile`)
+and browser (`.github/docker/browser.Dockerfile`) images.
+It requires `download-retry=true`; `all` and `images` admit all three image jobs, while
+`images-main` admits only download-retry-images.
+It selects nothing from Bazel graph reach.
+
+## download_retry: Both lanes' policy outputs, on ci.yaml's one download-retry job
+
+The caller passes `download_retry_sites`, `download_retry_images` and `download_retry_scope`
+alongside `ci-ok-changes` to `.github/workflows/ci-job-download-retry.yaml`.
+`.github/scripts/ci_ok_classes.py#native_fallbacks` classifies it as policy-only, with no Bazel
+execution unit.
+Its step-file declaration is `//.github/ci/jobs:download-retry_steps`, a `job_steps_test`
+covering all four child jobs' actions, scripts, Dockerfiles, `packages/envoy/go.mod` and
+`scripts/daemon-contract-order.sh`.
+Both lanes share one caller and reusable workflow to stay within
+`.github/scripts/check-workflow-files.sh#CALL_LIMIT`.
 
 <a id="each-image-builds-budget-the-gates-price-for-that-build"></a>
 

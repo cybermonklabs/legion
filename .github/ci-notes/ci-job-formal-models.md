@@ -2,8 +2,7 @@
 
 The derivations behind the budgets of `.github/workflows/ci-job-formal-models.yaml`, which point
 into this file with `# why:` lines, as `.github/ci-notes/README.md` says. Each value's own
-arithmetic stays on its line in the workflow file. What the job runs and why is
-.github/ci-notes/ci.md#what-formal-models-runs.
+arithmetic stays on its line in the workflow file.
 
 ## The Lean toolchain step and its bound
 

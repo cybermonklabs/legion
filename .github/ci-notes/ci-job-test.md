@@ -9,14 +9,13 @@ on its line in the workflow file.
 `.github/workflows/ci-job-test.yaml` holds the steps of the `.github/workflows/ci.yaml#test` and `.github/workflows/ci.yaml#tooling-checks` jobs.
 ci.yaml's job of each id calls this workflow and passes its own id as `job`, and the job of this workflow named for it runs while the other is skipped.
 Each caller keeps `needs: changes` and the whole `if:` that decides whether its job runs, so the called workflow's `if:` only picks which of the two that is.
-The two share a file because ci.yaml already calls as many reusable workflows as .github/scripts/check-workflow-files.sh allows it (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+The two share a file to stay within `.github/scripts/check-workflow-files.sh#CALL_LIMIT`.
 
 `ci-job-test.yaml` keeps these steps out of `ci.yaml` so `ci.yaml` stays within its size cap.
 On pull requests, a workflow edit requests its configured populations whole before measured
 placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 An edit of ci.yaml requests every eligible configured population before that placement.
-Merge groups request the full required eligible population; native fallbacks run whole
-(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+Merge groups request the full required eligible population; native fallbacks run whole.
 
 The two are the halves of what was one job, and no step of either reads the event or a label:
 `tooling-checks` is a Bazel-selected job whose `tooling-checks/tooling-checks` unit runs its
@@ -114,7 +113,7 @@ workflow-expressions.test.sh queued after them, and the selector and cache harne
 bazel/coverage-list.test.sh, and bazel/cache-fill.test.sh) after setup-bazel.
 ci-ok.test.sh, queued before setup-go, holds ci.yaml's fault-lane outputs and the four job gates
 of ci-job-download-retry.yaml beside ci-ok's verdict
-(.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+(.github/ci-notes/ci-job-download-retry.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 
 ## The live proofs' libraries step
 
