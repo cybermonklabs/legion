@@ -107,8 +107,9 @@ go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directo
 the GOCACHE of that step's env), go-envoy-darwin-vet-trimpath (envoy-go-build's lookup of it,
 which downloads nothing, since no step of that job reads it yet;
 .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-trimpath-fill-builds),
-go-textcheck-trimpath (text-checks' textcheck_claims_walk_test and textcheck_go_list_test of the
-daemon module, which build under the wrapper's -trimpath in the job's build cache;
+go-textcheck-trimpath (text-checks' four job-cache readers, the daemon's two textcheck targets,
+Envoy's api_source_guards_test and the move tool's carry_test, which build under the wrapper's
+-trimpath in the job's build cache;
 .github/ci-notes/ci-caches.md#what-the-go-textcheck-trimpath-fill-builds) and
 go-envoy-infra (envoy-infra-build and envoy-infra-go, and the build job of
 release-envoy-infra.yaml).
@@ -666,15 +667,17 @@ Each push fills it again from its newest entry (.github/ci-notes/ci-caches.md#wh
 
 ## What the go-textcheck-trimpath fill builds
 
-go-textcheck-trimpath holds what text-checks' two daemon textcheck targets, `//packages/daemon/internal/textcheck:textcheck_claims_walk_test` and `:textcheck_go_list_test`, compile in Go's build cache: the export data that their packages.Load of the daemon module and their `go list -deps ./cmd/legion` compile, under `-trimpath`.
-The two targets are with_tools_tests with the declared go and module closure, and their env sets `LEGION_GO_BUILD_CACHE=job`.
+go-textcheck-trimpath holds what text-checks' four job-cache readers compile in Go's build cache, under `-trimpath`: the export data that the daemon's `//packages/daemon/internal/textcheck:textcheck_claims_walk_test` and `:textcheck_go_list_test` compile in their packages.Load of the daemon module and their `go list -deps ./cmd/legion`, what `//packages/envoy/internal/dispatch/api:api_source_guards_test` compiles in its `go list -deps -export ./cmd/dispatch`, and what `//tools/moves/internal/carry:carry_test` compiles in the go commands it starts.
+The four targets are with_tools_tests with the declared go and module closure, and their env sets `LEGION_GO_BUILD_CACHE=job`.
 So the wrapper keeps the job's GOCACHE, which `.bazelrc` passes in (`test:ci --test_env=GOCACHE`), and adds `-trimpath -count=1` to GOFLAGS, while their module cache stays the test's own, under TEST_TMPDIR.
 Both the fill and the reader build under `-trimpath` because of that module cache: [What the go-envoy-darwin-vet-trimpath fill builds](#what-the-go-envoy-darwin-vet-trimpath-fill-builds) says how it keys a module package by its module path and version rather than its directory, what was measured, and why a fill made one way serves only a reader made the same way.
-On an empty build cache of their own, the claims walk took 476.6 s and the go list target 390.9 s in text-checks (run 48892836948), against 370.4 s and 240.8 s when they read the go-daemon entry the job restores (run 48873300857); the job passed inside its limit.
+A go command that sets GOFLAGS itself, as carry_test's goextract trees do, does not get `-trimpath`, and what it compiles in a temporary module is keyed by that module's directory, so the entry serves it only where its inputs repeat.
+On an empty build cache of their own, in text-checks (run 49062613982), the claims walk took 572.0 s, the go list target 430.6 s, api_source_guards_test 396.6 s and carry_test 439.4 s.
+On `main` (run 49077581312), where all four were native targets that read the go-daemon entry the job restores, they took 308.8 s, 81.0 s, 211.9 s and 215.0 s.
 
 The textcheck-trimpath job fills it on ubuntu-24.04-arm, text-checks' runner, with text-checks' Go (packages/envoy/go.mod), on every push to main (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 It restores the family's newest entry into `~/.cache/go-build` and marks it unused, then sets Bazel up with no remote cache and with `export-go-env`, which exports that directory as GOCACHE.
-It runs `bazel test --config=ci` of the two targets alone, with text-checks' flags from .github/ci/configurations.json, so each go command they start is the one text-checks runs, and the entry holds only what they compile.
+It runs `bazel test --config=ci` of the four targets alone, with text-checks' flags from .github/ci/configurations.json, so each go command they start is the one text-checks runs, and the entry holds only what they compile.
 Then it deletes what that run did not use and saves `~/.cache/go-build` alone under the readers' key and the commit; refill-superseded deletes the entry it replaced.
 It saves no module cache, since the targets read the declared closure into the wrapper's own.
 The targets are `external` (they are `no-sandbox` and `requires-network`), so Bazel runs them on every fill; a test that fails ends the job before its save and leaves the last entry in place.
@@ -682,7 +685,7 @@ The targets are `external` (they are `no-sandbox` and `requires-network`), so Ba
 text-checks restores the family into `~/.cache/go-build` after its go-daemon restore, so every other host-go target of that job keeps the job's build cache, with go-daemon's objects in it (.github/ci-notes/ci-job-text-checks.md#which-go-caches-the-job-restores-and-for-which-targets).
 The `-trimpath` objects share no key with go-daemon's, so neither entry serves the other's reader.
 The entry's size is not measured: the first fill on main prints what it keeps in its `go-cache-working-set.sh end` line, and its save logs the archive's size.
-Until then, text-checks' runs find no entry, and the two targets compile on an empty cache within the job's limit, as in run 48892836948.
+Until then, text-checks' runs find no entry, and the four targets compile on an empty cache, which does not reliably fit the job's 15 minutes (.github/ci-notes/ci-job-text-checks.md#which-go-caches-the-job-restores-and-for-which-targets).
 
 ## Why the fills delete the module zips
 

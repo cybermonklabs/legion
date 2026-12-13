@@ -81,7 +81,7 @@ go_test(
 # with_tools_test) makes go's only module source, with a module cache of the test's own.
 # LEGION_GO_BUILD_CACHE=job keeps the job's build cache (GOCACHE) and builds under -trimpath:
 # text-checks restores there go-textcheck-trimpath, which ci-caches.yaml fills by running this
-# target and textcheck_claims_walk_test, so the load compiles only what changed.
+# target among the others that read it, so the load compiles only what changed.
 # Its data is the rest of what that go list reads, so a change to it reaches the target: the
 # daemon and envoy trees, since go.work names every module. daily-compare: the scheduled run on
 # main compares its cached and fresh results (bazel-cache daily), as it does

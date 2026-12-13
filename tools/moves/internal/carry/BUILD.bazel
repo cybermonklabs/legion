@@ -39,15 +39,21 @@ go_test(
     ],
     embed = [":carry"],
     # The host go follows the command's linked embed inputs in the runfiles tree.
-    env = {"GODEBUG": "embedfollowsymlinks=1"},  # keep
+    # LEGION_GO_BUILD_CACHE=job keeps the job's build cache (GOCACHE) and builds under -trimpath:
+    # text-checks restores there go-textcheck-trimpath, which ci-caches.yaml fills by running this
+    # target among the others that read it, so its go commands compile only what changed.
+    env = {
+        "GODEBUG": "embedfollowsymlinks=1",
+        "LEGION_GO_BUILD_CACHE": "job",
+    },  # keep
     # Its goextract tests run the host go in temporary modules (go build and go vet of each tree
     # the carry writes, and go list -export of the standard library), which write the build cache
     # that GOCACHE names: outside the sandbox, which mounts the runner's HOME read-only (.bazelrc).
     # Its TypeScript test starts a bridge in Bun, which installs the bridge's TypeScript with
     # `bun install --frozen-lockfile`. As a with_tools_test, the declared go reads the declared
-    # module closure, with module and build caches of the test's own, and the bridge installs from
-    # the declared carry_typescript cache, with no registry. daily-compare: the scheduled run on
-    # main compares its cached and fresh results (bazel-cache daily).
+    # module closure, with a module cache of the test's own, and the bridge installs from the
+    # declared carry_typescript cache, with no registry. daily-compare: the scheduled run on main
+    # compares its cached and fresh results (bazel-cache daily).
     tags = [
         "daily-compare",
         "no-sandbox",

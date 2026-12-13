@@ -115,14 +115,14 @@ jobs:
           KEY: ${{ steps.go-daemon.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-daemon-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-textcheck-trimpath: what text-checks' two daemon textcheck targets compile under the
-  # wrapper's -trimpath, on text-checks' runner, in the build cache alone.
+  # go-textcheck-trimpath: what text-checks' four job-cache readers compile under the wrapper's
+  # -trimpath, on text-checks' runner, in the build cache alone.
   # why: .github/ci-notes/ci-caches.md#what-the-go-textcheck-trimpath-fill-builds
   textcheck-trimpath:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
-    # Cold under the wrapper in text-checks (run 48892836948), the claims walk took 476.6 s and the
-    # go list target 390.9 s; 30 is nearly four times the longer.
+    # Cold under the wrapper in text-checks (run 49062613982), the longest of the four, the claims
+    # walk, took 572.0 s; 30 is about three times that.
     timeout-minutes: 30
     outputs:
       go-textcheck-trimpath-arm64: ${{ steps.saved.outputs.go-textcheck-trimpath-arm64 }}
@@ -154,13 +154,15 @@ jobs:
         with:
           export-go-env: 'true'
 
-      - name: Run text-checks' two daemon textcheck targets
+      - name: Run text-checks' four job-cache readers
         run: |
           flags=$(jq -er '.configurations[] | select(.name == "text-checks") | .flags[]' .github/ci/configurations.json)
           # shellcheck disable=SC2086 # one flag per word, none with a space
           bazel test --config=ci $flags \
             //packages/daemon/internal/textcheck:textcheck_claims_walk_test \
-            //packages/daemon/internal/textcheck:textcheck_go_list_test
+            //packages/daemon/internal/textcheck:textcheck_go_list_test \
+            //packages/envoy/internal/dispatch/api:api_source_guards_test \
+            //tools/moves/internal/carry:carry_test
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-textcheck-trimpath-working-set"

@@ -47,8 +47,8 @@ name: CI job text-checks
 # setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and reads
 # and writes the remote cache, and setup-go caches nothing
 # (`cache: false`), as in every job of ci.yaml. The host go of the unit's no-sandbox tests reads
-# go-daemon, and the daemon's two textcheck targets go-textcheck-trimpath, each restored in a step
-# of its own below.
+# go-daemon, and its four job-cache readers go-textcheck-trimpath, each restored in a step of its
+# own below.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -126,8 +126,8 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # go-textcheck-trimpath, into the same build cache: what textcheck_claims_walk_test and
-      # textcheck_go_list_test compile under -trimpath, since they set LEGION_GO_BUILD_CACHE=job.
+      # go-textcheck-trimpath, into the same build cache: what the four targets that set
+      # LEGION_GO_BUILD_CACHE=job compile under -trimpath.
       # why: .github/ci-notes/ci-job-text-checks.md#which-go-caches-the-job-restores-and-for-which-targets
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

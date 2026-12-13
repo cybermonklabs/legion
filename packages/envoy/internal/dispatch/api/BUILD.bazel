@@ -2222,9 +2222,12 @@ go_test_part(
 # here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
 # api_test parts. The lock-order guard runs `go list -deps -export ./cmd/dispatch` in the
 # checkout's packages/envoy in workspace mode; as a with_tools_test, the declared go reads the
-# declared module closure, with module and build caches of the test's own. It writes api_test's
-# tags whole, with daily-compare, which a part never inherits: the scheduled run on main compares
-# its cached and fresh results (bazel-cache daily).
+# declared module closure, with a module cache of the test's own. LEGION_GO_BUILD_CACHE=job keeps
+# the job's build cache (GOCACHE) and builds under -trimpath: text-checks restores there
+# go-textcheck-trimpath, which ci-caches.yaml fills by running this target among the others that
+# read it, so the export compiles only what changed. It writes api_test's tags whole, with
+# daily-compare, which a part never inherits: the scheduled run on main compares its cached and
+# fresh results (bazel-cache daily).
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2265,6 +2268,7 @@ go_test_part(
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],
+    env = {"LEGION_GO_BUILD_CACHE": "job"},
     tags = [
         "daily-compare",
         "no-sandbox",
