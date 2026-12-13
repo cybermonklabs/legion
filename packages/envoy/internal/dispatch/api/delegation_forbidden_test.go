@@ -160,10 +160,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 								delegationUnchanged(t, rig, before, test.name)
 							}
 							control := rig.send(t, operation.method, operation.path, operation.body, key)
-							requireDelegationStatus(t, "same-project text-only keyed control", control, positive.Code)
-							if !replayed(control) || control.Body.String() != positive.Body.String() {
-								t.Fatalf("allowed retry did not replay its original actor: %d %s", control.Code, control.Body.String())
-							}
+							requireDelegationReplay(t, "same-project text-only keyed control", positive, control)
 						})
 					}
 				})

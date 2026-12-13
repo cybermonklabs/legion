@@ -51,10 +51,7 @@ func TestDelegationReplayIsolation(t *testing.T) {
 			firstID := rig.requireRecordedOperation(t, operation, first)
 			beforeRetry := delegationEffectSnapshot(t, rig)
 			retry := rig.send(t, http.MethodPost, path, body, key)
-			requireDelegationStatus(t, "same delegation retry", retry, http.StatusCreated)
-			if !replayed(retry) || retry.Body.String() != first.Body.String() {
-				t.Fatalf("same-delegation retry = %d %s, replay=%v; want original response", retry.Code, retry.Body.String(), replayed(retry))
-			}
+			requireDelegationReplay(t, "same-delegation retry", first, retry)
 			delegationUnchanged(t, rig, beforeRetry, "same-delegation retry")
 
 			second := other.send(t, http.MethodPost, path, body, key)

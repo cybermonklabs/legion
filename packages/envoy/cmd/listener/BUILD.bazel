@@ -143,6 +143,8 @@ go_test(
         "cut_rewatch_test.go",
         "daemon_caller_test.go",
         "daemon_notice_handoff_test.go",
+        "delegation_rig_test.go",
+        "delegation_test.go",
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",
         "delivery_unplaceable_test.go",

@@ -84,10 +84,12 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 					t.Fatalf("recorded actor retained request-only facts: %+v", author)
 				}
 
+				// Keyless: the ordinary keyed layer keeps a refusal under its key, which is not the
+				// attribution effect this probe excludes.
 				before := delegationEffectSnapshot(t, rig)
 				refused := rig.send(t, http.MethodPost, operation.path, map[string]any{
 					"body": "A body cannot select another subject.", "actor": map[string]any{"kind": "session", "id": other.subject},
-				}, "mismatching-body-actor")
+				}, "")
 				if refused.Code != http.StatusForbidden || gateRefusalOf(refused).Code != "ACTOR_SESSION_MISMATCH" {
 					t.Fatalf("another body writer = %d %s; want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
 				}

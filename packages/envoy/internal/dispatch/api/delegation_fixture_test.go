@@ -175,6 +175,23 @@ func requireDelegationRefusal(t *testing.T, what string, response *httptest.Resp
 	}
 }
 
+// A keyed replay answers the resource as it now stands (TestAReplayKeepsTheFirstAnswersShape),
+// so the record's id and recorded actor, not the bytes, show which write it replayed.
+func requireDelegationReplay(t *testing.T, what string, first, again *httptest.ResponseRecorder) {
+	t.Helper()
+	var original, replay struct {
+		ID     string      `json:"id"`
+		Author model.Actor `json:"author"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &original); err != nil || original.ID == "" {
+		t.Fatalf("%s: the first answer names no record: %v %s", what, err, first.Body.String())
+	}
+	if err := json.Unmarshal(again.Body.Bytes(), &replay); err != nil || again.Code != first.Code || !replayed(again) ||
+		replay.ID != original.ID || !reflect.DeepEqual(replay.Author, original.Author) {
+		t.Fatalf("%s = %d %s (replayed %v); want record %s replayed with its original actor", what, again.Code, again.Body.String(), replayed(again), original.ID)
+	}
+}
+
 func (rig *delegationAPIRig) requireActor(t *testing.T, what string, actor model.Actor) {
 	t.Helper()
 	if actor.Kind != "session" || actor.ID != rig.subject || !actor.Proven || actor.Project == nil || *actor.Project != "ACME" ||
