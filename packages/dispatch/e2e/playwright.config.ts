@@ -7,7 +7,6 @@ import {
   askCardPicturesProject,
   askCardPicturesVariable,
   busSpecPattern,
-  clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
   detailsAckFileOnCommandLine,
@@ -17,6 +16,8 @@ import {
   stubProjectNames,
   stubSpecs,
   tagged,
+  timingFileWithoutProject,
+  viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -81,13 +82,22 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-// Fails at load when a wall-clock spec is filtered with no project, printing the `--workers=1`
-// command because `-alone` projects are non-default (e2e/README.md, "The Playwright configuration").
-const clockFile = clockFileOnCommandLine(process.argv);
-if (clockFile !== undefined) {
+// Fails at load when a timing file lacks its project, printing the explicit one-worker command
+// for that non-default project, the one its kind names (e2e/README.md, "The Playwright
+// configuration").
+const timingFile = timingFileWithoutProject(process.argv);
+if (timingFile !== undefined) {
+  const { file, kind } = timingFile;
+  if (kind === "view-switch") {
+    throw new Error(
+      `bun run e2e -- --project=chromium-view-ack-timing ${file} --workers=1\n` +
+        "\nView-switch timings run only in chromium-view-ack-timing, a non-default project " +
+        "outside CI and bun run e2e:clock. Select it explicitly with --project=<name>."
+    );
+  }
   throw new Error(
-    `bun run e2e -- --project=chromium-alone ${clockFile} --workers=1\n` +
-      `\nThat is how ${clockFile} is run, and this command named no project. The wall-clock ` +
+    `bun run e2e -- --project=chromium-alone ${file} --workers=1\n` +
+      `\nThat is how ${file} is run, and this command named no project. The wall-clock ` +
       `projects - ${clockProjectNames.join(", ")} - are out of the default selection, because ` +
       "their rows are read from the wall clock and need the machine to themselves, so no run " +
       "that names no project holds a row of that file, whatever Playwright then does with the " +
@@ -165,6 +175,7 @@ const defaultSpecIgnores = [
   multiprocessSpecs,
   clockSpecPattern,
   detailsAckSpecPattern,
+  viewAckTimingSpecPattern,
   busSpecPattern,
   visualSpecs,
   picturesSpecs,
@@ -309,6 +320,20 @@ const detailsAckProjects = [
     testMatch: detailsAckSpecPattern,
     // A trace snapshots the page on its main thread around each action and `expect`, inside the
     // press the row times.
+    use: { ...devices["Desktop Chrome"], trace: "off" },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/** Non-default view-switch timing project, outside CI and `bun run e2e:clock`, one row at a
+ * time with no retry (e2e/README.md, "The Playwright configuration"). */
+const viewAckTimingProjects = [
+  {
+    name: "chromium-view-ack-timing",
+    default: false,
+    testMatch: viewAckTimingSpecPattern,
+    // Trace snapshots serialize the DOM on the page's main thread around actions and expects.
     use: { ...devices["Desktop Chrome"], trace: "off" },
     workers: 1,
     retries: 0,
@@ -510,6 +535,7 @@ export default defineConfig({
           ...parallelProjects,
           ...aloneProjects,
           ...detailsAckProjects,
+          ...viewAckTimingProjects,
           ...busProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").

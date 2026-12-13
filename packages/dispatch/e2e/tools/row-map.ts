@@ -21,8 +21,9 @@
  *    `e2e/stub/moved-row-notes.ts`. The `@stack stub` text in its file says why it may be stubbed.
  *  - **A row that stayed** carries its file's `@stack real` text, which says what server
  *    behaviour its rows need.
- *  - **A row that left the pull-request lane** is a row with no `@pr` tag. It runs on the full
- *    lane, which the merge queue and the nightly run, so it still gates `main`.
+ *  - **A row that left the pull-request lane** is a row with no `@pr` tag. Except for the
+ *    manual-only Details press and view-switch timing rows, it runs on the full lane, which the
+ *    merge queue and the nightly run, so it still gates `main`.
  *
  *  `--search` also reads each moved row's recording for the literals its assertions name and
  *  prints the hits, which is k2's negative control made mechanical: a row whose asserted text is
@@ -39,6 +40,7 @@ import {
   outOfDefaultProjectNames,
   rowsOfListing,
   stubProjectNames,
+  viewAckTimingProjectNames,
 } from "../configurations";
 import { movedRowNotes, newInTheStubbedLayer, unchangedByTheMove } from "../stub/moved-row-notes";
 import {
@@ -70,12 +72,9 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names every project out of the default selection (`outOfDefaultProjectNames`,
-// e2e/configurations.ts), in one listing: the wall-clock projects, the Details press timing
-// project and the bus project. They carry `default: false`, the three wall-clock ones since
-// dispatch://INFRA-1280, so a listing that names no project holds none of the 53 clock rows in
-// five files, including `inbox-dismissed-timing.e2e.ts`, no row of
-// `issue-page-details-ack.e2e.ts` and no row of `answer-parties.bus.e2e.ts`. With only the default
+// A listing that names no project omits non-default rows, so the second listing names
+// `outOfDefaultProjectNames` to include the clock, Details, view timing and bus projects.
+// With only the default
 // listing, this tool originally refused with "the listing names no real-stack row in them:
 // heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
 // Neither listing names a process count, so both run
@@ -203,8 +202,11 @@ if (unused.length > 0) {
   );
 }
 const handRunFiles = new Set(realFiles);
+const handRunProjects = [...detailsAckProjectNames, ...viewAckTimingProjectNames];
 for (const row of real) {
-  if (!detailsAckProjectNames.includes(row.project)) handRunFiles.delete(row.file);
+  if (!handRunProjects.includes(row.project)) {
+    handRunFiles.delete(row.file);
+  }
 }
 const realLines = realFiles.map((file) => [
   `\`e2e/${file}\``,
@@ -247,10 +249,11 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 
 ## The rows that stayed, and the server behaviour they depend on
 
-One line per file, with the text of its \`@stack real\` declaration. The Details press timing
-measurement is marked hand-run in its line and does not run in CI. Every other row of these files
-that the last table does not name runs on the full lane alone: at the merge queue, which gates
-\`main\`, and on the nightly. What such a row loses is feedback on the pull request itself.
+One line per file, with the text of its \`@stack real\` declaration.
+The Details press and view-switch timing measurements are marked hand-run in their lines; no CI job runs them.
+Every other row of these files that the last table does not name runs on the full lane alone:
+at the merge queue, which gates \`main\`, and on the nightly.
+What such a row loses is feedback on the pull request itself.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}
 `;

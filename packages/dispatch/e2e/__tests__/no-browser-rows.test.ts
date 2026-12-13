@@ -26,10 +26,8 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // build B of its own, which this one does; and only DISPATCH_E2E_SIGNIN=oidc with
 // DISPATCH_E2E_PROCESSES=2 lists that sign-in spec, whose servers sign people in through the dev
 // OIDC issuer alone (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40).
-// The fourth names every project out of the default selection (`outOfDefaultProjectNames`,
-// e2e/configurations.ts): the three wall-clock projects, the Details press timing project and the
-// bus project, which carry `default: false`. A listing that names no project holds none of their
-// rows, so only this listing adds them to the union below.
+// A listing that names no project omits the non-default clock, Details, view timing and bus rows,
+// so the fourth listing names `outOfDefaultProjectNames` to include them in the union below.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN and
 // DISPATCH_E2E_WEB_DIST_B and never the ambient ones, so this file reads the same suite wherever it
