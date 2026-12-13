@@ -1,7 +1,10 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { deletePendingEdits, openPendingEdits } from "@legion/proof-editor/transport";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -19,9 +22,16 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { ArtifactText } from "../../api/types";
+import type { ArtifactText, Ask, AskRead } from "../../api/types";
+import { getAskThread } from "../ask-body/ask-writes";
+import { useAskThreadRead } from "../inbox/useAskThreadRead";
+import { MarginProvider } from "../margin/margin-context";
+import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { ProofDocument } from "./ProofDocument";
+import { DocumentRuntime } from "./runtime";
 import { compiledSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -592,6 +602,128 @@ test("an editor that fails to load after sync is reported the same way, and late
     expect(within(view.container).getByRole("alert")).toHaveTextContent("editor chunk missing");
   } finally {
     view.unmount();
+  }
+});
+
+/** A margin card's thread as the card reads it (`useAskThreadRead`, through the client's own read
+ *  of the ask), with each reply's body once it is read. */
+function MarginThread({ ask }: { ask: Ask }): ReactNode {
+  const thread = useAskThreadRead({ ask, getAskThread });
+  return (
+    <output aria-label={ask.id}>
+      {thread.data?.replies?.map((reply) => reply.body).join(" | ") ?? "unread"}
+    </output>
+  );
+}
+
+/** `ask` as its single read answers it (`GET /api/v1/asks/{id}`), with a reply of each of
+ *  `replies`' bodies. */
+function askRead(ask: Ask, replies: readonly string[]): AskRead {
+  return {
+    answers: [],
+    ask,
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: replies.map((body, index) => ({
+      ...comment,
+      anchor: null,
+      ask_id: ask.id,
+      body,
+      id: `${ask.id}-reply-${index}`,
+    })),
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
+}
+
+// The document view pauses the page's reads until the first wave of its link titles has mounted,
+// which takes an editor, which takes the connection's first sync. A connection that goes offline
+// before that sync may never bring one, while Dispatch's HTTP still answers: the margin's open-ask
+// card reads its thread in the page's reads all the same, and so does an event's refresh of it
+// while the provider tries the socket again.
+test("a connection that goes offline before its first sync lets the margin's reads and their refreshes go", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const client = createQueryClient();
+  const card: Ask = { ...anchoredAsk, id: "ask-card" };
+  const cardRead = "/api/v1/asks/ask-card";
+  let replies = ["First reply on the card."];
+  const reads = spyOn(api, "getReferenceReads").mockImplementation(
+    async (paths) =>
+      ({
+        items: paths.map((read) => {
+          if (read !== cardRead) {
+            throw new Error(`the page read ${read}, which this row does not answer`);
+          }
+          return { body: askRead(card, replies), read, status: 200 };
+        }),
+        limit: paths.length,
+        offset: 0,
+        total: paths.length,
+      }) as never
+  );
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider value={fake.runtime}>
+          <PageReadTogether page="/issues/CORE-1/spec">
+            <MarginProvider>
+              <ProofDocument
+                artifact={artifact}
+                highlight={undefined}
+                isClosed={false}
+                onVersionChange={() => {}}
+                owner={{ key: "CORE-1", kind: "issue" }}
+                showDiff={false}
+                user={{ event_head: "0", kind: "user", login: "alice" }}
+              />
+              <MarginReadTogether gathered>
+                <MarginThread ask={card} />
+              </MarginReadTogether>
+            </MarginProvider>
+          </PageReadTogether>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(fake.connections).toHaveLength(1));
+    act(() => fake.status("connecting"));
+    await waitFor(() =>
+      expect(client.getQueryState(["ask-thread", card.id])?.fetchStatus).toBe("fetching")
+    );
+    // One task after the page's reads could have flushed, which is not a wait for a fact: while
+    // the connection may still sync, the document's pause holds the card's read.
+    await act(async () => {
+      const turn = Promise.withResolvers<void>();
+      setTimeout(turn.resolve, 0);
+      await turn.promise;
+    });
+    expect(reads).not.toHaveBeenCalled();
+
+    act(() => fake.status("offline"));
+    await waitFor(() => expect(reads.mock.calls).toEqual([[[cardRead]]]));
+    await waitFor(() =>
+      expect(view.getByLabelText(card.id).textContent).toBe("First reply on the card.")
+    );
+
+    act(() => fake.status("connecting"));
+    replies = [...replies, "Second reply on the card."];
+    act(() => {
+      void client.invalidateQueries({ exact: true, queryKey: ["ask-thread", card.id] });
+    });
+    await waitFor(() =>
+      expect(view.getByLabelText(card.id).textContent).toBe(
+        "First reply on the card. | Second reply on the card."
+      )
+    );
+    expect(reads.mock.calls).toEqual([[[cardRead]], [[cardRead]]]);
+  } finally {
+    view.unmount();
+    client.clear();
+    reads.mockRestore();
   }
 });
 

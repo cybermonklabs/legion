@@ -426,6 +426,10 @@ export function ProofDocument({
   // the document it is about.
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
+  // Whether the connection went offline before its first sync. Its editor may then never come, so
+  // the page's reads stop waiting for this document's first wave (`ReadTogether`), and the
+  // provider's reconnect tries, which report `connecting` again, do not hold them again.
+  const [offlineBeforeSync, setOfflineBeforeSync] = useState(false);
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   /** Why the closed document's last Comment opened no composer, for the reader. */
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
@@ -895,6 +899,7 @@ export function ProofDocument({
     setPending(undefined);
     setLoadError(undefined);
     setAdmission(undefined);
+    setOfflineBeforeSync(false);
     schemaReadOnlyRef.current = false;
     setSchemaReadOnly(false);
     // A transport or editor chunk that fails while online (after `DeploymentResilience` has
@@ -1100,6 +1105,7 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          let synced = false;
           const connection = connect(artifact.id, {
             schemaCreatable: compiledSchemaCreatable,
             schemaVersion: compiledBlockSchema.version,
@@ -1130,6 +1136,9 @@ export function ProofDocument({
               if (!failed) {
                 setConnection(status);
               }
+              if (status === "offline" && !synced) {
+                setOfflineBeforeSync(true);
+              }
             },
             onPending: (state) => {
               if (mounted) {
@@ -1138,6 +1147,7 @@ export function ProofDocument({
               }
             },
             onSynced: () => {
+              synced = true;
               refusals = 0;
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
@@ -1546,9 +1556,15 @@ export function ProofDocument({
             renderer has no mount here is the reading list's `document-body`
             (`DISPATCH_READING_SURFACES`). The link titles and the ask blocks read their records
             together, in reads of several records (`ReadTogether`), let go once every link title
-            has mounted (`DocumentReferences`). */}
+            has mounted (`DocumentReferences`), or once the connection has gone offline before
+            the first sync that builds the editor they mount in. */}
         <ReadTogether
-          waiting={version === undefined && shownLoadError === undefined && !admissionHidesEditor}
+          waiting={
+            version === undefined &&
+            shownLoadError === undefined &&
+            !admissionHidesEditor &&
+            !offlineBeforeSync
+          }
         >
           <DocumentReferences editor={editorHandle} source={textSource} />
           <DocumentRefPicker
