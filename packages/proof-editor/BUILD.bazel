@@ -103,13 +103,14 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-# The inventory of inline marks beside Unicode whitespace, the inline writer trees and the trees of
-# touching and nested marks, which three readers outside this package share with
-# tests/inline-unicode-boundaries.test.ts: pmdoc's Go tests, which read them by relative path, the
-# Dispatch browser rows of e2e/inline-writer-boundaries.e2e.ts, and the server's two-build stored
+# The inventory of inline marks beside Unicode whitespace, the inline writer trees, the trees of
+# touching and nested marks, and the later-slash trees, which readers outside this package share
+# with this package's tests: pmdoc's Go tests, which read them by relative path, the Dispatch
+# browser rows of e2e/inline-writer-boundaries.e2e.ts, and the server's two-build stored
 # compatibility test.
 exports_files(
     [
+        "tests/fixtures/html-unquoted-slash-trees.json",
         "tests/fixtures/inline-touching-edges.json",
         "tests/fixtures/inline-unicode-boundaries.json",
         "tests/fixtures/inline-writer-trees.json",
