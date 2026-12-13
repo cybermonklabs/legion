@@ -1,31 +1,31 @@
 #!/usr/bin/env bun
 /**
- * The old-against-new fuzz for this package's markdown engine: the four patched dependencies and
- * the block-nesting bound, each read against the unpatched packages as the oracle.
+ * Performance-parity fuzz for this package's markdown engine: the four optimizations and the
+ * block-nesting bound, against upstream packages with only micromark PR273's correctness fix.
  *
  *   cd packages/proof-editor && bun run parity-fuzz
  *
  * What it compares, over every document it generates and every document it reads:
  *
- * - **The four patches** (`patches/micromark@4.0.2.patch`,
+ * - **The four optimizations** (`patches/micromark@4.0.2.patch`,
  *   `patches/micromark-core-commonmark@2.0.3.patch`,
  *   `patches/micromark-extension-gfm-footnote@2.1.0.patch`,
  *   `patches/mdast-util-from-markdown@2.0.3.patch`), which claim the same output in less time.
  *   The HTML micromark writes and the mdast tree mdast-util-from-markdown builds, positions
- *   included, must be identical to the unpatched packages', in plain, GFM and GFM + typed-block
- *   parses. Any difference is a defect in a patch.
- * - **The bound** (../src/block-nesting.ts). The bound is the one change here that may alter a
- *   reading, and only for a document the document service refuses: a list or quote opener
- *   standing past `maxBlockNesting` reads as the text it is. So the patched engine reads every
+ *   included, must be identical to the unoptimized, correctness-fixed reference in plain, GFM
+ *   and GFM + typed-block parses. Any difference is a defect in an optimization.
+ * - **The bound** (../src/block-nesting.ts). Against that reference, the bound may alter a reading
+ *   only for a document the document service refuses: a list or quote opener standing past
+ *   `maxBlockNesting` reads as the text it is. So the patched engine reads every
  *   document twice, once before `boundBlockNesting()` and once after, and every document whose
  *   reading changed is put to Go: `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse it
  *   (the dump gen/differential.sh runs). Any other document the bound changed fails the run.
  *
- * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
- * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
- * carry none of the four patches and that the workspace's carry all four, so a comparison of a
- * patched tree against itself cannot pass unnoticed, and that the bound, once installed, does
- * change the reading of a chain past it, so a wrap that reached no construct cannot pass either.
+ * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, with only
+ * micromark PR273. Bun's content-addressed patch install leaves shared package files unchanged.
+ * Source markers require that correctness fix in both trees, none of the four optimizations in
+ * the oracle, and all four in the workspace, so self-comparison cannot pass unnoticed. The bound,
+ * once installed, must also change a chain past it, so a wrap that reached no construct fails.
  *
  * The alphabet follows
  * docs/solutions/integration-patterns/replacing-a-micromark-construct-fuzzes-old-against-new-with-every-construct-its-lines-meet-pr2403.md:
@@ -34,7 +34,7 @@
  * Flags: `--documents <n>` how many documents the mixed family generates (default 52,000),
  * `--deep <n>` how many the deep family generates (default 8,000), `--lazy <n>` how many the
  * lazy family generates (default 12,000), `--seed <n>` the first seed,
- * `--oracle <dir>` where the unpatched packages live, `--phase patches|all` to stop after the
+ * `--oracle <dir>` where the PR273-only reference lives, `--phase patches|all` to stop after the
  * patch comparison (`patches` leaves the bound uninstalled, for a run against a mutated
  * dependency tree), `--keep` to leave the Go inputs on disk.
  */
@@ -45,6 +45,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -137,29 +138,141 @@ function patchState(at: Tree): Record<string, boolean> {
       readFileSync(join(at[name], file), "utf8").includes(marker)
     );
   }
+  state.micromark273 = [
+    ["lib", "import { codeIndented } from 'micromark-core-commonmark';"],
+    ["dev/lib", "import {codeIndented} from 'micromark-core-commonmark'"],
+  ].every(([directory, imported]) => {
+    const source = readFileSync(join(at.micromark, directory, "initialize/document.js"), "utf8");
+    return (
+      source.includes(imported) && source.includes("childFlow.currentConstruct !== codeIndented")
+    );
+  });
   return state;
 }
 
+// PR273 belongs in the reference too; copying our full patch would hide lazy-scan defects.
+const oraclePatch = `diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
+--- a/dev/lib/initialize/document.js
++++ b/dev/lib/initialize/document.js
+@@ -18,6 +18,7 @@
+  */
+ 
+ import {ok as assert} from 'devlop'
++import {codeIndented} from 'micromark-core-commonmark'
+ import {factorySpace} from 'micromark-factory-space'
+ import {markdownLineEnding} from 'micromark-util-character'
+ import {splice} from 'micromark-util-chunked'
+@@ -170,10 +171,14 @@
+       // If we do have flow, it could still be a blank line,
+       // but we’d be interrupting it w/ a new container if there’s a current
+       // construct.
++      // Indented code ends when the new container starts, so it does not
++      // impose the list marker restrictions for interrupting a paragraph.
+       // To do: next major: remove \`_gfmTableDynamicInterruptHack\` (no longer
+       // needed in micromark-extension-gfm-table@1.0.6).
+       self.interrupt = Boolean(
+-        childFlow.currentConstruct && !childFlow._gfmTableDynamicInterruptHack
++        childFlow.currentConstruct &&
++        childFlow.currentConstruct !== codeIndented &&
++        !childFlow._gfmTableDynamicInterruptHack
+       )
+     }
+ 
+diff --git a/lib/initialize/document.js b/lib/initialize/document.js
+--- a/lib/initialize/document.js
++++ b/lib/initialize/document.js
+@@ -17,6 +17,7 @@
+  *   Construct and its state.
+  */
+ 
++import { codeIndented } from 'micromark-core-commonmark';
+ import { factorySpace } from 'micromark-factory-space';
+ import { markdownLineEnding } from 'micromark-util-character';
+ import { splice } from 'micromark-util-chunked';
+@@ -144,9 +145,11 @@
+       // If we do have flow, it could still be a blank line,
+       // but we’d be interrupting it w/ a new container if there’s a current
+       // construct.
++      // Indented code ends when the new container starts, so it does not
++      // impose the list marker restrictions for interrupting a paragraph.
+       // To do: next major: remove \`_gfmTableDynamicInterruptHack\` (no longer
+       // needed in micromark-extension-gfm-table@1.0.6).
+-      self.interrupt = Boolean(childFlow.currentConstruct && !childFlow._gfmTableDynamicInterruptHack);
++      self.interrupt = Boolean(childFlow.currentConstruct && childFlow.currentConstruct !== codeIndented && !childFlow._gfmTableDynamicInterruptHack);
+     }
+ 
+     // Check if there is a new container.
+`;
+
+/** Pin dependency edges too: a newer GFM transform changes trees without changing HTML. */
+function dependencyPins(at: Tree): Record<string, string> {
+  const pins: Record<string, string> = {};
+  const visited = new Map<string, string>();
+  const visit = (directory: string): string => {
+    const source = realpathSync(directory);
+    const known = visited.get(source);
+    if (known !== undefined) return known;
+    const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8")) as {
+      name: string;
+      version: string;
+      dependencies?: Record<string, string>;
+    };
+    visited.set(source, manifest.version);
+    for (const name of Object.keys(manifest.dependencies ?? {}).sort()) {
+      let from = source;
+      while (!existsSync(join(from, "node_modules", name, "package.json"))) {
+        const parent = dirname(from);
+        if (parent === from) throw new Error(`cannot locate ${name} from ${source}`);
+        from = parent;
+      }
+      const version = visit(join(from, "node_modules", name));
+      const edge = `${manifest.name}@${manifest.version}>${name}`;
+      const previous = pins[edge];
+      if (previous !== undefined && previous !== version) {
+        throw new Error(`${edge} resolves to both ${previous} and ${version}, from ${source}`);
+      }
+      pins[edge] = version;
+    }
+    return manifest.version;
+  };
+  for (const name of Object.keys(at).sort()) pins[name] = visit(at[name]);
+  return Object.fromEntries(
+    Object.entries(pins).sort(([left], [right]) => left.localeCompare(right))
+  );
+}
+
 /**
- * Installs the unpatched packages under `$TMPDIR`, at the versions the workspace resolves, and
- * answers where they stand. A tree already there at those versions is kept.
+ * Installs the unoptimized packages under `$TMPDIR`, with only the pinned correctness backport.
+ * Bun applies that private patch before modules load, without changing shared hard-linked files.
  */
 function installOracle(directory: string, at: Tree): Tree {
+  const overrides = dependencyPins(at);
   const dependencies: Record<string, string> = {};
   for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
-    dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
+    dependencies[name] = overrides[name];
   }
-  // The point of this tree: the same versions as the workspace resolves, none of them patched.
+  if (dependencies.micromark !== "4.0.2") {
+    throw new Error("The PR273-only oracle patch requires micromark@4.0.2");
+  }
   const manifest = `${JSON.stringify(
-    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
+    {
+      name: "proof-editor-parity-oracle",
+      private: true,
+      dependencies,
+      overrides,
+      patchedDependencies: { "micromark@4.0.2": "micromark-pr273.patch" },
+    },
     null,
     2
   )}\n`;
   mkdirSync(directory, { recursive: true });
   const manifestPath = join(directory, "package.json");
+  const patchPath = join(directory, "micromark-pr273.patch");
   const installed = join(directory, "node_modules");
   const current = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "";
-  if (!existsSync(installed) || current !== manifest) {
+  const currentPatch = existsSync(patchPath) ? readFileSync(patchPath, "utf8") : "";
+  if (!existsSync(installed) || current !== manifest || currentPatch !== oraclePatch) {
+    writeFileSync(patchPath, oraclePatch);
     writeFileSync(manifestPath, manifest);
     const install = Bun.spawnSync(["bun", "install", "--no-summary"], {
       cwd: directory,
@@ -168,7 +281,14 @@ function installOracle(directory: string, at: Tree): Tree {
     });
     if (install.exitCode !== 0) throw new Error(`bun install in ${directory} failed`);
   }
-  return locate(directory);
+  const oracle = locate(directory);
+  const actual = dependencyPins(oracle);
+  for (const name of new Set([...Object.keys(overrides), ...Object.keys(actual)])) {
+    if (actual[name] !== overrides[name]) {
+      throw new Error(`oracle ${name}: expected ${overrides[name]}, found ${actual[name]}`);
+    }
+  }
+  return oracle;
 }
 
 interface Engine {
@@ -182,7 +302,7 @@ interface Engine {
 
 async function load(at: Tree): Promise<Engine> {
   // Dynamic, because the specifier is the point: the same four packages are loaded twice, once
-  // from this workspace and once from the unpatched tree under `$TMPDIR`, and neither path is
+  // from this workspace and once from the PR273-only reference under `$TMPDIR`, and neither path is
   // known until the trees are located. A static import would load one of them twice.
   const { micromark } = await import(join(at.micromark, "index.js"));
   const { fromMarkdown } = await import(join(at["mdast-util-from-markdown"], "index.js"));
@@ -451,7 +571,7 @@ function specPath(): string {
   return path;
 }
 
-/** The superlinear shapes of sjawhar/legion#2519, each small enough for the unpatched packages. */
+/** The superlinear shapes of sjawhar/legion#2519, each small enough for the unoptimized reference. */
 function heavyShapes(): [string, string][] {
   const definitions = "[a]: /u\n[^1]: note\n\n";
   const shapes: [string, string][] = [
@@ -501,6 +621,13 @@ function* documents(settings: Settings): Generator<Document> {
     markdown: string;
   }[];
   for (const one of fixtures) yield { label: `fixture/${one.name}`, body: one.markdown };
+
+  for (const [name, body] of [
+    ["ordered-after-code", "    code\n\n2. word"],
+    ["empty-item-after-code", "    code\n-\n  word"],
+  ]) {
+    yield { label: `micromark273/${name}`, body };
+  }
 
   for (const [name, body] of heavyShapes()) yield { label: `heavy/${name}`, body };
 
@@ -603,13 +730,16 @@ const settings = options();
 const patchedAt = locate(packageDirectory);
 const oracleAt = installOracle(settings.oracle, patchedAt);
 const patched = patchState(patchedAt);
-const unpatched = patchState(oracleAt);
+const reference = patchState(oracleAt);
 for (const { name } of packages) {
   if (!patched[name]) throw new Error(`${name} in this workspace carries no patch`);
-  if (unpatched[name]) throw new Error(`${name} in the oracle carries its patch`);
+  if (reference[name]) throw new Error(`${name} in the oracle carries its optimization patch`);
 }
+if (!patched.micromark273) throw new Error("workspace micromark lacks PR273 in lib or dev/lib");
+if (!reference.micromark273) throw new Error("oracle micromark lacks PR273 in lib or dev/lib");
 console.log(`patched: ${dirname(dirname(patchedAt.micromark))}`);
 console.log(`oracle:  ${dirname(dirname(oracleAt.micromark))}`);
+console.log("oracle correction: micromark PR273 only (lib and dev/lib), no optimization patches");
 for (const { name } of packages) {
   const version = JSON.parse(readFileSync(join(patchedAt[name], "package.json"), "utf8")).version;
   console.log(`  ${name}@${version}`);
@@ -654,7 +784,9 @@ for (const { label, body } of documents(settings)) {
   unbounded.push(Bun.hash(answers) as bigint);
 }
 
-console.log(`\npatched against unpatched, ${((Date.now() - started) / 1000).toFixed(0)}s`);
+console.log(
+  `\noptimized against PR273-only reference, ${((Date.now() - started) / 1000).toFixed(0)}s`
+);
 for (const [name, group] of [...counts].sort()) {
   console.log(`  ${name.padEnd(14)} ${group.read} documents, ${group.differences} differences`);
 }
