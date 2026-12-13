@@ -1,0 +1,6 @@
+./internal/daemon	ok
+./internal/daemon	no verdict (daemon-go-job.sh exit 3)
+./internal/daemon	ok
+./internal/workflow	ok
+./internal/admit	ok
+./internal/api	ok
