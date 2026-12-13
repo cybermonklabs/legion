@@ -8,6 +8,10 @@ LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go reads.
+shfmt_proxy holds the two recorded trees of the shfmt install (@shfmt_proxy and @shfmt_sumdb,
+repositories.bzl's go_module_proxy) and proxy-replay; with-tools.sh then starts one replay of each
+tree, runs the test as its own child in place of the exec while they serve it, and fails it when
+either replay was asked for a path its record lacks.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -24,6 +28,14 @@ TOOLS = {
     ),
     "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
+    "shfmt_proxy": struct(
+        files = {
+            "LEGION_PROXY_REPLAY": "//tools/proxyreplay/cmd/proxy-replay:proxy-replay",
+            "LEGION_SHFMT_PROXY_RECORD": "@shfmt_proxy//:record.json",
+            "LEGION_SHFMT_SUMDB_RECORD": "@shfmt_sumdb//:record.json",
+        },
+        data = ["@shfmt_proxy//:tree", "@shfmt_sumdb//:tree"],
+    ),
 }
 
 def tool_attributes(tools):
@@ -68,7 +80,8 @@ def merge_data(data, extra):
 def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, data = [], **kwargs):
     """The test name: an sh_test that runs with-tools.sh, which resolves the tools' runfiles and
     execs test, the label of the wrapped test, with this target's args (Bazel passes a target's
-    args to its own executable only, so the wrapped test gets them once, from here).
+    args to its own executable only, so the wrapped test gets them once, from here); with
+    shfmt_proxy, it runs test as its child while the two replays serve it.
 
     The wrapped test is this target's data, so its runfiles, its data among them, are this
     target's; its own env and args are not read. data adds files the wrapped executable reads

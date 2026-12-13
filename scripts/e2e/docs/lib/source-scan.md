@@ -21,10 +21,10 @@ The header of `lib/source-scan.ts` lists each rule.
 
 The scan builds its parser, `shfmt`, with `go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1`, once per build directory, and builds it again where that directory has changed or the binary is gone.
 A test file names its own `temporaryDirectory` to the scan in a `beforeAll` (`buildShfmtIn`), and its `afterAll` removes it, since `bun test` runs no `exit` handler; any other caller gets a directory of the scan's own, which the process's exit removes, or the scan removes at once when the build fails.
-So `bun run test:e2e-lib` (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `go` on `PATH` (`SOURCE_SCAN_GO` names another binary) and the Go module proxy, or a module cache that already holds that version.
+So `bun run test:e2e-lib` (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `go` on `PATH` (`SOURCE_SCAN_GO` names another binary) and answers for that module, from a Go module proxy or a module cache that already holds that version.
 Go checks the module against its checksum database, and the build runs with `GOTOOLCHAIN=local`.
 Where it cannot build `shfmt`, the scan throws, naming the `go install` command and why it failed, and every row that scans fails by that name.
-In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox with the host's Go, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
+In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox with the declared Go, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
 
 `lib/shfmt/proxy.lock.json` and `lib/shfmt/sumdb.lock.json` record every response that this `go install` reads, captured from `https://proxy.golang.org` and `https://sum.golang.org` with a fresh `GOPATH`, `GOMODCACHE`, `GOCACHE` and `HOME`, `GOTOOLCHAIN=local` and `GOENV=off`.
 Each row holds `path`, `status`, `content_type`, `sha256` and `file`.
@@ -33,7 +33,7 @@ Every other row's body is committed in `lib/shfmt/responses/`, named by its SHA-
 A pinned download cannot fetch a 404 body, and the `@v/list` and checksum-database answers change with each new upstream release or database entry, so these bodies are committed rather than fetched.
 Go's own checksum verifier stays on: a replay serves the checksum database to `GOSUMDB="sum.golang.org <loopback URL>"`, so Go still checks each signed response with the database's own key.
 `tools/proxyreplay/cmd/proxy-record` captures such a record again, and `tools/proxyreplay/cmd/proxy-replay` serves one, checking every body against its row before it opens its port and failing the run on any path the record does not hold.
-The test does not read these records yet: `//scripts/e2e/lib:bun_test` still builds `shfmt` from the live proxy until its target declares them.
+`//scripts/e2e/lib:bun_test` declares the tools `go` and `shfmt_proxy`, so its install reads only these records through two replays, with a `GOPATH` and module cache of the run's own, and the run fails when a replay is asked for a path its record lacks ([docs/testing/running-tests-with-bazel.md](../../../../docs/testing/running-tests-with-bazel.md)).
 
 ## The start scan
 

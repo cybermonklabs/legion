@@ -52,6 +52,7 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 The wrapped test is in the wrapper's `data`, so its runfiles are the wrapper's; the wrapper carries the tags, `size`, `timeout`, `env`, `env_inherit` and `target_compatible_with` the test runs with, and the tools' data and env (`tool_attributes(names)`).
 Its own `data` adds the files the wrapped executable reads that the executable's own runfiles lack, such as the script `bazel/sh/checkout.sh` runs.
 `exec` keeps the process's environment, standard output and working directory, so the wrapped test writes the `test.log` and the `XML_OUTPUT_FILE` that Bazel reads for the wrapper.
+With `shfmt_proxy` the wrapper runs the test as its own child instead, in the same process group and with the same environment, standard output and working directory, while the two replays serve it.
 There is no `--run_under` wrapper.
 The Go `go_test` and `go_test_part` macros accept `tools = [...]`: a target that names tools is a `with_tools_test` of that name around the go_test `<name>_inner`, which holds the same `target_compatible_with`.
 `<name>_inner` keeps every other attribute, the run attributes too, and its one tag is `manual`, so no wildcard runs it alone; `.github/scripts/ci-bazel-jobs.test.sh` counts it as held by the unit that holds its wrapper.
@@ -61,7 +62,7 @@ When `data` is omitted, a part takes the data of its base go_test; explicit `dat
 Tool activation is per target; each part runs only the tools it names.
 `bun_test` accepts `tools = [...]` too: the target is then a `with_tools_test` around `bazel/bun/runner.sh`, with the data, args, env and tags the runner takes without tools.
 A browser or shell suite can call `with_tools_test` itself.
-The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
+The tool names are `bun`, `bun_checkout`, `go`, `postgresql` and `shfmt_proxy`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -82,6 +83,10 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
+
+- `shfmt_proxy` declares `@shfmt_proxy//:tree` and `@shfmt_sumdb//:tree`, the module-proxy and checksum-database answers that the shfmt install of `//scripts/e2e/lib:bun_test` reads, and `tools/proxyreplay/cmd/proxy-replay`.
+  `bazel/tools/repositories.bzl`'s `go_module_proxy` makes each tree from its lock in `scripts/e2e/lib/shfmt/`: it reads each committed body with no checksum, so a cached download cannot hide a changed file, and refuses a body whose SHA-256 is not its row's.
+  The wrapper starts one replay of each tree, sets `GOPROXY` and `GOSUMDB="sum.golang.org <loopback URL>"`, gives the test a `GOPATH` and module cache of its own, and fails the target when either replay was asked for a path its record lacks, whatever the test returned.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 Tool declaration alone does not install or start a service.
