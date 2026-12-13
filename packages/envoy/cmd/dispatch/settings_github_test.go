@@ -6,7 +6,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
 	"log/slog"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
@@ -125,20 +123,38 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot.VerdictAppID != "5341243" {
 			t.Errorf("legacy VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
 		}
-		var logged cmdtest.LockedBuffer
-		logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+		logged := &logtest.Recorder{}
+		logtest.SetDefault(t, logged)
 		for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
-			start := len(logged.String())
+			start := len(logged.Records())
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
 				t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
 			}
-			var warning struct {
-				Level   string `json:"level"`
-				Message string `json:"msg"`
-				Value   string `json:"value"`
+			// The default logger also carries records unrelated to this setting.
+			slog.Warn("dispatch: unrelated setting warning", "value", value)
+			records := logged.Records()[start:]
+			matches := 0
+			for _, record := range records {
+				if !strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID") {
+					continue
+				}
+				matchesValue := false
+				record.Attrs(func(attribute slog.Attr) bool {
+					if attribute.Key == "value" && attribute.Value.Equal(slog.StringValue(value)) {
+						matchesValue = true
+					}
+					return true
+				})
+				if !matchesValue {
+					continue
+				}
+				matches++
+				if record.Level != slog.LevelWarn {
+					t.Errorf("invalid legacy value %q: log level = %v, want %v", value, record.Level, slog.LevelWarn)
+				}
 			}
-			if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != value || !strings.Contains(warning.Message, "DISPATCH_REVIEWER_APP_ID") {
-				t.Errorf("invalid legacy value %q: warning = %+v, decode error = %v", value, warning, err)
+			if matches != 1 {
+				t.Errorf("invalid legacy value %q: got %d matching records in %v, want exactly one", value, matches, records)
 			}
 		}
 		// The former setting supplies the same verdict App ID as the current setting.

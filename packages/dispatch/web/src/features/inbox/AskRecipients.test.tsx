@@ -583,8 +583,8 @@ test("AskRecipients never asks for subscribers unless the signed-in principal is
     );
     expect(heading.textContent).toBe("Reaches 2");
     // The followers' names read the agent registry as the list draws them; once that read has
-    // begun, the card's fetches have all started, and the one needing the `person` scope is not
-    // among them.
+    // begun, the card's fetches have all started, and the subscriber read, which the card makes
+    // only once the sign-in read says the principal is a person, is not among them.
     await waitFor(() => expect(listAgents).toHaveBeenCalled());
     expect(getIssueSubscribers).not.toHaveBeenCalled();
   } finally {
