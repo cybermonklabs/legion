@@ -71,12 +71,12 @@ var pendingReaderContracts = []callerRow{
 		why:   "reader: credentialPending and the Inbox side read consume Dispatch's complete relay, including all ids, URLs and brokerless null",
 	},
 	{
-		files: pendingFiles("packages/dispatch/web/src/", `api/client.ts features/credentials/pending.ts features/credentials/pending.test.tsx features/credentials/CredentialRequestsSection.tsx features/credentials/CredentialRequestsSection.test.tsx features/inbox/Inbox.tsx features/inbox/BlockedOnYou.tsx features/settings/SettingsPage.tsx`),
+		files: pendingFiles("packages/dispatch/web/src/", `api/client.ts features/credentials/pending.ts features/credentials/pending.test.tsx features/credentials/CredentialRequestsSection.tsx features/credentials/CredentialRequestsSection.test.tsx features/inbox/Inbox.tsx features/inbox/useInboxCount.ts features/settings/SettingsPage.tsx`),
 		tests: []namedTest{
 			tsTest("packages/dispatch/web/src/features/credentials/pending.test.tsx", "the complete relayed list retains all 251 requests"),
 			tsTest("packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx", "the complete relayed list retains all 251 requests"),
 		},
-		why: "reader: shared complete-list hook, section, Needs-you count, Inbox, BlockedOnYou and Settings preserve all ids and URLs, failures and null",
+		why: "reader: shared complete-list hook, section, Inbox count hook, Inbox and Settings preserve all ids and URLs, failures and null; the count hook consumes the same complete credential query without slicing",
 	},
 	{
 		files: []string{"packages/dispatch/e2e/fake-broker.ts"},
@@ -134,17 +134,17 @@ var pendingReaderContracts = []callerRow{
 		why: "test-only exact-candidate source/binary builder: retained private overlays mutate Client.Pending and the complete in-process reader; source strings describe causal controls rather than introducing a serving reader or writer",
 	},
 	{
-		files: pendingFiles("packages/envoy/cmd/cipherd/", `membership_process_scenarios_test.go membership_process_freshboot_test.go`),
-		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"), goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipFreshBootProcess")},
-		why:   "tagged actual-process membership-migrate driver: authoritative complete answers and bounded keyset pages across all filters; genuinely fresh serving boot, guarded-selection/unchanged-legacy trace, unready observability and same-PID activation; the separately labelled fresh-boot entrypoint proves only that component, never whole M4",
+		files: pendingFiles("packages/envoy/cmd/cipherd/", `membership_process_scenarios_test.go membership_process_freshboot_test.go membership_process_upgrade_test.go`),
+		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"), goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipFreshBootProcess"), goTest("packages/envoy/cmd/cipherd", "TestMembershipPriorReadyDoesNotActivateIncomplete")},
+		why:   "tagged actual-process membership-migrate driver: authoritative complete answers and bounded keyset pages across all filters; fresh boot, unready observability, same-PID activation and a prior-ready/current-incomplete history whose reader must still return the complete list; the fresh-boot entrypoint proves only that component",
 	},
 	{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client_test.go"},
 		why:   "test-only HTTP stand-ins and client assertions: current exact query, typed failures, token refresh and cancellation fixtures; traversal is required separately on client.go's row",
 	},
 	{
-		files: pendingFiles("packages/envoy/internal/dispatch/api/", `contract_test.go credential_requests_test.go no_reach_test.go read_class_drive_test.go read_class_drive_v2_test.go routes_table_test.go routes_v2_tour_me_test.go routes_v2_tour_refusals_test.go v2_broker_refusals_test.go visual_shot_reads_test.go`),
-		why:   "test-only relay callers/route inventories: auth, no-history/read class, broker refusals, nullable contract, route tours and visual-shot request accounting; no separately deployed pending reader",
+		files: pendingFiles("packages/envoy/internal/dispatch/api/", `contract_test.go credential_requests_test.go conditional_reads_v1_test.go no_reach_test.go read_class_drive_test.go read_class_drive_v2_test.go routes_table_test.go routes_v2_tour_me_test.go routes_v2_tour_refusals_test.go v2_broker_refusals_test.go visual_shot_reads_test.go`),
+		why:   "test-only relay callers/route inventories: auth, no-history/read class, broker refusals, nullable contract, route tours, conditional ETag/304 fixtures and visual-shot request accounting; no separately deployed pending reader",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/dispatch/api/", `openapi_tables.go routes_shapes.go testdata/v1-only-routes.txt testdata/visual-shot-reads.json`),
@@ -168,8 +168,8 @@ var pendingReaderContracts = []callerRow{
 		why:   "not independent readers: explicit test stand-ins, command-surface captures and as-of support metadata mark this route as having no history; actual Inbox traversal consumes the session side read above",
 	},
 	{
-		files: pendingFiles("packages/dispatch/e2e/", `__tests__/outside-edge-refusals-fixtures.ts __tests__/outside-edge-refusals.test.ts inbox.e2e.ts question-map-load.e2e.ts refetch-budget.e2e.ts review-routes.ts shard-weights.json`),
-		why:   "test-only browser callers/artifacts: edge-refusal probes, pending-request builders, response barriers, network overrides, timed-poll/visual accounting and captured row timings; not complete-list transports",
+		files: pendingFiles("packages/dispatch/e2e/", `__tests__/outside-edge-refusals-fixtures.ts __tests__/outside-edge-refusals.test.ts inbox.e2e.ts question-map-load.e2e.ts refetch-budget.e2e.ts review-routes.ts shard-weights.json poll-cut-count.e2e.ts poll-cut-fresh.e2e.ts poll-cut-quiet-tab.e2e.ts wire-reads.ts`),
+		why:   "test-only browser callers/artifacts: edge-refusal probes, small pending-request fixtures, response barriers, wire observations, poll freshness, conditional 304s and visual accounting; these seed or observe the shared reader rather than implementing complete-list transport",
 	},
 	{
 		files: pendingFiles("packages/contracts/", `schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fcredential-requests.json src/dispatch-api-constants.ts src/export-surface.main.json`),
@@ -180,12 +180,12 @@ var pendingReaderContracts = []callerRow{
 		why:   "not readers: SQL migration comments explain which pending-list query an index, dismissal, hold or responsibility column serves",
 	},
 	{
-		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml pr8081-pending-pages.yaml`),
-		why:   "release-note artifacts: describe previous pending state/responsibility/refusal behavior, contain no executable list reader",
+		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml INFRA-8052-Added-20261206-035629.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml pr8081-pending-pages.yaml`),
+		why:   "release-note artifacts: describe pending state, responsibility, refusal or conditional transport behavior; contain no executable list reader",
 	},
 	{
-		files: pendingFiles("packages/contracts/.changes/unreleased/", `INFRA-5943-Added-20261126-113742.yaml pr6663-pending-request-ended.yaml`),
-		why:   "release-note artifacts: describe published pending row fields and route errors, not a reader or a query example",
+		files: pendingFiles("packages/contracts/.changes/unreleased/", `INFRA-5943-Added-20261126-113742.yaml INFRA-8052-Added-20261206-035629.yaml pr6663-pending-request-ended.yaml`),
+		why:   "release-note artifacts: describe published pending row fields, conditional-read schemas and route errors, not a reader or query procedure",
 	},
 	{
 		files: []string{"docs/site/src/content/docs/broker/operate.md", "docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md"},
@@ -202,12 +202,14 @@ var pendingReaderContracts = []callerRow{
 		why:   "test-only browser ownership adapter: reaches the live tagged driver's loopback transport control and reuses its canonical corpus and actual broker/Dispatch; contains no alternate pending traversal or broker implementation",
 	},
 	{
-		files: []string{"packages/envoy/scripts/README.md"},
+		files: pendingFiles("packages/envoy/", `scripts/README.md cmd/cipherd/README.md`),
 		tests: []namedTest{
 			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingProcess"),
 			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingSkewProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestMembershipPriorReadyDoesNotActivateIncomplete"),
 		},
-		why: "process-proof invocation documentation: describes build-only/run-only inputs and exact assertion/control judgments; executable paging procedures remain in the two separately inventoried broker guides",
+		why: "process-proof invocation documentation: describes retained build/run inputs, assertion/control judgments and the prior-ready reader history; executable paging procedures remain in the two separately inventoried broker guides",
 	},
 	{
 		files: pendingFiles("packages/dispatch/e2e/", `credential-expired.e2e.ts inbox-cli.e2e.ts inbox-search.ts inbox-threads.stub.e2e.ts table-controls.e2e.ts`),
