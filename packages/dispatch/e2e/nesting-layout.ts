@@ -622,7 +622,7 @@ interface LevelBox {
 /** One text block the page draws, which a range over its contents finds a client rectangle for:
  *  its level, how it is laid out, the room its text has, the width of twenty zeros in its font,
  *  and the start of its text. A block laid out as a block has its content box's width. One drawn
- *  inline (`inline`, `inline-block`, `contents`), such as a task's paragraph beside its checkbox,
+ *  inline (`inline`, `contents`), such as a task's paragraph beside its checkbox,
  *  has the width its text can wrap into on its first line: from where its text starts to the
  *  nearest end of that line, the content edge of the block that lays out its lines or a drawn box
  *  beside it on that line, whichever is nearer. */

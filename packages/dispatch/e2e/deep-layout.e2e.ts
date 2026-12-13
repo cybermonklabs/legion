@@ -709,7 +709,8 @@ test(CARET_CONTROL_TITLE, async ({ browser }, testInfo) => {
     record.range = range;
     expect(range.problems).toContain("the DOM selection is not one collapsed range");
 
-    await page.keyboard.press("Control+Home");
+    // ProseMirror treats a document-start caret just after focus as a browser focus reset.
+    await page.keyboard.press("ArrowUp");
     await expect
       .poll(async () => {
         const moved = await caretPlace(editor, target);
