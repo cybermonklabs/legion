@@ -1,9 +1,10 @@
 /** @stack real a pinned GitHub line link drawn as its snippet in every place a Markdown body's
- *  blocks reach: each reading surface of `DISPATCH_READING_SURFACES` that paints block bodies, with
- *  its alternate mounts, and the five Proof editor mounts, through the one route map the table
+ *  blocks reach: each block-body mount of a reading surface of `DISPATCH_READING_SURFACES`, with
+ *  its alternate hosts, and the five Proof editor mounts, through the one route map the table
  *  rows use (`visitBlockPlaces`, e2e/markdown-table-places.ts), against the real snippet route and
- *  the fake GitHub. The surfaces that paint inline or preview text alone keep their source-backed
- *  reasons there, so a new surface with neither a route nor a reason fails the visit. */
+ *  the fake GitHub. Every other mount keeps its source-backed reason there, mount by mount. A link
+ *  left plain and a snippet not drawn are read once the page has handled every snippet answer
+ *  (`snippetAnswersHandled`). */
 import { randomBytes } from "node:crypto";
 import type { Locator, Page, Route } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
@@ -11,7 +12,12 @@ import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createProject, putProjectDefaultRepository } from "./api";
 import { editorDocument, installEditorHandles } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { goFile, linesOf } from "./github-snippet-sources";
+import {
+  goFile,
+  linesOf,
+  snippetAnswersHandled,
+  watchSnippetAnswers,
+} from "./github-snippet-sources";
 import {
   type BlockPlaceGroup,
   type PlaceMount,
@@ -111,6 +117,8 @@ async function checkPlace(
   await expect(figure.locator("pre code"), `${place}: the source lines`).toHaveText(
     linesOf(10, 12).join("\n")
   );
+  // The page has handled each answer it got, so a snippet of the in-sentence link would be drawn.
+  await snippetAnswersHandled(scope.page());
   await expect(
     scope.locator(`a[href="${links.inSentence}"]`).first(),
     `${place}: the in-sentence link`
@@ -135,6 +143,10 @@ const postGroups: Record<Exclude<BlockPlaceGroup, "editors">, string> = {
   inbox: "Inbox and Answers posts",
 };
 
+test.beforeEach(async ({ context }) => {
+  await watchSnippetAnswers(context);
+});
+
 test.describe("a pinned snippet draws in every block-body place", () => {
   for (const [group, title] of Object.entries(postGroups)) {
     // SLOW(>=2s): opens the spec, then writes fixtures and visits the group's browser routes.
@@ -150,6 +162,11 @@ test.describe("a pinned snippet draws in every block-body place", () => {
         async (place, scope, mount) => {
           visited.push(place);
           await checkPlace(place, scope, mount, pinned);
+        },
+        {
+          everyMount: true,
+          // The outline's page, which holds the new issue page's turns, handoffs and Details.
+          preparePage: (outline) => watchSnippetAnswers(outline.context()),
         }
       );
       expect(visited[0], "the spec, visited first").toBe(SPEC_PLACE);
@@ -243,6 +260,7 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
       preparePage: async (outline) => {
         await installEditorHandles(outline);
         await gate.attach(outline);
+        await watchSnippetAnswers(outline.context());
       },
     }
   );
