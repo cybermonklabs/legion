@@ -67,13 +67,18 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 	return nil
 }
 
-// ReviewAssignmentOf reads issue's assignment, nil where it holds none or where the issue left the
-// generation the assignment was authorized at.
+// ReviewAssignmentOf reads issue's assignment, nil where it holds none, where the issue left the
+// generation the assignment was authorized at, and where a record names its pull request, an
+// issue's own (pull_requests) or an issue's link (pull_request_links): that pull request's review
+// is its issue's, as the assignment route refuses it when it writes.
 func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
 	assigned := ReviewAssignment{Issue: issue}
 	var generation int64
 	err := tx.QueryRow(ctx, `select a.generation, a.repo, a.number, a.head, a.assigned_by, a.assigned_at from review_assignments a
-		join issues i on i.key = a.issue and i.generation = a.generation where a.issue = $1`, issue).
+		join issues i on i.key = a.issue and i.generation = a.generation
+		where a.issue = $1
+			and not exists (select 1 from pull_requests p where lower(p.repo) = lower(a.repo) and p.number = a.number)
+			and not exists (select 1 from pull_request_links l where lower(l.repo) = lower(a.repo) and l.number = a.number)`, issue).
 		Scan(&generation, &assigned.Repo, &assigned.Number, &assigned.Head, &assigned.AssignedBy, &assigned.AssignedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

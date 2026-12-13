@@ -269,3 +269,35 @@ func TestAnAssignmentRacingANextChangeIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A record that lands while the route reads GitHub refuses the assignment as one standing before
+// would, and nothing is recorded: LEGION-208 linking acme/widgets#42 (PULL_REQUEST_RECORDED), and
+// LEGION-209 opening its own pull request (OWN_PULL_REQUEST_OPEN). The control is
+// TestAnAssignmentRacingANextChangeIsRefused's, which records with nothing landing.
+func TestAnAssignmentRacingARecordOfItsPullRequestIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write func(ctx context.Context, tx pgx.Tx, records record.Store) error
+		code  string
+	}{
+		{name: "LEGION-208 links the pull request", code: "PULL_REQUEST_RECORDED", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 42}})
+		}},
+		{name: "LEGION-209 opens its own pull request", code: "OWN_PULL_REQUEST_OPEN", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "acme/widgets",
+				Number: 60, Branch: "legion/LEGION-209", HeadSHA: strings.Repeat("6", 40), Failing: []string{}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReviewAssignHarnessDuring(t, func(pool *store.Pool) { recordWrite(t, pool, tc.write) })
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+				"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+			if got := reviewAssignmentOf(t, h, "LEGION-209"); got != nil {
+				t.Fatalf("after %s inside the route (answered %d %s), LEGION-209 holds the assignment %+v",
+					tc.name, recorder.Code, strings.TrimSpace(recorder.Body.String()), *got)
+			}
+			refused(t, recorder, http.StatusConflict, tc.code)
+		})
+	}
+}

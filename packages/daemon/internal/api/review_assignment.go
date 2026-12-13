@@ -97,10 +97,22 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, Repo: repository.String(), Number: req.PullRequest,
 		Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
+	// The write reads the record again in its own transaction, so a record that landed while the
+	// route read GitHub refuses the assignment as one standing before would. One that lands after
+	// the write hides it from the launch (record's ReviewAssignmentOf).
+	var refusal *assignmentRefusal
 	err = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if refusal, err = s.assignmentRefusalOf(ctx, tx, issue.Key, repository, req.PullRequest); err != nil || refusal != nil {
+			return err
+		}
 		return s.records.PutReviewAssignment(ctx, tx, assigned)
 	})
-	if errors.Is(err, record.ErrReviewAssignmentStale) {
+	switch {
+	case err == nil && refusal != nil:
+		s.writeFailure(w, r, http.StatusConflict, refusal.code, refusal.message)
+		return
+	case errors.Is(err, record.ErrReviewAssignmentStale):
 		s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE", fmt.Sprintf(
 			"%s left generation %d, at which its architect was read, while the route read GitHub; nothing was recorded: assign it again", issue.Key, issue.Generation))
 		return
