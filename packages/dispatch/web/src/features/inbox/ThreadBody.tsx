@@ -18,7 +18,7 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, use, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
@@ -35,7 +35,6 @@ import type {
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
-import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -55,8 +54,7 @@ import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
-import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
-import { rootOf } from "../conversation/conversation-model";
+import type { ComposerOwner } from "../conversation/composer-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -79,6 +77,7 @@ import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import { DocumentThreadPlacementContext } from "./document-thread-placement";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadOwner } from "./list-row";
@@ -193,9 +192,11 @@ function ThreadTurns({
   /** The read mark's watch, placed on the thread's newest message: once that message has been
    *  on screen long enough (`useDwell`), the thread is read. */
   markNewest: DwellRef;
-  /** Whether the thread scrolls its first unread message into view when it opens, which the
-   *  reading pane's own thread body and its fall-backs do under **Oldest first**, and which a
-   *  thread drawn inside a document the pane has placed and a card never do. */
+  /** Whether the thread opens at its first unread message, which the reading pane's own thread
+   *  body and its fall-backs do under **Oldest first**, and which a thread drawn inside a
+   *  document the pane has placed and a card never do. A thread the column's document owner
+   *  draws tells it that message (`DocumentThreadPlacementContext`), which scrolls it; any other
+   *  scrolls it into view itself. */
   openAtFirstUnread: boolean;
   /** The thread's replies, oldest first. */
   replies: readonly ThreadTurn[];
@@ -223,11 +224,16 @@ function ThreadTurns({
   const openedIn = useRef({ order, threadId });
   if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
   const openAt = openAtFirstUnread && openedIn.current.order === "oldest" ? threadId : undefined;
+  const placement = use(DocumentThreadPlacementContext);
   useEffect(() => {
+    if (placement !== undefined) {
+      placement.opened(threadId, openAt === undefined ? null : firstUnread.current);
+      return;
+    }
     if (openAt === undefined) return;
     const unreadFrom = firstUnread.current;
     if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
-  }, [openAt]);
+  }, [openAt, placement, threadId]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
     unread.has(turn.id)
@@ -371,15 +377,13 @@ function QuotableReplyThread({
   );
 }
 
-/** A comment thread on an issue, or in a project document: every comment whose reply chain leads
- *  to the row's root. */
 function CommentThreadBody({
   openAtFirstUnread,
   owner,
   thread,
 }: {
   openAtFirstUnread: boolean;
-  owner: ThreadOwner;
+  owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
   // Quote reply on the thread's words goes into its box, while the thread takes a reply and none
@@ -387,57 +391,39 @@ function CommentThreadBody({
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const markNewest = useThreadRead(
     thread,
-    owner.kind === "issue" ? { issue: owner.issueKey } : { artifact: owner.artifactId }
+    owner === undefined
+      ? undefined
+      : owner.kind === "issue"
+        ? { issue: owner.issueKey }
+        : { artifact: owner.artifactId }
   );
-  const issueKey = owner.kind === "issue" ? owner.issueKey : undefined;
+  const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  // The reads the issue's Conversation and the document's margin already hold, under their own
-  // keys: the same request, shared rather than made a second time.
-  const commentsKey = commentListKey(owner);
-  const timing = useInboxOpenRead(
-    commentsKey,
-    owner.kind === "issue"
-      ? DISPATCH_TIMING_GET_ROUTES.issueComments
-      : DISPATCH_TIMING_GET_ROUTES.artifactComments
-  );
+  const commentsKey = ["comment", thread.thread_id];
+  const timing = useInboxOpenRead(commentsKey, DISPATCH_TIMING_GET_ROUTES.comment);
   const comments = useQuery({
     queryKey: commentsKey,
-    queryFn: () =>
-      timing.read((press) =>
-        owner.kind === "issue"
-          ? api.listComments(owner.issueKey, undefined, press)
-          : api.listArtifactComments(owner.artifactId, press)
-      ),
+    queryFn: () => timing.read((press) => api.getComment(thread.thread_id, press)),
   });
-  useInboxOpenResult(
-    timing.open,
-    comments.isSuccess &&
-      timing.open !== undefined &&
-      comments.data.some((comment) => comment.id === thread.thread_id)
-      ? comments.data
-      : undefined,
-    thread.thread_id
-  );
+  useInboxOpenResult(timing.open, comments.data, thread.thread_id);
+  // A document owner waits on this thread's content before it builds its document; a read given
+  // up is content it will never have.
+  const placement = use(DocumentThreadPlacementContext);
+  const gaveUp = comments.isError;
+  useEffect(() => {
+    if (gaveUp) placement?.failed(thread.thread_id);
+  }, [gaveUp, placement, thread.thread_id]);
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
-  const byId = new Map(comments.data.map((comment) => [comment.id, comment]));
-  const root = byId.get(thread.thread_id);
-  const replies = comments.data
-    .filter(
-      (comment) => comment.id !== thread.thread_id && rootOf(byId, comment).id === thread.thread_id
-    )
-    .sort(
-      (left, right) =>
-        compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
-    )
-    .map(commentTurn);
-  const rootTurn = root === undefined ? undefined : commentTurn(root);
+  const root = comments.data.comment;
+  const replies = (comments.data.replies ?? []).map(commentTurn);
+  const rootTurn = commentTurn(root);
   return (
     <QuotableReplyThread
       composer={
-        root === undefined ? null : postDeletion(root) !== null ? (
+        postDeletion(root) !== null ? (
           // A root its author deleted takes no reply (`409 POST_DELETED`), so the thread draws no
           // box under it, as the margin's card draws no reply composer there: a reply the reader
           // kept for it is drawn itself, with Discard my draft (`KeptReplyToDeleted`).
@@ -446,7 +432,7 @@ function CommentThreadBody({
             mutationKey={threadSendKey(thread.thread_id)}
             parentKind="comment"
           />
-        ) : (
+        ) : owner === undefined ? null : (
           // Keyed by the thread its send is named for (`threadSendKey`): the column draws this
           // body for one thread after another, and the composer holds the uploads made in it -
           // an upload's refusal and its Retry with them - so the next thread is drawn with a
@@ -524,34 +510,29 @@ function MessageThreadBody({
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
-  const messagesKey = ["issue-messages", issueKey];
-  const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessages);
+  const messagesKey = ["issue-message", issueKey, thread.thread_id];
+  const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
   const messages = useQuery({
     queryKey: messagesKey,
-    queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
+    queryFn: () => timing.read((press) => api.getMessage(issueKey, thread.thread_id, press)),
   });
-  const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
-  useInboxOpenResult(
-    timing.open,
-    messages.isSuccess && read !== undefined ? messages.data : undefined,
-    thread.thread_id
-  );
+  useInboxOpenResult(timing.open, messages.data, thread.thread_id);
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
-  const root = read?.message;
-  const rootTurn = root === undefined ? undefined : messageTurn(root);
-  const replies = (read?.replies ?? []).map((message) => messageTurn(message));
+  const read = messages.data;
+  const root = read.message;
+  const rootTurn = messageTurn(root);
+  const replies = (read.replies ?? []).map((message) => messageTurn(message));
   // A reply into a targeted thread is delivered as the thread's newest attempt was, which is how
   // the issue's Conversation addresses one.
-  const last =
-    read === undefined ? undefined : newestAttempt([read.message, ...(read.replies ?? [])]);
-  const target = root?.target;
+  const last = newestAttempt([read.message, ...(read.replies ?? [])]);
+  const target = root.target;
   return (
     <QuotableReplyThread
       composer={
-        root === undefined ? null : postDeletion(root) !== null ? (
+        postDeletion(root) !== null ? (
           // A deleted root takes no reply, as a comment thread's does (`CommentThreadBody`).
           <KeptReplyToDeleted
             actor={root.author}
@@ -576,7 +557,7 @@ function MessageThreadBody({
               excerpt: "",
               id: root.id,
               parentKind: "message",
-              ...(target === null || target === undefined
+              ...(target === null
                 ? {}
                 : {
                     thread: { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target },
@@ -829,9 +810,8 @@ export function ThreadBody({
   const row = inboxThreadRow(thread);
   const document = row.kind === "agent" ? undefined : row.document;
   const anchor = row.kind === "agent" ? undefined : row.anchor;
-  // A thread in a project document is read under that document's id. An anchored root carries it;
-  // an unanchored one is found by the document's own `project/slug` read, the one the document
-  // page shares.
+  // An anchored root carries the document id its composer needs; an unanchored one finds it
+  // through the document's own project/slug read, shared with its page.
   const artifact = useProjectArtifact(
     document === undefined || anchor !== undefined
       ? undefined
@@ -860,13 +840,15 @@ export function ThreadBody({
         />
       );
     }
-    if (document === undefined || artifactId === undefined) {
-      return artifact.isPending ? <LoadingSkeleton label="Opening the thread" /> : null;
-    }
+    if (document === undefined || (artifactId === undefined && artifact.isError)) return null;
     return (
       <CommentThreadBody
         openAtFirstUnread={openAtFirstUnread}
-        owner={{ artifactId, kind: "artifact", project: document.project }}
+        owner={
+          artifactId === undefined
+            ? undefined
+            : { artifactId, kind: "artifact", project: document.project }
+        }
         thread={row}
       />
     );

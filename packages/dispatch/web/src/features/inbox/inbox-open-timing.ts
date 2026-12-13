@@ -193,6 +193,15 @@ export function useInboxAskRead(threadId: string) {
   return { open, thread };
 }
 
+/** Where the open's result for `threadId` stands in the reading column. An ask's result is its
+ *  card, its record, an approval's question, or a decision's question its early form draws. */
+export function inboxOpenResultSelector(threadId: string, target: "thread" | "ask"): string {
+  const id = CSS.escape(threadId);
+  return target === "ask"
+    ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-inbox-decision-question="${id}"])`
+    : `#inbox-pane [data-inbox-thread="${id}"]`;
+}
+
 /** Watches for the draw of the open's result once its data is there. The reading pane also calls
  *  this with no data for a thread, so each ready call holds its own count until its cleanup.
  *  An empty call cannot clear another call's readiness. */
@@ -213,11 +222,12 @@ export function useInboxOpenResult(
   }, [hasResult, open]);
   useLayoutEffect(() => {
     if (open === undefined || !hasResult) return;
-    const id = CSS.escape(threadId);
-    const selector =
-      target === "ask"
-        ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"])`
-        : `#inbox-pane [data-inbox-thread="${id}"]`;
-    return drawInboxOpenResult(open.press, selector, open.isCurrent, matchesResponse, threadId);
+    return drawInboxOpenResult(
+      open.press,
+      inboxOpenResultSelector(threadId, target),
+      open.isCurrent,
+      matchesResponse,
+      threadId
+    );
   }, [hasResult, matchesResponse, open, target, threadId]);
 }

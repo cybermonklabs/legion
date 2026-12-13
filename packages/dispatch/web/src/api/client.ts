@@ -36,7 +36,7 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { BlockReadiness, CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -2308,6 +2308,28 @@ export class DispatchApiClient {
    *  issue's spec it cites (`citationLabel`). */
   getArtifactTextWithBlocks(id: string) {
     return this.read("/api/v1/artifacts/{id}/text", { id }, { blocks: true });
+  }
+
+  /** `GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness`: what the Inbox's early form of
+   *  the decision block `blockId` needs before it draws, read from one state of the document with
+   *  no room or socket: the block's node with its server-owned attributes (`invalid` among them),
+   *  its entry of the text read's asks, the document state both come from, and the admission the
+   *  document's socket would give a page of `schemaVersion` and `schemaCreatable`. */
+  blockReadiness(
+    artifactId: string,
+    blockId: string,
+    schemaVersion: number,
+    schemaCreatable: number,
+    signal?: AbortSignal
+  ): Promise<BlockReadiness> {
+    return this.json<BlockReadiness>(
+      routeUrl(
+        "/api/v2/artifacts/{id}/blocks/{block_id}/readiness",
+        { block_id: blockId, id: artifactId },
+        { schema_creatable: schemaCreatable, schema_version: schemaVersion }
+      ),
+      { signal }
+    );
   }
 
   /** `GET …/artifacts/{slug}/text`: the markdown, version and whole-document token of the

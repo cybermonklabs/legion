@@ -3,18 +3,26 @@ import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerThreadReads } from "../../__tests__/send-answers";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
-import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import { myRepliesOwnerQuery } from "../../api/queries";
+import type { Artifact, Comment, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
+import { DWELL_MS } from "../shell/useDwell";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installInboxApiMocks } from "./inbox-fixture";
+import { mockMissingCommentReads } from "./inbox-page-fixture";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ThreadPane } from "./ThreadPane";
 
@@ -35,7 +43,7 @@ installInboxApiMocks();
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
-let listComments: Mock<typeof api.listComments>;
+let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
@@ -50,14 +58,14 @@ beforeEach(() => {
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
   } as unknown as IssueDetails);
-  listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  getComment = mockMissingCommentReads();
 });
 
 afterEach(() => {
   getArtifact.mockRestore();
   getArtifactText.mockRestore();
   getIssue.mockRestore();
-  listComments.mockRestore();
+  getComment.mockRestore();
 });
 
 /** A document of issue CORE-1. */
@@ -201,7 +209,8 @@ function recordScrollWrites(column: HTMLElement): number[] {
 
 function renderPane(
   thread: MyReplyThreadRow,
-  createEditor?: (inner: CreateEditor) => CreateEditor
+  createEditor?: (inner: CreateEditor) => CreateEditor,
+  seed: (client: QueryClient) => void = () => {}
 ) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const runtime =
@@ -214,12 +223,13 @@ function renderPane(
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   // Every read the document makes but the one this file counts, `GET /api/v1/artifacts/{id}`,
   // answered from the cache under the document page's own keys.
-  for (const id of ["artifact-1", "artifact-2"]) {
+  for (const id of ["artifact-1", "artifact-2", "artifact-3", "artifact-4", "artifact-5"]) {
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
     client.setQueryData(["artifact", id, "blocks"], []);
     client.setQueryData(["artifact", id, "asks"], []);
   }
   client.setQueryData(["asks", "CORE-1"], []);
+  seed(client);
   const tree = (row: MyReplyThreadRow) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -240,6 +250,284 @@ function renderPane(
     view,
   };
 }
+
+function comment(id: string, body: string, replyTo: string | null = null): Comment {
+  return {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    body,
+    created_at: replyTo === null ? "2026-10-12T00:00:00Z" : "2026-10-12T01:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    reply_to: replyTo,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+}
+
+const THREAD_READ = {
+  comment: comment("comment-1", "The retry budget needs another attempt."),
+  replies: [comment("comment-2", "Agreed; keep the lease.", "comment-1")],
+};
+
+test("an anchored thread reads and draws its quote and replies before its document settles", async () => {
+  jest.useFakeTimers();
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread());
+  try {
+    await tick(0);
+    expect(getComment.mock.calls[0]?.[0]).toBe("comment-1");
+    expect(getArtifact).not.toHaveBeenCalled();
+    expect(screen.getByText("The retry budget needs another attempt.")).toBeVisible();
+    expect(screen.getByText("Agreed; keep the lease.")).toBeVisible();
+    expect(view.container.querySelector("[data-inbox-thread-quote]")).toHaveTextContent(
+      "three attempts"
+    );
+    await tick(DOCUMENT_SETTLE_MS * 2);
+    expect(getArtifact).toHaveBeenCalledWith("artifact-1");
+    expect(runtime.connections).toHaveLength(0);
+    expect(runtime.editors).toHaveLength(0);
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
+test("a ready document starts no room or build while its thread read is held", async () => {
+  jest.useFakeTimers();
+  const held = Promise.withResolvers<typeof THREAD_READ>();
+  getComment.mockImplementation(() => held.promise);
+  const { runtime, view } = renderPane(issueThread());
+  try {
+    await tick(DOCUMENT_SETTLE_MS * 2);
+    expect(getArtifact).toHaveBeenCalledWith("artifact-1");
+    expect(getComment.mock.calls[0]?.[0]).toBe("comment-1");
+    expect(runtime.connections).toHaveLength(0);
+    expect(runtime.editors).toHaveLength(0);
+    await act(async () => held.resolve(THREAD_READ));
+    await tick(100);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
+/** Draws the thread's block, `budget`, as the editor draws the block a thread is anchored to: its
+ *  node view, holding the slot the thread is placed in. */
+function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
+  return async (root, options) => {
+    const handle = await inner(root, options);
+    const schema = handle.view.state.schema;
+    const paragraph = schema.node("paragraph", { blockId: "budget" }, [
+      schema.text("Each lease gets three attempts."),
+    ]);
+    const nodeView = handle.view.props.nodeViews?.paragraph?.(
+      paragraph,
+      handle.view,
+      () => 0,
+      [],
+      null as never
+    );
+    if (nodeView === undefined) throw new Error("no paragraph node view");
+    root.replaceChildren(nodeView.dom);
+    return handle;
+  };
+}
+
+test("a successful document places the already drawn thread without replacing it", async () => {
+  const held = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation(() => held.promise);
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
+  try {
+    const turn = await screen.findByText("Agreed; keep the lease.");
+    const thread = turn.closest("[data-inbox-thread]");
+    expect(thread?.closest("[data-inbox-pane-early]")).not.toBeNull();
+    await act(async () => held.resolve(spec("artifact-1")));
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(thread?.closest("[data-dispatch-thread-slot]")).not.toBeNull()
+    );
+    expect(screen.getByText("Agreed; keep the lease.")).toBe(turn);
+    expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
+    expect(view.container.querySelector("[data-inbox-placed]")).toHaveAttribute(
+      "data-inbox-placed",
+      "comment-1"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("placement keeps the reply the reader started, its focus and its caret", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const held = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation(() => held.promise);
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
+  try {
+    const user = userEvent.setup();
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.click(box);
+    await user.paste("Half a reply");
+    act(() => box.setSelectionRange(2, 6));
+    await act(async () => held.resolve(spec("artifact-1")));
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() => expect(box.closest("[data-dispatch-thread-slot]")).not.toBeNull());
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBe(box);
+    expect(box.value).toBe("Half a reply");
+    expect(document.activeElement).toBe(box);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([2, 6]);
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+test("a document that cannot be read keeps the thread alone, with the reply the reader started", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const held = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation(() => held.promise);
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread());
+  try {
+    const user = userEvent.setup();
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.click(box);
+    await user.paste("Half a reply");
+    await act(async () => {
+      held.reject(new Error("the document is gone"));
+      await held.promise.catch(() => {});
+    });
+    const fallback = await waitFor(() => {
+      const body = view.container.querySelector("[data-inbox-pane-fallback]");
+      expect(body).not.toBeNull();
+      return body;
+    });
+    expect(fallback?.querySelector("[data-inbox-thread-quote]")).toHaveTextContent(
+      "three attempts"
+    );
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBe(box);
+    expect(box.value).toBe("Half a reply");
+    expect(runtime.connections).toHaveLength(0);
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+test("a drawn document without the thread's block keeps the thread alone, with the reply the reader started", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(
+    issueThread(),
+    drawDocument([], '<h2 data-block-id="rollout">Rollout</h2>')
+  );
+  try {
+    const user = userEvent.setup();
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.click(box);
+    await user.paste("Half a reply");
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-inbox-pane-fallback]")).not.toBeNull()
+    );
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBe(box);
+    expect(box.value).toBe("Half a reply");
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
+/** A thread anchored in the issue's `n`th document, as a reader holding `j` passes it. */
+function threadInDocument(n: number): MyReplyThreadRow {
+  return issueThread({
+    anchor: {
+      artifact_id: `artifact-${n}`,
+      block_id: `block-${n}`,
+      mark_id: `mark-${n}`,
+      orphaned: false,
+      quote: `quote ${n}`,
+      version: 1,
+    },
+    ref: `/issues/CORE-1/comments/thread-${n}`,
+    thread_id: `thread-${n}`,
+  });
+}
+
+test("holding j over five rows of five documents draws each row's thread and builds one editor", async () => {
+  jest.useFakeTimers();
+  getComment.mockImplementation(async (id) => ({
+    comment: comment(id, `The root of ${id}.`),
+    replies: [],
+  }));
+  const { rerender, runtime, view } = renderPane(threadInDocument(1));
+  try {
+    for (const n of [1, 2, 3, 4, 5]) {
+      if (n > 1) rerender(threadInDocument(n));
+      // Under the key's repeat, well inside the settle time.
+      await tick(DOCUMENT_SETTLE_MS / 4);
+      expect(screen.getByText(`The root of thread-${n}.`)).toBeVisible();
+      expect(view.container.querySelector("[data-inbox-thread-quote]")).toHaveTextContent(
+        `quote ${n}`
+      );
+    }
+    expect(getArtifact).not.toHaveBeenCalled();
+    await tick(DOCUMENT_SETTLE_MS * 2);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    expect(getArtifact.mock.calls).toEqual([["artifact-5"]]);
+    act(() => runtime.sync());
+    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
+test("an early thread is marked read by its newest reply's dwell on screen, never by its mount", async () => {
+  const viewport = installIntersectionObserver();
+  const mark = answerThreadReads().mockResolvedValue(undefined);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  getComment.mockResolvedValue(THREAD_READ);
+  const row = issueThread();
+  const { view } = renderPane(row, undefined, (client) => {
+    client.setQueryData(myRepliesOwnerQuery({ issue: "CORE-1" }).queryKey, {
+      as_of: "2026-10-12T02:00:00Z",
+      limit: 0,
+      offset: 0,
+      rows: [row],
+      total: 1,
+    });
+  });
+  try {
+    await screen.findByText("Agreed; keep the lease.");
+    await onFakeClock(() => tick(DWELL_MS * 2));
+    expect(mark).not.toHaveBeenCalled();
+    const newest = document.querySelector('[data-inbox-thread-turn="comment-2"]')?.parentElement;
+    if (newest === null || newest === undefined) throw new Error("the newest reply is not drawn");
+    await onFakeClock(() => dwellOn(viewport, newest));
+    expect(mark.mock.calls).toEqual([
+      ["comment-1", { read_through: "2026-10-12T01:00:00Z" }, keyedAttempt],
+    ]);
+  } finally {
+    view.unmount();
+    viewport.restore();
+  }
+});
 
 test("a row left within the settle time reads no document", async () => {
   // On the fake clock from before the first render, so the settle is a timer this row moves the
@@ -269,15 +557,17 @@ test("a settled row reads its document once", async () => {
     expect(getArtifact).not.toHaveBeenCalled();
     await tick(DOCUMENT_SETTLE_MS);
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
-    // While the read is out, the pane says which document it is opening: the issue's, since the
-    // anchor names no document.
-    screen.getByRole("status", { name: "Opening CORE-1's document" });
+    // While the read is out, the pane shows the thread alone, with the text it is anchored to,
+    // and no skeleton.
+    expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
+    expect(view.container.querySelector("[data-inbox-pane-early] [data-inbox-thread-quote]")).toHaveTextContent(
+      "three attempts"
+    );
     await act(async () => {
       held.resolve(spec("artifact-1"));
       await held.promise;
     });
     await tick(DOCUMENT_SETTLE_MS * 2);
-    expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
   } finally {
     realClock();

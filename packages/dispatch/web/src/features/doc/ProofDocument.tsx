@@ -36,6 +36,7 @@ import type {
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
 import {
   dangerText,
@@ -73,6 +74,7 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
+import type { AskBlockFooterHost } from "./ask-block-footer";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
@@ -276,6 +278,13 @@ export interface ProofDocumentProps {
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
+  /** Only the selected decision belongs to the Inbox open; the other blocks do not. Its early
+   *  footer, where one drew, moves into this block instead of mounting another card. */
+  selectedDecision?: {
+    readonly blockId: string;
+    readonly footer: AskBlockFooterHost | undefined;
+    readonly threadId: string;
+  };
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -373,6 +382,7 @@ export function ProofDocument({
   onUnavailable,
   onVersionChange,
   requirementCoverage,
+  selectedDecision,
   showDiff,
   surface = "page",
   undo = "shared",
@@ -1570,9 +1580,11 @@ export function ProofDocument({
         />
         {askBlockHosts.map((host) => {
           const blockId = String(host.node.attrs.blockId);
-          return (
+          const selected = selectedDecision?.blockId === blockId ? selectedDecision : undefined;
+          const card = (
             <AskBlockCard
               ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+              footer={selected?.footer}
               host={host}
               inBody={false}
               key={host.key}
@@ -1582,6 +1594,13 @@ export function ProofDocument({
               rowResolution={isClosed}
               served={servedAsks.get(blockId)}
             />
+          );
+          return selected === undefined ? (
+            card
+          ) : (
+            <InboxOpenPaintScope key={host.key} threadId={selected.threadId}>
+              {card}
+            </InboxOpenPaintScope>
           );
         })}
         {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
