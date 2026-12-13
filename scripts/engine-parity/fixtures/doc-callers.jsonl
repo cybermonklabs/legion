@@ -1,0 +1,6 @@
+{"id":"controlled-span:authored","source":"fixture:controlled-callers","md":"Before <span data-proof=\"authored\" data-by=\"ai:x\">Zed</span> after.\n"}
+{"id":"controlled-span:flagged","source":"fixture:controlled-callers","md":"Before <span data-proof=\"flagged\" data-by=\"ai:x\">Zed</span> after.\n"}
+{"id":"controlled-span:approved","source":"fixture:controlled-callers","md":"Before <span data-proof=\"approved\" data-by=\"ai:x\">Zed</span> after.\n"}
+{"id":"controlled-span:comment","source":"fixture:controlled-callers","md":"Before <span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">Zed</span> after.\n"}
+{"id":"controlled-span:suggestion","source":"fixture:controlled-callers","md":"Before <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"ai:x\" data-kind=\"replace\">Zed</span> after.\n"}
+{"id":"controlled-span:ask","source":"fixture:controlled-callers","md":"Before <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"ai:x\">Zed</span> after.\n"}

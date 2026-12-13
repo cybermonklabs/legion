@@ -32,7 +32,7 @@
 import { parseArgs } from "node:util";
 import { autolinkEnds } from "./autolink-ends.ts";
 import { type BlockCutRecord, compareBlockCuts } from "./block-cuts.ts";
-import { canonicalTree, stableJSON, treeDifference } from "./canonical.ts";
+import { canonicalTree, dropMintedIds, stableJSON, treeDifference } from "./canonical.ts";
 import {
   closedField,
   closedInputClass,
@@ -77,6 +77,8 @@ const { values } = parseArgs({
     "spec-candidate": { type: "string" },
     "cut-reference": { type: "string" },
     "cut-candidate": { type: "string" },
+    "docs-reference": { type: "string" },
+    "docs-candidate": { type: "string" },
     mixed: { type: "string" },
     serve: { type: "boolean", default: false },
   },
@@ -145,6 +147,12 @@ interface DumpRecord {
   facts?: Record<string, Fact>;
   write?: Write;
   decode?: Refusal;
+}
+interface ControlledDocsRecord {
+  id: string;
+  rebuild_tree?: Read;
+  rebuild_markdown?: Fact;
+  approval_carry?: Fact;
 }
 /** Facts a class finds its texts by (html-slash.ts), not a caller's answer: never compared. */
 const CLASS_FACTS = new Set(["html_ranges"]);
@@ -1057,6 +1065,8 @@ interface DumpFiles {
   specCandidate?: string;
   cutReference?: string;
   cutCandidate?: string;
+  docsReference?: string;
+  docsCandidate?: string;
   /** Main's dump of the head's stored bytes of the texts the head stores otherwise
    *  (mixed-inputs.ts), keyed by id: a subset of the inputs, so not read line for line. */
   mixed?: string;
@@ -1092,6 +1102,12 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
   const cutCandidates = files.cutCandidate
     ? records<BlockCutRecord>(files.cutCandidate)
     : undefined;
+  const docsReferences = files.docsReference
+    ? records<ControlledDocsRecord>(files.docsReference)
+    : undefined;
+  const docsCandidates = files.docsCandidate
+    ? records<ControlledDocsRecord>(files.docsCandidate)
+    : undefined;
   const mixed = files.mixed
     ? new Map([...records<DumpRecord>(files.mixed)].map((record) => [record.id, record]))
     : undefined;
@@ -1103,6 +1119,8 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
     const specCandidate = specCandidates?.next().value as DumpRecord | undefined;
     const cutReference = cutReferences?.next().value as BlockCutRecord | undefined;
     const cutCandidate = cutCandidates?.next().value as BlockCutRecord | undefined;
+    const docReference = docsReferences?.next().value as ControlledDocsRecord | undefined;
+    const docCandidate = docsCandidates?.next().value as ControlledDocsRecord | undefined;
     if (
       !input ||
       !candidate ||
@@ -1112,7 +1130,9 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
       (specReferences && specReference?.id !== reference.id) ||
       (specCandidates && specCandidate?.id !== reference.id) ||
       (cutReferences && cutReference?.id !== reference.id) ||
-      (cutCandidates && cutCandidate?.id !== reference.id)
+      (cutCandidates && cutCandidate?.id !== reference.id) ||
+      (docsReferences && docReference?.id !== reference.id) ||
+      (docsCandidates && docCandidate?.id !== reference.id)
     ) {
       console.error("compare: the dumps do not follow the inputs line for line");
       process.exit(1);
@@ -1179,6 +1199,28 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
         outcomes.push([field, difference === undefined ? EQUAL : { kind: "c", class: difference }]);
       }
     }
+    if (!docsReferences && !docsCandidates) {
+      result.controlledOutcomes = [
+        ["controlled:rebuild_tree", "not run"],
+        ["controlled:rebuild_markdown", "not run"],
+        ["controlled:approval_carry", "not run"],
+      ];
+    }
+    if ((result.dataProof || result.dataDispatch) && (docsReferences || docsCandidates)) {
+      const rebuildReference = docReference?.rebuild_tree;
+      const rebuildCandidate = docCandidate?.rebuild_tree;
+      const controlled: RecordResult = { text: true, outcomes: [] };
+      sortOutcomes(input, [
+        ["controlled:rebuild_tree", compareReads(
+          input,
+          rebuildReference?.tree ? { tree: dropMintedIds(rebuildReference.tree, input.md as string) } : rebuildReference,
+          rebuildCandidate?.tree ? { tree: dropMintedIds(rebuildCandidate.tree, input.md as string) } : rebuildCandidate
+        )],
+        ["controlled:rebuild_markdown", compareFacts(docReference?.rebuild_markdown, docCandidate?.rebuild_markdown)],
+        ["controlled:approval_carry", compareFacts(docReference?.approval_carry, docCandidate?.approval_carry)],
+      ], controlled);
+      result.controlledOutcomes = controlled.outcomes;
+    }
     sortOutcomes(input, outcomes, result);
     counts.add(group, result);
     results?.write(result);
@@ -1206,6 +1248,8 @@ compareFiles(
     specCandidate: values["spec-candidate"],
     cutReference: values["cut-reference"],
     cutCandidate: values["cut-candidate"],
+    docsReference: values["docs-reference"],
+    docsCandidate: values["docs-candidate"],
     mixed: values.mixed,
   },
   results

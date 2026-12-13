@@ -220,7 +220,7 @@ function collectInventories(put: (input: Input) => void) {
   for (const { name, md } of REQUIRED_TEXTS) {
     put({ id: `probe:required:${name}`, source: "probe:required", md });
   }
-  for (const name of ["spec-extract", "block-cuts"]) {
+  for (const name of ["spec-extract", "block-cuts", "doc-callers"]) {
     for (const input of records<Input>(join(import.meta.dir, `fixtures/${name}.jsonl`))) {
       put(input);
     }

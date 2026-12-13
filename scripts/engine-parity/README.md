@@ -227,6 +227,7 @@ Only a text whose full SHA-256 and caller context neither a committed chunk nor 
 Document latest and approved versions share the document context; comments, replies and messages share item body; asks use item latest; priority descriptions have no cut caller.
 
 **Pipelines.** A pipeline is one process of each step, started once and kept across chunks: the Go dump at N, the candidate (the Go dump at H, or at stage 1 the engine dump of the head), the base engine's dump, the two cut callers, the base broker, the head outline caller, the head broker and the comparison.
+With `ENGINE_PARITY_CALLER_DATABASE_URL` set, two more processes apply the controlled rebuild and approval-carry scenarios below.
 Each answers one request a chunk (`serve.ts`), so no later chunk pays for a process's start or an engine's build.
 Script-owned files copied only into the parity test binaries replace pmdoc's display-tree and verdict caches after each chunk and the API's footnote-parse cache after each caller chunk.
 They add no product API and do not close or replace the engine instances.
@@ -250,7 +251,7 @@ A failed statement prints its SQLSTATE alone.
 
 - `production: the ten largest stored document versions, bytes of Markdown, largest first:`, then on a line each the byte size (`octet_length`) of the Markdown of the ten largest versions of any document in `artifact_versions`; a row that is not a number is refused.
 - `production: <class>: <n> texts, <bytes> bytes of Markdown planned` for each class, the total, the chunk limits and the free and needed space.
-- `production: started pipeline <i>: 10 processes` when a pipeline starts, and `production: finished chunk <n> on pipeline <i>` when its files are gone.
+- `production: started pipeline <i>: 10 processes` when a pipeline starts (12 with the controlled callers), and `production: finished chunk <n> on pipeline <i>` when its files are gone.
 - `production: chunk <n>: <class>: <t> texts, <d> new to the class, <c> computed, <b> bytes, <s> s, peak memory <m> bytes, temporary files <w> bytes` at each commit, in chunk order.
 - At the end, for each class, the texts read, changed and gone against the planned texts and bytes, and its chunks, bytes, computed bytes and texts, pipeline seconds, CPU seconds and CPU seconds per MB computed; then each step's CPU seconds over every chunk and its processes' start-up CPU seconds; the coordinator's CPU seconds and the reads' seconds and bytes; the cost fit, a least-squares fit of each computed chunk's step CPU seconds to a cost a chunk, a cost a text and a cost a megabyte; the most pipelines at once, the most chunks in flight and the largest pipeline memory; and the peak memory and temporary bytes per byte.
   A step's CPU seconds count the work it did, a chunk read again after a stop included; the classes' and the fit's count committed chunks once.
@@ -309,6 +310,9 @@ A failed statement prints its SQLSTATE alone.
   They are recognized independently on inline HTML opening tags and the corresponding editor marks, using the base browser's trees in a stage-2 production run.
   Each class prints its texts by reading (`main` HTML and the engine the mark, both the mark, both HTML, other), tag kind, whether `main`'s tree holds an unclosed span (an opening tag with no `</span>` after it among its siblings, such as an opening tag alone on its line before another block, which the engine reads as a mark over that block or drops) or a closed one, and whether the head's writing retains a tag of that family.
   Each caller field's outcome is counted separately: the display and written reads, writer Markdown and offsets, and read-back.
+  A separate `controlled-scenario caller outcomes` table applies the same fixed legacy-version rebuild and approved-version upload to each occurrence's text; these are not that occurrence's production history, and do not enter the ordinary caller totals.
+  Its fields are `controlled:rebuild_tree`, `controlled:rebuild_markdown` and `controlled:approval_carry`, compared between the two builds with the same outcome kinds.
+  Without a controlled-caller database, each field prints the closed label `not run` for every input class, including classes with no literal tags.
   Unknown `data-dispatch` kinds have a separate defect count, not an accepted reading class.
 - `feff-before-underscore` (`feff-underscore.ts`): the texts whose Markdown holds U+FEFF right before an underscore run, such as `\ufeff_under_ Quokka words`, split by how the two trees read the run: `main` as text with its underscores and the engine as emphasis, both as emphasis, both as text, or another reading.
   For the texts in it, each caller field's outcome is counted, among them the display reads and the search snippet of each such line (`fact:feff_snippet_hits`, `api/feff_snippet_test.go`, `SearchSnippet` in latest display with the first word after the U+FEFF as the hit).
@@ -333,6 +337,47 @@ A failed statement prints its SQLSTATE alone.
 `production.test.sh` holds the production read to its design against a seeded scratch database (`ENGINE_PARITY_DATABASE_URL`, and `ADMIN_DATABASE_URL` for its one edit): the chunked run prints the whole run's totals; a text over the page bound is a page of its own, a page ends inside a class, and no page of more than one text passes the bound by more than its largest text; the run holds one connection at a time; a repeated text is computed once and counted at each occurrence; one pipeline's processes, started once, answer every chunk; the space refusal comes before any text is read; a stopped run resumes and a killed chunk is read again, both to the whole run's totals; a resume refuses another build, policy, classifier or population; SIGTERM then SIGKILL leaves no file that holds a text; the run reads nothing at 85% CPU and pauses at 80%; at most 30 invocations of a 60-second budget finish the run, each printing its committed chunk on standard error; three workers give the whole run's totals with one connection, commit in chunk order when a later chunk finishes first (chunk 1 held back 20 s by `ENGINE_PARITY_CHUNK_DELAY`), and delete each finished chunk's files while another chunk's are on disk (`ENGINE_PARITY_FILES_LOG`); chunks finished but lost to a kill at an earlier chunk's commit are read again and counted once; a memory limit that holds one pipeline runs one, and space for one chunk keeps one chunk's files on disk at a time (`ENGINE_PARITY_SPACE_BYTES`), both to the whole run's totals; a text edited after the plan is counted as changed and no complete run is claimed; and no output line names a text, key or hash.
 
 `sizes.test.sh` holds the sizes read to its design against the same database: the whole read prints the table one statement per class over the whole database gives (written from `production.ts`'s population statements, so the sizes read's statements hold to the production read's rows) and removes its scratch directory; pages of one block, 3 rows and 2,000 bytes give the same table, so distinct texts are counted across pages, each page within its bounds and a larger text a page alone, through one connection at a time; many invocations of 4 statements give the same table, and no state holds a row's id; the read reads nothing at 85% CPU and pauses at 80%; a statement past the statement timeout stops it resumable and a resume finishes it; a resume refuses another script's state; `--explain` prints each class's plan, and a one-block window of the comments is a TID range scan; and no output line names a text, key or hash.
+
+## Controlled rebuild and approval carry
+
+`ops/controlled_docs_test.go`, copied into each revision's own `internal/dispatch/docs` test binary, calls that revision's real `RebuildDocument` and `CarryUploadedApproval`.
+It does not reproduce either function's logic.
+Every selected input gets a new database through that revision's `storetest.Open`; the row's database is dropped after the row.
+Only literal-tag inputs need these databases; non-tag inputs retain their place in the dump.
+
+The fixed fixture has an open issue, a document whose version 1 holds the exact input text with no renderer stamp, and no ask rows or approval request.
+The rebuild starts with a deliberately unloadable CRDT history, calls `RebuildDocument` from the stored version (no supplied replacement), commits, and reads the resulting persisted CRDT's tree and rendering.
+The carry approves version 1 as the fixture user, parses the same text through `parseInput`, renders it with `renderTreeWithOffsets`, queues version 2, and calls `CarryUploadedApproval` with no cached read-back.
+The test form gate `formKept` finds no form break, so this scenario measures the carry rules alone.
+Its final answer records whether version 2 received a review, its state, kind and carried-from version.
+Each path retains its real refusal or panic as an outcome instead of treating it as equality or silently omitting it.
+Minted block ids are normalized as in the ordinary dumps; source-held ids remain compared.
+Neither scenario reconstructs a production document's history, form-gate decision, ask state or reviewer context, and neither proves completeness for those histories.
+
+Set `ENGINE_PARITY_CALLER_DATABASE_URL` only to a test server owned by this run alone: a Job sidecar or an equivalent disposable server whose lifetime ends with the run.
+The venue must remove that server when a run is killed, because a killed process cannot drop its row's cloned database.
+The script does not choose or provision that venue; the production read's reviewer approves it.
+Without the setting, the controlled fields are `not run` and the production read and ordinary comparison counts are unchanged.
+The guard parses both targets with libpq, without connecting, and refuses the setting when its host and database match the read target, regardless of credentials.
+It refuses an ambiguous target it cannot check and prints no connection value.
+The docs binaries receive only the explicit test-server DSN as their test connection; no production connection is passed to a caller.
+The production statements remain read-only, with one production connection at a time.
+Build and policy identities include the controlled binaries, fixture policy and whether those callers ran, so a resume cannot mix their answers.
+
+`fixtures/doc-callers.jsonl` has one constructed row for each of the five Proof kinds and the Dispatch ask kind, and joins the inventories set.
+A stage-2 fixture run also reads the base browser's trees, as production does, to recognize both tag classes.
+In a remote runner Job, use its own PostgreSQL sidecar:
+
+```sh
+export ENGINE_PARITY_CALLER_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL"
+bash scripts/engine-parity/doc-callers.test.sh --base <N> --head <H> --out <dir>
+bun scripts/engine-parity/doc-callers-control.ts
+bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline scripts/engine-parity
+```
+
+The fixture check runs `run.sh` without `--production`, prints both builds' fixture answers and refuses malformed input.
+The controls independently replace each of the three comparisons with a self-comparison in a temporary copy and require the regression test to fail.
+
 
 ## The sizes read
 
