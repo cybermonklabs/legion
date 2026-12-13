@@ -382,8 +382,7 @@ func TestAHandoverReadsALaneReadItsConnectionLostAgainAndLogsNoError(t *testing.
 
 // A walk whose forward failed because the connection was reconnecting is waited out, and the pass
 // after the pause reads the lane first. Another listener's walk can have forwarded the copy in that
-// pause, and the pass then ends the handover with nothing left to do. It used to end it reporting
-// the failed walk at ERROR all the same, though the failure no longer stood.
+// pause, and the pass then ends the handover with nothing left to do.
 func TestAHandoverThatFindsTheLaneEmptyAfterAFailedWalkLogsNoError(t *testing.T) {
 	t.Parallel()
 	rig := newReportRig(t, "kept-report-recovered-walk", reconnectingForward)
@@ -400,10 +399,10 @@ func TestAHandoverThatFindsTheLaneEmptyAfterAFailedWalkLogsNoError(t *testing.T)
 }
 
 // A read of a claimed role's kept lane whose connection lost it is waited out, and the failure
-// carried out of the handover. The listener's shutdown ends its handovers, and one ended in that
-// pause used to report the read it waited out at ERROR, though nothing was lost: the lane is left
-// to the next listener's claim and to the sweep, the hand-over a deploy relies on. It is written
-// once below ERROR, naming the read, from every start that hands lanes over.
+// carried out of the handover. The listener's shutdown ends its handovers, and for one ended in
+// that pause nothing was lost: the lane is left to the next listener's claim and to the sweep, the
+// hand-over a deploy relies on. It is written once below ERROR, naming the read, from every start
+// that hands lanes over.
 func TestAHandoverTheShutdownEndsAfterALostLaneReadLogsNoError(t *testing.T) {
 	t.Parallel()
 	for _, start := range handoverStarts {
@@ -676,7 +675,7 @@ func TestAHandoverReportsAWalkThatLeftACopyUnconfirmedThoughTheLaneAnswers(t *te
 	rig.requireErrorLine(t, reportedError{unconfirmed: true, connection: true})
 }
 
-// What still stands at a handover's end is reported at ERROR as before, with what the line says of
+// What still stands at a handover's end is reported at ERROR, with what the line says of
 // it: a read that failed otherwise at the listener's shutdown, a walk that left a copy unconfirmed
 // at the shutdown, a read the reconnect failed when the handover's window, not the shutdown, ended
 // it, and a discovery of the keep-time lanes that the reconnect ended, whose error does not say
