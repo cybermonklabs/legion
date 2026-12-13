@@ -39,11 +39,12 @@ go_test `<name>_inner` with them: the wrapper holds the tools' data and env and 
 and runs as the target (its args, env, env_inherit, flaky, shard_count, size, timeout).
 `<name>_inner` holds everything else and keeps those run attributes too, so it reads as the
 go_test the target is without tools; its one tag is manual, so no wildcard runs it on its own.
-With services, a with_tools_test `<name>_tools` runs `<name>_run`, and the service_test runs that
-wrapper. A go_test_part reads its base from `<of>_inner` when `of` names tools or services, and
-its tags from `of`. When data is omitted, a part takes the data of its base; an explicit data
-list replaces it, with all_files and bazel_pins added. Tool activation is per target: a part
-runs only the tools it names.
+With services, `<name>_run` holds the tools' data and env too, and service-test-run.sh runs the
+inner binary through bazel/tools/with-tools.sh, so the service_test still runs `<name>_run` and
+bazel/go/srcs.bzl still finds `<name>_inner` there. A go_test_part reads its base from
+`<of>_inner` when `of` names tools or services, and its tags from `of`. When data is omitted, a
+part takes the data of its base; an explicit data list replaces it, with all_files and bazel_pins
+added. Tool activation is per target: a part runs only the tools it names.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -58,7 +59,7 @@ load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
 load("//bazel/sh:defs.bzl", "step_test", "test_tags")
-load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test reads too), and the
 # tags that take a test out of the sandbox.
@@ -300,33 +301,27 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
         "SERVICE_TEST_GO_CPU_EXEC": "$(rlocationpath //.github/scripts:go-cpu-exec.py)",
         "SERVICE_TEST_INNER": "$(rlocationpath :%s)" % _wrapped(name),
     }
+    run_data = [
+        ":" + _wrapped(name),
+        "//.github/scripts:go-cpu-exec.py",
+    ]
+    if tools:
+        declared = tool_attributes(tools)
+        run_env = run_env | declared.env | {"SERVICE_TEST_TOOLS": "$(rlocationpath //bazel/tools:with-tools.sh)"}
+        run_data = merge_data(run_data, declared.data + ["//bazel/tools:with-tools.sh"])
+
+        # The tool variables win over the caller's, as with_tools_test's do, and rules_itest refuses
+        # a key that both the service_test and the test it runs set.
+        env = {key: value for key, value in env.items() if key not in run_env}
     sh_test(
         name = name + "_run",
         srcs = ["//bazel/go:service-test-run.sh"],
-        data = [
-            ":" + _wrapped(name),
-            "//.github/scripts:go-cpu-exec.py",
-        ],
+        data = run_data,
         env = run_env,
         tags = ["manual"],
         visibility = ["//visibility:private"],
     )
     run = ":" + name + "_run"
-    if tools:
-        tool_name = name + "_tools"
-        with_tools_test(
-            name = tool_name,
-            test = run,
-            tools = tools,
-            tags = ["manual"],
-            visibility = ["//visibility:private"],
-        )
-        # with_tools_test ignores the runner's env, so svcinit supplies it against direct data.
-        data = merge_data(data, [":" + _wrapped(name), "//.github/scripts:go-cpu-exec.py"])
-        # with_tools_test overrides its tool variables; rules_itest rejects duplicate env keys.
-        tool_env = native.existing_rule(tool_name)["env"]
-        env = {key: value for key, value in env.items() if key not in tool_env} | run_env
-        run = ":" + tool_name
 
     # svcinit runs the test it is given with its own arguments and its own environment, the
     # service_test's env merged in: rules_itest drops the test's args (rules_itest #54), and Bazel

@@ -9,6 +9,9 @@
 # alone: the job's --run_under wraps svcinit, which the wrapper runs with no row, since it is no
 # rules_go test, and the servers are svcinit's children, not the binary's. Otherwise it execs the
 # binary. Both paths are runfiles of the target (SERVICE_TEST_INNER, SERVICE_TEST_GO_CPU_EXEC).
+#
+# Where the go_test also names tools, SERVICE_TEST_TOOLS is bazel/tools/with-tools.sh, which
+# resolves the tools this target's env declares and then execs what LEGION_WRAPPED_TEST names.
 set -euo pipefail
 
 inner=$TEST_SRCDIR/$SERVICE_TEST_INNER
@@ -16,7 +19,13 @@ inner=$TEST_SRCDIR/$SERVICE_TEST_INNER
 # to its package's directory of the runfiles, where go test starts it; Bazel runs this script, not
 # the binary, so the binary gets it here.
 export GO_TEST_RUN_FROM_BAZEL=1
+run=$SERVICE_TEST_INNER
 if [ -n "${GO_CPU_DIR:-}" ]; then
-  exec "$TEST_SRCDIR/$SERVICE_TEST_GO_CPU_EXEC" --bazel "$inner" "$@"
+  run=$SERVICE_TEST_GO_CPU_EXEC
+  set -- --bazel "$inner" "$@"
 fi
-exec "$inner" "$@"
+if [ -n "${SERVICE_TEST_TOOLS:-}" ]; then
+  export LEGION_WRAPPED_TEST=$run
+  exec "$TEST_SRCDIR/$SERVICE_TEST_TOOLS" "$@"
+fi
+exec "$TEST_SRCDIR/$run" "$@"

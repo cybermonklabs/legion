@@ -54,8 +54,8 @@ The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
 
 An opted-in `go_test` runs its generated `_inner` and `_run` targets only through that wrapper.
-With both `services` and `tools`, the service wrapper runs the `manual` target `<name>_tools`, which activates the declared tools before running `<name>_run`.
 They carry `manual`, so `bazel-shards plan` leaves them out unless a configuration of `.github/ci/configurations.json` names them.
+With both `services` and `tools`, `_run` also holds the declared tools, and runs `_inner` through `bazel/tools/with-tools.sh`.
 `services` defaults to empty, so existing targets keep their rules, tags, environment and job services.
 
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
