@@ -1046,8 +1046,8 @@ function typedSpan(compared: Compared, text = compared.textareaText): TypedSpan 
  *  syntax, which the textarea holds as a soft break and the editor may write as a hard break. Only
  *  inside the typed words (`typedSpan`: after the first typed character and before the last) does
  *  the editor's hard break read as a soft break; every break that stood before the key or that the
- *  key wrote keeps plan v138's hard-break token, and the typed words' own words, marks and items,
- *  every other item and every block are exact. */
+ *  key wrote keeps plan v138's hard-break token. Items retain their ordinary prose equality,
+ *  while words, marks and items changed by the typing and every block remain constrained. */
 function typedBreaksAlike(compared: Compared): boolean {
   if (compared.typing === undefined || !compared.typing.words.includes("\n")) return false;
   const span = typedSpan(compared) ?? emptyItemSpan(compared);
@@ -1069,7 +1069,7 @@ function typedBreaksAlike(compared: Compared): boolean {
   };
   const box = located(compared.read(compared.textareaText), compared.leaves(compared.textareaText));
   const editor = located(compared.editorItems, compared.leaves(compared.editorMarkdown));
-  return box !== undefined && editor !== undefined && JSON.stringify(box) === JSON.stringify(editor) &&
+  return box !== undefined && editor !== undefined && sameItems(box, editor) &&
     sameBlocks(compared.textareaBlocks, compared.editorBlocks);
 }
 

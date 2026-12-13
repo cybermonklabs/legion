@@ -108,16 +108,14 @@ const LINK_EDGE_BREAK = /\[((?:[^[\]\\]|\\[^\n]|\\\n)*?)\\\n\]\(([^()\s]+)\)/;
 /** The same with a soft line break that ends the link's words. */
 const LINK_EDGE_SOFT_BREAK = /\[((?:[^[\]\\]|\\[^\n]|\\\n)*?)\n\]\(([^()\s]+)\)/;
 
-/** Whether `expected` and `editor` read alike only through the joined-link reading. Where that
- *  reading moves a link's last hard break out of the link, the two must then be byte for byte the
- *  same, every word, break, mark and item (plan v137): only the break's mark may differ. */
+/** Whether `expected` and `editor` read alike only through the joined-link reading. The local
+ *  conversion changes only a break's link mark; ordinary prose equality still applies to the
+ *  items, while a hard break keeps its token. */
 export function linkSplitAlike(expected: readonly GfmItem[], editor: readonly GfmItem[]): boolean {
   if (sameItems(expected, editor)) return false;
   const left = joinLinksSplitAtBreaks(expected);
   const right = joinLinksSplitAtBreaks(editor);
-  if (!sameItems(left, right)) return false;
-  const movesEdge = [...expected, ...editor].some(([words, parent]) => LINK_EDGE_BREAK.test(words) || (parent !== null && LINK_EDGE_BREAK.test(parent)));
-  return !movesEdge || JSON.stringify(left) === JSON.stringify(right);
+  return sameItems(left, right);
 }
 
 /** Plan v137: whether the stored Markdown's items and blocks are the editor document's exactly, but

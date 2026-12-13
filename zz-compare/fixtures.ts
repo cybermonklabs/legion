@@ -68,7 +68,7 @@ import {
   seededPlaces,
   withPlaceholders,
 } from "./cases.ts";
-import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, noOpOf, plainMoveAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
+import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
 import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor } from "./editor.ts";
 import {
   holdsShapesAndPaths,
@@ -3323,7 +3323,7 @@ const planById = new Map(allPlans.map((plan) => [plan.spec.id, plan]));
 want(
   "M every kind × shape × dimension cell names a generated text: 3 × 16 × 16 cells, 48 + 6 + 3 reused, 711 appended",
   [matrix.cells.length, matrix.cells.filter((cell) => !planById.has(cell.textId)).length, matrix.cells.filter((cell) => cell.reused).length,
-    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92)\//.test(plan.spec.id)).length],
+    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote)\//.test(plan.spec.id)).length],
   [768, 0, 57, 711]
 );
 want(
@@ -3844,7 +3844,7 @@ want("L3 paragraph ownership is named without changing the comparison's class", 
 ], [["Para"], []]);
 // The item 37 families are read the same way, apart: a text whose editor document differs from
 // GFM before any key fails the gate, so none may be generated; their carried count is printed.
-const item37Family = (id: string) => /\/dimensions\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92)\//.test(id);
+const item37Family = (id: string) => /\/dimensions\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote)\//.test(id);
 const dimensionBaselines: string[] = [];
 const item37Baselines: string[] = [];
 const linkSplitBaselines: string[] = [];
@@ -3957,6 +3957,22 @@ want("P v137 a soft break that ends a link's words reads right after the link, s
     linkEdgeWords(`[a${HARD_BREAK}](https://x.y)`),
   ].map((other) => JSON.stringify(softLinkClose) === JSON.stringify(joinLinksSplitAtBreaks(other))),
 ], [true, true, false, false, false, false, false, false]);
+// The joined-link reading changes only a break's link mark; the items keep their own equality, so
+// prose blanks elsewhere read alike while a hard break and code and HTML bytes stay exact. Beside
+// the joined link, `Alpha  Beta`, `Alpha<TAB>Beta` and `Alpha` / `  Beta` read as the document's
+// `Alpha Beta`, and a hard break there, another word or mark, or other inline code or HTML fail.
+const linkBeside = (box: string, document: string) =>
+  linkSplitAlike(read(`- [a\\\n](https://x.y)\n- ${box}`), [[`[a](https://x.y)${HARD_BREAK}`, null, 1, null], ...read(`- ${document}`)]);
+want("P v137 the joined-link reading keeps prose equality beside the link; a hard break, another word or mark, or other inline code or HTML differ", [
+  linkBeside("Alpha  Beta", "Alpha Beta"),
+  linkBeside("Alpha\tBeta", "Alpha Beta"),
+  linkBeside("Alpha\n  Beta", "Alpha Beta"),
+  linkBeside("Alpha\\\n  Beta", "Alpha Beta"),
+  linkBeside("Alpha  Bete", "Alpha Beta"),
+  linkBeside("**Alpha**  Beta", "Alpha Beta"),
+  linkBeside("`x  y`", "`x y`"),
+  linkBeside('a <b title="x  y">z</b>', 'a <b title="x y">z</b>'),
+], [true, true, true, false, false, false, false, false]);
 // Plan v139 (architect 26d74bf8): difference (2) holds whichever key or typing leaves a marker
 // line alone under an item's words, its chain ending in an empty item with no other block on that
 // line: after Tab, Shift+Tab and the newline key, at the key and after typing. Group (c): Shift+Tab
@@ -4909,19 +4925,27 @@ want("split column with the box caret after a link's `[`: spaces kept, a tab or 
   splitColumnKept(linkCloseText, 0, "-  \n- [a\\\n  ](https://x.y)\n  - kid", 7, parse),
 ], [true, false, false]);
 // Plan v143 decision A, difference (9): a pasted line break is soft in the textarea and may be hard
-// in the editor only inside the pasted words. Other words, marks or items there, or a break that
-// stood before the key changing kind, differ.
+// in the editor only inside the pasted words. Prose blanks elsewhere read alike; other words, marks
+// or items there, a break that stood before the key changing kind, or other code or HTML, inline or
+// in a block, differ.
 const pasteTyping = { path: "paste" as const, pathDiffers: false, words: "Zed\nMore" };
 const pasted = (before: string, box: string, editor: string) =>
   classOf({ afterTyping: true, beforeKey: before, beforeTyping: { caret: before.length, text: before }, box, editor, typing: pasteTyping });
-want("v143 A: a pasted break is (9) only inside the pasted words; their words, marks or items, or an earlier break, changed differ", [
+want("v143 A: a pasted break is (9) only inside the pasted words; their words, marks or items, an earlier break, or other code or HTML changed differ", [
   pasted("- Alpha\n- ", "- Alpha\n- Zed\n  More", "* Alpha\n* Zed\\\n  More\n"),
   pasted("- Alpha\n- ", "- Alpha\n- Zed\n  More", "* Alpha\n* Zod\\\n  More\n"),
   pasted("- Alpha\n- ", "- Alpha\n- Zed\n  More", "* Alpha\n* **Zed**\\\n  More\n"),
   pasted("- Alpha\n- ", "- Alpha\n- Zed\n  More", "* Alpha\n* Zed\n* More\n"),
   pasted("- Alpha\\\n  Beta\n- ", "- Alpha\\\n  Beta\n- Zed\n  More", "* Alpha\\\n  Beta\n* Zed\\\n  More\n"),
   pasted("- Alpha\\\n  Beta\n- ", "- Alpha\\\n  Beta\n- Zed\n  More", "* Alpha\n  Beta\n* Zed\\\n  More\n"),
-], ["typed-syntax", "differs", "differs", "differs", "typed-syntax", "differs"]);
+  pasted("- Alpha  Beta\n- ", "- Alpha  Beta\n- Zed\n  More", "* Alpha Beta\n* Zed\\\n  More\n"),
+  pasted("- Alpha\tBeta\n- ", "- Alpha\tBeta\n- Zed\n  More", "* Alpha Beta\n* Zed\\\n  More\n"),
+  pasted("- Alpha\n  Beta\n- ", "- Alpha\n  Beta\n- Zed\n  More", "* Alpha Beta\n* Zed\\\n  More\n"),
+  pasted("```\nAlpha  Beta\n```\n\n- ", "```\nAlpha  Beta\n```\n\n- Zed\n  More", "```\nAlpha Beta\n```\n\n* Zed\\\n  More\n"),
+  pasted("<pre>Alpha  Beta</pre>\n\n- ", "<pre>Alpha  Beta</pre>\n\n- Zed\n  More", "<pre>Alpha Beta</pre>\n\n* Zed\\\n  More\n"),
+  pasted("- `x  y`\n- ", "- `x  y`\n- Zed\n  More", "* `x y`\n* Zed\\\n  More\n"),
+  pasted('- a <b title="x  y">z</b>\n- ', '- a <b title="x  y">z</b>\n- Zed\n  More', '* a <b title="x y">z</b>\n* Zed\\\n  More\n'),
+], ["typed-syntax", "differs", "differs", "differs", "typed-syntax", "differs", "typed-syntax", "typed-syntax", "typed-syntax", "differs", "differs", "differs", "differs"]);
 // The typing rule that rewrites a line of two markers puts the pasted words into the outer item,
 // which the box read as an empty item: the break inside them is (9) there too, and the editor's
 // inner item lost or the pasted words changed differ.
@@ -5077,6 +5101,149 @@ want(
     "bullet/dimensions/spec-v92/k-code-quote",
     "numbered/dimensions/spec-v92/e-list-end",
     "numbered/dimensions/spec-v92/e-list-start",
+    "bullet/dimensions/same-line-quote/q-code-same-line",
+    "bullet/dimensions/same-line-quote/q-code-same-line-nested",
+    "bullet/dimensions/same-line-quote/q-code-top-same-line",
   ].sort()
 );
+// Spec v88 with v90, the typed-word read-back: it judges the split as the box's reader must read
+// it. The generated splits right before block syntax that the rest would open first in the new
+// item move, with a backslash before that syntax, and so do the dash and number splits, which a
+// rest written as it was read as a sublist; each is typed after, since both boxes change.
+for (const [id, plain] of [
+  ["bullet/block-heading", "- Alpha\n-  \\# Bravo\n- Charlie"],
+  ["bullet/block-break", "- Alpha\n-  \\---\n- Charlie"],
+  ["bullet/block-quote", "- Alpha\n-  \\> Bravo\n- Charlie"],
+  ["bullet/block-fence", "- Alpha\n-  \\```js\n- Charlie"],
+  ["bullet/block-tilde-fence", "- Alpha\n-  \\~~~ Bravo\n- Charlie"],
+  ["bullet/block-html", "- Alpha\n-  \\<div> Bravo\n- Charlie"],
+  ["bullet/block-dash", "- Alpha\n-  \\- Bravo\n- Charlie"],
+  ["bullet/block-ordered", "- Alpha\n-  1\\. Bravo\n- Charlie"],
+] as const) {
+  const { plan, spec } = v92Case(id, "Enter", 7);
+  const pressed = await editorKey(plan, spec);
+  want(`split ${id}: the syntax the rest opens is escaped, its caret before the rest; the key moves and is typed after`, [
+    plainNewlineAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+    typedStage(plan.spec.text, plain, { before: 0, doc: sameItems(pressed.before, pressed.after) ? 0 : 1 }),
+  ], [{ caret: 10, text: plain }, undefined, true]);
+}
+// A split inside strong, a link, inline code or emphasis closes the construct before the caret and
+// opens it again before the rest, so the rest opens no heading or quote; a rest that opens no block
+// (`===` first in an item) is left as written; and a lazy `===` line the split moves under its rest
+// is escaped, not that rest's underline.
+for (const [text, caret, moved] of [
+  ["- **a # b**\n- Charlie", 5, { caret: 10, text: "- **a**\n-  **# b**\n- Charlie" }],
+  ["- [a # b](https://x.y)\n- Charlie", 4, { caret: 21, text: "- [a](https://x.y)\n-  [# b](https://x.y)\n- Charlie" }],
+  ["- `a # b`\n- Charlie", 4, { caret: 8, text: "- `a`\n- ` # b`\n- Charlie" }],
+  ["- *a > b*\n- Charlie", 4, { caret: 8, text: "- *a*\n-  *> b*\n- Charlie" }],
+  ["- a ===\n- Charlie", 3, { caret: 6, text: "- a\n-  ===\n- Charlie" }],
+  ["- a b\n===", 3, { caret: 6, text: "- a\n-  b\n   \\===" }],
+] as const) {
+  want(`split ${JSON.stringify(text)} at ${caret}: the rest reads as the words it held, and the key moves`, [
+    plainNewlineAt(text, parse, adHoc(text).items, enterAt(text, caret)),
+    readBackRefusalAt(text, parse, adHoc(text).items, enterAt(text, caret)),
+  ], [moved, undefined]);
+}
+// A code span whose own three backticks the split puts first in the new item would open fenced
+// code there. The span stays a code span: both fences shorten to one where its code holds no lone
+// backtick, else the span closes on its opening line, as GFM reads the same code either way.
+for (const [text, caret, moved, code] of [
+  ["- Alpha ```js\n  Bravo```\n- Charlie", 8, { caret: 11, text: "- Alpha \n- `js\n  Bravo`\n- Charlie" }, ["js Bravo"]],
+  ["- Alpha ```js\n  `b` ``c`` Bravo```\n- Charlie", 8, { caret: 11, text: "- Alpha \n- ```js `b` ``c`` Bravo```\n- Charlie" }, ["js `b` ``c`` Bravo"]],
+  ["- a ```x\n  y``` z", 4, { caret: 7, text: "- a \n- `x\n  y` z" }, ["x y"]],
+] as const) {
+  const moved_ = plainNewlineAt(text, parse, adHoc(text).items, enterAt(text, caret));
+  const codes: string[] = [];
+  const visit = (node: MdNode) => {
+    if (node.type === "inlineCode") codes.push((node.value ?? "").replace(/\r\n?|\n/g, " "));
+    for (const child of node.children ?? []) visit(child);
+  };
+  if (moved_ !== undefined) visit(parse(moved_.text));
+  want(`split ${JSON.stringify(text)} before its span: the span stays inline code, and the key moves`, [
+    moved_,
+    codes,
+    readBackRefusalAt(text, parse, adHoc(text).items, enterAt(text, caret)),
+  ], [moved, code, undefined]);
+}
+// A split that leaves block syntax on the line it splits keeps those words as words, and literal
+// box words the split puts first in an item that held no task stay words, not a new task.
+for (const [text, caret, moved, items] of [
+  ["- #x", 3, { caret: 7, text: "- \\#\n- x" }, [["#", null, 1, null], ["x", null, 1, null]]],
+  ["- a [x] b", 4, { caret: 7, text: "- a \n- \\[x] b" }, [["a", null, 1, null], ["[x] b", null, 1, null]]],
+  ["- a [ ] b", 4, { caret: 7, text: "- a \n- \\[ ] b" }, [["a", null, 1, null], ["[ ] b", null, 1, null]]],
+] as const) {
+  const moved_ = plainNewlineAt(text, parse, adHoc(text).items, enterAt(text, caret));
+  want(`split ${JSON.stringify(text)} at ${caret}: both halves keep their words and list kind`, [
+    moved_,
+    moved_ === undefined ? undefined : read(moved_.text),
+  ], [moved, items]);
+}
+// The split of a task keeps the task's box on the new item, so a box there is no literal.
+want("split a task's words: the new item is a task, its box unchecked", [
+  plainNewlineAt("- [x] a b", parse, adHoc("- [x] a b").items, enterAt("- [x] a b", 8)),
+], [{ caret: 15, text: "- [x] a \n- [ ] b" }]);
+// Plan v133's new item takes the rest of the paragraph from the next line on; a line there that
+// opens a list from 2, or indented code past the new content column, goes at that column with a
+// backslash before its number's `.`, so the new item holds the words and the key moves.
+for (const [id, caret, plain, at] of [
+  ["bullet/block-continued", 7, "- Alpha\n- \n  2\\. Bravo\n- Charlie", 10],
+  ["bullet/block-continued-code", 7, "- Alpha\n- \n  2\\. Bravo\n- Charlie", 10],
+  ["bullet/nl-later-code-line", 14, "- Alpha\n  more\n- \n  2\\. Bravo\n- Charlie", 17],
+] as const) {
+  const { plan, spec } = v92Case(id, "Enter", caret);
+  want(`plan v133 ${id}: the line that opens the new item's words stays words, and the key moves`, [
+    plainNewlineAt(plan.spec.text, parse, plan.items, spec),
+    plainMoveAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+  ], [{ caret: at, text: plain }, plain, undefined]);
+}
+// Plan v154, reviewer fixtures v34 and v35: an item that opens inside a quote on its own marker
+// line, which the newline key before its words leaves empty. Right after indented code the readers
+// still hold the code open at its marker, so the key changes nothing, with the empty item's witness.
+for (const [id, caret, plain, witness] of [
+  ["bullet/dimensions/same-line-quote/q-code-same-line", 15, "    code\n- > - \n  > - b",
+    { actual: '["paragraph","-","1:blockquote:0",1,1,null]', expected: '["item","","1:blockquote:0",2,1,null]', reason: "empty-item-read-as-words", unit: "1:item:0" }],
+  ["bullet/dimensions/same-line-quote/q-code-same-line-nested", 17, "    code\n- > > - \n  > > - b",
+    { actual: '["paragraph","-","1:blockquote:0",1,2,null]', expected: '["item","","1:blockquote:0",2,2,null]', reason: "empty-item-read-as-words", unit: "1:item:0" }],
+  ["bullet/dimensions/same-line-quote/q-code-top-same-line", 13, "    code\n> - \n> - b",
+    { actual: '["paragraph","-","1:blockquote:0",0,1,null]', expected: '["item","","1:blockquote:0",1,1,null]', reason: "empty-item-read-as-words", unit: "1:item:0" }],
+] as const) {
+  const { plan, spec } = v92Case(id, "Enter", caret);
+  want(`v154 ${id}: the key changes nothing, the item it would leave on its quote's line after indented code read as words`, [
+    plainMoveAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+    await noOpIn(plan, spec),
+  ], [plain, witness, "read-back-refusal"]);
+}
+// Right after a paragraph, a blank line goes before the item the key leaves, which no paragraph
+// line can be interrupted by, and the key moves: the model's own result reads as the reviewer's
+// items, keeps `para` and `b`, and leaves its caret right before `b`.
+for (const [id, caret, items] of [
+  ["bullet/dimensions/same-line-quote/p-para-quote", 11, [["", 1], ["", 2], ["b", 2]]],
+  ["bullet/dimensions/same-line-quote/p-para-quote-nested", 13, [["", 1], ["", 2], ["b", 2]]],
+  ["bullet/dimensions/same-line-quote/p-para-top-quote", 9, [["", 1], ["b", 1]]],
+  ["bullet/dimensions/same-line-quote/p-para-in-item", 20, [["x", 1], ["", 2], ["", 3], ["b", 3]]],
+] as const) {
+  const { plan, spec } = v92Case(id, "Enter", caret);
+  const moved = plainNewlineAt(plan.spec.text, parse, plan.items, spec);
+  want(`v154 ${id}: the key moves, a blank line before the item it leaves`, [
+    moved === undefined ? undefined : read(moved.text).map(([words, , depth]) => [words, depth]),
+    moved?.text.includes("para"),
+    moved === undefined ? undefined : moved.text.slice(moved.caret),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+  ], [items, true, "b", undefined]);
+}
+// The controls: a quote that opened on the line before leaves no code held open and follows no
+// paragraph line, so the key moves with no blank line.
+for (const [id, caret, moved] of [
+  ["bullet/dimensions/same-line-quote/q-code-earlier-line", 19, { caret: 26, text: "    code\n- >\n  > - \n  > - b" }],
+  ["bullet/dimensions/same-line-quote/p-para-earlier-line", 15, { caret: 22, text: "para\n- >\n  > - \n  > - b" }],
+] as const) {
+  const { plan, spec } = v92Case(id, "Enter", caret);
+  want(`v154 ${id}: the key moves`, [
+    plainNewlineAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+  ], [moved, undefined]);
+}
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);

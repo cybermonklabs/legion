@@ -771,6 +771,25 @@ export function specV92Texts(): TextSpec[] {
   ] as const).map(([id, kind, text, carets]) => ({ carets, id: `${kind}/dimensions/spec-v92/${id}`, kind, shape: "dimensions-spec-v92", text }));
 }
 
+/** Plan v154's family, after spec v92's group so that its ids stay: an item that opens inside a
+ *  quote on its own marker line, which the newline key before its words leaves empty. Right after
+ *  indented code the readers still hold that code open there (reviewer fixture v34), and right
+ *  after a paragraph a blank line goes before it (reviewer fixture v35); a quote that opened on the
+ *  line before is the control of each. */
+export function sameLineQuoteTexts(): TextSpec[] {
+  return ([
+    ["q-code-same-line", "    code\n- > - b"],
+    ["q-code-same-line-nested", "    code\n- > > - b"],
+    ["q-code-top-same-line", "    code\n> - b"],
+    ["q-code-earlier-line", "    code\n- >\n  > - b"],
+    ["p-para-quote", "para\n- > - b"],
+    ["p-para-quote-nested", "para\n- > > - b"],
+    ["p-para-top-quote", "para\n> - b"],
+    ["p-para-in-item", "- x\n\n  para\n  - > - b"],
+    ["p-para-earlier-line", "para\n- >\n  > - b"],
+  ] as const).map(([id, text]) => ({ id: `bullet/dimensions/same-line-quote/${id}`, kind: "bullet" as const, shape: "dimensions-same-line-quote", text }));
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -1379,7 +1398,7 @@ export function generateTexts(): TextSpec[] {
     texts.push(spec);
   }
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
-  texts.push(...afterCodeMatrix().texts, ...specV92Texts());
+  texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts());
   return texts;
 }
 
@@ -1822,8 +1841,9 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const v15 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v15/"));
   const v17 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v17/"));
   const v92 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/spec-v92/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, plans.length];
+  const sameLineQuote = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/same-line-quote/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {
