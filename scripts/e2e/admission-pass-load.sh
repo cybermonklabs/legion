@@ -9,6 +9,8 @@
 #   c-coalesce | c-same-decisions | c-keeps-up
 #                     one check, both arms
 #   c-boot-intake     held and loaded restart scenarios, head alone
+#   c-keeps-up-9x | c-hot-tree
+#                     one check, head arm only
 #   measure           the three checks, both arms
 #
 # It prints one `RESULT <check> <arm> pass|fail|not-run <reason>` line per check and arm and a
@@ -27,7 +29,7 @@
 #   LOAD_WORK          scratch for everything the run writes (required); out/ holds each run's
 #                      output, reports/<arm>/ the reports the judge reads, and judge.log
 #   LOAD_HEAD          the head commit (required); its driver and stand-in drive both arms
-#   LOAD_BASE          the base commit (not read by c-boot-intake; otherwise required unless LOAD_BASE_REPORTS is set)
+#   LOAD_BASE          the base commit (required unless LOAD_BASE_REPORTS is set or the mode runs only the head)
 #   LOAD_SOURCE        the git repository holding both commits (this checkout when unset)
 #   LOAD_BASE_PATCH    an instrumentation-only patch (`git apply`) applied to the base tree before
 #                      its build; its sha256 is printed on the base's ARM line
@@ -59,6 +61,10 @@
 #   LOAD_ARMS          the arms a smoke runs (`base head`, the default, `base` or `head`)
 #   LOAD_SCALE         the seed's share of INFRA's size (1; 0.05 for a smoke)
 #   LOAD_WINDOW        a Go duration replacing each mode's own load window
+#   LOAD_GITHUB_MIX_FILE  measured GitHub mix JSON, reused for the head and controls
+#   LOAD_ACK_RECORD    off: c-hot-tree's daemon keeps no acknowledgement record (a control)
+#   LOAD_HOT_TREE_STOP burst-end: c-hot-tree stops the daemon at the burst's end, with no drain
+#                      wait (the stop-before-drain control)
 #   LOAD_OUT_URL       a gs:// prefix each run's output is copied to as it ends
 #   LOAD_BOOT_SCENARIO  held, loaded or both (both); c-boot-intake only
 #   LOAD_BOOT_HOLD     settle hold from the measured stop (900s full, 60s smoke)
@@ -76,7 +82,7 @@ usage() {
 [ "$#" -eq 1 ] || usage
 mode=$1
 case "$mode" in
-  smoke | c-coalesce | c-same-decisions | c-keeps-up | c-boot-intake | measure) ;;
+  smoke | c-coalesce | c-same-decisions | c-keeps-up | c-boot-intake | c-keeps-up-9x | c-hot-tree | measure) ;;
   *) usage ;;
 esac
 
@@ -87,7 +93,7 @@ source_dir=${LOAD_SOURCE:-$(cd "$here/../.." && pwd)}
 work=$LOAD_WORK
 out=$work/out
 base_reports=${LOAD_BASE_REPORTS:-}
-if [ "$mode" != c-boot-intake ] && [ -z "$base_reports" ]; then
+if [ -z "$base_reports" ] && [ "$mode" != c-boot-intake ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-tree ]; then
   : "${LOAD_BASE:?LOAD_BASE must name the base commit, or LOAD_BASE_REPORTS a directory of the base reports of an earlier run}"
 fi
 scale=${LOAD_SCALE:-1}
@@ -126,10 +132,32 @@ if [ "$mode" = smoke ] && [ -z "${LOAD_SCALE:-}" ]; then
   scale=0.05
 fi
 case "$mode" in
-  c-coalesce | c-same-decisions | c-keeps-up | c-boot-intake | measure)
+  c-coalesce | c-same-decisions | c-keeps-up | c-boot-intake | c-keeps-up-9x | c-hot-tree | measure)
     : "${LOAD_LIVE_ISSUES_SLEEP:?a measured check runs at Y: set LOAD_LIVE_ISSUES_SLEEP}"
     : "${LOAD_PASS_READ_SLEEP:?a measured check runs at the X the calibration chose: set LOAD_PASS_READ_SLEEP}"
     ;;
+esac
+mix_hash=none
+case "$mode" in
+  c-keeps-up-9x | c-hot-tree)
+    : "${LOAD_GITHUB_MIX_FILE:?$mode runs the measured GitHub mix: set LOAD_GITHUB_MIX_FILE to the output of scripts/e2e/github_mix.py}"
+    [ -f "$LOAD_GITHUB_MIX_FILE" ] || { echo "LOAD_GITHUB_MIX_FILE names no file: $LOAD_GITHUB_MIX_FILE" >&2; exit 2; }
+    LOAD_GITHUB_MIX_FILE=$(cd "$(dirname "$LOAD_GITHUB_MIX_FILE")" && pwd)/$(basename "$LOAD_GITHUB_MIX_FILE")
+    mix_hash=$(sha256sum "$LOAD_GITHUB_MIX_FILE" | awk '{print $1}')
+    ;;&
+  c-hot-tree) ;;
+  *)
+    [ "$mode" = c-keeps-up-9x ] || [ -z "${LOAD_GITHUB_MIX_FILE:-}" ] || { echo "LOAD_GITHUB_MIX_FILE is read only by c-keeps-up-9x and c-hot-tree; $mode runs its own rates" >&2; exit 2; }
+    [ -z "${LOAD_HOT_TREE_STOP:-}" ] && [ -z "${LOAD_ACK_RECORD:-}" ] || { echo "LOAD_HOT_TREE_STOP and LOAD_ACK_RECORD are c-hot-tree's controls" >&2; exit 2; }
+    ;;
+esac
+case "${LOAD_HOT_TREE_STOP:-}" in
+  '' | burst-end) ;;
+  *) echo "LOAD_HOT_TREE_STOP is burst-end or unset, not $LOAD_HOT_TREE_STOP" >&2; exit 2 ;;
+esac
+case "${LOAD_ACK_RECORD:-on}" in
+  on | off) ;;
+  *) echo "LOAD_ACK_RECORD is on or off, not $LOAD_ACK_RECORD" >&2; exit 2 ;;
 esac
 if [ -z "${PGBIN:-}" ]; then
   PGBIN=$(find /usr/lib/postgresql -maxdepth 2 -name bin -type d 2>/dev/null | sort -V | tail -n 1)
@@ -229,8 +257,17 @@ if [ "$mode" = c-boot-intake ]; then
 fi
 [ "$(turn_of head)" = none ] || patch_tree "$turn_patch" "$work/head" "the turn patch"
 [ "$(rank_of head)" = none ] || patch_tree "$rank_patch" "$work/head" "the rank patch"
-echo "ARM head commit=$head sleep-patch=$sleep_hash turn-patch=$(turn_of head) rank-patch=$(rank_of head) boot-hold-patch=$boot_hash instrumented=$(instrumented "$work/head")"
-if [ "$mode" != c-boot-intake ] && [ -z "$base_reports" ]; then
+# c-hot-tree's daemon logs each acknowledgement (the rig's acknowledgement record) unless
+# LOAD_ACK_RECORD=off, the control that leaves every envelope with no fact without a completion.
+ack_hash=none
+if [ "$mode" = c-hot-tree ] && [ "${LOAD_ACK_RECORD:-on}" != off ]; then
+  ack_patch="$here/admission-pass-load-ack.patch"
+  [ -f "$ack_patch" ] || fail "prerequisites: no acknowledgement observation patch"
+  ack_hash=$(sha256sum "$ack_patch" | awk '{print $1}')
+  patch_tree "$ack_patch" "$work/head" "the acknowledgement observation patch"
+fi
+echo "ARM head commit=$head sleep-patch=$sleep_hash turn-patch=$(turn_of head) rank-patch=$(rank_of head) boot-hold-patch=$boot_hash ack-patch=$ack_hash github-mix=$mix_hash instrumented=$(instrumented "$work/head")"
+if [ -z "$base_reports" ] && [ "$mode" != c-boot-intake ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-tree ]; then
   base=$(git -C "$source_dir" rev-parse "$LOAD_BASE^{commit}")
   tree_of "$base" "$work/base"
   patch_tree "$sleep_patch" "$work/base" "the read sleeps patch"
@@ -257,7 +294,7 @@ mark "build the driver"
 go -C "$work/head/packages/daemon" test -c -tags e2e -o "$work/bin/driver.test" ./internal/daemon || fail "build: the driver did not build"
 go -C "$work/head/packages/daemon" build -o "$work/bin/omp-standin" ./internal/runtime/tmux/testdata/omp-standin.go || fail "build: the stand-in did not build"
 arms=(head)
-if [ "$mode" != c-boot-intake ] && [ -z "$base_reports" ]; then arms=(base head); fi
+[ -n "$base_reports" ] || [ "$mode" = c-boot-intake ] || [ "$mode" = c-keeps-up-9x ] || [ "$mode" = c-hot-tree ] || arms=(base head)
 if [ "$mode" = smoke ] && [ -n "${LOAD_ARMS:-}" ]; then
   case "$LOAD_ARMS" in
     'base head' | head) ;;
@@ -336,6 +373,9 @@ run_arm() {
       ADMISSION_LOAD_LIVE_ISSUES_SLEEP="$live_issues_y" ADMISSION_LOAD_PASS_READ_SLEEP="$pass_read_x" ADMISSION_LOAD_SLEEP_PATCH="$sleep_hash" \
       ADMISSION_LOAD_TURN_PATCH="$(turn_of "$arm")" ADMISSION_LOAD_TURN_HOLD_LONG="$turn_long" ADMISSION_LOAD_RANK_PATCH="$(rank_of "$arm")" \
       ADMISSION_LOAD_COMMIT="$commit" \
+      ADMISSION_LOAD_MODE="$mode" \
+      ADMISSION_LOAD_ACK_PATCH="$ack_hash" \
+      ADMISSION_LOAD_GITHUB_MIX_FILE="${LOAD_GITHUB_MIX_FILE:-}" ADMISSION_LOAD_HOT_TREE_STOP="${LOAD_HOT_TREE_STOP:-}" \
       ADMISSION_LOAD_SCALE="$scale" ADMISSION_LOAD_WINDOW="${LOAD_WINDOW:-}" ADMISSION_LOAD_NATS_PID="$nats_pid" TMPDIR="$work/tmp-$arm" \
       bash -c 'mkdir -p "$TMPDIR" && exec "$0" -test.count=1 -test.timeout=3h -test.v -test.run "^$1\$"' "$work/bin/driver.test" "$test_name") \
     2>&1 | tee "$dir/proof.log" || status=$?
@@ -369,6 +409,8 @@ test_of() {
     c-same-decisions) echo TestAdmissionPassLoadSameDecisions ;;
     c-keeps-up) echo TestAdmissionPassLoadKeepsUp ;;
     c-boot-intake) echo TestAdmissionPassLoadBootIntake ;;
+    c-keeps-up-9x) echo TestAdmissionPassLoadKeepsUp9x ;;
+    c-hot-tree) echo TestAdmissionPassLoadHotTree ;;
   esac
 }
 
@@ -401,7 +443,7 @@ done
 if [ -n "$base_reports" ]; then
   mkdir -p "$out/reports/base"
   cp -R "$base_reports/." "$out/reports/base/"
-elif [ "$mode" != c-boot-intake ]; then
+elif [ "$mode" != c-boot-intake ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-tree ]; then
   # The base's reports alone, each <check>.json at the tar's root, for a later run of the head
   # arm alone (LOAD_BASE_REPORTS, the Job's BASE_REPORTS=<RUN>/base-reports.tgz).
   upload "$out/reports/base" base-reports

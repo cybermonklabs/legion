@@ -523,12 +523,12 @@ func (r *loadRig) publishBootLoad(mix loadMix) func() {
 	r.resetRates()
 	var wg sync.WaitGroup
 	for _, publish := range []func(){
-		func() { pace(ctx, loadDispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) }) },
+		func() { pace(ctx, r.in.dispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) }) },
 		func() {
-			pace(ctx, loadGitHubRate, func(n int) { r.publishChecks(r.drawHolder(func(i *loadIssue) bool { return i.pr != 0 }), n+1) })
+			pace(ctx, r.in.githubRate, func(n int) { r.publishChecks(r.drawHolder(func(i *loadIssue) bool { return i.pr != 0 }), n+1) })
 		},
 		func() {
-			pace(ctx, loadWakeRate, func(n int) {
+			pace(ctx, r.in.wakeRate, func(n int) {
 				var holder *loadIssue
 				if n%2 == 1 {
 					holder = r.drawHolder(func(*loadIssue) bool { return true })
