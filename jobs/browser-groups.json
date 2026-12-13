@@ -351,8 +351,8 @@
       "v78 move: Shift+Tab moves an adopted paragraph by a padded empty item's content column",
       "v78 move: Shift+Tab keeps an adopted sibling under a padded empty bullet",
       "v78 move: Shift+Tab keeps an adopted sibling under a padded empty numbered item",
-      "v78 move: Shift+Tab keeps a pasted tab after an empty bullet, and typed words follow that tab",
-      "v78 move: Shift+Tab keeps a pasted tab after an empty numbered item, and typed words follow that tab",
+      "v78 move: Shift+Tab writes a pasted tab after a lifted empty bullet as one space, and typed words keep its adopted sibling",
+      "v78 move: Shift+Tab writes a pasted tab after a lifted empty numbered item as one space, and typed words keep its adopted sibling",
       "v78 move: Tab moves a spaces-only code line with its fenced block",
       "v78 move: Shift+Tab moves a spaces-only code line with an adopted fenced block"
     ]

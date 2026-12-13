@@ -58,12 +58,6 @@
     "expect": 1
   },
   {
-    "label": "control-r14-shift-tab",
-    "entry": "e2e/textarea-list-typing.e2e.ts::comment: Shift.Tab on the inner item of an indented line of two markers keeps the items",
-    "dist": "dist-r14",
-    "expect": 1
-  },
-  {
     "label": "control-r14-newline",
     "entry": "e2e/textarea-list-continue.e2e.ts::comment: the newline key at the end of an item.s words that a blank line and a sublist follow",
     "dist": "dist-r14",
@@ -192,9 +186,15 @@
     "expect": 1
   },
   {
-    "label": "control-reader-empty-quote",
+    "label": "control-new-item-marker-empty-quote",
     "entry": "e2e/container-boundaries.e2e.ts::container boundary move: Tab expands an empty quote tab$",
-    "dist": "dist-reader-boundaries",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-two-marker-lift",
+    "entry": "e2e/textarea-list-typing.e2e.ts::comment: Shift.Tab on the inner item of an indented line of two markers keeps the items",
+    "dist": "dist-new-item-marker",
     "expect": 1
   },
   {
