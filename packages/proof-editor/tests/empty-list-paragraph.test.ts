@@ -219,15 +219,16 @@ test("an ordered sublist starting past 1 reads back under its parent's words", a
 });
 
 // When Tab moves an item into an empty sub-item of an item with words, the sub-item holds an empty
-// paragraph and then a sublist. The first eight rows are that shape as the Go renderer writes it:
-// under words and under an empty item, in a bullet, an ordered, a task and a quoted list. In the
-// next three rows, the empty sub-item's sublist opens with an empty item. In the next row, it is an
-// ordered list starting at 2, which interrupts no paragraph. In the last two rows, a task item's
-// words `X` are deleted after the parse, so the task holds an empty paragraph and then a sublist.
+// paragraph and then a sublist. The first eight rows are that shape as the retired Go renderer
+// wrote it: under words and under an empty item, in a bullet, an ordered, a task and a quoted list.
+// In the next three rows, the empty sub-item's sublist opens with an empty item. In the next row,
+// it is an ordered list starting at 2, which interrupts no paragraph. In the last two rows, a task
+// item's words `X` are deleted after the parse, so the task holds an empty paragraph and then a
+// sublist.
 // Each writer must write the tight document so that it reopens with the same items at every level:
 // each item keeps its blocks, and the parent's words do not change. A row whose empty sub-item
 // writes its sublist's first line on its marker's line gives the exact Markdown both writers write
-// (`written`): the form the Go renderer writes, with `*` for its `-` bullets.
+// (`written`): the form the retired Go renderer wrote, with `*` for its `-` bullets.
 const emptySubItemRows: readonly (readonly [
   markdown: string,
   written?: string,

@@ -3176,10 +3176,10 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
   }
 });
 
-// A person's save keeps a hard break that stands right before inline HTML: the editor writes it
-// as Go's writer writes it, a backslash, a line ending and the HTML
-// (`packages/proof-editor/src/hard-break-before-html.ts`). The store and the page are read with
-// soft assertions, so a run against a writer that drops the break shows what each holds.
+// A person's save keeps a hard break that stands right before inline HTML: the writer writes it
+// as a backslash, a line ending and the HTML (`packages/proof-editor/src/hard-break-before-html.ts`).
+// The store and the page are read with soft assertions, so a run against a writer that drops the
+// break shows what each holds.
 // SLOW(>=2s): a priority written, its page read twice, and a write awaited.
 test("a person's edit of a description keeps a hard break before inline HTML, stored and drawn as a line break", async ({
   browser,

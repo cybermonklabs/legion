@@ -15,8 +15,8 @@
  * by. An angle autolink (`<https://a.test>`) and a written link (`[a](b)`) stay as they are, and so
  * does every literal link that starts outside an address.
  *
- * Its twin is `keepAddressesWhole` in `packages/envoy/internal/dispatch/pmdoc/whole_addresses.go`,
- * which Go's reader runs over the same runs, so the two readers of a document agree.
+ * The server reads every document through this engine, so its reader runs this transform over the
+ * same runs, and the two readers of a document agree.
  *
  * Import only: a unified transformer runs on parse (`ParserState.create` calls `remark.runSync`
  * with the markdown as its file, `@milkdown/transformer/lib/index.js:160`) and never on

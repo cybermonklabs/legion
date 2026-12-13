@@ -17,7 +17,7 @@
  * This transform rewrites the nesting away before the schema runners ever see it: the inner link
  * becomes a sibling of the runs around it, and each of those runs is wrapped in its own copy of
  * the outer link, so `link(u)[text 'a ', link(inner)[text], text ' b']` becomes
- * `link(u)[text 'a '], link(inner)[text], link(u)[text ' b']`. That is the spelling Go's renderer
+ * `link(u)[text 'a '], link(inner)[text], link(u)[text ' b']`. That is the spelling the writer
  * writes for the same tree (`[a ](u)<https://u.test>[ b](u)`), so this makes the two readers agree
  * rather than inventing a third reading. A wrapper between the two links — emphasis, strong,
  * strikethrough — is split the same way and copied around each piece, so the marks a run carries

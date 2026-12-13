@@ -37,8 +37,8 @@ type codeLeadFact struct {
 type footnoteLabelFact struct{ start, first int }
 
 // footnoteIndent is what a footnote definition writes before each line of its content after the
-// line its label opens, the renderer's definitionIndent (pmdoc's renderer.block): four columns,
-// whether its first block stands on the label's line or on the line after it.
+// line its label opens: four columns, whether its first block stands on the label's line or on
+// the line after it.
 const footnoteIndent = "    "
 
 // quotePrefixFact is one line's prefix of one block quote: its `>` from start to marker, and the
@@ -246,9 +246,8 @@ func (facts containerFacts) prefix(text string, start int) (prefix string, ok bo
 // It is false at a place a placement tests that is no block's, such as code text after a lead the
 // parser read as no container's.
 //
-// For text the writer wrote, the cut of each line is the prefix the writer writes before it
-// (pmdoc's renderer.block and renderer.list): a quote's `> `, a marker's width in spaces, nothing
-// for a checkbox, four columns for a definition.
+// For text the writer wrote, the cut of each line is the prefix the writer writes before it: a
+// quote's `> `, a marker's width in spaces, nothing for a checkbox, four columns for a definition.
 func (facts containerFacts) cuts(text string, start int, block string) (cuts []int, ok bool) {
 	chain := facts.around(start)
 	line := lineStart(text, start)

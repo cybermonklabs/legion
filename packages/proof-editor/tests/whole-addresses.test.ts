@@ -8,7 +8,7 @@ import { pastePlainText } from "./paste";
 // part may hold a dot or a hyphen. remark-gfm's transform starts an email after either, which
 // read `dispatch://person/john.doe@example.com` as the text `dispatch://person/john.` and a link to
 // `mailto:doe@example.com`. src/whole-addresses.ts puts such a link back as text, so the address
-// is one text with no link, as Go's reader (pmdoc's keepAddressesWhole) reads it.
+// is one text with no link, as the server, which reads through the same engine, reads it too.
 const PARAGRAPH =
   "Ask dispatch://person/john.doe@example.com and dispatch://person/person-2@example.com now.";
 
