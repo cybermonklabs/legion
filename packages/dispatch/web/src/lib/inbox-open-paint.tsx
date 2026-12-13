@@ -82,13 +82,52 @@ export function InboxOpenInlinePaintOwner({
   );
 }
 
-/** Only renderer-owned shells are renewed; their real children keep portal hosts and listeners. */
-export function renewInboxOpenContent(
+/** A body whose completed text takes a fresh element carrying `identifier`, so Chromium times
+ *  its paint. `current` says whether the body still wants this renewal when its batch runs;
+ *  `done` gets the fresh element, or none where the body has no words or image to time. */
+export interface InboxOpenRenewal {
+  readonly root: HTMLElement;
+  readonly identifier: string;
+  readonly portalHosts: readonly HTMLElement[];
+  readonly current: () => boolean;
+  readonly renewed: (previous: HTMLElement | undefined, current: HTMLElement) => void;
+  readonly done: (fresh: HTMLElement | undefined) => void;
+}
+
+let batch: InboxOpenRenewal[] | undefined;
+
+/** Renew the body at the end of this task, with every other body that completed in it. A visibility
+ *  read lays the page out, and each renewal moves nodes: done one body at a time, a thread of
+ *  hundreds of replies drawn in one commit laid the page out once per reply. So the batch reads
+ *  every body's target first, against one layout, and only then moves any node. The microtask
+ *  still runs before the frame that paints the bodies. */
+export function renewInboxOpenContent(renewal: InboxOpenRenewal): void {
+  if (batch !== undefined) {
+    batch.push(renewal);
+    return;
+  }
+  batch = [renewal];
+  queueMicrotask(() => {
+    const renewals = (batch ?? []).filter(({ current, root }) => root.isConnected && current());
+    batch = undefined;
+    const targets = renewals.map((renewal) => paintTarget(renewal.root, renewal.portalHosts));
+    renewals.forEach((renewal, index) => {
+      const target = targets[index];
+      renewal.done(target === null ? undefined : renew(renewal, target));
+    });
+  });
+}
+
+const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
+
+/** Only renderer-owned shells are renewed; their real children keep portal hosts and listeners.
+ *  The body's first visible block of words, else its first such block, else its first visible
+ *  image, else its first image; `undefined` to wrap the body's own children, and null where the
+ *  body has nothing to time. Reads the page and moves no node. */
+function paintTarget(
   root: HTMLElement,
-  identifier: string,
-  portalHosts: readonly HTMLElement[],
-  renewed?: (previous: HTMLElement | undefined, current: HTMLElement) => void
-): HTMLElement | undefined {
+  portalHosts: readonly HTMLElement[]
+): HTMLElement | undefined | null {
   const selection = root.ownerDocument.getSelection();
   const range =
     selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
@@ -99,40 +138,36 @@ export function renewInboxOpenContent(
     element.querySelector("[data-markdown-pending]") === null &&
     !range?.intersectsNode(element) &&
     (active === null || !element.contains(active));
-  const blocks = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
   const texts = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let first: HTMLElement | undefined;
-  let target: HTMLElement | undefined;
   for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
     if (text.textContent?.trim() === "") continue;
-    const holder = text.parentElement?.closest<HTMLElement>(blocks);
+    const holder = text.parentElement?.closest<HTMLElement>(TEXT_BLOCKS);
     if (holder === undefined || holder === null || !root.contains(holder) || !available(holder))
       continue;
     first ??= holder;
-    if (visible(holder)) {
-      target = holder;
-      break;
-    }
+    if (visible(holder)) return holder;
   }
-  if (first === undefined) {
-    for (const image of root.querySelectorAll("img")) {
-      if (!available(image)) continue;
-      first ??= image;
-      if (visible(image)) {
-        target = image;
-        break;
-      }
-    }
+  if (first !== undefined) return first;
+  for (const image of root.querySelectorAll("img")) {
+    if (!available(image)) continue;
+    first ??= image;
+    if (visible(image)) return image;
   }
-  target ??= first;
+  if (first !== undefined) return first;
   if (
-    target === undefined &&
-    (!available(root) ||
-      root.querySelector(blocks) !== null ||
-      (root.textContent?.trim().length ?? 0) === 0)
+    !available(root) ||
+    root.querySelector(TEXT_BLOCKS) !== null ||
+    (root.textContent?.trim().length ?? 0) === 0
   )
-    return;
+    return null;
+  return undefined;
+}
 
+function renew(
+  { identifier, renewed, root }: InboxOpenRenewal,
+  target: HTMLElement | undefined
+): HTMLElement {
   const fresh =
     target === undefined
       ? root.ownerDocument.createElement("div")
@@ -145,6 +180,6 @@ export function renewInboxOpenContent(
     fresh.append(...target.childNodes);
     target.replaceWith(fresh);
   }
-  renewed?.(target, fresh);
+  renewed(target, fresh);
   return fresh;
 }

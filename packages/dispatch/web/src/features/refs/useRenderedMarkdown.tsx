@@ -1016,22 +1016,26 @@ export function useRenderedMarkdown(
     }
     if (textIdentifier === undefined || completedIdentifier.current === textIdentifier) return;
     completedIdentifier.current = textIdentifier;
-    completedTarget.current?.removeAttribute("elementtiming");
-    completedTarget.current = renewInboxOpenContent(
-      element,
-      textIdentifier,
-      [
+    renewInboxOpenContent({
+      current: () => completedIdentifier.current === textIdentifier,
+      done: (fresh) => {
+        completedTarget.current?.removeAttribute("elementtiming");
+        completedTarget.current = fresh;
+        afterCompletion.current?.();
+        afterCompletion.current = undefined;
+      },
+      identifier: textIdentifier,
+      portalHosts: [
         ...referenceAnchors.flatMap(({ anchor, host }) => [anchor, host]),
         ...pictureAnchors.map(({ anchor }) => anchor),
         ...askHosts.flatMap(({ header, footer }) => [header, footer]),
       ],
-      (previous, current) => {
+      renewed: (previous, current) => {
         const source = previous === undefined ? undefined : drawnSources.get(previous);
         if (source !== undefined) drawnSources.set(current, source);
-      }
-    );
-    afterCompletion.current?.();
-    afterCompletion.current = undefined;
+      },
+      root: element,
+    });
   }, [
     askHosts,
     completedPaint,

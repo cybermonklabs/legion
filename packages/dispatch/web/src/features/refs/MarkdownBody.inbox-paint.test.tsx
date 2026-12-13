@@ -33,6 +33,12 @@ function witness(body: HTMLElement): HTMLElement {
   return text as HTMLElement;
 }
 
+/** The end of the task that completed a body: its text's renewal runs then, with every other
+ *  body's that completed in the same task (`renewInboxOpenContent`). */
+function taskEnds(): Promise<void> {
+  return act(async () => {});
+}
+
 test("a completed Inbox body marks real text, not its boundary", async () => {
   const view = render(
     <InboxOpenPaintScope threadId="thread-1">
@@ -52,7 +58,7 @@ test("a completed Inbox body marks real text, not its boundary", async () => {
 });
 
 for (const preservePaintedNodes of [false, true]) {
-  test(`a ${preservePaintedNodes ? "preserving" : "replacing"} sliced Inbox body renews actual text only after final attachment`, () => {
+  test(`a ${preservePaintedNodes ? "preserving" : "replacing"} sliced Inbox body renews actual text only after final attachment`, async () => {
     const markdown = `First paragraph.\n\n${"- x\n".repeat(300)}`;
     const tree = displayTree(markdown);
     const tasks = stepPageTasks();
@@ -68,6 +74,7 @@ for (const preservePaintedNodes of [false, true]) {
       expect(body).toHaveAttribute("data-markdown-pending");
       expect(body.querySelector("[elementtiming]")).toBeNull();
       tasks.stepUntil(() => !body.hasAttribute("data-markdown-pending"));
+      await taskEnds();
       expect(body.querySelectorAll("li")).toHaveLength(300);
       expect(prefix?.isConnected).toBe(false);
       expect(witness(body).textContent).toBe("First paragraph.");
@@ -269,6 +276,7 @@ test("a sliced reference-only body renews its prefix and keeps live portal hosts
     expect(body).toHaveAttribute("data-markdown-pending");
     expect(body.querySelector("[elementtiming]")).toBeNull();
     tasks.stepUntil(() => !body.hasAttribute("data-markdown-pending"));
+    await taskEnds();
     expect(prefix?.isConnected).toBe(false);
     tasks.restore();
     const link = (await within(body).findAllByRole("link", { name: /^CORE-1 · question/ }))[0];
@@ -293,7 +301,7 @@ test("a sliced reference-only body renews its prefix and keeps live portal hosts
   }
 });
 
-test("a different selected result gets newly attached text rather than the prior selection's target", () => {
+test("a different selected result gets newly attached text rather than the prior selection's target", async () => {
   const draw = (threadId: string) => (
     <InboxOpenPaintScope threadId={threadId}>
       <MarkdownBody markdown="Same cached text." />
@@ -301,8 +309,10 @@ test("a different selected result gets newly attached text rather than the prior
   );
   const view = render(draw("thread-1"));
   try {
+    await taskEnds();
     const first = witness(bodyOf(view.container));
     view.rerender(draw("thread-2"));
+    await taskEnds();
     const body = bodyOf(view.container);
     expect(body.querySelector('[elementtiming^="inbox-open:thread-1:"]')).toBeNull();
     expect(body.querySelector('[elementtiming^="inbox-open:thread-2:"]')?.textContent).toBe(
