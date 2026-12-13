@@ -82,10 +82,10 @@ func TestRunJobsCountsFailedSteps(t *testing.T) {
 		if r.URL.Path != "/repos/"+repo+"/actions/runs/100/attempts/1/jobs" {
 			t.Errorf("read another attempt %s", r.URL.Path)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "setup", "status": "completed", "conclusion": "success"}, map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "head_sha": head, "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "setup", "status": "completed", "conclusion": "success"}, map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}}}})
 	})
 	jobs, err := reads.RunJobs(t.Context(), repo, 100)
-	if err != nil || len(jobs) != 1 || jobs[0].Steps != 2 || jobs[0].FailedSteps != 1 || !jobs[0].FailedInGroupsStep {
+	if err != nil || len(jobs) != 1 || jobs[0].HeadSHA != head || jobs[0].Steps != 2 || jobs[0].FailedSteps != 1 || !jobs[0].FailedInGroupsStep {
 		t.Fatalf("jobs = %+v %v", jobs, err)
 	}
 }

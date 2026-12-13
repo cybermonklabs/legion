@@ -25,12 +25,12 @@ type StagingRun struct {
 	Branch string
 }
 type RunJob struct {
-	CheckRunID               int64
-	Name, Status, Conclusion string
-	CompletedAt              time.Time
-	Steps, FailedSteps       int
-	FailedInGroupsStep       bool
-	FailedInSetupStep        bool
+	CheckRunID                        int64
+	Name, HeadSHA, Status, Conclusion string
+	CompletedAt                       time.Time
+	Steps, FailedSteps                int
+	FailedInGroupsStep                bool
+	FailedInSetupStep                 bool
 }
 
 type stagingLogState struct {
@@ -71,6 +71,9 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 		return
 	}
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
+		return
+	}
+	if b.CIMode == "dispatch" && b.StagingDispatch == nil {
 		return
 	}
 	if err := b.finishStagings(ctx, repo); err != nil {
@@ -307,6 +310,26 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
+	if b.CIMode == "dispatch" && push.Run == 0 {
+		claimed, started, err := b.Stagings.ClaimStagingDispatch(ctx, s.Repo, s.ID, push.N)
+		if err != nil {
+			return false, err
+		}
+		if claimed {
+			run, err := b.StagingDispatch.Start(ctx, s.Repo, push.Ref, s.BaseSHA)
+			if err != nil {
+				return false, err
+			}
+			if run <= 0 {
+				return false, errors.New("dispatch did not identify its run")
+			}
+			return stagingCAS(b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, run))
+		}
+		if !started.IsZero() && dbNow.Sub(started) > StagingRunGrace {
+			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
+		}
+		return false, nil
+	}
 	if push.Run == 0 {
 		runs, err := b.StagingGitHub.StagingRuns(ctx, s.Repo, s.SHA)
 		if err != nil {
@@ -335,10 +358,23 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	// Completion is independent evidence: a jobs-read error must not prevent
 	// its database-time deadline from starting.
 	var completionErr error
-	if push.CompletedAt.IsZero() {
+	var dispatchRun StagingRun
+	if push.CompletedAt.IsZero() || b.CIMode == "dispatch" {
 		var runs []StagingRun
-		runs, completionErr = b.StagingGitHub.StagingRuns(ctx, s.Repo, s.SHA)
-		if completionErr == nil && slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref && run.Completed }) {
+		if b.CIMode == "dispatch" {
+			runs, completionErr = b.StagingDispatch.Runs(ctx, s.Repo, s.SHA)
+			if completionErr == nil {
+				for _, run := range runs {
+					if run.ID == push.Run && run.Branch == push.Ref {
+						dispatchRun = run
+						break
+					}
+				}
+			}
+		} else {
+			runs, completionErr = b.StagingGitHub.StagingRuns(ctx, s.Repo, s.SHA)
+		}
+		if push.CompletedAt.IsZero() && completionErr == nil && slices.ContainsFunc(runs, func(run StagingRun) bool { return run.ID == push.Run && run.Branch == push.Ref && run.Completed }) {
 			if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
 				return false, err
 			}
@@ -353,7 +389,23 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if err != nil {
 		return false, errors.Join(completionErr, err)
 	}
-	state := judgeRun(jobs)
+	if b.CIMode == "dispatch" && (completionErr != nil || dispatchRun.ID == 0) {
+		return false, completionErr
+	}
+	var state RunState
+	if b.CIMode == "dispatch" {
+		state = judgeDispatchRun(jobs, s.SHA)
+		if dispatchRun.Completed && cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassFail {
+			state = RunRed
+		}
+		if slices.ContainsFunc(jobs, func(job RunJob) bool {
+			return cievidence.Conclusion(job.Conclusion).IsExactTimeout() || cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.FailedInGroupsStep
+		}) {
+			state = RunRed
+		}
+	} else {
+		state = judgeRun(jobs)
+	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
 		ready, judged := b.stagingReadyAtConclusion(ctx, s)
 		if !judged {
@@ -362,6 +414,11 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		if !ready {
 			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, nil, nil)
 		}
+	}
+	if b.CIMode == "dispatch" && !push.CompletedAt.IsZero() && dispatchRun.Completed &&
+		(cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassFail ||
+			slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() })) {
+		return b.finishDispatchFailure(ctx, s, push, dbNow)
 	}
 	var failedJobs []FailedJob
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
@@ -384,11 +441,23 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
+	if b.CIMode == "dispatch" && dispatchRun.Completed && cievidence.Conclusion(dispatchRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
+		return b.cancelStaging(ctx, s, push, []string{"workflow"}, PushOutsideCancel)
+	}
 	if push.CompletedAt.IsZero() {
 		return false, completionErr
 	}
 	if state == RunIncomplete {
 		return false, nil
+	}
+	if b.CIMode == "dispatch" {
+		if state == RunGreen {
+			if cievidence.Conclusion(dispatchRun.Conclusion).Class() != cievidence.ClassPass {
+				return false, nil
+			}
+			return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
+		}
+		return b.finishDispatchFailure(ctx, s, push, dbNow)
 	}
 	cause := Cause{Complete: true}
 	if state == RunRed {
@@ -490,6 +559,20 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 	}
 }
+
+func (b *Bot) finishDispatchFailure(ctx context.Context, s Staging, push StagingPush, dbNow time.Time) (bool, error) {
+	cause := Cause{Unknown: "dispatch workflow failed", Complete: false}
+	record, _ := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
+	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
+		return false, err
+	}
+	halves := splitStaging(s.Members)
+	if len(halves) < 2 {
+		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, cause.Unknown, b.Modes.Of(s.Repo)))
+	}
+	return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
+}
+
 func stagingLeft(s Staging, m Member, reason string, run int64, test string) StagingLeft {
 	return StagingLeft{Repo: s.Repo, Staging: s.ID, Number: m.Number, Head: m.Head, IssueKey: m.Rank.IssueKey, Reason: reason, Run: run, Test: test}
 }

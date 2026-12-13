@@ -12,9 +12,10 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
 - **Print** records changed proposals, queue outcomes and failed-run causes. It creates no branch,
   starts no CI run and enqueues or merges no pull request.
 - **Stage** also builds and pushes staging refs, observes their workflow runs and records results.
-  It writes no queue entry or `merge-bot` check and starts no CI through workflow dispatch.
-- **Land** also posts the `merge-bot` check. It starts CI when the final merge-group tree needs its
-  own test rather than reusing an established staging result.
+  In dispatch CI mode, it dispatches `ci.yaml` on each staging ref. It writes no queue entry or
+  `merge-bot` check.
+- **Land** also posts the `merge-bot` check. In staging CI mode it starts CI when the final tree
+  needs its own test. In dispatch CI mode it fails a final tree that differs from the tested tree.
 
 Production remains off or print until the owner's cutover approval. The implemented mode surfaces
 are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
@@ -33,6 +34,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   64, matching the staging worker. An oversized stage or land setting refuses startup without
   echoing its value. A blank setting is valid only when every repository is off. The bot takes
   at most N compatible ready heads in delivery-rank order.
+- `DISPATCH_MERGE_BOT_CI` selects `staging` (the default) or `dispatch`. Dispatch uses the
+  staging ref's `ci-ok (dispatch)` result and does not retry failed tests by input key.
 - `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
   Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
   prerequisite and the refusal for an invalid value.
@@ -139,14 +142,13 @@ and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/pack
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
 public API routes.
 
-Run selection binds the staging's exact SHA and numbered ref. The bot reads attempt 1 even after
-a human reruns the run. Before a final verdict, it records the selected run's completion using
-database time and requires fresh readiness for the exact built heads.
-[judgeRun](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
-requires every job to have completed with a conclusion, and requires both `ci-ok (staging)` and
-`private-names (staging)` to be present with terminal results. Green permits only `success`, `neutral` or
-`skipped` ordinary jobs and requires both gates to conclude `success`. Missing gates or unfinished
-jobs are incomplete, not a pass.
+In staging CI mode, run selection binds the exact SHA and numbered ref, and the bot reads
+attempt 1 even after a human reruns the run. The judge requires completed jobs and both
+`ci-ok (staging)` and `private-names (staging)` to succeed. In dispatch CI mode, the bot
+dispatches `ci.yaml` with the staging base and `merge-bot-staging` input and judges the
+returned run's `ci-ok (dispatch)` result. A dispatch with no confirmed run ID cannot pass.
+Before a verdict, the bot records the selected run's completion using database time and
+requires fresh readiness for the exact built heads.
 
 A split preserves stacked chains as units and chooses two ordered halves nearest the midpoint
 by member count. The bot considers earlier unconsumed halves first. It uses current recorded
@@ -163,6 +165,9 @@ See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob
 and [RetireStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_half_facts.go).
 
 ## Failure, retry and cause-finding
+
+In dispatch CI mode, the bot does not attribute a test failure to individual members or
+retry failed input keys; it splits the group, or holds an indivisible unit as unknown.
 
 A failed job is not automatically blamed on a member.
 [FindCause and Cause.Verdict](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cause.go)
@@ -218,9 +223,11 @@ staging `not_ready` regardless of unit count, without splitting it or assigning 
 
 ## Cancelled-group and setup recovery
 
-[recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)
+In staging CI mode, [recoveryOf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_recovery.go)
 recognizes cancelled jobs, a failed job with no steps or no failed-step evidence, and setup-only
-failures, including `ci-ok (staging)` when it fails only in setup. Setup classification uses known workflow
+failures, including `ci-ok (staging)` when it fails only in setup. Dispatch CI mode treats a
+completed failed run as unknown rather than classifying its setup or failed-target evidence.
+Setup classification uses known workflow
 step identities, including GitHub's `Set up job`, plus that job's artifact evidence. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.
@@ -314,11 +321,11 @@ the current queue-stay evidence and queue-read cutoff. An exact match earns `tes
 when the merge group's root tree equals the recorded staging tree.
 
 An applicable earlier prefix of a tested group receives a failing `merge-bot` check immediately
-and starts no CI. A different or unproven final tree receives an in-progress check and its own
-workflow dispatch. Missing group membership can wait **10 minutes** before taking that CI path.
-The canonical dispatched run must complete before its `ci-ok (dispatch)` job can decide the check.
-Only that job's completed `success` conclusion passes `merge-bot`; a missing, unfinished,
-`skipped`, `neutral` or other conclusion fails it.
+and starts no CI. In staging CI mode, a different or unproven final tree receives an in-progress
+check and its own workflow dispatch. In dispatch CI mode, it receives a failing `merge-bot`
+check and starts no CI. Missing group membership can wait **10 minutes** before the decision.
+For a dispatched final-tree run, only the canonical run's completed `ci-ok (dispatch)` success
+passes the check.
 
 `treeIntentRun` binds one canonical run to the durable intent; later visible duplicates do not
 become new subjects, and extra unfinished runs can be cancelled. A dispatch with no visible run

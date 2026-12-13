@@ -128,11 +128,62 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 	for _, sub := range []struct {
 		name string
 		run  func(*testing.T)
-	}{{"group", runtimeGroup}, {"staging", runtimeStaging}, {"red", runtimeRed}, {"tree", runtimeTree}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}} {
+	}{{"group", runtimeGroup}, {"staging", runtimeStaging}, {"red", runtimeRed}, {"tree", runtimeTree}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}, {"dispatch-ci", runtimeDispatchCI}} {
 		if *mergeBotRuntimeControl != "" && runtimeControls[*mergeBotRuntimeControl].Subtest != sub.name {
 			continue
 		}
 		t.Run(sub.name, sub.run)
+	}
+}
+
+func runtimeDispatchCI(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure, conclusion string
+		verdict                   mergebot.StagingVerdict
+	}{
+		{"success", "", "success", mergebot.StagingPassed},
+		{"failure", "two", "failure", mergebot.StagingSplits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "dispatch-" + tc.name, Failure: tc.failure}, false)
+			s := h.awaitStaging("dispatch staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+			h.assert("dispatch-verdict", "c-staging-runtime", nil, s.Verdict == tc.verdict, s.Verdict)
+			h.assert("pushed-staging-ref", "c-staging-runtime", nil, h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref) == s.SHA, s.Pushes)
+			found, foundJob := false, false
+			for _, request := range h.recorder.all() {
+				if request.Method == "POST" && strings.HasSuffix(request.URL, "/actions/workflows/ci.yaml/dispatches") {
+					var body struct {
+						Ref    string            `json:"ref"`
+						Inputs map[string]string `json:"inputs"`
+					}
+					var answer struct {
+						Run int64 `json:"workflow_run_id"`
+					}
+					if json.Unmarshal([]byte(request.Body), &body) == nil && json.Unmarshal([]byte(request.Answer), &answer) == nil &&
+						body.Ref == s.Pushes[0].Ref && answer.Run == s.Pushes[0].Run && answer.Run > 0 &&
+						len(body.Inputs) == 2 && body.Inputs["migration-base"] == s.BaseSHA && body.Inputs["merge-bot-staging"] == "true" {
+						found = true
+					}
+				}
+				jobPath := fmt.Sprintf("/actions/runs/%d/attempts/1/jobs", s.Pushes[0].Run)
+				if request.Method == "GET" && strings.Contains(request.URL, jobPath) {
+					var answer struct {
+						Jobs []struct {
+							Name, Status, Conclusion string
+						} `json:"jobs"`
+					}
+					if json.Unmarshal([]byte(request.Answer), &answer) == nil {
+						for _, job := range answer.Jobs {
+							if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && job.Conclusion == tc.conclusion {
+								foundJob = true
+							}
+						}
+					}
+				}
+			}
+			h.assert("staging-dispatch-payload", "c-staging-runtime", nil, found, s.Pushes)
+			h.assert("started-run-aggregate", "c-staging-runtime", nil, foundJob, tc.conclusion)
+		})
 	}
 }
 

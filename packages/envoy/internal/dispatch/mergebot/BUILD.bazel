@@ -104,6 +104,7 @@ go_test(
         "staging_completion_test.go",
         "staging_conclusion_readiness_test.go",
         "staging_cooldown_test.go",
+        "staging_dispatch_test.go",
         "staging_export_test.go",
         "staging_fetch_token_test.go",
         "staging_fingerprint_test.go",

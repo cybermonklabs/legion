@@ -1372,7 +1372,8 @@ Each name must be one of `mergeWindowRepos`, compared without case as Dispatch c
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
 `mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage` or `land`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
-Stage also builds, pushes and reads staging groups; land also posts tested-tree checks and starts CI for a different final tree.
+Stage also builds, pushes and reads staging groups; land also posts tested-tree checks.
+In staging CI mode, land starts CI for a different final tree; in dispatch CI mode, stage dispatches CI for the staging ref and land fails a different final tree.
 The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and every repository's bot is off.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
