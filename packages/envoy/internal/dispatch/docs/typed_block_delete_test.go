@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,7 +19,7 @@ import (
 // The item's own blocks are written the same way, so the last pair merges there too.
 //
 // Each row deletes the fenced code block between the pair and reads the version the settlement
-// stored, so what is checked is the bytes a person's next read gives back.
+// stored, so what is checked is the tree a person's next read gets back.
 func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T) {
 	t.Parallel()
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}"
@@ -80,8 +81,16 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 			settleCurrentGeneration(t, service, artifactID)
 
 			markdown := latestVersionMarkdown(t, service, artifactID)
-			if markdown != test.stored {
-				t.Fatalf("the stored version is %q, want %q", markdown, test.stored)
+			got, err := pmdoc.Parse(markdown)
+			if err != nil {
+				t.Fatalf("parse the stored version %q: %v", markdown, err)
+			}
+			want, err := pmdoc.Parse(test.stored)
+			if err != nil {
+				t.Fatalf("parse the expected version %q: %v", test.stored, err)
+			}
+			if !got.Equal(want) {
+				t.Fatalf("the stored version %q reads back differently from expected %q", markdown, test.stored)
 			}
 			// The blocks the delete left are the blocks the stored version reads back as.
 			back := liveTree(t, service, artifactID)
@@ -94,6 +103,21 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 			}
 			if verdict, err := pmdoc.RefuseMisreadStored(nil, "", back, markdown); err != nil || verdict.Refusal != nil {
 				t.Fatalf("the stored text %q reads back otherwise than the room: %v, %v", markdown, verdict.Refusal, err)
+			}
+			// Control: without the blank line between the pair, the two blocks merge and fail the
+			// tree and block-count checks.
+			cut := strings.LastIndex(test.stored, "\n\n  ")
+			mergedText := test.stored[:cut] + "\n  " + test.stored[cut+len("\n\n  "):]
+			merged, err := pmdoc.Parse(mergedText)
+			if err != nil {
+				t.Fatalf("parse the merged control %q: %v", mergedText, err)
+			}
+			mergedHolder := merged.Children[0].Children[0]
+			if !test.inItem {
+				mergedHolder = mergedHolder.Children[1]
+			}
+			if merged.Equal(want) || len(mergedHolder.Children) >= test.blocks {
+				t.Fatalf("control %q did not merge the pair (equal=%t, blocks=%d/%d)", mergedText, merged.Equal(want), len(mergedHolder.Children), test.blocks)
 			}
 		})
 	}
