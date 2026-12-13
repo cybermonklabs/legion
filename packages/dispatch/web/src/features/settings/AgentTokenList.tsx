@@ -382,9 +382,10 @@ function TokenCard({
   );
 }
 
-/** What a card's second line needs, read off its padded form, and the content it was read for. */
+/** What a card's second line needs, read off its padded form, and the key it was read for: the
+ *  typefaces loaded so far and the line's content. */
 interface LineNeedRead {
-  readonly content: string;
+  readonly key: string;
   readonly width: number;
 }
 
@@ -393,26 +394,26 @@ interface LineNeedRead {
  * line that holds its pills with their padding keeps them, as the approved pictures draw them,
  * and only a line they would run past takes the tight form.
  *
- * Both widths are read in the browser, before it paints, as `TokenList` reads its own. The line's
- * need is its padded form's width, from its left edge to its last box's right edge: the padded
- * form is drawn in the commit that brings `content` (the prefix and the scopes) or a typeface
- * (`loadingdone`) it has not been read for, read in that commit's layout phase, and drawn tight
- * in the next commit where it needs to be, before the browser paints. The room is the line's own
- * width, read as it mounts and by a ResizeObserver each time it resizes, so a change of width
- * alone compares the need already read with the new room and draws no padded form again.
+ * The line's need is its padded form's width, from its left edge to its last box's right edge.
+ * The padded form is drawn in the commit that brings `content` (the prefix and the scopes) or a
+ * typeface (`loadingdone`) it has not been read for, read in that commit's layout phase, and
+ * drawn tight in the next commit where it needs to be, before the browser paints. The room is the
+ * line's own width, read as it mounts and by a ResizeObserver each time it resizes, as `TokenList`
+ * reads its own, so a change of width alone compares the need already read with the new room and
+ * draws no padded form again.
  */
 function useTightLine(line: RefObject<HTMLDivElement | null>, content: string): boolean {
   const [faces, setFaces] = useState(0);
   const [need, setNeed] = useState<LineNeedRead>();
   const [room, setRoom] = useState<number>();
   const key = `${faces} ${content}`;
-  const width = need?.content === key ? need.width : undefined;
+  const width = need?.key === key ? need.width : undefined;
   useLayoutEffect(() => {
     const drawn = line.current;
     if (width !== undefined || drawn === null) return;
     const last = drawn.lastElementChild;
     const left = drawn.getBoundingClientRect().left;
-    setNeed({ content: key, width: last === null ? 0 : last.getBoundingClientRect().right - left });
+    setNeed({ key, width: last === null ? 0 : last.getBoundingClientRect().right - left });
   }, [key, line, width]);
   useLayoutEffect(() => {
     const drawn = line.current;
