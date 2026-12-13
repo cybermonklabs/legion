@@ -12,6 +12,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { api } from "../../../api/client";
+import { artifactAtAddress } from "../../../api/issue-cache";
 import type { Artifact } from "../../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../../components/BarAction";
 import { textGlyph } from "../../../components/bar-look";
@@ -36,6 +37,7 @@ import {
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "../../artifacts/CreateDocument";
+import { DeletedDocumentRoute } from "../../artifacts/DeletedDocument";
 import { RemoveDocument, removalIsOffered } from "../../artifacts/DocumentWayBack";
 import { ApprovalChip } from "../../doc/ApprovalChip";
 import { AgentName } from "../../refs/AgentName";
@@ -583,7 +585,15 @@ export function DocumentsViewBody({
             />
           ) : documents.isPending ? (
             <p role="status">{STATE_LINES.canonical_document_loading}</p>
+          ) : artifactAtAddress(documents.data, openedSlug) === undefined ? (
+            <DeletedDocumentRoute
+              missing={<p>{STATE_LINES.canonical_document_missing}</p>}
+              owner={{ issue: issueKey }}
+              slug={openedSlug}
+            />
           ) : (
+            // A live document named by its name, or a converted query view's, opens nowhere in
+            // this view, and the deleted-inclusive route would wait for it to open.
             <p>{STATE_LINES.canonical_document_missing}</p>
           )}
           <button onClick={onBack} type="button">
