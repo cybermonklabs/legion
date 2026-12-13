@@ -15,6 +15,7 @@ import {
 import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
+import { oneReadAnswer } from "../../inbox/inbox-fixture";
 import { MarginProvider } from "../../margin/margin-context";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
@@ -126,13 +127,7 @@ export function stubViewRowReads(reads: { mockRestore(): void }[] = stubReads())
     }
   };
   try {
-    const replies = spyOn(api, "listMyReplies").mockResolvedValue({
-      as_of: "2026-10-12T00:00:00Z",
-      limit: 0,
-      offset: 0,
-      rows: [],
-      total: 0,
-    });
+    const replies = spyOn(api, "getMeInboxPage").mockResolvedValue(oneReadAnswer([]));
     restoreReplies = () => replies.mockRestore();
     restoreViewport = stubViewport(DESKTOP_WIDTH);
     return restore;
