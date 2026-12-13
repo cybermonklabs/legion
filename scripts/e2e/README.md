@@ -89,6 +89,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
 
+## [native-html-containers.sh](docs/native-html-containers.md)
+
 ## [leading-mark-reads.sh](docs/leading-mark-reads.md)
 
 ## [dispatch-browser-timing/drive.sh](docs/dispatch-browser-timing.md)

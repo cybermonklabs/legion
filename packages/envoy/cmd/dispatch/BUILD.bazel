@@ -257,6 +257,8 @@ go_test(
         "mounted_paths_test.go",
         "multiprocess_test.go",
         "named_builds_test.go",
+        "native_html_containers_e2e_test.go",
+        "native_html_containers_rig_e2e_test.go",
         "native_receipts_test.go",
         "nats_exit_leased_pass_test.go",
         "nats_shutdown_test.go",
