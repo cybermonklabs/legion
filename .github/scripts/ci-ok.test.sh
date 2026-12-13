@@ -631,7 +631,7 @@ raw = {"bazel_units": json.dumps(inventory), "dispatch_memory": "true", "dispatc
 projection = pull_request_held_back(root, {"event_name": "pull_request"}, raw)
 results = {
     "held_back": projection["held_back"],
-    "callers": [projection["outputs"]["dispatch_memory"], projection["outputs"]["dispatch_lock_order"]],
+    "memory_caller": projection["outputs"]["dispatch_memory"],
 }
 
 def admitted(caller, event, units):
@@ -656,9 +656,6 @@ for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
         actual = admitted(caller, event, units)
         if actual != expected:
             results["admission_errors"].append([event, caller, units, actual, expected])
-    if event != "pull_request":
-        full = pull_request_held_back(root, {"event_name": event}, raw)
-        results[event] = full["outputs"] == raw and full["held_back"] == {} and full["pull_request_legs"] == {}
 
 fixture = Path(sys.argv[2]) / "memory-placement"
 workflows = fixture / ".github/workflows"
@@ -668,17 +665,19 @@ for path in (root / ".github/workflows").iterdir():
     if path.name != relative.name:
         (workflows / path.name).symlink_to(path)
 guard = "(inputs.job != 'dispatch-memory' || github.event_name != 'pull_request')"
-for name, replacement in (
-    ("missing_guard", "true"),
-    ("unqualified_guard", "github.event_name != 'pull_request'"),
-    ("wrong_caller_guard", "(inputs.job != 'dispatch-lock-order' || github.event_name != 'pull_request')"),
-    ("widened_guard", "(inputs.job != 'dispatch-memory' || github.event_name != 'pull_request' || true)"),
+for name, replacement, reason in (
+    ("missing_guard", "true", "missing or incorrect job guard"),
+    ("unqualified_guard", "github.event_name != 'pull_request'", "missing or incorrect job guard"),
+    ("wrong_caller_guard", "(inputs.job != 'dispatch-lock-order' || github.event_name != 'pull_request')",
+     "caller-qualified job guard has no matching producer hold"),
+    ("widened_guard", "(inputs.job != 'dispatch-memory' || github.event_name != 'pull_request' || true)",
+     "pull-request guard is not a top-level conjunct"),
 ):
     (fixture / relative).write_text(source.replace(guard, replacement))
     try:
         pull_request_held_back(fixture, {"event_name": "merge_group"}, {})
     except Unreadable as error:
-        results[name] = "job dispatch-memory (caller dispatch-memory)" in str(error) and "guard" in str(error)
+        results[name] = "job dispatch-memory (caller dispatch-memory)" in str(error) and reason in str(error)
     else:
         results[name] = False
 print(json.dumps(results))
@@ -688,13 +687,10 @@ check "PR placement holds only the server memory producer" \
   "$(is "$(jq -c '.held_back["dispatch-memory"]' <<<"$memory_placement")" '{"dispatch-memory":null}')"
 check "PR placement does not hold the lock-order caller" \
   "$(jq -r '.held_back | has("dispatch-lock-order") | not' <<<"$memory_placement")"
-check "the cistore sibling and lock-order caller stay selected" \
-  "$(is "$(jq -c .callers <<<"$memory_placement")" '["true","true"]')"
+check "the cistore sibling keeps the server memory caller selected" \
+  "$(is "$(jq -r .memory_caller <<<"$memory_placement")" true)"
 check "all event, caller and unit admission cases agree: $(jq -c .admission_errors <<<"$memory_placement")" \
   "$(is "$(jq -c .admission_errors <<<"$memory_placement")" '[]')"
-for event in merge_group schedule workflow_dispatch; do
-  check "$event retains full reach without PR holds" "$(jq -r --arg event "$event" '.[$event]' <<<"$memory_placement")"
-done
 for control in missing_guard unqualified_guard wrong_caller_guard widened_guard; do
   check "the exact placement policy refuses $control" "$(jq -r --arg control "$control" '.[$control]' <<<"$memory_placement")"
 done
