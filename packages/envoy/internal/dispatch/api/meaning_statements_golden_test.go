@@ -52,7 +52,7 @@ type mainMeaningStatement struct {
 // text, which TestMainMeaningStatementsGolden holds to its golden;
 // TestEveryMeaningReaderReadsTheSetItNames renders them for a set of the new store too.
 //
-//   - kinds-NN-<field>.sql: each meaning field of searchKinds(NN).statementsOf(set), for each of
+//   - kinds-NN-<field>.sql: each meaning field of searchKinds(NN).statementsOf(set, 0), for each of
 //     the 32 indexes of searchStatementsByKinds (NN is the searchKinds value: bit i set leaves out
 //     searchIndexedKinds[i]). runMeaningSearch picks one of the seven through meaningStatementFor,
 //     meaningStatementForSeveral and the Until branch.
@@ -76,7 +76,7 @@ func meaningStatementsOf(set vectorsets.Set) map[string]mainMeaningStatement {
 	statements := map[string]mainMeaningStatement{}
 	versions := store.TextVersions{Cut: mainMeaningStatementsCut}
 	for kinds := range searchKinds(len(searchStatementsByKinds)) {
-		own, asText, named := kinds.statementsOf(set), kinds == 0, fmt.Sprintf("set %02d", kinds)
+		own, asText, named := kinds.statementsOf(set, 0), kinds == 0, fmt.Sprintf("set %02d", kinds)
 		for _, form := range []struct{ field, text string }{
 			{"meaningEvery", own.meaningEvery},
 			{"meaningScoped", own.meaningScoped},

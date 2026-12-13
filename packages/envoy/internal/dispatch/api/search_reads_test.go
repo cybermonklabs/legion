@@ -308,7 +308,7 @@ func TestSearchReadsNoMoreBuffersThanMain(t *testing.T) {
 		}
 		return string(text)
 	}
-	statements := searchKinds(0).statementsOf(head)
+	statements := searchKinds(0).statementsOf(head, 0)
 	forms := []struct {
 		name, main, head, project string
 	}{

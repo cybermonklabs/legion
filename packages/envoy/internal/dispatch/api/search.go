@@ -905,21 +905,10 @@ func (k searchKinds) ranked() []string {
 	return kinds
 }
 
-// searchStatements is one set's statements: the keyword statement of the present
-// (searchKinds.statements, searchBM25QueryBody) and each of the three meaning statements of the
-// present (searchBM25MeaningPage), every one of them over that set's kinds alone, and beside them
-// the forms /api/v2's search runs over the same kinds: over several projects (the keyword
-// statement of the present over several projects and the meaning shapes of several projects) and
-// naming the date window's end (the Until forms,
-// searchWindow). A set is one of 32, a closed vocabulary, so each is built once - on the first
-// search that asks for it - and kept for the life of the process, rather than built again for
-// every request a reader's typing makes. The three meanings are the three project scopes
-// `meaningStatementFor` chooses between, built here so the choice of scope and the choice of
-// kinds compose rather than one overriding the other. The meaning texts read one vector set: the
-// embeddings store's (searchKinds.statements), or a set of the new store, each of whose sets of
-// kinds has statements of its own (searchKinds.statementsOf). The keyword texts and the bm25 reads
-// read none, and every set's statements of a set of kinds hold the same ones
-// (searchKinds.keywords).
+// searchStatements holds one set of kinds' statements of the present, for one vector set and
+// missing-index bitmap. The keyword statements and BM25 reads are shared across vector sets
+// (searchKinds.keywords); the seven meaning forms read only their own vector set. Each cache
+// entry is built on first use and retained for the process lifetime.
 type searchStatements struct {
 	once                      sync.Once
 	keyword                   string
@@ -940,6 +929,8 @@ type searchStatements struct {
 	bm25ReadSeveral      string
 	bm25ReadUntil        string
 	bm25ReadSeveralUntil string
+	// bm25ReadNames says the generated reads use the optional name-query argument.
+	bm25ReadNames bool
 }
 
 // searchStatementsByKinds is each set of kinds' statements over the embeddings store's set.
@@ -957,79 +948,108 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // statements of its own (search_as_of.go).
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
-	pair.once.Do(func() { pair.build(k, searchEmbeddingsStore) })
+	pair.once.Do(func() { pair.build(k, searchEmbeddingsStore, 0) })
 	return pair
 }
 
-// searchKeywordStatements is one set of kinds' keyword texts of the present and the bm25 reads that
-// those texts and the meaning texts of the present take their keyword candidates from, which read
-// no vector set and are therefore the same eight strings whatever set a search reads.
+// searchKeywordStatements holds the keyword texts and BM25 reads for one set of kinds and
+// missing-index bitmap. They read no vector set.
 type searchKeywordStatements struct {
 	once                                                           sync.Once
 	keyword, keywordSeveral, keywordUntil, keywordSeveralUntil     string
 	bm25Read, bm25ReadSeveral, bm25ReadUntil, bm25ReadSeveralUntil string
+	bm25ReadNames                                                  bool
 }
 
-// searchKeywordsByKinds is each set of kinds' keyword texts.
 var searchKeywordsByKinds [int(searchNoKind) + 1]searchKeywordStatements
 
-// keywords answers this set of kinds' keyword texts and bm25 reads, building them on the first
-// ask. They stand apart from the statements of a set (searchStatements.build), which copies them:
-// a process whose search reads a set of the new store takes the eight strings from here, and so
-// does the bm25 read every search of the present runs first (ReadBM25), so neither renders the
-// embeddings store's seven meaning texts, which such a process would never send, for any set of
-// kinds.
-func (k searchKinds) keywords() *searchKeywordStatements {
+type searchKeywordKey struct {
+	kinds   searchKinds
+	missing store.SearchIndexSet
+}
+
+var searchKeywordsAround sync.Map // map[searchKeywordKey]*searchKeywordStatements
+
+// keywords builds no meaning text, so a search of a new-store set or a keyword-only search
+// never renders unused legacy meaning statements. Different missing-index states have their
+// own texts, shared by every vector set.
+func (k searchKinds) keywords(missing store.SearchIndexSet) *searchKeywordStatements {
 	own := &searchKeywordsByKinds[k]
+	if missing != 0 {
+		key := searchKeywordKey{kinds: k, missing: missing}
+		if kept, ok := searchKeywordsAround.Load(key); ok {
+			own = kept.(*searchKeywordStatements)
+		} else {
+			kept, _ := searchKeywordsAround.LoadOrStore(key, &searchKeywordStatements{})
+			own = kept.(*searchKeywordStatements)
+		}
+	}
 	own.once.Do(func() {
 		exclude, kinds := k.exclusion(), k.candidateKinds()
 		keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
 			return searchQOpenerIn(9, window, false) +
-				searchBM25QueryBody(projects, window, kinds, exclude, searchBM25ParamsFor(9, seen, window))
+				searchBM25QueryBody(projects, window, kinds, exclude, searchBM25ParamsFor(9, seen, window), missing)
 		}
 		own.keyword = keyword(searchOneProject, searchSince, searchSeenParam)
 		own.keywordSeveral = keyword(searchSeveralProjects, searchSince, searchSeenParam)
 		own.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 		own.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
-		own.bm25Read = searchBM25ReadSQL(searchOneProject, searchSince, kinds)
-		own.bm25ReadSeveral = searchBM25ReadSQL(searchSeveralProjects, searchSince, kinds)
-		own.bm25ReadUntil = searchBM25ReadSQL(searchOneProject, searchUntil, kinds)
-		own.bm25ReadSeveralUntil = searchBM25ReadSQL(searchSeveralProjects, searchUntil, kinds)
+		own.bm25Read, own.bm25ReadNames = searchBM25ReadSQL(searchOneProject, searchSince, kinds, missing)
+		own.bm25ReadSeveral, _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, kinds, missing)
+		own.bm25ReadUntil, _ = searchBM25ReadSQL(searchOneProject, searchUntil, kinds, missing)
+		own.bm25ReadSeveralUntil, _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, kinds, missing)
 	})
 	return own
 }
 
-// statementsOf answers the texts this set runs over the vector set set: statements' own for the
-// embeddings store's set, and for a set of the new store its own, built on the first search of it
-// that asks for these kinds and kept for the life of the process (searchSetStatementsOf). A set of
-// the new store's meaning texts are main's rendered for it (searchMeaningArms,
-// searchBM25MeaningPage); its keyword texts and bm25 reads, which read no vector set, are the set
-// of kinds' own (searchKinds.keywords).
-func (k searchKinds) statementsOf(set vectorsets.Set) *searchStatements {
+type searchStatementsAroundKey struct {
+	set     vectorsets.Set
+	kinds   searchKinds
+	missing store.SearchIndexSet
+}
+
+var searchStatementsAround sync.Map // map[searchStatementsAroundKey]*searchStatements
+
+// statementsOf answers this set of kinds' texts over set, using only built search indexes.
+// All-index-built entries use the legacy or new-store set's own array. Partial-index entries
+// are keyed by the whole catalog row, kinds and missing bitmap; legacy rows share one set key.
+func (k searchKinds) statementsOf(set vectorsets.Set, missing store.SearchIndexSet) *searchStatements {
 	if set.Store != vectorsets.SetRowsStore {
-		return k.statements()
+		set = searchEmbeddingsStore
+		if missing == 0 {
+			return k.statements()
+		}
 	}
-	pair := &searchSetStatementsOf(set).kinds[k]
-	pair.once.Do(func() { pair.build(k, set) })
+	var pair *searchStatements
+	if missing == 0 {
+		pair = &searchSetStatementsOf(set).kinds[k]
+	} else {
+		key := searchStatementsAroundKey{set: set, kinds: k, missing: missing}
+		if kept, ok := searchStatementsAround.Load(key); ok {
+			pair = kept.(*searchStatements)
+		} else {
+			kept, _ := searchStatementsAround.LoadOrStore(key, &searchStatements{})
+			pair = kept.(*searchStatements)
+		}
+	}
+	pair.once.Do(func() { pair.build(k, set, missing) })
 	return pair
 }
 
-// build writes k's texts over set into pair, which its once holds the caller to: the set of
-// kinds' keyword texts and bm25 reads (searchKinds.keywords), and its seven meaning texts over
-// set, each the meaning arms of the kinds it ranks, reading set (searchMeaningArms), followed by
-// the page over them and the bm25 legs, with the own-window legs of the kinds the present leaves
-// out of its meaning arms, reading set's rows too (searchBM25MeaningPage).
-func (pair *searchStatements) build(k searchKinds, set vectorsets.Set) {
+// build copies the shared keyword texts and renders the seven meaning forms for set, reading
+// around missing search indexes in the read and count stages.
+func (pair *searchStatements) build(k searchKinds, set vectorsets.Set, missing store.SearchIndexSet) {
 	exclude, kinds := k.exclusion(), k.candidateKinds()
-	keywords := k.keywords()
+	keywords := k.keywords(missing)
 	pair.keyword, pair.keywordSeveral = keywords.keyword, keywords.keywordSeveral
 	pair.keywordUntil, pair.keywordSeveralUntil = keywords.keywordUntil, keywords.keywordSeveralUntil
 	pair.bm25Read, pair.bm25ReadSeveral = keywords.bm25Read, keywords.bm25ReadSeveral
 	pair.bm25ReadUntil, pair.bm25ReadSeveralUntil = keywords.bm25ReadUntil, keywords.bm25ReadSeveralUntil
-	meaningKinds := kinds | searchMeaningUnindexedKinds // the present leaves those kinds' arms out
+	pair.bm25ReadNames = keywords.bm25ReadNames
+	meaningKinds := kinds | searchMeaningUnindexedKinds
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		return searchQOpenerIn(12, window, true) + searchMeaningArms(set, seen, scope, window, meaningKinds) +
-			searchBM25MeaningPage(set, projects, window, kinds, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window))
+			searchBM25MeaningPage(set, projects, window, kinds, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window), missing)
 	}
 	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
 	pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
@@ -2707,8 +2727,14 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
-		if err := s.prepareSearchOfThePresent(ctx); err != nil {
+		indexStep := trace.start(searchStepIndexes)
+		missing, err := s.prepareSearchOfThePresent(ctx)
+		if err != nil {
 			return displaymodel.SearchResponse{}, err
+		}
+		parameters.missingIndexes = missing
+		if missing != 0 {
+			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
 		if parameters.engine == nil {
 			engine, err := readSearchEngine(ctx, s.deps.Store.Pool, parameters.Text)
@@ -2821,6 +2847,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	if busy && response.Total == 0 {
 		return displaymodel.SearchResponse{}, searchBusyError()
+	}
+	// An answer read around a search index still building says so, unless its meaning half
+	// already marked it: released clients read those two marks, and the web client holds a search
+	// whose meaning statement timed out, so neither gives way (contracts.SearchDegradedIndexesBuilding).
+	if parameters.missingIndexes != 0 && response.Degraded == "" {
+		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
 	step = trace.start(searchStepPostMarks)
 	err = s.stampSearchPostMarks(ctx, response.Results)
@@ -3147,7 +3179,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters SearchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	statements := parameters.kinds.keywords()
+	statements := parameters.kinds.keywords(parameters.missingIndexes)
 	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
 	statement := statements.keyword
 	switch {
@@ -3230,7 +3262,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters SearchParamete
 		// own kinds, so a request naming a kind runs the scope it would have run anyway with that
 		// kind's rows left out, rather than one choice overriding the other.
 		filtered := parameters.filtered()
-		statements := parameters.kinds.statementsOf(read.Set)
+		statements := parameters.kinds.statementsOf(read.Set, parameters.missingIndexes)
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := !filtered && (parameters.Project != "" || several) && projectKeysFilled(ctx, tx, read.Set)
 		statement, shape = meaningStatementFor(statements, parameters.Project, filled, filtered)

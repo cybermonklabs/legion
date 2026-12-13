@@ -545,7 +545,7 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 	// The statement of the present takes its keyword candidates from the bm25 read, whose answer it
 	// binds after its own arguments (presentSetMeaningArguments); the as-of statements below bind
 	// their own alone.
-	root, planJSON := planTreeOf(t, database, searchKinds(0).statementsOf(set).meaningEvery,
+	root, planJSON := planTreeOf(t, database, searchKinds(0).statementsOf(set, 0).meaningEvery,
 		presentSetMeaningArguments(t, ctx, database, every, query, nextSetFloor, nextSetIdentity), settings...)
 	requireArms("search's meaning statement", root, planJSON)
 

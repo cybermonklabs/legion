@@ -96,9 +96,14 @@ type SearchParameters struct {
 	// and reused by the BM25 read.
 	engine   *searchEngine
 	versions *store.TextVersions
-	who      model.Actor
-	Viewer   model.Viewer
-	logKey   string
+	// missingIndexes is the set of search indexes a search of the present reads that are not built
+	// (server.searchIndexesMissing). Its keyword and meaning statements read around them
+	// (searchKinds.keywords, searchKinds.statementsOf). Its zero value means every index is built;
+	// a search at a past time reads none of these indexes.
+	missingIndexes store.SearchIndexSet
+	who            model.Actor
+	Viewer         model.Viewer
+	logKey         string
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of

@@ -886,8 +886,7 @@ counted as (select (select count(*) from (select 1 from search_items s
 totals as (
   select least((select matched from counted), 1000) + (select count(*) from fused f
     where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and (numnode(plainto_tsquery('english', $18)) > 0 and s.search @@ replace(plainto_tsquery('english', $18)::text, ' & ', ' | ')::tsquery
-          or numnode(plainto_tsquery('english', $18)) = 0 and $19 <> '' and s.search @@ $19::tsquery)
-                        and ($19 = '' or s.search @@ $19::tsquery))) as total,
+          or numnode(plainto_tsquery('english', $18)) = 0 and $19 <> '' and s.search @@ $19::tsquery) and ($19 = '' or s.search @@ $19::tsquery))) as total,
          (select count(*) from fused) as reachable,
          (select matched from counted) > 1000 as capped
 ),
