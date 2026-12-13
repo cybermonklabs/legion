@@ -313,16 +313,16 @@ func TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs(t *t
 	}
 }
 
-// After a hard break, text and marks can stand before inline HTML on the line the break opens: Go
-// judges a delimiter row on the HTML's second line after that line as written. After text under
-// emphasis, strong, strikethrough, a link or inline code with a pipe after it, the line holds two
-// cells, as the delimiter row does, so at the top level Go writes the row four columns in; with no
-// pipe it holds one, and Go writes the row bare. In a bullet list item and in a quote Go writes it
-// and the line after it bare, which continues the paragraph lazily, where no delimiter row stands.
-// Go reads its own writing back as the tree, the delimiter row's leading spaces off, and so the
-// browser editor's writing, which writes each later line behind its container's prefix and which
-// tests/hard-break-before-html.test.ts in packages/proof-editor pins: the same bytes but for a
-// bullet list's `*`. That test has the engine read both writings.
+// After a hard break, text and marks can stand before inline HTML on the line the break opens: the
+// writer judges a delimiter row on the HTML's second line after that line as written. After text
+// under emphasis, strong, strikethrough, a link or inline code with a pipe after it, the line holds
+// two cells, as the delimiter row does, so the writer escapes that pipe (`\|`): the line then holds
+// one cell, and the row stands bare behind its container's prefix, as it does after the same text
+// with no pipe. Each writing reads back as the tree, the row as the value holds it. Main's browser
+// editor wrote the row four columns in under the unescaped pipe (`editor`), which the engine reads
+// back with one of those spaces kept, so its read-back check below stays failing on those 15 pipe
+// rows as a listed reading difference. tests/hard-break-before-html.test.ts in
+// packages/proof-editor pins the writer's bytes.
 func TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten(t *testing.T) {
 	t.Parallel()
 	const value = "<span a=\"b\n|-|-|\nc\">"
@@ -333,8 +333,11 @@ func TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten
 			t.Fatalf("Parse(%q): %v", a, err)
 		}
 		mark := firstNodeOfType(marked, "paragraph").Children[0].Marks
-		for _, cells := range []struct{ after, indent string }{{" | b ", pastAnyBlock}, {" b ", ""}} {
-			for index, container := range hardBreakGridContainers {
+		for _, cells := range []struct{ after, written, indent string }{
+			{" | b ", " \\| b ", pastAnyBlock},
+			{" b ", " b ", ""},
+		} {
+			for _, container := range hardBreakGridContainers {
 				children := func(value string) []*Node {
 					return []*Node{
 						{Type: "text", Text: "x"}, {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
@@ -345,12 +348,9 @@ func TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten
 				tree := hardBreakRowTree(t, container.before, children(value)...)
 				read := hardBreakRowTree(t, container.before, children(laterLinesBare(value))...)
 				name := fmt.Sprintf("%s%s<span a=\"b %s", a, cells.after, container.name)
-				first := container.before + a + cells.after + "<span a=\"b\n"
-				want := first + "|-|-|\nc\">\n"
-				if index == 0 {
-					want = first + cells.indent + "|-|-|\nc\">\n"
-				}
-				editor := first + container.prefix + cells.indent + "|-|-|\n" + container.prefix + "c\">\n"
+				later := container.prefix + "|-|-|\n" + container.prefix + "c\">\n"
+				want := container.before + a + cells.written + "<span a=\"b\n" + later
+				editor := container.before + a + cells.after + "<span a=\"b\n" + container.prefix + cells.indent + "|-|-|\n" + container.prefix + "c\">\n"
 				written, err := Render(tree)
 				if err != nil || written != want {
 					t.Errorf("%s: Go writes %q (%v), want %q", name, written, err, want)

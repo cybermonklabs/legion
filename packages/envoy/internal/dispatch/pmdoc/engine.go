@@ -74,11 +74,11 @@ func engineWrite(doc *Node) (mdengine.WriteResult, error) {
 	if err != nil {
 		return mdengine.WriteResult{}, err
 	}
-	raw, err := doc.JSON()
+	raw, err := engineWriteJSON(doc)
 	if err != nil {
 		return mdengine.WriteResult{}, err
 	}
-	return e.Write(context.Background(), raw)
+	return writeShared(e, raw)
 }
 
 // engineReadRefusal is a strict read's refusal: the reader's refusal, with its line and kind, and

@@ -10,12 +10,14 @@
 //   ```
 //
 // Main's `text.CodeRanges` is a scanner that reads no HTML block; the head's reads the editor
-// parser's tree (`text.ReadSyntax`). A text is in the class where the head's code ranges hold a
-// code block that no code block of main's overlaps (the facts `code_ranges` of each revision). A
-// search hit there can take main's prose cut and the head's code-block cut, so for each text the
-// run also compares the search snippets of the headlines the fact `snippet_fence_hits` picks
-// (api/snippet_fence_test.go): equal, differing by code-block framing alone (a fence line in
-// front, whole lines, lines between the fence and the cut), or differing otherwise.
+// parser's tree (`text.ReadSyntax`). A text is in the class where a code block of the head's holds
+// a byte other than whitespace that no code block of main's covers (the facts `code_ranges` of
+// each revision, byte offsets); main's scanner may still pair the fences otherwise and cover the
+// fence lines alone. A search hit there can take main's prose cut and the head's code-block cut, so
+// for each text the run also compares the search snippets of the headlines the fact
+// `snippet_fence_hits` picks (api/snippet_fence_test.go): equal, differing by code-block framing
+// alone (a fence line in front, whole lines, lines between the fence and the cut), or differing
+// otherwise.
 export const SNIPPET_FENCE_CLASS = "code-block-after-html-block";
 
 interface CodeRange {
@@ -65,13 +67,19 @@ export function snippetFence(
   const main = blocks(mainRanges);
   const head = blocks(headRanges);
   if (main === undefined || head === undefined) return undefined;
-  const missed = head.filter(
-    (range) => !main.some((other) => other.Start < range.End && range.Start < other.End)
-  );
-  const first = missed[0];
+  const bytes = Buffer.from(markdown, "utf8");
+  const covered = (at: number) => main.some((range) => range.Start <= at && at < range.End);
+  const blank = (at: number) => [0x20, 0x09, 0x0a, 0x0d].includes(bytes[at] ?? 0x20);
+  let first: number | undefined;
+  for (const range of head) {
+    for (let at = range.Start; at < range.End && first === undefined; at++) {
+      if (!blank(at) && !covered(at)) first = at;
+    }
+    if (first !== undefined) break;
+  }
   const result: SnippetFence = {
     inClass: first !== undefined,
-    afterHtml: first !== undefined && /^[ \t]*</m.test(markdown.slice(0, first.Start)),
+    afterHtml: first !== undefined && /^[ \t]*</m.test(bytes.subarray(0, first).toString("utf8")),
     hits: 0,
     framing: 0,
     other: 0,

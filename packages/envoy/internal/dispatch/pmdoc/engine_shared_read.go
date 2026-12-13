@@ -33,17 +33,20 @@ import (
 //
 // The bound is sharedReadBytes of entries, each charged its Markdown, its document's JSON, its
 // spans' backing arrays and strings, its question blocks, and its syntax tree's nodes, slices,
-// maps and strings (sharedReadSize), and sharedReadEntries entries. A write of the largest
-// document keeps a few megabytes here between its parse and its measure, one request apart, so the
-// bound keeps the reads of several such writes in flight, and the entry count keeps a stream of
-// small reads from growing the list.
+// maps and strings (sharedReadSize), and sharedReadEntries entries. The reads it shares are steps
+// of one write that run back to back, so only the writes in flight at once are worth keeping. A
+// longer list only holds the reads of writes that have already answered. Those reads are memory a
+// room's writer would retain past each write: 200 uploads of a 25 KB spec held 30 MB under 1024
+// entries (TestUploadsToARoomInUseKeepMemoryWithinTheBound). A write of the largest document keeps
+// a few megabytes here between its parse and its measure, so the byte bound keeps several such
+// writes in flight.
 var sharedReads atomic.Pointer[sharedReadCache]
 
 func init() { sharedReads.Store(newSharedReadCache(sharedReadBytes, sharedReadEntries)) }
 
 const (
 	sharedReadBytes   = 32 << 20
-	sharedReadEntries = 1024
+	sharedReadEntries = 8
 	// sharedReadOverheadBytes is what a map slot and list element hold beyond the sharedRead struct.
 	sharedReadOverheadBytes = int64(unsafe.Sizeof(sharedRead{}) + unsafe.Sizeof(list.Element{}) + 64)
 )

@@ -138,20 +138,10 @@ func compatInventory(t *testing.T) []compatInventoryMember {
 				return
 			}
 			if runs, ok := value["runs"].([]any); ok {
-				var seed strings.Builder
 				var content []any
 				for _, raw := range runs {
 					run := raw.(map[string]any)
 					text, _ := run["text"].(string)
-					var encoded strings.Builder
-					for _, r := range text {
-						if r < 32 || r >= 127 && r <= 159 || r >= 0xFDD0 && r <= 0xFDEF || r&0xFFFF >= 0xFFFE {
-							encoded.WriteRune(r)
-						} else {
-							fmt.Fprintf(&encoded, "&#x%X;", r)
-						}
-					}
-					word := encoded.String()
 					marks, _ := run["marks"].([]any)
 					var originalMarks []any
 					for _, rawMark := range marks {
@@ -163,45 +153,26 @@ func compatInventory(t *testing.T) []compatInventoryMember {
 						originalMarks = append(originalMarks, original)
 					}
 					content = append(content, map[string]any{"type": "text", "text": text, "marks": originalMarks})
-					for i := len(marks) - 1; i >= 0; i-- {
-						mark := marks[i].(map[string]any)
-						marker, _ := mark["marker"].(string)
-						if marker == "" {
-							marker = "*"
-						}
-						switch mark["type"] {
-						case "strong":
-							word = marker + marker + word + marker + marker
-						case "emphasis":
-							word = marker + word + marker
-						case "strike_through":
-							word = "~~" + word + "~~"
-						case "inlineCode":
-							if i != len(marks)-1 {
-								t.Fatalf("inventory code mark is not innermost: %v", marks)
-							}
-							fence := "`"
-							for strings.Contains(text, fence) {
-								fence += "`"
-							}
-							word = fence + " " + text + " " + fence
-						default:
-							t.Fatalf("unhandled inventory mark %v", mark)
-						}
-					}
-					seed.WriteString(word)
 				}
 				var block any = map[string]any{"type": "paragraph", "content": content}
-				markdown := seed.String() + "\n"
 				switch value["block"] {
 				case "blockquote":
 					block = map[string]any{"type": "blockquote", "content": []any{block}}
-					markdown = "> " + strings.ReplaceAll(strings.TrimSuffix(markdown, "\n"), "\n", "\n> ") + "\n"
 				case "list_item":
 					block = map[string]any{"type": "bullet_list", "content": []any{map[string]any{"type": "list_item", "content": []any{block}}}}
-					markdown = "- " + strings.ReplaceAll(strings.TrimSuffix(markdown, "\n"), "\n", "\n  ") + "\n"
 				}
-				add(value, markdown, map[string]any{"type": "doc", "content": []any{block}})
+				tree := map[string]any{"type": "doc", "content": []any{block}}
+				// A runs fixture holds no Markdown of its own. The engine writes the whole tree in one
+				// pass, so a mark that adjacent runs share is opened and closed once.
+				written, err := pmdoc.FromJSON([]byte(jsonBody(t, tree)))
+				if err != nil {
+					t.Fatalf("inventory %s tree: %v", source, err)
+				}
+				markdown, err := pmdoc.Render(written)
+				if err != nil {
+					t.Fatalf("inventory %s write: %v", source, err)
+				}
+				add(value, markdown, tree)
 				return
 			}
 			for _, key := range slices.Sorted(maps.Keys(value)) {
@@ -244,6 +215,88 @@ func compatInventoryChunks(parts []compatInventoryMember) []string {
 		chunks = append(chunks, chunk.String())
 	}
 	return chunks
+}
+
+// compatEditorDefaults is each node and mark attribute the editor's schema declares a default
+// for, as pmdoc's generated inventory of it holds them. A display tree leaves out an attribute
+// that stands at such a default, since the browser's NodeType.create puts it back
+// (pmdoc/display_encode.go), so a tree from the wire is compared with those defaults filled.
+func compatEditorDefaults(t *testing.T) map[string]map[string]map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "testdata", "editor-attributes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type declaration struct {
+		HasDefault bool `json:"hasDefault"`
+		Default    any  `json:"default"`
+	}
+	var inventory struct {
+		Nodes map[string]map[string]declaration `json:"nodes"`
+		Marks map[string]map[string]declaration `json:"marks"`
+	}
+	if err := json.Unmarshal(raw, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	defaults := map[string]map[string]map[string]any{}
+	for kind, declared := range map[string]map[string]map[string]declaration{"nodes": inventory.Nodes, "marks": inventory.Marks} {
+		if len(declared) == 0 {
+			t.Fatalf("editor-attributes.json declares no %s", kind)
+		}
+		defaults[kind] = map[string]map[string]any{}
+		for name, attrs := range declared {
+			defaults[kind][name] = map[string]any{}
+			for attr, decl := range attrs {
+				if decl.HasDefault && attr != pmdoc.BlockIDAttr {
+					defaults[kind][name][attr] = decl.Default
+				}
+			}
+		}
+	}
+	return defaults
+}
+
+func compatWithDefaults(t *testing.T, defaults map[string]map[string]map[string]any, tree json.RawMessage) []byte {
+	t.Helper()
+	var root map[string]any
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatal(err)
+	}
+	fill := func(object map[string]any, declared map[string]any) {
+		if len(declared) == 0 {
+			return
+		}
+		attrs, _ := object["attrs"].(map[string]any)
+		if attrs == nil {
+			attrs = map[string]any{}
+		}
+		for name, value := range declared {
+			if _, held := attrs[name]; !held {
+				attrs[name] = value
+			}
+		}
+		object["attrs"] = attrs
+	}
+	var walk func(map[string]any)
+	walk = func(node map[string]any) {
+		name, _ := node["type"].(string)
+		fill(node, defaults["nodes"][name])
+		marks, _ := node["marks"].([]any)
+		for _, raw := range marks {
+			if mark, ok := raw.(map[string]any); ok {
+				markName, _ := mark["type"].(string)
+				fill(mark, defaults["marks"][markName])
+			}
+		}
+		children, _ := node["content"].([]any)
+		for _, raw := range children {
+			if child, ok := raw.(map[string]any); ok {
+				walk(child)
+			}
+		}
+	}
+	walk(root)
+	return []byte(jsonBody(t, root))
 }
 
 func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
@@ -334,6 +387,7 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 		documents = append(documents, seeded{issue: issue, id: id, pending: pending.ID, request: request.Ask.ID, first: first, body: body, count: compatVersionCount(t, builds, id), bodies: bodies, refusedBodies: refusedBodies})
 	}
 	current := builds.startCurrent(t, referenceEnv())
+	defaults := compatEditorDefaults(t)
 	storedRefused := 0
 	for _, member := range refused {
 		answer := current.send(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{"project": "SC", "title": "Previously refused inventory member", "spec": member.markdown, "force": true}), asUser(dispatchTestLogin))
@@ -346,10 +400,14 @@ func TestStoredCompatVersionsApprovalsAndRestore(t *testing.T) {
 			continue
 		}
 		read := compatRead(t, current, issue.PrimaryArtifactID)
-		tree, err := pmdoc.FromJSON(read.Tree)
-		if err != nil || !member.tree.Equal(tree) {
-			want, marshalErr := member.tree.JSON()
-			t.Errorf("H changed baseline-refused member %q: input=%q want=%s got=%s decode=%v encode=%v", member.id, member.markdown, want, read.Tree, err, marshalErr)
+		want, marshalErr := member.tree.JSON()
+		if marshalErr != nil {
+			t.Fatalf("encode inventory tree %q: %v", member.id, marshalErr)
+		}
+		wantTree, wantErr := pmdoc.FromJSON(compatWithDefaults(t, defaults, want))
+		tree, err := pmdoc.FromJSON(compatWithDefaults(t, defaults, read.Tree))
+		if err != nil || wantErr != nil || !wantTree.Equal(tree) {
+			t.Errorf("H changed baseline-refused member %q: input=%q stored=%q want=%s got=%s decode=%v,%v", member.id, member.markdown, read.Markdown, want, read.Tree, err, wantErr)
 			continue
 		}
 		storedRefused++
