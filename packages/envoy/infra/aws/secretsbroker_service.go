@@ -170,9 +170,12 @@ func (b *brokerBuild) build() error {
 	if b.cluster, err = resolveCluster(b.ctx, b.s.name, b.args.ClusterArn, b.tags(""), b.child); err != nil {
 		return err
 	}
-	if b.args.AlarmTopicArn != nil {
-		b.alarmTopic = b.args.AlarmTopicArn.ToStringOutput()
-	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, b.s.name, b.tags(""), b.child); err != nil {
+	topic := alarmTopicSettings{name: b.s.name, tags: b.tags("")}
+	if b.s.encryptAlarmTopic {
+		topic.key = &alarmTopicKey{ids: b.ids, metadataReaders: b.args.MetadataReaders, metadataSid: b.s.metadataSid,
+			protect: b.s.protect, disposable: b.s.disposable}
+	}
+	if b.alarmTopic, err = resolveAlarmTopic(b.ctx, b.args.AlarmTopicArn, topic, b.child); err != nil {
 		return err
 	}
 	if err := b.newKeys(); err != nil {
@@ -571,6 +574,12 @@ func (b *brokerBuild) newAlarms() error {
 	}, true); err != nil {
 		return err
 	}
+	if b.args.Tailnet != nil && s.runningTaskAlarm {
+		if err := b.alarmOn(s.logical("no-running-task"), "", noRunningTaskAlarm(s.physical("no-running-task"),
+			pulumi.String(runningTaskAlarmDescription("The "+s.name+" broker's service", logGroup, false)), b.cluster, b.service.Name), true); err != nil {
+			return err
+		}
+	}
 	l := b.lb
 	if l == nil {
 		return nil
@@ -671,7 +680,7 @@ func (b *brokerBuild) newBackup() error {
 		signIn := []core.Object{environment("PGHOST", host), environment("PGPORT", "5432"), environment("PGUSER", brokerBackupDatabaseUser)}
 		return core.PyJSON([]core.Object{
 			container(token, awsCliImage, brokerTokenScript, append([]core.Object{environment("AWS_REGION", region)}, signIn...), false, "", false),
-			container(dump, brokerPostgresDumpImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
+			container(dump, brokerPostgresImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
 				environment("PGDATABASE", brokerDatabaseName), environment("PGSSLMODE", "verify-full"), environment("PGSSLROOTCERT", rdsCABundleFile)),
 				false, token, false),
 			container(upload, awsCliImage, brokerUploadScript, []core.Object{
