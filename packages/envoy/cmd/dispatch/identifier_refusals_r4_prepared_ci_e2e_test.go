@@ -311,56 +311,74 @@ func r4PreparedAwaitIntakeBound(t *testing.T, js natsgo.JetStreamContext) {
 	})
 }
 
-type r4PreparedCIReadShot struct {
-	outcome    string
-	reasonCode string
-	reason     string
-	readAt     time.Time
-	apiReason  string
+// r4PreparedAwaitIntakeSettled waits until the delivery intake has taken and acknowledged every
+// envelope published to it, and answers how many deliveries the consumer made: one for each
+// envelope unless the intake asked for one again.
+func r4PreparedAwaitIntakeSettled(t *testing.T, js natsgo.JetStreamContext) int64 {
+	t.Helper()
+	var delivered int64
+	r4PreparedPoll(t, "delivery intake acknowledged every envelope", r4PreparedWait, func() (string, bool) {
+		info, err := js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		delivered = int64(info.Delivered.Consumer)
+		return fmt.Sprintf("pending=%d ack_pending=%d", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0
+	})
+	return delivered
 }
 
-func r4PreparedAwaitCIRead(t *testing.T, s *r4PreparedStack, runID int64) r4PreparedCIReadShot {
+func r4PreparedAwaitCIRow(t *testing.T, s *r4PreparedStack, runID int64) {
 	t.Helper()
-	ctx := context.Background()
-	var shot r4PreparedCIReadShot
 	r4PreparedPoll(t, fmt.Sprintf("%s spec_check_run_reads row for run %d", s.Role, runID), r4PreparedWait, func() (string, bool) {
-		err := s.Pool.QueryRow(ctx, `
-			select outcome, coalesce(reason_code, ''), coalesce(reason, ''), read_at
-			from spec_check_run_reads where repository = $1 and run_id = $2 and attempt = 1`,
-			r4PreparedCIFull, runID).Scan(&shot.outcome, &shot.reasonCode, &shot.reason, &shot.readAt)
-		if err != nil {
-			return fmt.Sprintf("db err=%v", err), false
-		}
-		return "", true
+		var outcome string
+		err := s.Pool.QueryRow(context.Background(),
+			`select outcome from spec_check_run_reads where repository = $1 and run_id = $2 and attempt = 1`, r4PreparedCIFull, runID).Scan(&outcome)
+		return fmt.Sprintf("db err=%v", err), err == nil
 	})
-	ans := s.call(t, credPersonalPerson, http.MethodGet,
-		"/api/v1/projects/"+r4PreparedCIProject+"/results?commit="+r4PreparedCIHead, "", nil)
-	if ans.status != http.StatusOK {
-		t.Fatalf("%s GET project results status=%d", s.Role, ans.status)
+}
+
+// r4PreparedObserveCI adds to obs, under prefix, every spec_check_run_reads row of the repository
+// and the project's results read, and answers each run's stored reason by run id.
+func r4PreparedObserveCI(t *testing.T, obs *r4Observation, prefix string, s *r4PreparedStack) map[int64]map[string]any {
+	t.Helper()
+	rows := r4PreparedObserveRows(t, obs, prefix+"spec_check_run_reads", []string{"repository", "run_id", "attempt"}, s, `
+		select row_to_json(r)::text from (
+			select * from spec_check_run_reads where repository = $1 order by run_id, attempt
+		) r`, r4PreparedCIFull)
+	byRun := map[int64]map[string]any{}
+	for _, row := range rows {
+		id, _ := row["run_id"].(json.Number).Int64()
+		byRun[id] = row
 	}
-	var resp struct {
-		RunReads []struct {
-			RunID      string `json:"run_id"`
-			ReasonCode string `json:"reason_code"`
-			Reason     string `json:"reason"`
-		} `json:"run_reads"`
+	r4PreparedObserveCall(t, obs, prefix+"results", s, http.MethodGet, "/api/v1/projects/"+r4PreparedCIProject+"/results?commit="+r4PreparedCIHead)
+	return byRun
+}
+
+// r4PreparedObserveCIReads adds the stand-in's run fetches and artifact downloads per run since
+// before, and the CI reconcile's newest attempt where it ran.
+func r4PreparedObserveCIReads(t *testing.T, obs *r4Observation, prefix string, s *r4PreparedStack, gh *r4PreparedCIGitHub, specs []r4PreparedCIRunSpec, before map[string]int64) {
+	t.Helper()
+	for _, spec := range specs {
+		run := strconv.FormatInt(spec.runID, 10)
+		obs.Probes[prefix+"run fetches "+run] = gh.runFetchCount(spec.runID) - before["run fetches "+run]
+		obs.Probes[prefix+"artifact downloads "+run] = gh.downloadCount(spec.runID) - before["artifact downloads "+run]
 	}
-	if err := json.Unmarshal(ans.body, &resp); err != nil {
-		t.Fatalf("%s decode project results: %v", s.Role, err)
+	if at, succeeded, cause, found := r4PreparedReadCause(t, s, string(githubreads.CIReconcile)); found {
+		r4PreparedObserveRow(obs, prefix+"github_read_attempts", "read=ci_reconcile", map[string]any{
+			"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": r4PreparedUnclock(cause),
+		})
 	}
-	for _, rr := range resp.RunReads {
-		if rr.RunID == strconv.FormatInt(runID, 10) {
-			shot.apiReason = rr.Reason
-			if rr.ReasonCode != shot.reasonCode {
-				t.Errorf("%s API run_reads reason_code=%q != DB %q", s.Role, rr.ReasonCode, shot.reasonCode)
-			}
-		}
+}
+
+func r4PreparedCIReadCounts(gh *r4PreparedCIGitHub, specs []r4PreparedCIRunSpec) map[string]int64 {
+	out := map[string]int64{}
+	for _, spec := range specs {
+		run := strconv.FormatInt(spec.runID, 10)
+		out["run fetches "+run] = gh.runFetchCount(spec.runID)
+		out["artifact downloads "+run] = gh.downloadCount(spec.runID)
 	}
-	if shot.apiReason != shot.reason {
-		t.Errorf("%s API run_reads reason differs from DB spec_check_run_reads.reason (%s vs %s)",
-			s.Role, r4PreparedShape(shot.apiReason), r4PreparedShape(shot.reason))
-	}
-	return shot
+	return out
 }
 
 func r4PreparedCIRefusalSpecs(kind string) []r4PreparedCIRunSpec {
@@ -380,6 +398,8 @@ func r4PreparedCIRefusalSpecs(kind string) []r4PreparedCIRunSpec {
 			{runID: 7202, jobHeadSHA: "2222222222222222222222222222222222222222", wantCode: "CHECK_RUN_NOT_THE_RUNS"},
 			{runID: 7203, jobHeadSHA: "R4P14DCRLF\r\nTAIL", wantCode: "CHECK_RUN_NOT_THE_RUNS"},
 			{runID: 7204, jobHeadSHA: "R4P14DMIX\r\r\nTAIL", wantCode: "CHECK_RUN_NOT_THE_RUNS", prepared: true},
+			{runID: 7205, jobHeadSHA: "R4P14DLF\nTAIL", wantCode: "CHECK_RUN_NOT_THE_RUNS"},
+			{runID: 7206, jobHeadSHA: `R4P14DLIT\rTAIL`, wantCode: "CHECK_RUN_NOT_THE_RUNS"},
 		}
 	case "renderer-cut":
 		// 511 ASCII bytes + "\r\n" + tail puts '\r' at ShownBody's 512th rune and drops '\n'.
@@ -395,167 +415,152 @@ func r4PreparedCIRefusalSpecs(kind string) []r4PreparedCIRunSpec {
 	return nil
 }
 
+// r4PreparedCIDrive has s read each spec's run once through entry: the leased reconcile's pass a
+// restart starts, or one webhook envelope each through the shared intake. It answers the intake's
+// delivery count after it settled, 0 for the leased entry.
+func r4PreparedCIDrive(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamContext, entry string, specs []r4PreparedCIRunSpec, seq int) int64 {
+	t.Helper()
+	if entry == "leased" {
+		passes := len(ciReconcilePasses(s.Process.Output.String()))
+		if seq == 1 {
+			s.restart(t, nil)
+			passes = 0
+		}
+		r4PreparedAwaitCIRecPass(t, s, passes+1)
+		for _, spec := range specs {
+			r4PreparedAwaitCIRow(t, s, spec.runID)
+		}
+		return 0
+	}
+	r4PreparedAwaitIntakeBound(t, js)
+	for index, spec := range specs {
+		r4PreparedPublishCIWebhook(t, js, spec.runID, seq*100+index)
+	}
+	delivered := r4PreparedAwaitIntakeSettled(t, js)
+	for _, spec := range specs {
+		r4PreparedAwaitCIRow(t, s, spec.runID)
+	}
+	return delivered
+}
+
 func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind string) {
 	roles := r4PreparedRolesOf(h)
 	specs := r4PreparedCIRefusalSpecs(kind)
-
 	if kind == "historical-row" {
-		if roles.Base == nil {
-			t.Fatal("historical CI refusal row requires B producer (complete mode)")
-		}
-		gh := r4PreparedNewCIGitHub(t)
-		gh.addRun(specs[0])
-		env := r4PreparedCIEnv(t, entry)
-		base := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: env, Label: "ci-hist-b"})
-		r4PreparedSeedCIProject(t, base, entry)
-		js, err := base.Probes.NATSConn.JetStream()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if entry == "leased" {
-			base.restart(t, nil)
-		} else {
-			r4PreparedAwaitIntakeBound(t, js)
-			r4PreparedPublishCIWebhook(t, js, specs[0].runID, 1)
-		}
-		storedB := r4PreparedAwaitCIRead(t, base, specs[0].runID)
-		if !r4PreparedHoldsLoneCR(storedB.reason) {
-			t.Fatalf("B historical CI refusal row holds no lone CR (%s)", r4PreparedShape(storedB.reason))
-		}
-		fetchesBefore := gh.runFetchCount(specs[0].runID)
-		downloadsBefore := gh.downloadCount(specs[0].runID)
-		base.Process.Terminate(t)
-		base.Process.WaitExit(t, "stop B for historical CI row")
-
-		head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: base, Env: env, Label: "ci-hist-h"})
-		defer head.stop(t)
-		if entry == "leased" {
-			r4PreparedAwaitCIRecPass(t, head, 1)
-		} else {
-			r4PreparedAwaitIntakeBound(t, js)
-			r4PreparedPublishCIWebhook(t, js, specs[0].runID, 2)
-			r4PreparedPoll(t, "webhook ack of historical CI row", r4PreparedWait, func() (string, bool) {
-				info, err := js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-				if err != nil {
-					return err.Error(), false
-				}
-				return fmt.Sprintf("pending=%d ack_pending=%d", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0
-			})
-		}
-		afterH := r4PreparedAwaitCIRead(t, head, specs[0].runID)
-		if afterH.reason != storedB.reason || !afterH.readAt.Equal(storedB.readAt) {
-			t.Errorf("ci-refusal/%s/historical-row: H rewrote historical row (%s vs %s)", entry, r4PreparedShape(afterH.reason), r4PreparedShape(storedB.reason))
-		}
-		if gh.runFetchCount(specs[0].runID) != fetchesBefore || gh.downloadCount(specs[0].runID) != downloadsBefore {
-			t.Errorf("ci-refusal/%s/historical-row: H newly fetched already-recorded historical run (fetches %d->%d downloads %d->%d)",
-				entry, fetchesBefore, gh.runFetchCount(specs[0].runID), downloadsBefore, gh.downloadCount(specs[0].runID))
-		}
+		r4PreparedCIHistorical(t, h, entry, specs)
 		return
 	}
 
-	run := func(role r4PreparedRole) map[int64]r4PreparedCIReadShot {
+	run := func(role r4PreparedRole) (*r4Observation, map[int64]map[string]any) {
+		obs := r4PreparedNewObservation(role.Name)
 		gh := r4PreparedNewCIGitHub(t)
 		for _, spec := range specs {
 			gh.addRun(spec)
 		}
-		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{
-			GitHubURL: gh.server.URL,
-			Env:       r4PreparedCIEnv(t, entry),
-			Label:     "ci-" + entry + "-" + kind,
-		})
+		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: r4PreparedCIEnv(t, entry), Label: "ci-" + entry + "-" + kind})
 		defer s.stop(t)
 		r4PreparedSeedCIProject(t, s, entry)
 		js, err := s.Probes.NATSConn.JetStream()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if entry == "leased" {
-			s.restart(t, nil)
-		} else {
-			r4PreparedAwaitIntakeBound(t, js)
-			for i, spec := range specs {
-				r4PreparedPublishCIWebhook(t, js, spec.runID, i+1)
-			}
+		before := r4PreparedCIReadCounts(gh, specs)
+		delivered := r4PreparedCIDrive(t, s, js, entry, specs, 1)
+		if entry == "webhook" {
+			obs.Probes["intake deliveries"] = delivered
 		}
-
-		out := map[int64]r4PreparedCIReadShot{}
+		rows := r4PreparedObserveCI(t, obs, "", s)
+		r4PreparedObserveCIReads(t, obs, "", s, gh, specs, before)
 		for _, spec := range specs {
-			shot := r4PreparedAwaitCIRead(t, s, spec.runID)
-			if shot.outcome != specresults.ReadRefused || shot.reasonCode != spec.wantCode {
-				t.Fatalf("%s ci-refusal/%s/%s run %d: outcome=%q code=%q, want refused %q",
-					role.Name, entry, kind, spec.runID, shot.outcome, shot.reasonCode, spec.wantCode)
+			row := rows[spec.runID]
+			if row["outcome"] != specresults.ReadRefused || row["reason_code"] != spec.wantCode {
+				t.Errorf("%s ci-refusal/%s/%s run %d: outcome=%v code=%v, want refused %s", role.Name, entry, kind, spec.runID, row["outcome"], row["reason_code"], spec.wantCode)
 			}
-			out[spec.runID] = shot
-			r4PreparedEvidence(t, []string{"D23"}, fmt.Sprintf("role=%s entry=%s kind=%s run=%d code=%s", role.Name, entry, kind, spec.runID, shot.reasonCode), r4PreparedShape(shot.reason))
+			r4PreparedEvidence(t, []string{"D23", "D38"}, fmt.Sprintf("role=%s entry=%s kind=%s run=%d", role.Name, entry, kind, spec.runID), r4PreparedShape(fmt.Sprint(row["reason"])))
 		}
-
-		if entry == "leased" && (kind == "artifact-404" || kind == "renderer-cut") {
-			var succeeded bool
-			var cause string
-			if err := s.Pool.QueryRow(context.Background(),
-				`select succeeded, coalesce(cause, '') from github_read_attempts where read = $1`,
-				string(githubreads.CIReconcile)).Scan(&succeeded, &cause); err == nil && !succeeded {
-				t.Errorf("%s ci-refusal/leased/%s: consumed 404 recorded ci_reconcile as failed (%s)", role.Name, kind, r4PreparedShape(cause))
-			}
-		}
-
 		if kind == "existing-key" {
-			first := out[specs[0].runID]
-			dlBefore := gh.downloadCount(specs[0].runID)
-			fetchesBefore := gh.runFetchCount(specs[0].runID)
-			if entry == "leased" {
-				passes := len(ciReconcilePasses(s.Process.Output.String()))
-				r4PreparedAwaitCIRecPass(t, s, passes+1)
-			} else {
-				r4PreparedPublishCIWebhook(t, js, specs[0].runID, 99)
-				r4PreparedPoll(t, "repeat webhook ack", r4PreparedWait, func() (string, bool) {
-					info, err := js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-					if err != nil {
-						return err.Error(), false
-					}
-					return fmt.Sprintf("pending=%d ack_pending=%d", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0
-				})
+			// The key is read again: the recorded refusal is neither overwritten nor fetched anew.
+			again := r4PreparedCIReadCounts(gh, specs)
+			delivered := r4PreparedCIDrive(t, s, js, entry, specs, 2)
+			if entry == "webhook" {
+				obs.Probes["repeat|intake deliveries"] = delivered
 			}
-			again := r4PreparedAwaitCIRead(t, s, specs[0].runID)
-			if again.reason != first.reason || !again.readAt.Equal(first.readAt) {
-				t.Errorf("%s ci-refusal/%s/existing-key: repeat overwrote recorded refusal row", role.Name, entry)
-			}
-			if gh.downloadCount(specs[0].runID) != dlBefore || gh.runFetchCount(specs[0].runID) != fetchesBefore {
-				t.Errorf("%s ci-refusal/%s/existing-key: repeat re-fetched GitHub (fetches %d->%d downloads %d->%d)",
-					role.Name, entry, fetchesBefore, gh.runFetchCount(specs[0].runID), dlBefore, gh.downloadCount(specs[0].runID))
-			}
+			r4PreparedObserveCI(t, obs, "repeat|", s)
+			r4PreparedObserveCIReads(t, obs, "repeat|", s, gh, specs, again)
 		}
-		return out
+		return obs, rows
 	}
 
+	var wObs, bObs *r4Observation
+	var bRows map[int64]map[string]any
 	if roles.Warning != nil && kind == "artifact-404" {
-		run(*roles.Warning)
+		wObs, _ = run(*roles.Warning)
 	}
-	var base map[int64]r4PreparedCIReadShot
 	if roles.Base != nil {
-		base = run(*roles.Base)
+		bObs, bRows = run(*roles.Base)
 	}
-	head := run(roles.Head)
+	hObs, hRows := run(roles.Head)
 
 	for _, spec := range specs {
 		label := fmt.Sprintf("ci-refusal/%s/%s/run-%d", entry, kind, spec.runID)
-		got := head[spec.runID].reason
-		if base == nil {
-			if spec.prepared && r4PreparedHoldsLoneCR(got) {
-				t.Errorf("%s: new CI refusal words hold a raw lone CR (%s)", label, r4PreparedShape(got))
-			}
-			continue
+		got, _ := hRows[spec.runID]["reason"].(string)
+		if kind == "renderer-cut" && !strings.Contains(got, fmt.Sprintf("… (%d bytes)", len(spec.zipBody))) {
+			t.Errorf("%s: the refusal lost ShownBody's existing marker (%s)", label, r4PreparedShape(got))
 		}
-		want := base[spec.runID].reason
-		if spec.prepared {
-			r4PreparedRequirePrepared(t, label, want, got)
-		} else {
-			r4PreparedRequireSame(t, label, want, got)
-		}
-		if marker := fmt.Sprintf("… (%d bytes)", len(spec.zipBody)); kind == "renderer-cut" && !strings.Contains(got, marker) {
-			t.Errorf("%s: renderer-cut lost ShownBody's existing marker (%s)", label, r4PreparedShape(got))
+		if bObs == nil && spec.prepared && r4PreparedHoldsLoneCR(got) {
+			t.Errorf("%s: P refusal words hold a raw lone CR (%s)", label, r4PreparedShape(got))
 		}
 	}
+	if bObs == nil {
+		return
+	}
+	var permitted []r4PermittedTransform
+	for _, spec := range specs {
+		if spec.prepared {
+			reason, _ := bRows[spec.runID]["reason"].(string)
+			permitted = append(permitted, r4PreparedPermitCopies("P14-ci-words", bObs, reason)...)
+		}
+	}
+	r4PreparedCompare(t, fmt.Sprintf("ci-refusal/%s/%s", entry, kind), wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
+}
+
+// r4PreparedCIHistorical has B record the refused run, read the same key once more itself, and
+// stop; H then reads it on the same database. B's own repeat is the baseline H's read of B's row
+// is compared with: neither rewrites the row nor reads GitHub for it again.
+func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry string, specs []r4PreparedCIRunSpec) {
+	roles := r4PreparedRolesOf(h)
+	if roles.Base == nil {
+		t.Fatal("historical CI refusal row requires B producer (complete mode)")
+	}
+	gh := r4PreparedNewCIGitHub(t)
+	gh.addRun(specs[0])
+	env := r4PreparedCIEnv(t, entry)
+	base := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: env, Label: "ci-hist-b"})
+	r4PreparedSeedCIProject(t, base, entry)
+	js, err := base.Probes.NATSConn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r4PreparedCIDrive(t, base, js, entry, specs, 1)
+	bObs := r4PreparedNewObservation(roles.Base.Name)
+	before := r4PreparedCIReadCounts(gh, specs)
+	r4PreparedCIDrive(t, base, js, entry, specs, 2)
+	rows := r4PreparedObserveCI(t, bObs, "", base)
+	r4PreparedObserveCIReads(t, bObs, "", base, gh, specs, before)
+	if reason, _ := rows[specs[0].runID]["reason"].(string); !r4PreparedHoldsLoneCR(reason) {
+		t.Fatalf("B historical CI refusal row holds no lone CR (%s)", r4PreparedShape(reason))
+	}
+	base.Process.Terminate(t)
+	base.Process.WaitExit(t, "stop B for historical CI row")
+
+	head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: base, Env: env, Label: "ci-hist-h"})
+	defer head.stop(t)
+	hObs := r4PreparedNewObservation(roles.Head.Name)
+	before = r4PreparedCIReadCounts(gh, specs)
+	r4PreparedCIDrive(t, head, js, entry, specs, 3)
+	r4PreparedObserveCI(t, hObs, "", head)
+	r4PreparedObserveCIReads(t, hObs, "", head, gh, specs, before)
+	r4PreparedCompare(t, "ci-refusal/"+entry+"/historical-row", nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 }
 
 func r4PreparedCIEnv(t *testing.T, entry string) map[string]string {
