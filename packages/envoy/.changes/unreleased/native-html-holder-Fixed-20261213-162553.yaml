@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The document service's Markdown writer keeps multiline HTML in the list item, quote or footnote
+  definition that holds it. A paragraph holding only HTML that the browser editor reads as one
+  whole block of HTML now has each later line written behind its container's prefix, in those
+  containers and in a typed block one of them holds, so the block keeps its whole value and the
+  blocks after it keep their places; a block of kind 6 or 7 is written before a blank line when
+  another block of its tight list item follows. HTML whose lines would otherwise take the next
+  block, the next item or a typed block's closing fence out of its container is written the same
+  way. `pmdoc.RendererVersion` is 12, so every stored rendering is written again.
+time: 2026-12-13T16:25:53Z
+custom:
+    Issue: native-html-holder
