@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -47,6 +46,7 @@ func zipJSON(t *testing.T, w http.ResponseWriter, name string, value any) {
 
 func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 	t.Helper()
+	record := readFixture[map[string]any](t, "staging", "synthetic-pass")
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -56,46 +56,120 @@ func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": fixture.Jobs})
 		case "/repos/acme/widgets/actions/runs/101/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": []artifact{
-				{ID: 501, Name: "shard-plan"},
-				{ID: 601, Name: "bazel-results-changes-1"},
-				{ID: 603, Name: "bazel-results-browser-report-1"},
-				{ID: 606, Name: "bazel-results-shard-x86-64-3-1"},
-				{ID: 607, Name: "bazel-results-browser-arm64-1-1"},
-				{ID: 608, Name: "bazel-results-lint-lint-1"},
+				{ID: 501, Name: "ci-targets"},
+				{ID: 601, Name: "bazel-bep-test-arm64-1"},
+				{ID: 602, Name: "bazel-bep-test-x86_64-2"},
 			}})
 		case "/repos/acme/widgets/actions/artifacts/501/zip":
-			zipJSON(t, w, "shard-plan.json", fixture.Plan)
-		case "/repos/acme/widgets/contents/.github/ci/configurations.json":
-			if r.URL.Query().Get("ref") != fixture.Run.HeadSHA {
-				t.Errorf("configuration read at wrong head: %s", r.URL)
-			}
-			b, _ := json.Marshal(fixture.Configurations)
-			_ = json.NewEncoder(w).Encode(map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString(b)})
-		default:
-			for _, id := range []string{"1", "3", "6", "7", "8"} {
-				if r.URL.Path == "/repos/acme/widgets/actions/artifacts/60"+id+"/zip" {
-					zipCacheInvocation(t, w, fixture.JobInvocations[id][0])
-					return
-				}
-			}
-			if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/jobs/") && strings.HasSuffix(r.URL.Path, "/logs") {
-				_, _ = fmt.Fprint(w, cacheReadLine)
+			z := zip.NewWriter(w)
+			f, err := z.Create("selection.json")
+			if err != nil {
+				t.Error(err)
 				return
 			}
+			if err := json.NewEncoder(f).Encode(record["selection"]); err != nil {
+				t.Error(err)
+				return
+			}
+			f, err = z.Create("parts/test-arm64-1.txt")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if _, err := fmt.Fprintln(f, "//example:arm_test"); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := z.Close(); err != nil {
+				t.Error(err)
+			}
+		case "/repos/acme/widgets/actions/artifacts/601/zip":
+			stagingLegArchive(t, w, record, "test-arm64-1", "13")
+		case "/repos/acme/widgets/actions/artifacts/602/zip":
+			stagingLegArchive(t, w, record, "test-x86_64-2", "17")
+		case "/repos/acme/widgets/actions/jobs/13/logs":
+			_, _ = fmt.Fprint(w, stagingObject(record, "job_logs")["13"])
+		case "/repos/acme/widgets/actions/jobs/17/logs":
+			_, _ = fmt.Fprint(w, stagingObject(record, "job_logs")["17"])
+		default:
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
 		}
 	}
 }
 
+func stagingLegArchive(t *testing.T, w http.ResponseWriter, record map[string]any, leg, jobID string) {
+	t.Helper()
+	z := zip.NewWriter(w)
+	writeJSON := func(name string, value any) {
+		f, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(f).Encode(value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON("attempt.json", stagingObject(record, "leg_attempts")[leg])
+	invocation := stagingObject(record, "job_invocations")[jobID].([]any)[0].(map[string]any)
+	options := stagingObject(invocation, "options")
+	var list []map[string]any
+	for name, value := range options {
+		list = append(list, map[string]any{"optionName": name, "optionValue": value})
+	}
+	f, err := z.Create("ordinary/bep.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := json.NewEncoder(f)
+	if err := enc.Encode(map[string]any{"started": map[string]any{"uuid": invocation["id"], "command": invocation["command"]}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Encode(map[string]any{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical", "sections": []any{map[string]any{"sectionLabel": "command options", "optionList": map[string]any{"option": list}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON("fresh/bep.json", map[string]any{"started": map[string]any{"uuid": "cache-off", "command": "test"}})
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
-	fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	server := httptest.NewServer(stagingLiveHandler(t, fixture))
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("live exit %d: %s", code, &stderr)
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collected map[string]any
+	if err := json.Unmarshal(data, &collected); err != nil {
+		t.Fatal(err)
+	}
+	selection, ok := collected["selection"].(map[string]any)
+	if !ok || selection["run_id"] != "101" || selection["run_attempt"] != "1" || selection["head_sha"] != fixture.Run.HeadSHA {
+		t.Fatalf("record lost selection identity: %v", collected["selection"])
+	}
+	attempts, ok := collected["leg_attempts"].(map[string]any)
+	if !ok {
+		t.Fatalf("record lost leg attempts: %v", collected["leg_attempts"])
+	}
+	attempt, ok := attempts["test-x86_64-2"].(map[string]any)
+	if !ok || attempt["run_attempt"] != "1" || attempt["check_run_id"] != "117" {
+		t.Fatalf("record lost x86 attempt identity: %v", attempts["test-x86_64-2"])
+	}
+	invocations, ok := collected["job_invocations"].(map[string]any)
+	if !ok {
+		t.Fatalf("record lost invocations: %v", collected["job_invocations"])
+	}
+	x86, ok := invocations["17"].([]any)
+	if !ok || len(x86) != 1 || x86[0].(map[string]any)["id"] != "x86-invocation" {
+		t.Fatalf("record did not retain only the ordinary invocation: %v", invocations["17"])
 	}
 	stdout.Reset()
 	stderr.Reset()
@@ -355,7 +429,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 		{"unreadable_dispatch", "503", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 			fixture.Run.CreatedAt = time.Date(2026, 12, 9, 0, 5, 0, 0, time.UTC)
 			expected := fixture.ExpectedSHA
 			if tc.name == "mismatched_sha" {

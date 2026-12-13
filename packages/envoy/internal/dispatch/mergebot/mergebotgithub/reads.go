@@ -170,6 +170,10 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	}
 	var failed []delivery.FetchedJob
 	cancelled := 0
+	verdictName := mergebot.CIOKCheck
+	if r.staging {
+		verdictName = mergebot.StagingCIOKCheck
+	}
 	for _, job := range jobs {
 		if job.Conclusion != nil {
 			switch cievidence.Conclusion(*job.Conclusion).Class() {
@@ -181,7 +185,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 			case cievidence.ClassFail:
 				// Staging keeps setup-only failures and non-failure fail-class
 				// conclusions as their own evidence, not aggregate failures.
-				if job.Name == mergebot.CIOKCheck && ranToAFailure(job) &&
+				if job.Name == verdictName && ranToAFailure(job) &&
 					(!r.staging || (failedExactly(job.Conclusion) && !failedInSetup(job))) {
 					continue
 				}

@@ -60,38 +60,36 @@ type requiredSetRecord struct {
 	Ruleset ruleset `json:"ruleset"`
 }
 
-type planEntry struct {
-	Entry  string `json:"entry"`
-	Groups []struct {
-		Configuration string `json:"configuration"`
-		Count         int    `json:"count"`
-	} `json:"groups"`
+type stagingLeg struct {
+	Labels []string `json:"labels"`
 }
 
-type shardPlan struct {
-	Head    string      `json:"head"`
-	Shard   []planEntry `json:"shard"`
-	Browser []planEntry `json:"browser"`
-	Lint    []planEntry `json:"lint"`
+type stagingSelection struct {
+	RunID      string                           `json:"run_id"`
+	RunAttempt string                           `json:"run_attempt"`
+	HeadSHA    string                           `json:"head_sha"`
+	Route      string                           `json:"route"`
+	Complete   bool                             `json:"complete"`
+	Legs       map[string]map[string]stagingLeg `json:"legs"`
+}
+
+type legAttempt struct {
+	RunID      string `json:"run_id"`
+	RunAttempt string `json:"run_attempt"`
+	Job        string `json:"job"`
+	Leg        string `json:"leg"`
+	CheckRunID string `json:"check_run_id"`
+	HeadSHA    string `json:"head_sha"`
 }
 
 type stagingRecord struct {
-	Repo           string      `json:"repo"`
-	ExpectedSHA    string      `json:"expected_sha"`
-	Run            workflowRun `json:"run"`
-	Jobs           []job       `json:"jobs"`
-	Plan           shardPlan   `json:"plan"`
-	Configurations struct {
-		Configurations []struct {
-			Name        string `json:"name"`
-			Job         string `json:"job"`
-			PatternSets []struct {
-				Patterns     []string `json:"patterns"`
-				FullRunsOnly bool     `json:"full_runs_only"`
-			} `json:"pattern_sets"`
-		} `json:"configurations"`
-	} `json:"configurations"`
+	Repo           string                       `json:"repo"`
+	ExpectedSHA    string                       `json:"expected_sha"`
+	Run            workflowRun                  `json:"run"`
+	Jobs           []job                        `json:"jobs"`
+	Selection      stagingSelection             `json:"selection"`
 	JobLogs        map[string]string            `json:"job_logs"`
+	LegAttempts    map[string]legAttempt        `json:"leg_attempts"`
 	JobInvocations map[string][]cacheInvocation `json:"job_invocations"`
 }
 

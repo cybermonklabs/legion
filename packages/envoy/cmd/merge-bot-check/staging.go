@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,22 +17,19 @@ var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{
 
 const cacheReadLine = "setup-bazel: remote cache bazel-remote"
 
-type planJob struct {
-	kind    string
-	entries []planEntry
+var matrixJob = regexp.MustCompile(`^test-[A-Za-z0-9_-]+ \([1-9][0-9]*\)$`)
+
+func legJob(job, leg string) string {
+	return job + " (" + leg + ")"
 }
 
-func planJobs(p shardPlan) [3]planJob {
-	return [3]planJob{{"shard", p.Shard}, {"browser", p.Browser}, {"lint", p.Lint}}
-}
-func entryJob(kind string, e planEntry) string {
-	if kind == "lint" {
-		return "lint"
+func checkRunID(j job) string {
+	id := j.CheckRunURL[strings.LastIndex(j.CheckRunURL, "/")+1:]
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != id {
+		return ""
 	}
-	return kind + " (" + e.Entry + ")"
-}
-func bazelJob(name string) bool {
-	return name == "changes" || name == "browser-report" || name == "lint" || strings.HasPrefix(name, "shard (") || strings.HasPrefix(name, "browser (")
+	return id
 }
 
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
@@ -80,56 +75,54 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 	if err != nil {
 		return err
 	}
-	found := false
-	for _, a := range artifacts {
-		if a.Name == "shard-plan" {
-			if found {
-				return fmt.Errorf("run %d has multiple shard-plan artifacts", o.run)
+	var selectionArtifact *artifact
+	for i := range artifacts {
+		if artifacts[i].Name == "ci-targets" {
+			if selectionArtifact != nil {
+				return fmt.Errorf("run %d has multiple ci-targets artifacts", o.run)
 			}
-			b, err := c.artifactFile(ctx, o.repo, a, "shard-plan.json")
-			if err != nil {
-				return err
-			}
-			if err := json.Unmarshal(b, &r.Plan); err != nil {
-				return fmt.Errorf("shard-plan: invalid JSON")
-			}
-			found = true
+			selectionArtifact = &artifacts[i]
 		}
 	}
-	if !found {
-		return fmt.Errorf("run %d has no shard-plan artifact", o.run)
+	if selectionArtifact == nil {
+		return fmt.Errorf("run %d has no ci-targets artifact", o.run)
 	}
-	var contents struct {
-		Encoding string `json:"encoding"`
-		Content  string `json:"content"`
-	}
-	if err := c.get(ctx, "/repos/"+o.repo+"/contents/.github/ci/configurations.json?ref="+url.QueryEscape(r.Run.HeadSHA), &contents); err != nil {
+	b, err := c.artifactFile(ctx, o.repo, *selectionArtifact, "selection.json")
+	if err != nil {
 		return err
 	}
-	if contents.Encoding != "base64" {
-		return fmt.Errorf("configurations.json: unsupported contents encoding")
-	}
-	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(contents.Content, "\n", ""))
-	if err != nil {
-		return fmt.Errorf("configurations.json: invalid base64")
-	}
-	if err := json.Unmarshal(b, &r.Configurations); err != nil {
-		return fmt.Errorf("configurations.json: invalid JSON")
+	if err := json.Unmarshal(b, &r.Selection); err != nil {
+		return fmt.Errorf("selection.json: invalid JSON")
 	}
 	r.JobLogs = map[string]string{}
+	r.LegAttempts = map[string]legAttempt{}
 	r.JobInvocations = map[string][]cacheInvocation{}
+	jobs := make(map[string]job, len(r.Jobs))
 	for _, j := range r.Jobs {
-		if bazelJob(j.Name) {
+		jobs[j.Name] = j
+	}
+	for name, legs := range r.Selection.Legs {
+		for leg, selection := range legs {
+			if len(selection.Labels) == 0 {
+				continue
+			}
+			j, ok := jobs[legJob(name, leg)]
+			if !ok {
+				continue
+			}
 			log, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/jobs/%d/logs", o.repo, j.ID), nil)
 			if err != nil {
 				return err
 			}
-			r.JobLogs[strconv.FormatInt(j.ID, 10)] = string(log)
-			invocations, err := c.jobCacheInvocations(ctx, o.repo, j, artifacts, r.Plan.Lint)
+			id := strconv.FormatInt(j.ID, 10)
+			r.JobLogs[id] = string(log)
+			key := name + "-" + leg
+			attempt, invocations, err := c.legCacheEvidence(ctx, o.repo, key, artifacts)
 			if err != nil {
 				return err
 			}
-			r.JobInvocations[strconv.FormatInt(j.ID, 10)] = invocations
+			r.LegAttempts[key] = attempt
+			r.JobInvocations[id] = invocations
 		}
 	}
 	return nil
@@ -167,47 +160,69 @@ func checkStaging(r *stagingRecord, o options) result {
 	} else if expected != "" && r.Run.HeadSHA != expected {
 		out.fail("run head_sha %s differs from staging %s", r.Run.HeadSHA, expected)
 	}
-	if r.Plan.Head == "" {
-		out.unread("shard-plan head is unreadable")
-	} else if r.Plan.Head != r.Run.HeadSHA {
-		out.fail("shard-plan head %s differs from head_sha %s", r.Plan.Head, r.Run.HeadSHA)
+	selection := r.Selection
+	if !selection.Complete {
+		out.unread("selection is incomplete")
 	}
-	if len(r.Plan.Lint) != 1 || r.Plan.Lint[0].Entry == "" {
-		out.unread("lint invocation artifact requires exactly one plan entry")
+	if selection.RunAttempt != "1" {
+		out.unread("selection is of run attempt %q, not attempt 1", selection.RunAttempt)
 	}
-	if len(r.Configurations.Configurations) == 0 {
-		out.unread("configurations.json enumerated no configurations")
+	if selection.RunID == "" || r.Run.ID == 0 {
+		out.unread("selection or run ID is unreadable")
+	} else if selection.RunID != strconv.FormatInt(r.Run.ID, 10) {
+		out.fail("selection run_id %s differs from run %d", selection.RunID, r.Run.ID)
 	}
-	present := map[string]bool{}
+	if selection.HeadSHA == "" {
+		out.unread("selection head_sha is unreadable")
+	} else if r.Run.HeadSHA != "" && selection.HeadSHA != r.Run.HeadSHA {
+		out.fail("selection head_sha %s differs from run head %s", selection.HeadSHA, r.Run.HeadSHA)
+	}
+	if selection.Route == "" {
+		out.unread("selection route is unreadable")
+	} else if selection.Route != "group" {
+		out.fail("selection route %q is not group", selection.Route)
+	}
+	if len(selection.Legs) == 0 {
+		out.unread("selection enumerated no legs")
+	}
+	present := make(map[string]job, len(r.Jobs))
 	for _, j := range r.Jobs {
-		present[j.Name] = true
+		if _, duplicate := present[j.Name]; duplicate {
+			out.unread("run has duplicate job %s", j.Name)
+		}
+		present[j.Name] = j
+		switch j.Name {
+		case "ci-ok", "pr-title", "private-names":
+			out.fail("job %s is not a staging job", j.Name)
+		}
 	}
-	required := map[string]bool{}
-	for _, name := range []string{"changes", "priority-conflicts", "browser-report", "private-names", "ci-ok"} {
-		required[name] = true
-		if !present[name] {
+	required := map[string]bool{
+		"targets": true, "pr-title (staging)": true,
+		"private-names (staging)": true, "ci-ok (staging)": true,
+	}
+	for i := 1; i <= 5; i++ {
+		required[fmt.Sprintf("envoy-go-legs / envoy-go (leg %d)", i)] = true
+	}
+	for i := 1; i <= 3; i++ {
+		required[fmt.Sprintf("envoy-go-race-docs / envoy-go-race-docs (leg %d)", i)] = true
+	}
+	selected := map[string]bool{}
+	for name, legs := range selection.Legs {
+		for leg := range legs {
+			jobName := legJob(name, leg)
+			selected[jobName] = true
+			required[jobName] = true
+		}
+	}
+	for _, j := range r.Jobs {
+		if matrixJob.MatchString(j.Name) && !selected[j.Name] {
+			out.fail("job %s has no selection leg", j.Name)
+		}
+	}
+	for name := range required {
+		j, ok := present[name]
+		if !ok {
 			out.fail("missing job %s", name)
-		}
-	}
-	placed := map[string]bool{}
-	entries := 0
-	for _, jobPlan := range planJobs(r.Plan) {
-		for _, entry := range jobPlan.entries {
-			entries++
-			name := entryJob(jobPlan.kind, entry)
-			required[name] = true
-			if !present[name] {
-				out.fail("missing job %s", name)
-			}
-			for _, group := range entry.Groups {
-				if group.Count > 0 {
-					placed[jobPlan.kind+"/"+group.Configuration] = true
-				}
-			}
-		}
-	}
-	for _, j := range r.Jobs {
-		if !required[j.Name] {
 			continue
 		}
 		if j.Status != "completed" || j.Conclusion == "" {
@@ -216,29 +231,35 @@ func checkStaging(r *stagingRecord, o options) result {
 			out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
 		}
 	}
-	if entries == 0 {
-		out.unread("shard-plan enumerated no entries")
-	}
-	for _, config := range r.Configurations.Configurations {
-		patterns := false
-		for _, set := range config.PatternSets {
-			if len(set.Patterns) > 0 {
-				patterns = true
+	for name, legs := range selection.Legs {
+		for leg, selectedLeg := range legs {
+			if selectedLeg.Labels == nil {
+				out.unread("leg %s labels are unreadable", legJob(name, leg))
+				continue
 			}
-		}
-		if patterns && !placed[config.Job+"/"+config.Name] {
-			out.fail("shard-plan lacks configuration %s (%s)", config.Name, config.Job)
-		}
-	}
-	for _, j := range r.Jobs {
-		if bazelJob(j.Name) {
-			log, ok := r.JobLogs[strconv.FormatInt(j.ID, 10)]
+			if len(selectedLeg.Labels) == 0 {
+				continue
+			}
+			j, ok := present[legJob(name, leg)]
+			if !ok {
+				continue
+			}
+			id := strconv.FormatInt(j.ID, 10)
+			log, ok := r.JobLogs[id]
 			if !ok {
 				out.unread("job %s (%d) log is unreadable", j.Name, j.ID)
 			} else if !strings.Contains(log, cacheReadLine) {
 				out.fail("job %s log has no cache read: %s", j.Name, cacheReadLine)
 			}
-			checkNativeCache(j, r.JobInvocations[strconv.FormatInt(j.ID, 10)], &out)
+			key := name + "-" + leg
+			attempt, ok := r.LegAttempts[key]
+			checkID := checkRunID(j)
+			if !ok || checkID == "" || attempt.RunID != strconv.FormatInt(r.Run.ID, 10) ||
+				attempt.RunAttempt != "1" || attempt.Job != name || attempt.Leg != leg ||
+				attempt.CheckRunID != checkID || attempt.HeadSHA != r.Run.HeadSHA || r.Run.HeadSHA == "" {
+				out.unread("leg %s attempt identity is missing or replaced", key)
+			}
+			checkNativeCache(j, r.JobInvocations[id], &out)
 		}
 	}
 	return out

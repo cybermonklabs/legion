@@ -95,6 +95,7 @@ type mergeBotRankV2 struct {
 // for a caller who does not see the pull request's issue.
 type mergeBotLeftOutV2 struct {
 	Number int    `json:"number"`
+	Head   string `json:"head"`
 	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,issue_acceptance_not_passed,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read,left_staging"`
 	Check  string `json:"check"`
 	Behind int    `json:"behind"`
@@ -173,7 +174,7 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
-		answer := mergeBotLeftOutV2{Number: left.Number, Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact}
+		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact}
 		if mergeBotSees(viewer, left.Rank) {
 			answer.Check = left.Check
 		}

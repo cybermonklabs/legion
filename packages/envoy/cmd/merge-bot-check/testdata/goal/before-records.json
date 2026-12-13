@@ -92,7 +92,7 @@
         "jobs": [
           {
             "id": 31,
-            "name": "shard (x86-64-3)",
+            "name": "test-x86_64 (2)",
             "status": "completed",
             "conclusion": "success"
           }

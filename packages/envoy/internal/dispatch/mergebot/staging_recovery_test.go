@@ -14,10 +14,10 @@ import (
 
 func cancelledStagingJobs() []mergebot.RunJob {
 	return []mergebot.RunJob{
-		{Name: "ci-ok", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-		{Name: "private-names", Status: "completed", Conclusion: "success"},
-		{Name: "shard (x86-64-3)", Status: "completed", Conclusion: "cancelled"},
-		{Name: "shard (arm64-1)", Status: "in_progress"},
+		{Name: mergebot.StagingCIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: mergebot.StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"},
+		{Name: "test-x86_64 (2)", Status: "completed", Conclusion: "cancelled"},
+		{Name: "test-arm64 (1)", Status: "in_progress"},
 	}
 }
 
@@ -105,12 +105,12 @@ func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	holdRecoveryPushes(r)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: "ci-ok", Status: "completed", Conclusion: "success"},
-		{Name: "private-names", Status: "completed", Conclusion: "success"},
-		{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.StagingCIOKCheck, Status: "completed", Conclusion: "success"},
+		{Name: mergebot.StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"},
+		{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
 	r.step(t)
 	s := r.first(t)
-	if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["shard"] != 1 {
+	if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["test-arm64 (1)"] != 1 {
 		t.Fatalf("incomplete required work did not remain pending on a new push: %+v", s)
 	}
 }
@@ -133,7 +133,7 @@ func TestMergeBotRecoveryStopsAtTheThirdCancel(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	s := cancelRecoveryThreeTimes(t, r, cancelledStagingJobs())
-	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["shard (x86-64-3)"] != 3 {
+	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["test-x86_64 (2)"] != 3 {
 		t.Fatalf("third cancel did not stop the staging: %+v", s)
 	}
 	r.builder.mu.Lock()
@@ -154,7 +154,7 @@ func TestMergeBotRecoveryTheThirdCancelNamesItsCause(t *testing.T) {
 	jobs := []mergebot.RunJob{
 		{Name: "z producer", Status: "completed", Conclusion: "cancelled"},
 		{Name: "a consumer", Status: "completed", Conclusion: "failure", Steps: 2, FailedSteps: 1},
-		{Name: "ci-ok", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: mergebot.StagingCIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 	}
 	s := cancelRecoveryThreeTimes(t, r, jobs)
 	left := recoveryLeft(t, r)
@@ -229,9 +229,9 @@ func TestMergeBotRecoveryAFailFastCancelOfUnrelatedFailureCountsThrice(t *testin
 	holdRecoveryPushes(r)
 	r.step(t)
 	jobs := []mergebot.RunJob{
-		{Name: "shard (x86-64-3)", Status: "completed", Conclusion: "failure", Steps: 4, FailedSteps: 1},
-		{Name: "shard (arm64-1)", Status: "completed", Conclusion: "cancelled"},
-		{Name: "ci-ok", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: "test-x86_64 (2)", Status: "completed", Conclusion: "failure", Steps: 4, FailedSteps: 1},
+		{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"},
+		{Name: mergebot.StagingCIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
 	}
 	for n, run := range []int64{100, 200, 300} {
 		r.g.jobs[run] = jobs
@@ -242,7 +242,7 @@ func TestMergeBotRecoveryAFailFastCancelOfUnrelatedFailureCountsThrice(t *testin
 	}
 	s := r.first(t)
 	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 ||
-		s.Cancels["shard (x86-64-3)"] != 3 || s.Cancels["shard (arm64-1)"] != 3 || s.Cancels["ci-ok"] != 0 {
+		s.Cancels["test-x86_64 (2)"] != 3 || s.Cancels["test-arm64 (1)"] != 3 || s.Cancels[mergebot.StagingCIOKCheck] != 0 {
 		t.Fatalf("fail-fast failure or rerun reset cancellation counts: %+v", s)
 	}
 }
@@ -336,10 +336,10 @@ func TestMergeBotRecoveryAnExplainedFailureUsesTheCauseRules(t *testing.T) {
 func TestMergeBotStagingTwoOverlappingPodsCountEachCancelOnce(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard (x86-64-3)", Status: "in_progress"}}
-	r.g.jobs[200] = []mergebot.RunJob{{Name: "shard (x86-64-3)", Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "test-x86_64 (2)", Status: "in_progress"}}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: "test-x86_64 (2)", Status: "in_progress"}}
 	r.step(t) // Push 1 is sent and bound to run 100.
-	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard (x86-64-3)", Status: "completed", Conclusion: "cancelled"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "test-x86_64 (2)", Status: "completed", Conclusion: "cancelled"}}
 
 	entered, release := make(chan struct{}), make(chan struct{})
 	var first sync.Once
@@ -372,14 +372,14 @@ func TestMergeBotStagingTwoOverlappingPodsCountEachCancelOnce(t *testing.T) {
 		t.Fatal("pod A did not resume")
 	}
 	s := r.first(t)
-	if s.Cancels["shard (x86-64-3)"] != 1 || len(s.Pushes) != 2 ||
+	if s.Cancels["test-x86_64 (2)"] != 1 || len(s.Pushes) != 2 ||
 		s.Pushes[1].N != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel {
 		t.Fatalf("overlapping cancellation changed state twice: %+v", s)
 	}
 	var rows int
 	if err := r.p.QueryRow(t.Context(),
 		`select count(*) from merge_bot_staging_cancels where staging=$1 and work=$2`,
-		s.ID, "shard (x86-64-3)").Scan(&rows); err != nil {
+		s.ID, "test-x86_64 (2)").Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 1 {

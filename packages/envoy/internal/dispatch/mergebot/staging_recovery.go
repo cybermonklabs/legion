@@ -31,7 +31,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		if class == cievidence.ClassCancelled || lostStagingRunner(job) {
 			restart = true
 		}
-		if job.Name == CIOKCheck {
+		if job.Name == StagingCIOKCheck {
 			if cievidence.Conclusion(job.Conclusion).IsExactFailure() && failedInSetupOnly(failures, job.CheckRunID) {
 				setup = true
 				setupWorks = append(setupWorks, job.Name)
@@ -62,7 +62,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	works := setupWorks
 	for _, job := range jobs {
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
-			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != CIOKCheck) {
+			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != StagingCIOKCheck) {
 			works = append(works, job.Name)
 		}
 	}
@@ -84,6 +84,16 @@ func lostStagingRunner(job RunJob) bool {
 // Sources: GitHub runner setup, ci.yaml and the workflows/actions it calls.
 var stagingSetupSteps = [...]string{
 	"Set up job",
+	"Download this run's selection",
+	"Pull the test container images",
+	"Run ./.github/actions/install-codex",
+	"Run ./.github/actions/install-model-tools",
+	"Run ./.github/actions/install-tmux",
+	"Run ./.github/actions/install-zsh",
+	"Run docker/setup-buildx-action",
+	"Install PostgreSQL 18, pgvector and pg_textsearch",
+	"Set up Bazel and bazel-diff",
+	"Generate en_US.UTF-8 where the runner lacks it",
 	"Run actions/checkout",
 	"Run actions/setup-go",
 	"Run actions/setup-node",

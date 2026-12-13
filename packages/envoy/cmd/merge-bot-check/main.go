@@ -35,7 +35,7 @@ type options struct {
 	lastGroupDiffers                                  bool
 }
 
-type result struct{ failures, unknown []string }
+type result struct{ failures, unknown, summary []string }
 
 func (r *result) fail(format string, args ...any) {
 	r.failures = append(r.failures, fmt.Sprintf(format, args...))
@@ -66,13 +66,13 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal> [flags]"
+const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
 	newSubcommand("required-set", "Checks ruleset 12331919 for exactly pr-title, legion-verdict and merge-bot.\nEvidence: the GitHub ruleset, live or recorded JSON.",
 		collectRequiredSet, checkRequiredSet),
-	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the shard plan, configurations, job logs and canonical Bazel invocation options for native cache writes.",
+	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the selection, each leg's attempt identity, job logs and ordinary Bazel invocation options for native cache writes.",
 		collectStaging, checkStaging),
 	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
 		collectGithubGroups, checkGithubGroups),
@@ -80,6 +80,8 @@ var subcommands = []subcommand{
 		collectWriter, checkWriter),
 	newSubcommand("goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
 		collectGoal, checkGoal),
+	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's groups.\nEvidence: Dispatch groups, GitHub base-change timelines and check runs at each omitted head.",
+		collectPrivateNames, checkPrivateNames),
 }
 
 func main() {
@@ -126,7 +128,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "github-groups":
 		fs.IntVar(&o.entries, "entries", 10, "number of one-file pull requests")
 		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
-	case "writer":
+	case "writer", "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "first UTC date, YYYY-MM-DD")
@@ -161,7 +163,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		dateFlag, date := "", ""
 		switch command.name {
-		case "writer":
+		case "writer", "private-names":
 			dateFlag, date = "day", o.day
 		case "goal":
 			dateFlag, date = "from", o.from
@@ -222,11 +224,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 3
 	}
 	r := command.check(data, o)
+	for _, summary := range r.summary {
+		_, _ = fmt.Fprintln(stdout, summary)
+	}
 	for _, failure := range r.failures {
 		_, _ = fmt.Fprintln(stderr, "FAIL: "+failure)
 	}
 	for _, unknown := range r.unknown {
 		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
+	}
+	if command.name == "private-names" && len(r.failures) > 0 {
+		return 1
 	}
 	if len(r.unknown) > 0 {
 		return 3

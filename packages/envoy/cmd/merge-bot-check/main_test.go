@@ -54,7 +54,7 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 	t.Parallel()
 	for _, sub := range []string{"staging", "github-groups", "required-set", "writer", "goal"} {
 		t.Run(sub, func(t *testing.T) {
-			names := map[string]string{"staging": "drill-pass", "github-groups": "all-merge", "required-set": "cutover", "writer": "day-pass", "goal": "week-pass"}
+			names := map[string]string{"staging": "synthetic-pass", "github-groups": "all-merge", "required-set": "cutover", "writer": "day-pass", "goal": "week-pass"}
 			path := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{sub, "--from-file", filepath.Join("testdata", sub, names[sub]+".json"), "--record", path}, &stdout, &stderr)

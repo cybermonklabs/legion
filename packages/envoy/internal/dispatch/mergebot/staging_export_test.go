@@ -84,9 +84,9 @@ func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
-		{{Name: CIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: "shard", Status: "completed", Conclusion: "failure"}},
-		{{Name: "private-names", Status: "completed", Conclusion: "success"}, {Name: "shard", Status: "completed", Conclusion: "failure"}},
-		{{Name: CIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: "private-names", Status: "completed", Conclusion: "skipped"}},
+		{{Name: StagingCIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: StagingCIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "skipped"}},
 	} {
 		if got := judgeRun(jobs); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
@@ -129,5 +129,47 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestJudgeRunReadsTheStagingGates(t *testing.T) {
+	job := func(name, conclusion string) RunJob {
+		return RunJob{Name: name, Status: "completed", Conclusion: conclusion}
+	}
+	for _, tc := range []struct {
+		name string
+		jobs []RunJob
+		want RunState
+	}{
+		{"staging gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success"), job("test-arm64 (1)", "success")}, RunGreen},
+		{"plain gates", []RunJob{job("ci-ok", "success"), job("private-names", "success")}, RunIncomplete},
+		{"plain ci gate", []RunJob{job("ci-ok", "success"), job("private-names (staging)", "success")}, RunIncomplete},
+		{"missing private names", []RunJob{job("ci-ok (staging)", "success")}, RunIncomplete},
+		{"failed private names", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "failure")}, RunRed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := judgeRun(tc.jobs); got != tc.want {
+				t.Fatalf("judgeRun = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
+	for _, name := range []string{
+		"Download this run's selection", "Pull the test container images",
+		"Run ./.github/actions/install-codex", "Run ./.github/actions/install-model-tools",
+		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
+		"Run docker/setup-buildx-action", "Install PostgreSQL 18, pgvector and pg_textsearch",
+		"Set up Bazel and bazel-diff", "Generate en_US.UTF-8 where the runner lacks it",
+	} {
+		if !StagingSetupStep(name) {
+			t.Errorf("setup identity %q not recognized", name)
+		}
+	}
+	for _, name := range []string{"Validate this leg's selection", "Prepare this leg's tests", "Run this leg's ordinary bazel test", "Judge this leg"} {
+		if StagingSetupStep(name) {
+			t.Errorf("member-controlled step %q recognized as setup", name)
+		}
 	}
 }

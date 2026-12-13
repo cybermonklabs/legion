@@ -78,6 +78,7 @@ type Member struct {
 // the LeftOutFact names); each is empty, or zero, for every other reason.
 type LeftOut struct {
 	Number int
+	Head   string
 	Rank   mergewindow.DeliveryRank
 	Reason LeftOutReason
 	Check  string
@@ -138,6 +139,7 @@ const (
 	LeftOutFactQueue         = mergewindow.UnreadQueue
 	LeftOutFactApprovalCarry = mergewindow.UnreadCarry
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
+	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
 )

@@ -12,6 +12,12 @@ import (
 // current head.
 const CIOKCheck = "ci-ok"
 
+const PrivateNamesCheck = "private-names"
+
+// RepositoryRequiredChecks matches REQUIRED_CHECKS in .github/scripts/workflow_paths.py;
+// TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks checks the two lists.
+var RepositoryRequiredChecks = []string{CIOKCheck, "pr-title", PrivateNamesCheck}
+
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
 // Read means the reads succeeded, including a Git-history proof where needed. AcceptanceRequired
@@ -81,7 +87,19 @@ type Readiness struct {
 //     contain only clean base merges (LeftOutIssueAcceptanceNotPassed otherwise).
 //     No plan or no such step requires none.
 //     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed).
-func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, approval mergewindow.ApprovalCheck) Readiness {
+func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
+	if defaultBranch == "" {
+		return notRead(LeftOutFactDefaultBranch)
+	}
+	if pr.BaseRef != defaultBranch && slices.Contains(required, PrivateNamesCheck) {
+		filtered := make([]string, 0, len(required)-1)
+		for _, name := range required {
+			if name != PrivateNamesCheck {
+				filtered = append(filtered, name)
+			}
+		}
+		required = filtered
+	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
@@ -122,12 +140,16 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	if !slices.Contains(pr.SuccessfulChecks, CIOKCheck) {
 		return notPassed(CIOKCheck)
 	}
-	for _, name := range required {
-		if name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck {
-			continue
-		}
-		if !slices.Contains(pr.SuccessfulChecks, name) {
-			return notPassed(name)
+	for group, names := range [][]string{RepositoryRequiredChecks, required} {
+		for i, name := range names {
+			if slices.Contains(names[:i], name) || (group == 1 && slices.Contains(RepositoryRequiredChecks, name)) ||
+				name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck ||
+				(name == PrivateNamesCheck && pr.BaseRef != defaultBranch) {
+				continue
+			}
+			if !slices.Contains(pr.SuccessfulChecks, name) {
+				return notPassed(name)
+			}
 		}
 	}
 	if !results.Read {

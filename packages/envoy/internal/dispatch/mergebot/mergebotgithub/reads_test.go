@@ -99,6 +99,11 @@ var failedRuns = map[int64][]fixtureJob{
 	51: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7203, "go (leg 3)", "failure", []step{ran("Set up job", "success"),
 		ran(mergebot.FailedTargetsStep, "timed_out"), ran("Write each failed target and the files it reads", "success"),
 		ran("Upload the failed targets", "success")}, true}},
+	52: {{7001, "test-arm64 (2)", "failure", []step{ran("Set up job", "success"), ran("Download this run's selection", "success"), ran("Run this leg's ordinary bazel test", "success"), ran("Keep the ordinary run's evidence", "success"), ran("Judge this leg", "failure")}, true}},
+	53: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure"), ran("Check the Playwright consumers left the shared store as they found it", "failure")}, true}},
+	54: {{7001, "test-arm64 (2)", "failure", []step{ran("Run this leg's ordinary bazel test", "failure")}, true}},
+	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (staging)", "failure", []step{ran("Check every job", "failure")}, false}},
+	56: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok", "failure", []step{ran("Check every job", "failure")}, false}},
 }
 
 // fakeGitHub answers the App's installation and token mint and the reads the bot makes of
@@ -347,6 +352,32 @@ func TestTheFailedTargetsOfARunAreEachFailedJobsArtifactByItsID(t *testing.T) {
 	}
 	if verdict, _ := mergebot.FindCause(entries, nil).Verdict(); verdict != mergebot.CauseSplits {
 		t.Fatalf("the cause of files with a failed job's entry nil is %q; want %q, an unknown cause", verdict, mergebot.CauseSplits)
+	}
+}
+
+func TestFailedTargetsExplainsALegThatFailedInItsVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		run       int64
+		explained bool
+	}{{52, true}, {53, false}, {54, false}} {
+		reads, _ := newReads(t)
+		result, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1})
+		if err != nil || len(result.Jobs) != 1 || (result.Jobs[0].TargetsFile != nil) != tc.explained {
+			t.Errorf("run %d: %+v, %v; explained = %t", tc.run, result.Jobs, err, tc.explained)
+		}
+	}
+}
+
+func TestStagingFailedTargetsDropsTheStagingVerdictAlone(t *testing.T) {
+	for _, tc := range []struct {
+		run   int64
+		count int
+	}{{55, 1}, {56, 2}} {
+		reads, _ := newReads(t)
+		result, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1})
+		if err != nil || len(result.Jobs) != tc.count {
+			t.Errorf("run %d: %+v, %v; want %d failed jobs", tc.run, result.Jobs, err, tc.count)
+		}
 	}
 }
 

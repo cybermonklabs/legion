@@ -81,6 +81,7 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 // names none.
 type leftOutRow struct {
 	Number int     `json:"number"`
+	Head   string  `json:"head,omitempty"`
 	Rank   rankRow `json:"rank"`
 	Reason string  `json:"reason"`
 	Check  string  `json:"check,omitempty"`
@@ -163,7 +164,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	members := memberRowsOf(g.Members)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
-		leftOut[k] = leftOutRow{Number: l.Number, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement)
@@ -194,7 +195,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.Members = membersOf(members)
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
-		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
 	}
 	return g, nil
 }

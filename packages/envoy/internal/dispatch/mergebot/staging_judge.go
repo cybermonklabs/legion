@@ -15,6 +15,11 @@ const (
 	RunRed        RunState = "red"
 )
 
+const (
+	StagingCIOKCheck         = "ci-ok (staging)"
+	StagingPrivateNamesCheck = "private-names (staging)"
+)
+
 // judgeRun permits a pass only with the complete jobs listing and both mandatory
 // gates. Missing gates and unknown conclusions are never a green result.
 func judgeRun(jobs []RunJob) RunState {
@@ -30,11 +35,11 @@ func judgeRun(jobs []RunJob) RunState {
 		default:
 			red = true
 		}
-		if job.Name == CIOKCheck || job.Name == "private-names" {
+		if job.Name == StagingCIOKCheck || job.Name == StagingPrivateNamesCheck {
 			if class == cievidence.ClassNoResult || job.Conclusion == "" {
 				return RunIncomplete
 			}
-			if job.Name == CIOKCheck {
+			if job.Name == StagingCIOKCheck {
 				ci = true
 			} else {
 				private = true
