@@ -25,7 +25,9 @@
  * - `agent`: a one-off message alice sent the session, with its replies;
  * - `open-ask`: an open question asked of alice, in no document;
  * - `approval`: an approval request of the issue's spec;
- * - `decision`: a decision block of a document on the issue.
+ * - `decision`: a decision block of a document on the issue;
+ * - `decision-reply`: the Reply row of a decision block alice answered, with the session's reply,
+ *   which the pane draws through the block's document as the question row does.
  *
  * A small decoy thread is written last, on another issue: a context opens the Inbox at it, so
  * that the pressed row is never the one the page opened with.
@@ -42,6 +44,7 @@ import type { BrowserContext } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createArtifactComment,
   createAsk,
   createComment,
@@ -127,7 +130,7 @@ const SHAPES: Readonly<Record<SeedSize, Shape>> = {
     issueComments: { decoded: 46_619_145, items: 2_593, roots: 902, wire: 9_233_450 },
     longConversation: 91,
     longThread: 84,
-    messages: { decoded: 3_189_897, items: 1_022, plain: 1_473_161, wire: 633_116 },
+    messages: { decoded: 3_189_897, items: 1_022, plain: 1_473_161, roots: 1_022, wire: 633_116 },
     sections: 120,
   },
   small: {
@@ -157,6 +160,7 @@ export const PRESS_KINDS = [
   "open-ask",
   "approval",
   "decision",
+  "decision-reply",
 ] as const;
 export type PressKind = (typeof PRESS_KINDS)[number];
 
@@ -166,6 +170,7 @@ export const COMMENT_KINDS: Readonly<Record<PressKind, boolean>> = {
   "answered-ask": false,
   approval: false,
   decision: false,
+  "decision-reply": false,
   "document-comment": true,
   "issue-comment": true,
   "issue-message": false,
@@ -682,7 +687,9 @@ export async function seedInboxOpenPress(
   const approval = withOpenedAsk(
     await requestApproval(issue.primary_artifact_id, { summary: "The press spec." }, asSession())
   ).ask.id;
-  const decisions = ["press-first", "press-second"];
+  // Four decision blocks: the first two stay open as question rows; alice answers the last two,
+  // and the session's reply under each makes a Reply row on a decision-block ask.
+  const decisions = ["press-first", "press-second", "press-reply-first", "press-reply-second"];
   await createIssueArtifact(key, {
     content: longDocument("Press decisions", "decisions", shape.sections, [
       ...decisionBlock(nth(decisions, 0), "Which reading ships first?", ["The list", "The thread"]),
@@ -690,6 +697,8 @@ export async function seedInboxOpenPress(
         "The list",
         "The thread",
       ]),
+      ...decisionBlock(nth(decisions, 2), "Which list ships first?", ["The short", "The long"]),
+      ...decisionBlock(nth(decisions, 3), "Which list ships second?", ["The short", "The long"]),
     ]),
     name: "press-decisions.md",
   });
@@ -708,6 +717,15 @@ export async function seedInboxOpenPress(
     if (decisionAsks.length === decisions.length) break;
     if (Date.now() > deadline) throw new Error("the decision blocks opened no asks");
     await pause(500);
+  }
+  const answeredDecisions = decisionAsks.slice(2);
+  for (const [index, id] of answeredDecisions.entries()) {
+    await answerAsk(id, { expected_edited_at: null, selected: ["The short"] });
+    await createComment(
+      key,
+      { ask_id: id, body: `Noted, list ${index + 1} ships short.` },
+      asSession()
+    );
   }
   // The approval request of the spec makes a second approval-request row impossible on one
   // document; the second row of the kind is the same row, pressed again after another.
@@ -757,8 +775,14 @@ export async function seedInboxOpenPress(
     ),
     approval: approvalRows,
     decision: pair(
-      decisionAsks.map((id) => [id]),
+      decisionAsks.slice(0, 2).map((id) => [id]),
       own,
+      askDrawn,
+      false
+    ),
+    "decision-reply": pair(
+      answeredDecisions.map((id) => [id]),
+      replyRowId,
       askDrawn,
       false
     ),

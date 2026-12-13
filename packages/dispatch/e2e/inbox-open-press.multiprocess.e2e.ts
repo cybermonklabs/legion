@@ -358,7 +358,12 @@ async function quiet(page: Page): Promise<void> {
 /** The write a busy owner takes before a first press: one comment or message by the session. */
 async function busyWrite(kind: PressKind, seed: PressSeed, number: number): Promise<void> {
   const body = `A write on the owner before press ${number}.`;
-  if (kind === "issue-comment" || kind === "spec-comment" || kind === "answered-ask") {
+  if (
+    kind === "issue-comment" ||
+    kind === "spec-comment" ||
+    kind === "answered-ask" ||
+    kind === "decision-reply"
+  ) {
     await createComment(seed.issue, { body }, asSession());
   } else if (kind === "document-comment" || kind === "unanchored-document-comment") {
     await createArtifactComment(seed.documentId, { body }, asSession());
