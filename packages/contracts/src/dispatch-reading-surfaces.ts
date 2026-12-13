@@ -830,10 +830,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "define-agent-answer",
   },
   {
-    files: [
-      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
-      "packages/dispatch/web/src/features/inbox/PhoneRows.tsx",
-    ],
+    files: ["packages/dispatch/web/src/features/inbox/RowParts.tsx"],
     reach: "/, an ask row's one-line question",
     record: true,
     rendered: true,

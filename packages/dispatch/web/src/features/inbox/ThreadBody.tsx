@@ -176,6 +176,7 @@ function ThreadTurnView({
           source={textSourceOf(turn.kind, turn.id, turn.issue)}
           surface="inbox-thread-turn"
           tree={turn.tree}
+          wholeText
         />
       </div>
       <div className="col-start-2">{turn.note}</div>

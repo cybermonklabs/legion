@@ -21,11 +21,14 @@ type MyReplyReply struct {
 	// in. The Inbox draws the line through the one renderer every body is drawn with, so without
 	// the tree beside it the browser would parse the line itself
 	// (web/src/features/inbox/RowParts.tsx). It stands here for the reason SubjectTree stands on
-	// MyReplyRow: no event payload carries a reply row.
-	FirstLineTree DisplayTree  `json:"first_line_tree,omitempty"`
-	CreatedAt     time.Time    `json:"created_at"`
-	DeletedAt     *time.Time   `json:"deleted_at,omitempty"`
-	DeletedBy     *model.Actor `json:"deleted_by,omitempty"`
+	// MyReplyRow: no event payload carries a reply row. FirstLinePiece is whether FirstLine is a
+	// piece of its text, read by the rule it was cut by (refs.FirstLine), like MyReplyRow's
+	// SubjectPiece. No answer carries it.
+	FirstLineTree  DisplayTree  `json:"first_line_tree,omitempty"`
+	FirstLinePiece bool         `json:"-"`
+	CreatedAt      time.Time    `json:"created_at"`
+	DeletedAt      *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy      *model.Actor `json:"deleted_by,omitempty"`
 }
 
 // MyReplyRow is one thread the caller is reading in the Inbox: a Reply row - an ask's thread, a
@@ -61,9 +64,14 @@ type MyReplyRow struct {
 	// through the one renderer every body is drawn with, so without the tree beside it the
 	// browser would parse the line itself (web/src/features/inbox/ThreadTitle.tsx). The tree
 	// stands on this row rather than on a read shape of its own because no event payload
-	// carries a reply row: this shape is the replies read's alone.
-	Subject     string      `json:"subject"`
-	SubjectTree DisplayTree `json:"subject_tree,omitempty"`
+	// carries a reply row: this shape is the replies read's alone. SubjectPiece is whether
+	// Subject is read as a piece of the root's text, a U+FEFF it starts with being its first
+	// character, rather than as the whole text it starts (refs.FirstLine): the rule the line was
+	// cut by, carried to the read of SubjectTree, which reads a piece through
+	// pmdoc.PieceMarkdown. No answer carries it.
+	Subject      string      `json:"subject"`
+	SubjectPiece bool        `json:"-"`
+	SubjectTree  DisplayTree `json:"subject_tree,omitempty"`
 	// EditedAt is the time the author of the thread's root post last edited it, absent on a root
 	// never edited. An ask's thread has no such root and never carries it.
 	EditedAt *time.Time `json:"edited_at,omitempty"`

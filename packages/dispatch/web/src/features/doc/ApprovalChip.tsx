@@ -238,6 +238,7 @@ function ReviewsDialog({
                         source={textSourceOf("artifact", artifactId, issueKey)}
                         surface="approval-review-reason"
                         tree={review.reason_tree}
+                        wholeText
                       />
                     </div>
                   )}

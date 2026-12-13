@@ -5,10 +5,8 @@ import type { InboxRow, MyReplyRow } from "../../api/types";
 import { linkHoverText, linkText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { AgentName } from "../refs/AgentName";
-import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { textSourceOf } from "../refs/text-references";
 import { askOwnerPath, inboxAskOwner } from "./AskOwnerLink";
 import { formatAskAge } from "./ask-age";
 import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
@@ -30,6 +28,7 @@ import {
   ownerPlace,
   placeWords,
   type RowPlace,
+  renderAskQuestion,
   ThreadReplyLine,
 } from "./RowParts";
 import { UnreadMark } from "./ThreadTitle";
@@ -214,21 +213,7 @@ export function PhoneAskRow({
       section={section}
       selected={selected}
       status={ask.issue?.status}
-      text={
-        // The question's first line, drawn by the one renderer as the line's inline text, so the
-        // line's own cut puts the ellipsis at its end; `fullTitle` gives the line its whole text
-        // as a title.
-        <MarkdownPreview
-          className="inline"
-          fullTitle
-          lines={1}
-          pictures="line"
-          markdown={ask.question}
-          source={textSourceOf("ask", ask.id, ask.issue_key)}
-          surface="inbox-ask-row"
-          tree={ask.question_tree}
-        />
-      }
+      text={renderAskQuestion(ask)}
       writeNotes={writeNotes}
     />
   );
