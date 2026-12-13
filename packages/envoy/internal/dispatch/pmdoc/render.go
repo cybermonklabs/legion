@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -108,7 +109,10 @@ type renderer struct {
 	bareEmptyCode, wroteBlankEmptyCode bool
 	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
 	// a spanless render (renderSpanless).
-	spanBudget   int
+	spanBudget int
+	// byteLimit, in a bounded render (RenderBuiltTree), is how many bytes the markdown may hold,
+	// and 0 in every other render: a write past it is never made (append).
+	byteLimit    int
 	err          error
 	blockOffsets []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
@@ -138,6 +142,57 @@ func Render(doc *Node) (string, error) {
 	}
 	return r.b.String(), nil
 }
+
+// RenderBuiltTree is Render of a tree a client built rather than one read from markdown, held to
+// what one document may hold. A tree whose markdown would nest more than maxNesting blocks inside
+// one another, which no reader reads back as written, is refused as ErrSchema before anything is
+// written. Markdown past MaxDocumentBytes is refused as ErrRenderTooLarge, and the rendering stops
+// at builtTreeCeiling, having built no more than that: each line of a container's content repeats
+// the container's prefix, so a small tree can write far more markdown than it holds.
+func RenderBuiltTree(doc *Node) (string, error) {
+	if doc != nil {
+		if err := doc.Validate(); err != nil {
+			return "", err
+		}
+		if nesting := blockNesting(doc, false); nesting > maxNesting {
+			return "", fmt.Errorf("%w: the tree nests %d blocks inside one another; %s", ErrSchema, nesting, blockBound)
+		}
+	}
+	r, err := renderDocument(doc, maxSpanCells, false, false, builtTreeCeiling)
+	if err != nil {
+		return "", err
+	}
+	if written := r.b.Len(); written > MaxDocumentBytes {
+		return "", fmt.Errorf("%w: the tree writes %d bytes of markdown, and a document holds at most %d", ErrRenderTooLarge, written, MaxDocumentBytes)
+	}
+	return r.b.String(), nil
+}
+
+// builtTreeCeiling is where RenderBuiltTree's rendering stops, set where no rendering whose markdown
+// fits MaxDocumentBytes reaches, so the stop never refuses a tree the length check would take. The
+// renderer writes a run's first spelling and may write it again in other spellings (writeInlineRun,
+// inlineWithEscapes and the spellings it tries) at the run's start, truncating each before the
+// next, so the buffer holds at most the markdown before the run and one spelling of the run. A
+// spelling writes each character of the run's text at most as a decimal character reference
+// (`&#1114111;`, ten bytes, and `&#127;`, six, for a one-byte character), and each backslash at most
+// as two, so a spelling is at most ten times the bytes of the run's text, which its kept spelling
+// writes at least once. Before the run, and the run kept, are each within MaxDocumentBytes for a
+// rendering that fits, so the buffer stays under eleven times MaxDocumentBytes.
+const builtTreeCeiling = 11 * MaxDocumentBytes
+
+// ErrRenderTooLarge is a built tree (RenderBuiltTree) whose markdown passes MaxDocumentBytes: the
+// tree is well formed, and writes more markdown than one document may hold. It is not ErrSchema.
+var ErrRenderTooLarge = errors.New("rendered markdown too large")
+
+// pastByteLimit is what a bounded render panics with at the write that would take its markdown
+// past limit (renderer.append); recoverPanic answers it as the render's error, not an ErrPanic.
+type pastByteLimit struct{ limit int }
+
+func (p pastByteLimit) Error() string {
+	return fmt.Sprintf("%v: the tree writes more than %d bytes of markdown, and a document holds at most %d", ErrRenderTooLarge, p.limit, MaxDocumentBytes)
+}
+
+func (pastByteLimit) Unwrap() error { return ErrRenderTooLarge }
 
 // renderSpanless is Render writing no cell for a table's spans: each cell once, and the header as
 // wide as the widest row as it holds cells (tableGrid). The read-back of one document-level block
@@ -183,7 +238,7 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 }
 
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
+	r, err := renderDocument(doc, maxSpanCells, validate, false, 0)
 	if err != nil {
 		return "", nil, err
 	}
@@ -191,14 +246,15 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 }
 
 func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
+	return renderDocument(doc, spanCells, true, false, 0)
 }
 
 // renderDocument is render, validating doc first only when validate says so and recording the
 // renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
-// the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
-// of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+// the tree it validated once already. byteLimit bounds the markdown's bytes where it is positive
+// (renderer.byteLimit). A nil or non-doc tree is refused either way, every refusal of the
+// renderer's own runs either way, and a panic is an ErrPanic either way.
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, byteLimit int) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -227,14 +283,14 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, byteLimit)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, byteLimit)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -245,8 +301,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, byteLimit int) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, byteLimit: byteLimit}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}

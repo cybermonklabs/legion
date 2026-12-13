@@ -2,7 +2,7 @@
   "properties": {
     "tree": {
       "additionalProperties": true,
-      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "description": "The display tree the server's reader makes of markdown as a body, with soft breaks read as soft_breaks says (an empty text is a document of one empty paragraph): a ProseMirror node named by its type, with whatever that node type carries beside it. Always present.",
       "properties": {
         "type": {
           "type": "string"

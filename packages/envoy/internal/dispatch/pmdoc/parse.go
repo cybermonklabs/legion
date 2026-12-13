@@ -1409,6 +1409,8 @@ func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[i
 // ended, which the text after parent does not carry either.
 func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) (children []*Node, ended []Mark, err error) {
 	trimLineSuffixes(parent, source)
+	// Read once for the textblock rather than at each soft break, which would walk to the root.
+	lines := softBreaksAsLines(parent)
 	active := append([]Mark(nil), initial...)
 	within := func(node ast.Node, marks ...Mark) ([]*Node, error) {
 		next := append([]Mark(nil), active...)
@@ -1454,24 +1456,17 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 					soft = !hard
 				}
 			}
-			children = appendParsedText(children, current, raw, active)
+			children = appendParsedText(children, current, raw, active, lines)
 			if hard {
-				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
+				children = append(children, lineBreak())
 			}
 			if soft {
 				// A soft break is a space, as CommonMark renders it; the browser editor's
-				// white-space: break-spaces would show a literal newline as a line break. An
-				// image's alt text keeps its line feed, which that parser reads as written.
-				if insideImage(current) {
-					children = appendTextPiece(children, "\n", active)
-				} else if softBreaksAsLines(current, active) {
-					children = append(children, lineBreak())
-				} else {
-					children = appendTextPiece(children, " ", active)
-				}
+				// white-space: break-spaces would show a literal newline as a line break.
+				children = appendSoftBreaks(children, current, "\n", active, lines)
 			}
 		case *ast.String:
-			children = appendParsedText(children, current, current.Value, active)
+			children = appendParsedText(children, current, current.Value, active, lines)
 		case *ast.Emphasis:
 			var marks []Mark
 			if current.Level >= 2 {
@@ -1583,10 +1578,10 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 	return joinTexts(children), ended, nil
 }
 
-// Line endings in code and image alt text belong to their values. Other decoded line feeds are
-// soft breaks too, including a character reference's, so the display read's line option must see
-// them before the default reading turns them into spaces.
-func appendParsedText(nodes []*Node, node ast.Node, value []byte, marks []Mark) []*Node {
+// Line endings in code belong to its value. Other decoded line feeds are soft breaks too,
+// including a character reference's, so the display read's line option must see them before the
+// default reading turns them into spaces.
+func appendParsedText(nodes []*Node, node ast.Node, value []byte, marks []Mark, lines bool) []*Node {
 	for _, mark := range marks {
 		if mark.Type == "inlineCode" {
 			return appendTextPiece(nodes, string(value), marks)
@@ -1600,20 +1595,30 @@ func appendParsedText(nodes []*Node, node ast.Node, value []byte, marks []Mark) 
 		return appendTextPiece(nodes, string(value), marks)
 	}
 	decoded := decodeMarkdownText(value)
-	if strings.IndexByte(decoded, '\n') < 0 || insideImage(node) {
+	if strings.IndexByte(decoded, '\n') < 0 {
 		return appendTextPiece(nodes, decoded, marks)
 	}
-	if !softBreaksAsLines(node, marks) {
-		return appendTextPiece(nodes, strings.ReplaceAll(decoded, "\n", " "), marks)
+	return appendSoftBreaks(nodes, node, decoded, marks, lines)
+}
+
+// appendSoftBreaks appends text, read at node, whose line feeds are soft breaks: kept in an
+// image's alt text, which the browser editor's parser reads as written; line breaks where the
+// display read's line option is set (softBreaksAsLines); spaces otherwise.
+func appendSoftBreaks(nodes []*Node, node ast.Node, text string, marks []Mark, lines bool) []*Node {
+	if insideImage(node) {
+		return appendTextPiece(nodes, text, marks)
+	}
+	if !lines {
+		return appendTextPiece(nodes, strings.ReplaceAll(text, "\n", " "), marks)
 	}
 	for {
-		line, rest, more := strings.Cut(decoded, "\n")
+		line, rest, more := strings.Cut(text, "\n")
 		nodes = appendTextPiece(nodes, line, marks)
 		if !more {
 			return nodes
 		}
 		nodes = append(nodes, lineBreak())
-		decoded = rest
+		text = rest
 	}
 }
 

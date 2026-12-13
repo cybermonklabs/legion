@@ -19,6 +19,7 @@ import (
 // assertion rather than through docs.API, so the API every handler and test double implements
 // does not carry test hooks.
 type documentTestHooks interface {
+	TestHooksEnabled() bool
 	ResidentRooms() []string
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
@@ -144,6 +145,11 @@ type durableTreeAnswer struct {
 func (s *server) getDurableTree(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
+		return
+	}
+	// Gated before the document is looked up, so a server without test hooks reads nothing.
+	if !hooks.TestHooksEnabled() {
+		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
 		return
 	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)

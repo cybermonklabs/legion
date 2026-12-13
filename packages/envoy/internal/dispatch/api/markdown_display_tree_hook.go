@@ -18,7 +18,7 @@ type displayTreeHookInput struct {
 
 // displayTreeHookResponse is the answer of POST /api/v1/markdown/_test/display-tree.
 type displayTreeHookResponse struct {
-	Tree displaymodel.DisplayTree `json:"tree"`
+	Tree displaymodel.DisplayTree `json:"tree" description:"The display tree the server's reader makes of markdown as a body, with soft breaks read as soft_breaks says (an empty text is a document of one empty paragraph): a ProseMirror node named by its type, with whatever that node type carries beside it. Always present."`
 }
 
 // displayTreeHook is POST /api/v1/markdown/_test/display-tree: the display tree the server reads a

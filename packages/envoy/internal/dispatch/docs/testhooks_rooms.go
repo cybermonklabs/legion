@@ -197,6 +197,11 @@ func newTestHooks() *testHooks {
 	}
 }
 
+// TestHooksEnabled reports whether this document service was built with Deps.TestHooks.
+func (s *Service) TestHooksEnabled() bool {
+	return s.hooks != nil
+}
+
 // ResidentRooms lists the documents this process holds a room of now, sorted.
 func (s *Service) ResidentRooms() []string {
 	rooms := s.srv.Rooms()
@@ -286,11 +291,12 @@ func (s *Service) DurableTree(ctx context.Context, artifactID string) (DurableTr
 	if err != nil {
 		return DurableTree{}, err
 	}
-	durable := DurableTree{Tree: tree, Resident: slices.Contains(s.srv.Rooms(), artifactID)}
-	if state := s.lockExistingState(artifactID); state != nil {
-		durable.Connections = len(state.connected)
-		s.unlockState(artifactID, state)
-	}
+	// Both are read under the document's record, which a browser takes to register and to leave,
+	// so they are one moment. A cold document's record is made for the read, and unlockState
+	// drops it again without loading a room.
+	state := s.lockState(artifactID)
+	durable := DurableTree{Tree: tree, Connections: len(state.connected), Resident: slices.Contains(s.srv.Rooms(), artifactID)}
+	s.unlockState(artifactID, state)
 	return durable, nil
 }
 
