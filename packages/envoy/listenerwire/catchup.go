@@ -44,6 +44,7 @@ const (
 	catchupSession
 	catchupContext
 	catchupStreamID
+	catchupRecoveryID
 	catchupCount
 	catchupBool
 	catchupTime
@@ -72,6 +73,7 @@ const (
 	catchupContextValue
 	catchupBudgetRecord
 	catchupRecordPart
+	catchupRecoveryRecord
 )
 
 // catchupField is one field of a shape, or a list's item, which has no name. A maxBytes or
@@ -82,6 +84,7 @@ type catchupField struct {
 	json, goName       string
 	kind               catchupKind
 	optional, nullable bool
+	allowEmpty         bool
 	min, max           uint64
 	maxBytes           int
 	list, shape        string
@@ -358,7 +361,14 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 			return catchupFail(what, "unknown %s version %s", versionName, fields[versionName])
 		}
 	}
-	if shape.kind != catchupBody {
+	if name == "CatchupRecoveryRecord" {
+		for _, key := range []string{"epoch", "sync_completed"} {
+			if _, held := fields[key]; held {
+				return catchupFail(what, "%s belongs only to the context bucket", key)
+			}
+		}
+	}
+	if shape.kind != catchupBody && shape.kind != catchupRecoveryRecord {
 		for key := range fields {
 			known := versioned && key == versionName ||
 				slices.ContainsFunc(shape.fields, func(f catchupField) bool { return f.json == key })
@@ -369,6 +379,11 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 	}
 	for _, field := range shape.fields {
 		value, present := fields[field.json]
+		// The existing recovery reader treats an omitted or null previous identity as empty.
+		// Encoders still write it explicitly, even when empty.
+		if field.kind == catchupStreamID && field.allowEmpty && (!present || isJSONNull(value)) {
+			continue
+		}
 		if !present {
 			if field.optional {
 				continue
@@ -479,7 +494,9 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 	case catchupContext:
 		return "a context id", native.ValidContextID(text)
 	case catchupStreamID:
-		return "a stream identity", native.ValidStreamID(text)
+		return "a stream identity", field.allowEmpty && text == "" || native.ValidStreamID(text)
+	case catchupRecoveryID:
+		return "one graphic word within its UTF-8 byte bound", validRecoveryID(text, field.maxBytes)
 	case catchupText:
 		return fmt.Sprintf("non-empty text with no control character, of at most %d bytes where 0 is no bound", field.maxBytes),
 			text != "" && (field.maxBytes == 0 || len(text) <= field.maxBytes) && !strings.ContainsFunc(text, unicode.IsControl)
@@ -673,6 +690,10 @@ func onlyWhen(what, name string, held, allowed, required bool) error {
 // the twin of RULES in src/envoy-catchup-codec.ts.
 func catchupRule(what string, v any) error {
 	switch v := v.(type) {
+	case *CatchupRecoveryRecord:
+		return recoveryIdentities(what, v.PreviousStreamID, v.StreamID)
+	case *CatchupBucketRecoveryRecord:
+		return recoveryIdentities(what, v.PreviousStreamID, v.StreamID)
 	case *CatchupRefusal:
 		retry := slices.Contains(catchupRetryRefusals, string(v.Code))
 		return errors.Join(

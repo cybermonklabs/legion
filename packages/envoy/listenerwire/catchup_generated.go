@@ -170,7 +170,7 @@ const (
 	CatchupOperatorKind   = "operator"
 )
 
-// CatchupRecordProtocol is the protocol version every catch-up record carries,
+// CatchupRecordProtocol is the protocol version every versioned catch-up record carries,
 // CatchupContextValueVersion the v every value of a context's records carries,
 // CatchupBudgetRecordVersion the v a sender's budget record carries, and
 // CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers unavailable with.
@@ -219,6 +219,18 @@ const (
 	CatchupBudgetEntryMaxBytes        = 137
 	CatchupBudgetRecordFieldsMaxBytes = 50
 	CatchupBudgetKeyDigestTag         = "envoy-budget-key-v1"
+)
+
+// The restore metadata prefix, recovery-id UTF-8 bound and largest canonical encodings of the
+// declared fields. Recovery records are unversioned and keep unknown-field compatibility, so
+// these encoded maxima are not limits on input JSON including whitespace or future fields.
+// Generated from CATCHUP_RECOVERY_METADATA_PREFIX, CATCHUP_RECOVERY_ID_MAX_BYTES,
+// CATCHUP_RECOVERY_RECORD_MAX_BYTES and CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES.
+const (
+	CatchupRecoveryMetadataPrefix       = "envoy_recovery."
+	CatchupRecoveryIDMaxBytes           = 256
+	CatchupRecoveryRecordMaxBytes       = 733
+	CatchupBucketRecoveryRecordMaxBytes = 781
 )
 
 // The encoded maxima of the values of a context's records, each the encoding with every field at
@@ -291,6 +303,43 @@ var CatchupVerbTypes = map[CatchupVerb][2]string{
 	CatchupVerbReserve:    {"CatchupReserveRequest", "CatchupReserveAnswer"},
 	CatchupVerbSettle:     {"CatchupSettleRequest", "CatchupSettleAnswer"},
 	CatchupVerbRead:       {"CatchupStoredReadRequest", "CatchupStoredReadAnswer"},
+}
+
+// CatchupRecoveryRecord is a restore of a stream other than KV_envoy_context_records, stored under
+// CatchupRecoveryMetadataPrefix and its new identity. Its four fields have no protocol or v.
+// Compatibility: unversioned JSON, with unknown fields ignored as the existing recovery reader
+// does. Only the context bucket's record may carry epoch and sync_completed.
+type CatchupRecoveryRecord struct {
+	// The restore's id: one word of graphic Unicode characters with no whitespace, at most
+	// CatchupRecoveryIDMaxBytes UTF-8 bytes.
+	RecoveryID string `json:"recovery_id"`
+	// The identity the snapshot held, empty for a snapshot that held no identity.
+	PreviousStreamID string `json:"previous_stream_id"`
+	// The identity this restore gave the stream, equal to its metadata key's suffix.
+	StreamID string `json:"stream_id"`
+	// The restored stream's last sequence before writers resumed, required even when zero.
+	RestoredThrough uint64 `json:"restored_through"`
+}
+
+// CatchupBucketRecoveryRecord is a restore of KV_envoy_context_records: the four stream-recovery
+// fields plus the new source consumer's epoch and whether the replaced bucket's sync completed.
+// Compatibility: unversioned JSON, with unknown fields ignored as the existing recovery reader
+// does. Only the context bucket's record may carry epoch and sync_completed.
+type CatchupBucketRecoveryRecord struct {
+	// The restore's id: one word of graphic Unicode characters with no whitespace, at most
+	// CatchupRecoveryIDMaxBytes UTF-8 bytes.
+	RecoveryID string `json:"recovery_id"`
+	// The identity the snapshot held, empty for a snapshot that held no identity.
+	PreviousStreamID string `json:"previous_stream_id"`
+	// The identity this restore gave the stream, equal to its metadata key's suffix.
+	StreamID string `json:"stream_id"`
+	// The restored stream's last sequence before writers resumed, required even when zero.
+	RestoredThrough uint64 `json:"restored_through"`
+	// The positive decimal epoch of envoy_context_heads_<epoch>, at most the native JSON integer
+	// maximum.
+	Epoch uint64 `json:"epoch"`
+	// Whether the replaced bucket's pre-restore sync completed, required even when false.
+	SyncCompleted bool `json:"sync_completed"`
 }
 
 // CatchupRefusal is a refusal: its code, with retry_after_ms for each retry refusal and, for
@@ -1142,11 +1191,11 @@ type CatchupBudgetRecord struct {
 
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
-var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupRegisterRequest", "CatchupRegisterAnswer", "CatchupFollowRequest", "CatchupFollowAnswer", "CatchupUnfollowRequest", "CatchupUnfollowAnswer", "CatchupRetireRequest", "CatchupRetireAnswer", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest"}
+var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupRegisterRequest", "CatchupRegisterAnswer", "CatchupFollowRequest", "CatchupFollowAnswer", "CatchupUnfollowRequest", "CatchupUnfollowAnswer", "CatchupRetireRequest", "CatchupRetireAnswer", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord"}
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
-	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupRegisterRequest | CatchupRegisterAnswer | CatchupFollowRequest | CatchupFollowAnswer | CatchupUnfollowRequest | CatchupUnfollowAnswer | CatchupRetireRequest | CatchupRetireAnswer | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest
+	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupRegisterRequest | CatchupRegisterAnswer | CatchupFollowRequest | CatchupFollowAnswer | CatchupUnfollowRequest | CatchupUnfollowAnswer | CatchupRetireRequest | CatchupRetireAnswer | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord
 }
 
 // catchupClosedLists is the words of each closed list a field names.
@@ -1177,6 +1226,20 @@ var catchupProjectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 // catchupShapes is the field table of each shape, by its type's name. Generated from
 // CATCHUP_SHAPES.
 var catchupShapes = map[string]catchupShape{
+	"CatchupRecoveryRecord": {kind: catchupRecoveryRecord, fields: []catchupField{
+		{json: "recovery_id", goName: "RecoveryID", kind: catchupRecoveryID, maxBytes: 256},
+		{json: "previous_stream_id", goName: "PreviousStreamID", kind: catchupStreamID, allowEmpty: true},
+		{json: "stream_id", goName: "StreamID", kind: catchupStreamID},
+		{json: "restored_through", goName: "RestoredThrough", kind: catchupCount, min: 0, max: 9007199254740991},
+	}},
+	"CatchupBucketRecoveryRecord": {kind: catchupRecoveryRecord, fields: []catchupField{
+		{json: "recovery_id", goName: "RecoveryID", kind: catchupRecoveryID, maxBytes: 256},
+		{json: "previous_stream_id", goName: "PreviousStreamID", kind: catchupStreamID, allowEmpty: true},
+		{json: "stream_id", goName: "StreamID", kind: catchupStreamID},
+		{json: "restored_through", goName: "RestoredThrough", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "epoch", goName: "Epoch", kind: catchupCount, min: 1, max: 9007199254740991},
+		{json: "sync_completed", goName: "SyncCompleted", kind: catchupBool},
+	}},
 	"CatchupRefusal": {kind: catchupBody, fields: []catchupField{
 		{json: "code", goName: "Code", kind: catchupEnum, list: "refusal_code"},
 		{json: "retry_after_ms", goName: "RetryAfterMs", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
