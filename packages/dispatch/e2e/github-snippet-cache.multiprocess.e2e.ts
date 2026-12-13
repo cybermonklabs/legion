@@ -7,7 +7,7 @@
  *  which reach Postgres through the notification relay (e2e/pg-notify-relay.ts) */
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { BrowserContext, Page, Route } from "@playwright/test";
+import type { BrowserContext, Locator, Page, Route } from "@playwright/test";
 
 import {
   changeFakeGithubUser,
@@ -1959,6 +1959,118 @@ test("a held public read cannot restore invalidated authority", async ({ page })
     }
   } finally {
     await read.release();
+  }
+});
+
+// SLOW(>=2s): holds a page's read of a PUBLIC source across a publicized delivery and two redraws, through each API version.
+test("a link mounted after a targeted invalidation reads again and keeps its fresh lines", async ({
+  page,
+}) => {
+  await waitForListener();
+  const sources = await seedSources(
+    versions.map((version) => ({ label: `remount-v${version}`, visibility: "PUBLIC" as const }))
+  );
+  await watchSnippetAnswers(page.context());
+  for (const [index, source] of sources.entries()) {
+    const version = versions[index];
+    if (version === undefined) throw new Error("one version per source");
+    await test.step(`a read held across a targeted invalidation through /api/v${version}`, async () => {
+      const project = await projectNaming(source.repo, "alice");
+      const warm = linkOf(source);
+      const held = `https://github.com/${source.repo}/blob/${source.commit}/${source.paths[0]}#L13-L15`;
+      const figureOf = (scope: Locator, href: string) =>
+        scope.locator(`figure[data-github-snippet]:has(figcaption a[href="${href}"])`);
+      const line13 = linesOf(13, 13)[0] ?? "";
+      // The page's first read of `held` is answered by Dispatch at once and held in the page's
+      // network, its lines replaced with marked ones, so that the answer is one the page could
+      // only have drawn or kept from that read. Every other read reaches Dispatch.
+      const marked = ["held 13", "held 14", "held 15"];
+      const fetched = Promise.withResolvers<unknown>();
+      const gate = Promise.withResolvers<void>();
+      let first = true;
+      const sourceRoute = (url: URL) =>
+        url.pathname.endsWith(`/repositories/${source.repo}/snippet`);
+      const hold = async (route: Route) => {
+        const response = await answerThrough(route, version);
+        if (!first || new URL(route.request().url()).searchParams.get("from") !== "13") {
+          await route.fulfill({ response });
+          return;
+        }
+        first = false;
+        const answer = (await response.json()) as { snippet: { lines: string[] } | null };
+        fetched.resolve(answer);
+        await gate.promise;
+        const body = JSON.stringify({
+          ...answer,
+          snippet: answer.snippet && { ...answer.snippet, lines: marked },
+        });
+        await route.fulfill({ body, response });
+      };
+      await page.route(sourceRoute, hold);
+      const asked = snippetRequests(page, source.repo);
+      const readsOf = (from: number) =>
+        asked.filter((query) => new URLSearchParams(query).get("from") === String(from)).length;
+      try {
+        const drawn = await drawLinks(page, project, [warm, held], 1);
+        expect(await fetched.promise, "the held answer, made before the invalidation").toEqual(
+          expect.objectContaining({ snippet: expect.objectContaining({ lines: linesOf(13, 15) }) })
+        );
+        await page.evaluate((words) => {
+          const slot = window as unknown as { __markedDrawn?: boolean };
+          slot.__markedDrawn = false;
+          new MutationObserver(() => {
+            for (const figure of document.querySelectorAll("figure[data-github-snippet]"))
+              if (figure.textContent?.includes(words)) slot.__markedDrawn = true;
+          }).observe(document, { characterData: true, childList: true, subtree: true });
+        }, marked[0] ?? "");
+
+        // A publicized delivery ends the repository's authority while GitHub still answers PUBLIC:
+        // the page hears a targeted invalidation, which withdraws the warm link's figure.
+        const generation = await githubAuthority({ kind: "generation", repository: source.repo });
+        await deliverAndApply("repository", eventFor(source, "publicized"));
+        expect(
+          BigInt(await githubAuthority({ kind: "generation", repository: source.repo })),
+          "the repository's invalidation generation after the event"
+        ).toBeGreaterThan(BigInt(generation));
+        await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
+        expect(
+          [readsOf(10), readsOf(13)],
+          "reads of the two drawn links before a new mount"
+        ).toEqual([1, 1]);
+
+        // A new mount of the same links, while the read begun before the invalidation is still out,
+        // reads again and draws GitHub's current answer.
+        const card = await redrawComment(page, drawn);
+        await expect(figureOf(card, held), "the link mounted after the invalidation").toHaveCount(
+          1
+        );
+        await expect(figureOf(card, held)).toContainText(line13);
+        await expect(figureOf(card, warm)).toHaveCount(1);
+        expect([readsOf(10), readsOf(13)], "reads once the links mounted again").toEqual([2, 2]);
+
+        // The held answer arrives late: it neither clears nor replaces the new mount's lines, and
+        // a third mount draws those lines from what the page kept, with no read.
+        gate.resolve();
+        await snippetAnswersHandled(page);
+        await expect(figureOf(card, held)).toContainText(line13);
+        const again = await redrawComment(page, drawn);
+        await expect(figureOf(again, held)).toContainText(line13);
+        await expect(figureOf(again, warm)).toHaveCount(1);
+        expect([readsOf(10), readsOf(13)], "reads after the late answer and a third mount").toEqual(
+          [2, 2]
+        );
+        expect(
+          await page.evaluate(
+            () => (window as unknown as { __markedDrawn?: boolean }).__markedDrawn
+          ),
+          "a figure of the held answer's lines at any moment"
+        ).toBe(false);
+      } finally {
+        gate.resolve();
+        await page.unroute(sourceRoute, hold);
+      }
+      await expectForwardedThrough(source.repo, version, asked.length);
+    });
   }
 });
 
