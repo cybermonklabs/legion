@@ -19,7 +19,7 @@ var _ = declareRoute(routeDecl{
 		"catalogue. This includes an unknown route, a route not classed as a write, an unbound path " +
 		"placeholder, or a relation outside both edge families. The catalogue test reports writes that no " +
 		"action performs. Such writes do not stop the server from mounting the catalogue. The excluded tools' " +
-		"writes and the document header's review route are intentionally absent.",
+		"writes, dispatch_api aside, and the document header's review route are intentionally absent.",
 	Handler:   (*server).getGoingCatalogue,
 	Successor: successorIs(http.MethodGet, "/going-actions"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},

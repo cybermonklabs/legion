@@ -129,7 +129,10 @@ def serve(root, binary):
         tool_dir.mkdir()
         for name, target in tools.items():
             (tool_dir / name).symlink_to(target)
-        env = {"PATH": str(tool_dir) + os.pathsep + own["PATH"], **values,
+        # The driver's legion.yaml sets state_dir to <case>/state, and a tmux daemon refuses to start
+        # unless its launcher directory, <state_dir>/bin, leads its PATH (tmux.CheckLauncherFirst).
+        launcher = case / "state" / "bin"
+        env = {"PATH": os.pathsep.join([str(launcher), str(tool_dir), own["PATH"]]), **values,
                "LEGION_GH_PATH": tools["gh"]}
         helper = case / "held-port.py"
         argv = [sys.executable, str(helper), "exec", "--from", str(case / "daemon.sock"),
