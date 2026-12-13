@@ -105,14 +105,22 @@ func askRowWrittenStep() storeStep {
 	}
 }
 
-// runOwnerLockStep is ownerLockStep for the issue the run draws, whose key is known once the run
-// is readied: the lock is named when the step is held.
-func runOwnerLockStep(issue *string) storeStep {
+// runOwnerLockStep is ownerLockStep for the issues the run draws, whose keys are known once the run
+// is readied: the locks are named when the step is held. Several issues are one step, held by one
+// store.LockOwners call, because a writer of several owners takes them all in that one sorted
+// statement before anything else.
+func runOwnerLockStep(issues ...*string) storeStep {
 	return storeStep{
 		name: "the owner lock", order: ownerStep,
-		hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun) {
+		hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 			t.Helper()
-			ownerLockStep(store.IssueOwner(*issue)).hold(t, ctx, holder, run)
+			owners := make([]store.Owner, 0, len(issues))
+			for _, issue := range issues {
+				owners = append(owners, store.IssueOwner(*issue))
+			}
+			if err := store.LockOwners(ctx, holder, owners...); err != nil {
+				t.Fatalf("hold the owner locks of %v: %v", owners, err)
+			}
 		},
 		at: store.OwnerLockStatement,
 	}
@@ -446,7 +454,7 @@ func TestHiddenDocumentAskRepairTakesTheStoreLockOrder(t *testing.T) {
 	writer := storeWriter{
 		name: "repairHiddenDocumentAsks deleting", projectKeyShare: true,
 		steps: []storeStep{
-			runOwnerLockStep(&issue), runOwnerLockStep(&hidden),
+			runOwnerLockStep(&issue, &hidden),
 			runDocumentRoomLockStep(&document), askRowWrittenStep(), eventAppendStep(),
 			plainTupleAppendStep(), runArtifactRowStep("the document's deleted mark", deletedMarkStatement, &document),
 		},
