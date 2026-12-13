@@ -33,8 +33,8 @@ export function boundRoute(
  * result's details, and prints the answer as it came, as `dispatch api` does: an answer that names
  * none, from an older server or a route that stores nothing, adds nothing. AskGate reviews no such
  * command, so in a session whose AskGate reviews Dispatch writes, a route but GET is refused before
- * anything is sent, as `dispatch api` refuses one there (`gatedWriteRefusal`): no such command
- * writes what `dispatch api` may not.
+ * anything is sent (`gatedWriteRefusal`). `dispatch api` sends any method there; this gate covers
+ * only commands whose specs bind routes.
  */
 export async function callBoundRoute(
   context: Pick<CommandContext, "client" | "args" | "actor" | "input">,

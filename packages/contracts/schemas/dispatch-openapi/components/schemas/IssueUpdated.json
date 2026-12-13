@@ -104,6 +104,9 @@
         "null"
       ]
     },
+    "needs_change": {
+      "$ref": "#/components/schemas/IssueNeedsChange"
+    },
     "number": {
       "type": "integer"
     },

@@ -700,7 +700,7 @@ would have to carry the same line or miss.
 
 ## Why a lookup's save takes the lookup's key
 
-go-envoy-infra, elan and the four Dispatch builds are looked up first (`lookup-only`, and no
+go-envoy-infra, elan and the five Dispatch builds are looked up first (`lookup-only`, and no
 `restore-keys`: the question is whether that exact key exists, and the answer downloads nothing),
 and only a miss runs the build and saves what it left. Each of their keys carries a hash of the
 files that choose what the entry holds, and a run that finds its key builds nothing. Each save takes
@@ -866,6 +866,13 @@ each push to main and again once release-envoy-listener.yaml has tagged a releas
 .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths), so the release that
 pull requests and merge groups resolve after the tag is filled within minutes of it. The
 dispatch-builds job runs on ubuntu-24.04, the runner dispatch-two-builds runs on.
+
+The job resolves the previous build's commit with the same step as dispatch-two-builds, so its key names the commit that job restores.
+It reads the first-rollout, going-runs, base and keyed-write rollback commits from dispatch-two-builds' pins; that job's resolve steps also check that the first-rollout and going-runs releases' tags name their pins.
+The keyed-write rollback build uses the previous-build cache family and path, because the cache version includes the path, so the restore and save keys match dispatch-two-builds' rollback restore.
+After a miss saves it, the job moves that directory aside so the previous build's own restore and build start from an empty path.
+One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
+At most five builds miss in one run.
 
 ## What dispatch-builds-superseded deletes
 

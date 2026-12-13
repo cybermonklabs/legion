@@ -380,12 +380,43 @@ var goingWriteTools = map[string]goingWriteTool{
 		Routes: []goingToolRoute{{
 			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
 			Path:       map[string]string{"key": "issue"},
-			Relations:  []string{"child_of", "blocked_by", "affects"},
+			Relations:  []string{"child_of", "affects"},
 			Translate:  goingTranslateIssueUpdate,
 			UndoRoutes: []string{goingIssuePatchRoute},
 		}},
 		Observe: goingObserver.issueUpdated, Undo: goingUndoWriteBack,
 		Class: goingClassField, Event: "issue.updated", Proposed: true,
+	},
+	// A blocker add or remove changes only the links it names, under the issue route's own locks
+	// (needs_add, needs_remove), so another writer's link made meanwhile stays. Its undo writes the
+	// issue's whole blocked-by list it found back while the issue still holds the list it left.
+	//
+	// Neither is an action of the answer run's decision (Proposed): going/decision_models.json
+	// measured the decision model on neither, and bakeoff/cases.json asks for neither, which
+	// TestTheCaseSetCoversTheCatalogue holds every proposed action to. The decision's choice names
+	// the line on top alone (goingLineOnTopOf). The run's agent finds both with find_tools, and its
+	// plan takes a row of either (AgentListener.planCall).
+	"dispatch_issue_blocker_add": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
+			Path:       map[string]string{"key": "issue"},
+			Relations:  []string{"blocked_by"},
+			Translate:  goingTranslateBlockers(goingNeedsAdd),
+			UndoRoutes: []string{goingIssuePatchRoute},
+		}},
+		Observe: goingObserver.blockersChanged, Undo: goingUndoWriteBack,
+		Class: goingClassField, Event: "issue.updated",
+	},
+	"dispatch_issue_blocker_remove": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
+			Path:       map[string]string{"key": "issue"},
+			Relations:  []string{"blocked_by"},
+			Translate:  goingTranslateBlockers(goingNeedsRemove),
+			UndoRoutes: []string{goingIssuePatchRoute},
+		}},
+		Observe: goingObserver.blockersChanged, Undo: goingUndoWriteBack,
+		Class: goingClassField, Event: "issue.updated",
 	},
 	// A release is undone by taking the claim back only where the caller held it before, and a
 	// claim by releasing it.

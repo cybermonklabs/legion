@@ -1,13 +1,13 @@
 // packages/envoy-client/src/__tests__/dispatch-api-routes.test.ts
 //
 // The one guard of the table of write routes (`WRITE_ROUTES`, src/dispatch-commands/api.ts), from
-// which `dispatch api`'s AskGate refusal and `dispatch proxy`'s 405 name the `dispatch` command that
-// makes a write. It drives every method of DispatchClient through a recording fetch and holds the
-// table to the writes they send: each write route has a row, and each row is a route some method
-// sends. A write of a command whose spec binds its routes has no row, and no row names such a
-// spec's command: a gated session is refused that command's writes as it is refused `dispatch
-// api`'s. A write method added to DispatchClient later fails here until its route has a row, or it
-// joins the methods no `dispatch` command calls, below, with its reason.
+// which `dispatch proxy`'s 405 names the `dispatch` command that makes a write. It drives every
+// method of DispatchClient through a recording fetch and holds the table to the writes they send:
+// each write route has a row, and each row is a route some method sends. A write of a command
+// whose spec binds its routes has no row, and no row names such a spec's command: a gated session
+// is refused that command's writes. A write method added to DispatchClient later fails here until
+// its route has a row, or it joins the methods no `dispatch` command calls, below, with its
+// reason.
 
 import { expect, test } from "bun:test";
 import {
@@ -31,7 +31,7 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   nameArtifactVersion: "no caller outside DispatchClient's own tests",
   callRoute:
-    "the writes of the commands whose specs bind their routes, which a gated session is refused as it is refused dispatch api's (src/dispatch-commands/route-tools.ts)",
+    "the writes of the commands whose specs bind their routes, which a gated session is refused (src/dispatch-commands/route-tools.ts)",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
 

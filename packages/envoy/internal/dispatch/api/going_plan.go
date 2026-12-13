@@ -667,18 +667,19 @@ func goingNewIssueRef(value any) (change int, named bool) {
 // goingNewIssueArguments is each argument, by write tool, that may name as "$N" the issue an
 // earlier create of the same plan makes (goingNewIssueRef): the arguments whose tool spec
 // (internal/contracts/dispatch_tools_generated.go) takes an issue key there as a value the change
-// writes - a new issue's parent and the issues it is blocked by, and an update's parent, the
-// issues it is blocked by and the issues it moves before and after on its project's board. Every
-// other issue key a write tool's spec takes (`issue`) names the item the change acts on or the
-// issue that holds it, which the plan reads before anything runs, or narrows the Inbox threads a
-// mark or a dismissal takes. "$N" is read in these arguments alone, where the server puts the new
-// issue's key in its place when the change runs (AgentListener.resolveNewIssues); every other
-// argument is text and is sent as written, however it reads. The agent's tools
-// (going/agent/tools.go newIssueArguments) and the plan's page (plan-rows.ts NEW_ISSUE_ARGUMENTS)
-// name the same arguments.
+// writes - a new issue's parent and the issues it is blocked by, an update's parent and the issues
+// it moves before and after on its project's board, and the issues a blocker add makes an issue
+// wait on. A blocker remove takes none, so its keys are sent as written. Every other issue key a
+// write tool's spec takes (`issue`) names the item the change acts on or the issue that holds it,
+// which the plan reads before anything runs, or narrows the Inbox threads a mark or a dismissal
+// takes. "$N" is read in these arguments alone, where the server puts the new issue's key in its
+// place when the change runs (AgentListener.resolveNewIssues); every other argument is text and is
+// sent as written, however it reads. The agent's tools (going/agent/tools.go newIssueArguments)
+// and the plan's page (plan-rows.ts NEW_ISSUE_ARGUMENTS) name the same arguments.
 var goingNewIssueArguments = map[string][]string{
-	goingIssueCreateTool:    {"parent", "blocked_by"},
-	"dispatch_issue_update": {"parent", "blocked_by", "before", "after"},
+	goingIssueCreateTool:         {"parent", "blocked_by"},
+	"dispatch_issue_update":      {"parent", "before", "after"},
+	"dispatch_issue_blocker_add": {"blocked_by"},
 }
 
 // goingArgumentItems is what of an argument's value may name a new issue (goingNewIssueRef): the
