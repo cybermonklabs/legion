@@ -1,0 +1,7 @@
+# The test is declared in //bazel/postgres:server_test, not in this package.
+# gazelle:exclude server_test.go
+
+exports_files(
+    ["server_test.go"],
+    visibility = ["//bazel/postgres:__pkg__"],
+)
