@@ -8,6 +8,7 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"iter"
 	"maps"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type projectSourceFacts struct {
@@ -515,20 +517,38 @@ var copyReaderReasons = map[string]string{
 	"internal/dispatch/refs/closure.go Closure":                   "R3's owner split of the closure, with the base branch while the viewer set is null",
 }
 
-// These alias-only builders return expressions, not whole-row aliases. Evaluate the real
-// helper on the alias the AST supplies; the ordinary source scanner deliberately renders
-// an unknown call from its argument literals, which would fabricate a bare `a` here.
+// Evaluate the real helpers rather than treating their alias arguments as SQL row values.
 func requestSQLConstants(t *testing.T, graph *lockGraph) map[string]string {
 	t.Helper()
 	builders := map[string]func(string) string{
-		"asks.NodeStateOf": asks.NodeStateOf,
-		"api.askOpenOf":    askOpenOf,
+		"asks.NodeStateOf":      asks.NodeStateOf,
+		"asks.NodeAnswerColumn": asks.NodeAnswerColumn,
+		"asks.NodeAnswerTextOf": asks.NodeAnswerTextOf,
+		"store.CastableUUID":    store.CastableUUID,
+		"api.askOpenOf":         askOpenOf,
 	}
-	seeds := map[string]string{}
+	// These are the executable alternatives selected by readPriorities, including every
+	// fast-path inherited read; expanding only their literals loses predicates and joins.
+	seeds := map[string]string{
+		"api.priorityReadWalkQuery":        priorityReadWalkQuery,
+		"api.prioritySummaryWalkQuery":     prioritySummaryWalkQuery,
+		"api.priorityReadIssuesQuery":      priorityReadIssuesQuery,
+		"api.prioritySummaryIssuesQuery":   prioritySummaryIssuesQuery,
+		"api.priorityReadQuery":            priorityReadQuery,
+		"api.prioritySummaryQuery":         prioritySummaryQuery,
+		"api.priorityReadProjectsQuery":    priorityReadProjectsQuery,
+		"api.prioritySummaryProjectsQuery": prioritySummaryProjectsQuery,
+	}
 	for _, source := range graph.sources {
 		ast.Inspect(source.File, func(node ast.Node) bool {
 			call, ok := node.(*ast.CallExpr)
 			if !ok || len(call.Args) != 1 {
+				return true
+			}
+			if calledFunctionName(graph, call) == "strconv.Itoa" {
+				if value := graph.info.Types[call.Args[0]].Value; value != nil && value.Kind() == constant.Int {
+					seeds[sourcetest.CallKey(source.File.Name.Name, call)] = value.ExactString()
+				}
 				return true
 			}
 			build := builders[calledFunctionName(graph, call)]
@@ -567,21 +587,29 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 			class[table] = true
 		}
 	}
+	columns := map[string]map[string]bool{}
+	for table, fields := range i.base.columns {
+		columns[table] = map[string]bool{}
+		for field := range fields {
+			columns[table][field] = true
+		}
+	}
 	judge := func(s sourcetest.Statement) []string {
-		p, err := sourcetest.CopyReads(s.SQL, class, false)
+		p, err := sourcetest.CopyReads(s.SQL, class, columns, false)
 		if err != nil {
 			return []string{s.Site() + ": cannot parse candidate copy read: " + err.Error()}
 		}
 		return p
 	}
-	for _, name := range []string{"readsWholeOwed", "readsUnlistedCopy", "readsMemberProjects", "leaveHeadsUnread", "queueSessionProject", "returningWhole", "returnsJSONPayload", "filtersOnInherited", "ordersOnInherited", "passesWholeToFunction", "returnsNestedWhole", "returnsRowJSONField", "readsUnqualifiedInherited", "populatedRecordWhole"} {
+	for _, name := range []string{"readsWholeOwed", "readsUnlistedCopy", "readsMemberProjects", "leaveHeadsUnread", "queueSessionProject", "returningWhole", "returnsJSONPayload", "filtersOnInherited", "ordersOnInherited", "passesWholeToFunction", "returnsNestedWhole", "returnsRowJSONField", "readsUnqualifiedInherited", "populatedRecordWhole", "countFiltersOnInherited", "countOrdersOnInherited"} {
 		projectControl(t, name, judge)
 	}
-	for _, name := range []string{"returnsNamedBase", "extractsBaseJSON", "outputsNullCopyAlias", "returningNamed", "derivedInheritedIsBase", "unnestBesideMembers", "populatedRecordNamedBase"} {
+	for _, name := range []string{"returnsNamedBase", "extractsBaseJSON", "outputsNullCopyAlias", "returningNamed", "derivedInheritedIsBase", "unnestBesideMembers", "populatedRecordNamedBase", "countsWithoutCopying", "projectsSameNamedColumn"} {
 		projectPassingControl(t, name, judge)
 	}
 	g := copyLockGraph(t)
 	constants := requestSQLConstants(t, g)
+	builders := sourcetest.StringBuilders(g.sources)
 	reached := projectRequestFunctions(t, g)
 	checked := 0
 	for fn := range reached {
@@ -590,24 +618,24 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 			path, _ = filepath.Rel(g.root, fn.source.Path)
 			path = filepath.ToSlash(path)
 		}
-		// A literal has the same declared function as the SQL inventory.
 		name := declaringFunction(fn)
 		parts := strings.Split(name, ".")
 		name = parts[len(parts)-1]
 		if copyReaderReasons[path+" "+name] != "" || strings.Contains(path, "/graphcensus/") || fn.pkg == "asof" {
 			continue
 		}
-		for _, sql := range sourcetest.SQLStatementsIn(fn.body, fn.pkg, constants) {
-			if !sourcetest.SQLStart.MatchString(strings.TrimSpace(sql)) {
+		for _, candidate := range sourcetest.SQLCandidatesIn(fn.body, fn.pkg, constants, builders) {
+			sql := candidate.SQL
+			if candidate.Err != nil {
+				t.Errorf("%s %s: cannot assemble candidate copy read: %v: %s", path, name, candidate.Err, sql)
 				continue
 			}
 			if !sourcetest.NamesColumn(sql) && !strings.Contains(sql, "*") && !strings.Contains(sql, "to_json") && !strings.Contains(sql, "row_to_json") {
 				continue
 			}
-			inherited := false
-			p, err := sourcetest.CopyReads(sql, class, inherited)
-			if err != nil { // A builder fragment is checked at its assembled caller; direct copy references never disappear behind it.
-				if explicitCopyColumn.MatchString(sql) || explicitMemberInherited(sql) {
+			p, err := sourcetest.CopyReads(sql, class, columns, false)
+			if err != nil {
+				if sourcetest.NamesColumn(sql) {
 					t.Errorf("%s %s: cannot parse candidate copy read: %v: %s", path, name, err, sql)
 				}
 				continue
@@ -617,7 +645,7 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 				t.Errorf("%s %s: %s: %s", path, name, problem, sql)
 			}
 			if bound, err := asof.Bind(sql, asof.CutAt(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))); err == nil && bound != sql {
-				p, err := sourcetest.CopyReads(bound, class, inherited)
+				p, err := sourcetest.CopyReads(bound, class, columns, false)
 				if err != nil {
 					t.Errorf("%s %s bound at a cut: %v", path, name, err)
 				}
@@ -645,7 +673,7 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 			t.Errorf("shadow %s was not bound: %v", table, err)
 			continue
 		}
-		problems, err := sourcetest.CopyReads(bound, class, false)
+		problems, err := sourcetest.CopyReads(bound, class, columns, false)
 		if err != nil {
 			t.Errorf("shadow %s: %v", table, err)
 		}
@@ -665,19 +693,6 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 }
 
 var explicitCopyColumn = regexp.MustCompile(`(?i)\b(?:rule_project|target_rule_project|from_rule_project|to_rule_project|rule_projects)\b`)
-
-func explicitMemberInherited(sql string) bool {
-	for _, table := range regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:public\.)?priority_members(?:\s+(?:as\s+)?([a-z_][a-z0-9_]*))?`).FindAllStringSubmatch(sql, -1) {
-		alias := table[1]
-		if alias == "" {
-			alias = "priority_members"
-		}
-		if regexp.MustCompile(`\b` + regexp.QuoteMeta(alias) + `\.inherited\b`).MatchString(sql) {
-			return true
-		}
-	}
-	return false
-}
 
 var requestSQLFileReasons = map[string]string{
 	"internal/dispatch/deliveryaudit/comments.sql": "operator-run psql audit, not reachable from a request handler",

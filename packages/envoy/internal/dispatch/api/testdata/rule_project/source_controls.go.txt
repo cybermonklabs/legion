@@ -67,3 +67,7 @@ func derivedInheritedIsBase() { _ = `select summary.inherited from (select array
 func unnestBesideMembers() { _ = `insert into priority_tuples (from_kind, from_id) select * from unnest($1::text[], $2::text[])` }
 func populatedRecordWhole() { _ = `select row_to_json(jsonb_populate_record(null::priority_members, '{}'::jsonb))` }
 func populatedRecordNamedBase() { _ = `select (jsonb_populate_record(null::priority_members, '{}'::jsonb)).issue_key` }
+func countsWithoutCopying() { _ = `select m.issue_key, count(*) over () from priority_members m` }
+func projectsSameNamedColumn() { _ = `select id, definitions, count(*) over () from definitions` }
+func countFiltersOnInherited() { _ = `select count(*) filter (where m.inherited) from priority_members m` }
+func countOrdersOnInherited() { _ = `select count(*) over (order by m.inherited) from priority_members m` }

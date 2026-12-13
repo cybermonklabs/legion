@@ -26,6 +26,7 @@ type rowValue struct {
 }
 type copyReader struct {
 	class     map[string]bool
+	columns   map[string]map[string]bool
 	problems  []string
 	inherited bool
 }
@@ -98,7 +99,15 @@ func (r *copyReader) expression(n *pg.Node, scope rowScope, ctes rowScope) rowVa
 		if len(names) > 1 {
 			return r.field(scope[names[len(names)-2]], last)
 		}
-		if alias, ok := scope[last]; ok {
+		column := false
+		for _, relation := range scope {
+			if _, known := relation.fields[last]; known {
+				column = true
+				break
+			}
+		}
+		// PostgreSQL resolves a column before the same-named whole-row relation reference.
+		if alias, ok := scope[last]; ok && !column {
 			return alias
 		}
 		// An unqualified column names one FROM item's field; keep that field's shape (whole
@@ -153,6 +162,9 @@ func (r *copyReader) expression(n *pg.Node, scope rowScope, ctes rowScope) rowVa
 				v.whole = v.whole || containsWholeRow(a)
 			}
 		}
+		clauses := r.expressionFields(f.ProtoReflect(), scope, ctes, "args")
+		r.sink(clauses, "function clause")
+		v.whole = v.whole || containsWholeRow(clauses)
 		return v
 	case n.GetAIndirection() != nil:
 		a := n.GetAIndirection()
@@ -191,9 +203,11 @@ func (r *copyReader) expression(n *pg.Node, scope rowScope, ctes rowScope) rowVa
 		}
 		return v
 	}
-	// Casts, boolean expressions, CASE arms and containers retain a whole-row operand.
+	return r.expressionFields(n.ProtoReflect(), scope, ctes, "")
+}
+
+func (r *copyReader) expressionFields(message protoreflect.Message, scope, ctes rowScope, skip protoreflect.Name) rowValue {
 	v := rowValue{}
-	// Node's oneof wraps its concrete expression; visit only its immediate Node descendants.
 	var descend func(protoreflect.Message)
 	descend = func(m protoreflect.Message) {
 		if node, ok := m.Interface().(*pg.Node); ok {
@@ -215,14 +229,32 @@ func (r *copyReader) expression(n *pg.Node, scope rowScope, ctes rowScope) rowVa
 			return true
 		})
 	}
-	n.ProtoReflect().Range(func(f protoreflect.FieldDescriptor, x protoreflect.Value) bool {
-		if f.Kind() == protoreflect.MessageKind {
-			descend(x.Message())
+	message.Range(func(f protoreflect.FieldDescriptor, x protoreflect.Value) bool {
+		if f.Name() != skip && f.Kind() == protoreflect.MessageKind {
+			if f.IsList() {
+				list := x.List()
+				for index := range list.Len() {
+					descend(list.Get(index).Message())
+				}
+			} else {
+				descend(x.Message())
+			}
 		}
 		return true
 	})
 	return v
 }
+func (r *copyReader) table(name string) rowValue {
+	value := rowValue{whole: r.class[name], member: name == "priority_members"}
+	if columns, known := r.columns[name]; known {
+		value.fields = make(map[string]rowValue, len(columns))
+		for column := range columns {
+			value.fields[column] = rowValue{}
+		}
+	}
+	return value
+}
+
 func (r *copyReader) relation(n *pg.Node, scope, ctes rowScope) {
 	if n == nil {
 		return
@@ -232,7 +264,7 @@ func (r *copyReader) relation(n *pg.Node, scope, ctes rowScope) {
 		table := n.GetRangeVar()
 		v, ok := ctes[table.GetRelname()]
 		if !ok {
-			v = rowValue{whole: r.class[table.GetRelname()], member: table.GetRelname() == "priority_members"}
+			v = r.table(table.GetRelname())
 		}
 		name := table.GetRelname()
 		if table.GetAlias() != nil {
@@ -339,7 +371,7 @@ func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
 		if target.GetAlias() != nil {
 			name = target.GetAlias().GetAliasname()
 		}
-		scope[name] = rowValue{whole: r.class[target.GetRelname()], member: target.GetRelname() == "priority_members"}
+		scope[name] = r.table(target.GetRelname())
 		scope[localRows] = scope[name]
 	}
 	out := rowValue{fields: map[string]rowValue{}}
@@ -393,6 +425,9 @@ func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
 		for _, distinct := range q.GetDistinctClause() {
 			r.sink(r.expression(distinct, scope, ctes), "distinct")
 		}
+		for _, window := range q.GetWindowClause() {
+			r.sink(r.expression(window, scope, ctes), "window")
+		}
 		r.sink(r.expression(q.GetLimitCount(), scope, ctes), "limit")
 		r.sink(r.expression(q.GetLimitOffset(), scope, ctes), "offset")
 	} else {
@@ -440,12 +475,12 @@ func (r *copyReader) query(n *pg.Node, outer, known rowScope) rowValue {
 
 // CopyReads fails a copy-column reference, not an output alias, and follows whole rows to
 // every sink. The outer list may extract named base fields from an inner whole-row value.
-func CopyReads(sql string, class map[string]bool, allowInherited bool) ([]string, error) {
+func CopyReads(sql string, class map[string]bool, columns map[string]map[string]bool, allowInherited bool) ([]string, error) {
 	tree, err := ParseSQL(sql)
 	if err != nil {
 		return nil, err
 	}
-	r := copyReader{class: class, inherited: allowInherited}
+	r := copyReader{class: class, columns: columns, inherited: allowInherited}
 	WalkSQL(tree.ProtoReflect(), func(message protoreflect.Message) {
 		if column, ok := message.Interface().(*pg.ColumnRef); ok {
 			fields := columnNames(column)

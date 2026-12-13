@@ -31,8 +31,10 @@ go_library(
 go_test(
     name = "sourcetest_test",
     srcs = [
+        "copies_test.go",
         "routes_test.go",
         "rule_project_migrations_test.go",
+        "source_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":sourcetest"],

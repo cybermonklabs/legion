@@ -3,6 +3,7 @@
 package sourcetest
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -356,4 +357,178 @@ func literalsWithin(expression ast.Expr) string {
 		return true
 	})
 	return strings.Join(parts, " ")
+}
+
+type StringBuilder struct {
+	body       *ast.BlockStmt
+	pkg        string
+	parameters []string
+	value      ast.Expr
+}
+
+// StringBuilders keeps only direct string returns: their parameters must be bound at the
+// callsite, never erased to turn a template into a purported executable statement.
+func StringBuilders(sources []Source) map[string]StringBuilder {
+	builders := map[string]StringBuilder{}
+	ambiguous := map[string]bool{}
+	for _, source := range sources {
+		for _, declared := range source.File.Decls {
+			fn, ok := declared.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Body == nil || len(fn.Body.List) != 1 || fn.Type.Results == nil || len(fn.Type.Results.List) != 1 {
+				continue
+			}
+			result, ok := fn.Type.Results.List[0].Type.(*ast.Ident)
+			if !ok || result.Name != "string" {
+				continue
+			}
+			returned, ok := fn.Body.List[0].(*ast.ReturnStmt)
+			if !ok || len(returned.Results) != 1 {
+				continue
+			}
+			builder := StringBuilder{body: fn.Body, pkg: source.File.Name.Name, value: returned.Results[0]}
+			stringsOnly := true
+			for _, parameter := range fn.Type.Params.List {
+				kind, ok := parameter.Type.(*ast.Ident)
+				if !ok || kind.Name != "string" {
+					stringsOnly = false
+					break
+				}
+				for _, name := range parameter.Names {
+					builder.parameters = append(builder.parameters, name.Name)
+				}
+			}
+			if !stringsOnly {
+				continue
+			}
+			key := builder.pkg + "." + fn.Name.Name
+			if _, exists := builders[key]; exists {
+				ambiguous[key] = true
+			}
+			if !ambiguous[key] {
+				builders[key] = builder
+			} else {
+				delete(builders, key)
+			}
+		}
+	}
+	return builders
+}
+
+func stringBuilderKey(expression ast.Expr, pkg string) string {
+	switch expression := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		return pkg + "." + expression.Name
+	case *ast.SelectorExpr:
+		if qualifier, ok := expression.X.(*ast.Ident); ok {
+			return qualifier.Name + "." + expression.Sel.Name
+		}
+	}
+	return ""
+}
+
+// StringText retains an unresolved operand as an error even when its surrounding SQL parses.
+// LiteralText's loose word inventory cannot establish an executable candidate's row semantics.
+func StringText(expression ast.Expr, pkg string, constants map[string]string, builders map[string]StringBuilder) (string, error) {
+	active := map[string]bool{}
+	var expand func(ast.Expr, string, map[string]string) (string, error)
+	expand = func(expression ast.Expr, pkg string, parameters map[string]string) (string, error) {
+		expression = ast.Unparen(expression)
+		switch node := expression.(type) {
+		case *ast.BasicLit, *ast.SelectorExpr:
+			if text, known := LiteralText(expression, pkg, constants); known {
+				return text, nil
+			}
+		case *ast.Ident:
+			if text, known := parameters[node.Name]; known {
+				return text, nil
+			}
+			if text, known := constants[pkg+"."+node.Name]; known {
+				return text, nil
+			}
+		case *ast.BinaryExpr:
+			if node.Op == token.ADD {
+				left, leftErr := expand(node.X, pkg, parameters)
+				right, rightErr := expand(node.Y, pkg, parameters)
+				return left + right, errors.Join(leftErr, rightErr)
+			}
+		case *ast.CallExpr:
+			if text, known := constants[CallKey(pkg, node)]; known {
+				return text, nil
+			}
+			key := stringBuilderKey(node.Fun, pkg)
+			if builder, known := builders[key]; known && len(node.Args) == len(builder.parameters) && !active[key] {
+				bound := map[string]string{}
+				var argumentErr error
+				for index, argument := range node.Args {
+					text, err := expand(argument, pkg, parameters)
+					bound[builder.parameters[index]] = text
+					argumentErr = errors.Join(argumentErr, err)
+				}
+				active[key] = true
+				text, err := expand(builder.value, builder.pkg, bound)
+				delete(active, key)
+				return text, errors.Join(argumentErr, err)
+			}
+		}
+		return literalsWithin(expression), fmt.Errorf("unresolved string expression %s", types.ExprString(expression))
+	}
+	return expand(expression, pkg, nil)
+}
+
+type SQLCandidate struct {
+	SQL string
+	Err error
+}
+
+// SQLCandidatesIn visits this function's own expressions. A closure has its own execution
+// context, and a builder's return has SQL semantics only after its caller supplies the arguments.
+func SQLCandidatesIn(node ast.Node, pkg string, constants map[string]string, builders map[string]StringBuilder) []SQLCandidate {
+	for _, builder := range builders {
+		if node == builder.body && len(builder.parameters) > 0 {
+			return nil
+		}
+	}
+	var candidates []SQLCandidate
+	ast.Inspect(node, func(node ast.Node) bool {
+		if _, closure := node.(*ast.FuncLit); closure {
+			return false
+		}
+		expression, ok := node.(ast.Expr)
+		if !ok {
+			return true
+		}
+		if call, ok := expression.(*ast.CallExpr); ok {
+			_, supplied := constants[CallKey(pkg, call)]
+			_, builder := builders[stringBuilderKey(call.Fun, pkg)]
+			if !supplied && !builder {
+				return true
+			}
+		}
+		text, known := LiteralText(expression, pkg, constants)
+		templated := false
+		ast.Inspect(expression, func(node ast.Node) bool {
+			if _, closure := node.(*ast.FuncLit); closure {
+				return false
+			}
+			if call, ok := node.(*ast.CallExpr); ok {
+				if _, builder := builders[stringBuilderKey(call.Fun, pkg)]; builder {
+					templated = true
+				}
+			}
+			return !templated
+		})
+		var err error
+		if templated {
+			text, err = StringText(expression, pkg, constants, builders)
+		} else if !known {
+			return true
+		}
+		text = SQLWhitespace.ReplaceAllString(strings.ToLower(text), " ")
+		if !SQLStart.MatchString(text) {
+			return err != nil
+		}
+		candidates = append(candidates, SQLCandidate{SQL: text, Err: err})
+		return false
+	})
+	return candidates
 }
