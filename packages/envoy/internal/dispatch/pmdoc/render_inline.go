@@ -329,6 +329,9 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool) mathAttentionPlan {
 	for index, node := range nodes {
 		if len(node.Marks) > 0 {
 			marks[index] = writtenMarks(node, escapePipes, true)
+			if index > 0 {
+				marks[index] = continuingMarks(marks[index-1], marks[index])
+			}
 		}
 	}
 	written := make([]mathEdges, len(nodes))
@@ -1076,7 +1079,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			var common int
 			var flankFirst bool
 			for {
-				next, following = r.orderMarks(active, r.spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
+				next, following = r.orderMarks(active, r.spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling, context.formulaAttention)
 				if spelling.order == marksAsWritten && context.mathMarkers != nil {
 					// Both lists are the writer's own copies (spelledMarks), and every later
 					// analysis of the run's delimiters reads them, so each written span's opener,

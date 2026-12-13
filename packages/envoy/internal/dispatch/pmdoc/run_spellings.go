@@ -98,9 +98,10 @@ import (
 // splits the link at its edges into links of the same destination and title, and last empty links
 // around each strong, emphasis and strikethrough delimiter outside link labels, separating it from
 // adjacent syntax and from whitespace inside its span. The plan's search and the base's try only
-// spellings that write no flanking reference beyond the plan's and open marks as written, and each
-// writes every `*`, `_` and `~` of its text escaped with a backslash, as the browser editor writes
-// them; each writing is read whole. Where no candidate reads back under both, the planned writing
+// spellings that write no flanking reference beyond the plan's. Both keep already-open marks
+// outside newly opened ones (continuingMarks), and write every `*`, `_` and `~` of their text
+// escaped with a backslash, as the browser editor does; each writing is read whole. Where no
+// candidate reads back under both, the planned writing
 // stands where it reads back under one reader and the base writing under neither, and the base
 // writing otherwise, as the browser decides.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
@@ -592,7 +593,8 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 
 // orderMarks orders next, the marks the text nodes[index] is written under, and returns it with
 // following, the marks of the text after it (empty after the last), ordered as spelling.order
-// orders a run's marks (markOrder). marksAsWritten leaves both in their written order.
+// orders a run's marks (markOrder). In a formula attention writing, marksAsWritten keeps the
+// already-open marks in their order (continuingMarks); elsewhere it leaves the written order.
 // marksKeptOpen keeps the marks written open before a text open around it, then opens the marks
 // the next text still carries (keepingOpen). marksByReach also keeps them open, then opens
 // outermost the mark the texts after it carry furthest (byReach). marksReopened closes the marks a
@@ -601,12 +603,17 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 // with next as the marks written open before it, so next is ordered first, and each order moves a
 // code span's mark innermost itself (codeInnermost), since the ordering after it reads its result
 // that way.
-func (r *renderer) orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+func (r *renderer) orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling, formulaAttention bool) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
 		following = r.spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
 	}
 	switch spelling.order {
+	case marksAsWritten:
+		if formulaAttention {
+			next = continuingMarks(active, next)
+			following = continuingMarks(next, following)
+		}
 	case marksKeptOpen:
 		next = keepingOpen(active, next, following)
 		if index+1 < len(nodes) {
@@ -646,6 +653,26 @@ func linksInside(marks []Mark) []Mark {
 	link := marks[at]
 	copy(marks[at:end-1], marks[at+1:end])
 	marks[end-1] = link
+	return marks
+}
+
+// Milkdown keeps already-open marks outside newly opened ones. Formula planning and writing must
+// share that nesting: closing attention before a new link can produce a different valid writing.
+// A code span does not carry its mark across nodes in Milkdown.
+func continuingMarks(active, marks []Mark) []Mark {
+	for index, mark := range active[:sharedOpenMarks(active, marks)] {
+		if mark.Type == "inlineCode" {
+			break
+		}
+		at := slices.IndexFunc(marks[index:], func(next Mark) bool { return sameMark(mark, next) })
+		if at == 0 {
+			continue
+		}
+		at += index
+		carried := marks[at]
+		copy(marks[index+1:at+1], marks[index:at])
+		marks[index] = carried
+	}
 	return marks
 }
 

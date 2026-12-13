@@ -2118,14 +2118,14 @@ func mathAttentionStrikeRows() []mathWrittenTreeRow {
 	}
 }
 
-// mathAttentionLinkLabelRows are attention runs inside a link label that do not hold there as
-// written, which takes neither a reference nor an empty link: each is written outside the label,
-// the link split at the run's edges into links of the same destination and title, whether the run
-// covers the whole label, opens it, or starts before it or ends after it.
+// A link's opening must not split an attention span that already covers the preceding text.
+// Milkdown keeps that span open before it opens the link, including when the link's marked text
+// consists only of delimiter syntax. A label that cannot hold its own attention instead takes
+// the links-inside candidate, splitting the link at the span's edges without changing its title.
 func mathAttentionLinkLabelRows() []mathWrittenTreeRow {
 	text, link := mathAttentionText, mathAttentionLink
 	afterFormula, _ := mathAttentionMarkerTrees()
-	return []mathWrittenTreeRow{
+	rows := []mathWrittenTreeRow{
 		mathKeptTreeRow("a strong U+0085 that is the whole label",
 			afterFormula(link(text("\u0085", "strong"))), "$x$\n\n**[\u0085](/target)**\n"),
 		mathKeptTreeRow("an emphasized U+0085 that opens the label",
@@ -2136,6 +2136,73 @@ func mathAttentionLinkLabelRows() []mathWrittenTreeRow {
 		mathKeptTreeRow("a strong U+0085 that ends after the label",
 			afterFormula(link(text("a")), link(text("\u0085", "strong")), text("b", "strong")),
 			"$x$\n\n[a](/target)**[\u0085](/target)b**\n"),
+		mathKeptTreeRow("a strong span outlasts a link it opens inside",
+			afterFormula(text("a", "strong"), link(text("~", "strong")), text("b", "strong")),
+			"$x$\n\n**a[\\~](/target)b**\n"),
+	}
+	for _, kind := range []struct{ name, marker string }{{"strong", "**"}, {"emphasis", "*"}} {
+		for _, symbol := range []struct{ name, text, escaped string }{
+			{"tilde", "~", `\~`}, {"asterisk", "*", `\*`}, {"underscore", "_", `\_`},
+			{"letter", "c", "c"}, {"punctuation", ".", "."},
+		} {
+			for _, titled := range []bool{false, true} {
+				resource := "/target"
+				title := Null[string]()
+				if titled {
+					resource += ` "label"`
+					title = Some("label")
+				}
+				linked := func(node *Node) *Node {
+					node.Marks = append(node.Marks, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("/target"), Title: title}}})
+					sortMarks(node.Marks)
+					return node
+				}
+				for _, quote := range []bool{false, true} {
+					for _, position := range []string{"before", "after", "apart"} {
+						content := []*Node{text("a", kind.name), linked(text(symbol.text, kind.name)), linked(text("b"))}
+						body := kind.marker + "a[" + symbol.escaped + "](" + resource + ")" + kind.marker + "[b](" + resource + ")"
+						formula := &Node{Type: "math_inline", Children: mathText("x")}
+						switch position {
+						case "before":
+							content = append([]*Node{formula}, content...)
+							body = "$x$" + body
+						case "after":
+							content = append(content, formula)
+							body += "$x$"
+						}
+						block := &Node{Type: "paragraph", Children: content}
+						if quote {
+							block = &Node{Type: "blockquote", Children: []*Node{block}}
+							body = "> " + body
+						}
+						tree := &Node{Type: "doc", Children: []*Node{block}}
+						if position == "apart" {
+							tree.Children = append([]*Node{{Type: "paragraph", Children: []*Node{formula}}}, tree.Children...)
+							body = "$x$\n\n" + body
+						}
+						name := fmt.Sprintf("%s starts before %s link text/title=%t/quote=%t/formula=%s", kind.name, symbol.name, titled, quote, position)
+						rows = append(rows, mathKeptTreeRow(name, tree, body+"\n"))
+					}
+				}
+			}
+		}
+	}
+	return rows
+}
+
+func TestMathAttentionLinkOrderWithoutAFormulaKeepsItsWriting(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			text, link := mathAttentionText, mathAttentionLink
+			tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+				text("a", "strong"), link(text("~", "strong")), link(text("b")),
+			}}}}
+			requireWrittenTreeReadsBack(t, mathKeptTreeRow("a link crossing attention without a formula",
+				tree, "**a**[**~**&#98;](/target)\n"))
+		})
 	}
 }
 
