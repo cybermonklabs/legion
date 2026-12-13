@@ -65,6 +65,18 @@ Some binaries also run tests in parallel, with a database and connection pools f
 Postgres's own background processes are not counted, and each sample counts one connection of the sampler's own.
 The loop runs in the background past its own step, until the runner ends the job.
 
+## Why leg 3 installs Bun and the workspace
+
+`cmd/dispatch` runs in leg 3 (`.github/go-legs.yaml`).
+Its `TestMergeBotStagingRuntime` proves the merge bot with the real server, worker, checker and CLI, and its cases `group` and `tell` read the result through the real `dispatch` command: `dispatch merge-bot-staging` and `dispatch read` against the server the case started.
+The harness (`packages/envoy/cmd/dispatch/merge_bot_runtime_harness_test.go`, `cli`) runs `packages/envoy-client/bin/dispatch.ts` under the `bun` it finds on `PATH`, so the command, its imports and the Bun that runs it are part of what the two cases prove.
+So leg 3 installs the pinned Bun through `.github/actions/setup-bun` and the workspace's packages with `bun install --frozen-lockfile --ignore-scripts`, the install every other Go job that runs a TypeScript program takes.
+The other legs run no Bun and skip both steps; a change that moves `cmd/dispatch` to another leg moves their `if:` with it.
+
+The two steps' limits follow `.github/ci-notes/dispatch-browser.md`'s rule, a step's measured maximum and 15 per cent, rounded up to whole minutes and at least 2.
+Setup-bun's maximum is 218 s, the download during the GitHub release CDN outage of 2026-11-08 that file records: 218 x 1.15 = 251 s, 5 minutes.
+`bun install`'s is the 52 s that file's census of the shard job records: 52 x 1.15 = 60 s, 2 minutes by the floor.
+
 ## What the backend count counts
 
 Each named test runs once on each store the registry holds, as its subtest of that store (`aws`,
