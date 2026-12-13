@@ -134,6 +134,8 @@ func TestReadRefusesSourcesTheWorkflowsDoNotRun(t *testing.T) {
 			`.github/workflows/ci-job-contracts.yaml: job contracts: bazel-test source contracts/contract (job "contracts") is no pattern set's from`},
 		{"caller-supplied test step unit is no source", [3]string{".github/workflows/dispatch-browser.yaml", "unit: visual\n", "unit: visuals\n"},
 			`.github/workflows/dispatch-browser.yaml: job visual: bazel-test source dispatch-browser/visuals or dispatch-browser-pr/visuals (job "${{ inputs.job }}") is no pattern set's from`},
+		{"ask-card test step unit is no source", [3]string{".github/workflows/dispatch-browser.yaml", "unit: ask-card\n", "unit: ask-cards\n"},
+			`.github/workflows/dispatch-browser.yaml: job ask-card: bazel-test source dispatch-browser/ask-cards or dispatch-browser-pr/ask-cards (job "${{ inputs.job }}") is no pattern set's from`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, workflow := liveCopy(t, tc.edit)

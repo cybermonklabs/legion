@@ -300,9 +300,9 @@ check "names the missing first-invocation snapshot" \
   "$(contains "$out" 'daily comparison has no retained first-invocation test outputs')"
 
 ask_card_fixture() {
-  local dir live result=$2
+  local dir live result=$2 target=${3:-e2e_ask_card}
   dir=$(fixture "$1")
-  live="$dir/live/testlogs/packages/dispatch/e2e_ask_card"
+  live="$dir/live/testlogs/packages/dispatch/$target"
   mkdir -p "$live/test.outputs/e2e/test-results/rewrite-chromium" \
     "$dir/workspace/packages/dispatch/e2e" "$dir/restored"
   jq -n --arg result "$result" \
@@ -312,8 +312,8 @@ ask_card_fixture() {
   printf '%s trace\n' "$result" > "$live/test.outputs/e2e/test-results/rewrite-chromium/trace.zip"
   printf '%s context\n' "$result" > "$live/test.outputs/e2e/test-results/rewrite-chromium/error-context.md"
   printf '%s log\n' "$result" > "$live/test.log"
-  jq -n --arg live "$live" --arg result "$result" '
-    {id: {testResult: {label: "//packages/dispatch:e2e_ask_card", run: 1, shard: 1, attempt: 1}},
+  jq -n --arg live "$live" --arg result "$result" --arg label "//packages/dispatch:$target" '
+    {id: {testResult: {label: $label, run: 1, shard: 1, attempt: 1}},
      testResult: {status: $result,
        testActionOutput: (["test.log", "test.outputs/playwright-report.json",
          "test.outputs/e2e/test-results/rewrite-chromium/trace.zip",
@@ -323,15 +323,16 @@ ask_card_fixture() {
 }
 
 retain_ask_card_outputs() {
-  local dir=$1 snapshot="$1/testlogs/packages/dispatch/e2e_ask_card"
+  local dir=$1 target=${2:-e2e_ask_card}
+  local snapshot="$1/testlogs/packages/dispatch/$target"
   mkdir -p "$snapshot"
-  cp -RL -- "$dir/live/testlogs/packages/dispatch/e2e_ask_card/." "$snapshot/"
+  cp -RL -- "$dir/live/testlogs/packages/dispatch/$target/." "$snapshot/"
 }
 
 run_ask_card_outputs() {
   set +e
   out=$(RUNNER_TEMP="$1/restored" GITHUB_WORKSPACE="$1/workspace" \
-    "$outputs_script" ask-card "$1/bep.json" 2>&1)
+    "$outputs_script" "${2:-ask-card}" "$1/bep.json" 2>&1)
   status=$?
   set -e
 }
@@ -544,6 +545,63 @@ mv "$dir/changed.json" "$dir/bep.json"
 run_ask_card_outputs "$dir"
 check "fails" "$(is "$status" 1)"
 check "does not borrow the live report" "$([ ! -e "$dir/restored/playwright-report.json" ] && echo true || echo false)"
+
+echo "case: multiprocess restores retained first-phase diagnostics after a later phase"
+target=e2e_multiprocess
+dir=$(ask_card_fixture multiprocess-retained FAILED "$target")
+live="$dir/live/testlogs/packages/dispatch/$target"
+mkdir -p "$live/test.outputs/e2e/test-results/two-builds"
+mv "$live/test.outputs/e2e/test-results/rewrite-chromium" "$live/test.outputs/e2e/test-results/two-builds/"
+jq '.testResult.testActionOutput |= map(
+  .name |= sub("e2e/test-results/"; "e2e/test-results/two-builds/") |
+  .uri |= sub("e2e/test-results/"; "e2e/test-results/two-builds/"))' \
+  "$dir/bep.json" > "$dir/changed.json"
+mv "$dir/changed.json" "$dir/bep.json"
+retain_ask_card_outputs "$dir" "$target"
+mkdir "$dir/daily"
+echo fresh > "$live/test.outputs/playwright-report.json"
+run_ask_card_outputs "$dir" multiprocess
+check "restores successfully" "$(is "$status" 0)"
+check "keeps the retained report" \
+  "$(cmp -s "$dir/testlogs/packages/dispatch/$target/test.outputs/playwright-report.json" "$dir/restored/playwright-report.json" && echo true || echo false)"
+check "keeps first-phase diagnostics" \
+  "$(is "$(cat "$dir/workspace/packages/dispatch/e2e/test-results/two-builds/rewrite-chromium/error-context.md")" "FAILED context")"
+
+echo "case: alone restores its blob and row count without shard/store output"
+project=chromium-bus
+target=e2e_chromium_bus
+dir=$(ask_card_fixture alone-retained FAILED "$target")
+live="$dir/live/testlogs/packages/dispatch/$target"
+mkdir -p "$live/test.outputs/leg-report/blob-report" "$live/test.outputs/leg-report/rows"
+echo blob > "$live/test.outputs/leg-report/blob-report/report-alone-$project.zip"
+echo 3 > "$live/test.outputs/leg-report/rows/alone-$project.txt"
+jq --arg live "$live" --arg project "$project" '
+  .testResult.testActionOutput |= map(select(.name != "test.outputs/playwright-report.json")) |
+  .testResult.testActionOutput +=
+    (["test.outputs/leg-report/blob-report/report-alone-" + $project + ".zip",
+      "test.outputs/leg-report/rows/alone-" + $project + ".txt"] |
+     map({name: ., uri: ("file://" + $live + "/" + .)}))' \
+  "$dir/bep.json" > "$dir/changed.json"
+mv "$dir/changed.json" "$dir/bep.json"
+retain_ask_card_outputs "$dir" "$target"
+mkdir "$dir/daily"
+set +e
+out=$(RUNNER_TEMP="$dir/restored" GITHUB_WORKSPACE="$dir/workspace" \
+  "$outputs_script" alone "$project" "$dir/bep.json" 2>&1)
+status=$?
+set -e
+check "restores successfully" "$(is "$status" 0)"
+check "restores the alone blob" "$(is "$(cat "$dir/restored/leg-report/blob-report/report-alone-$project.zip")" blob)"
+check "restores the alone row count" "$(is "$(cat "$dir/restored/leg-report/rows/alone-$project.txt")" 3)"
+check "restores native failure output" \
+  "$(is "$(cat "$dir/workspace/packages/dispatch/e2e/test-results/rewrite-chromium/error-context.md")" "FAILED context")"
+rm "$dir/testlogs/packages/dispatch/$target/test.outputs/leg-report/rows/alone-$project.txt"
+set +e
+out=$(RUNNER_TEMP="$dir/restored" GITHUB_WORKSPACE="$dir/workspace" \
+  "$outputs_script" alone "$project" "$dir/bep.json" 2>&1)
+status=$?
+set -e
+check "missing retained count cannot borrow a live count" "$(is "$status" 1)"
 
 # The existing native CI invocation of this harness also covers the target lifecycle.
 bash "$script_dir/dispatch-browser-shard-suite.test.sh"

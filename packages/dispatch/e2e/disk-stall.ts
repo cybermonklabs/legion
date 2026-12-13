@@ -63,6 +63,10 @@ export function stallEnvironment(dir: string) {
   return { LD_PRELOAD: join(dir, library), PG_STALL_FILE: join(dir, "stalled") };
 }
 
+export function stallBuildArgs(dir: string): string[] {
+  return ["-shared", "-fPIC", "-O2", "-o", join(dir, library), source];
+}
+
 /** Builds `fsync-stall.so` into `dir` with the machine's C compiler, readable by any user, since
  *  a container's Postgres runs as a user of its own: the directory is made readable by every user
  *  too, and a container sees all of it. So it must be empty, missing, or hold only what an
@@ -88,7 +92,7 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
   const built = join(dir, library);
   try {
-    await execFileAsync("cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
+    await execFileAsync("cc", stallBuildArgs(dir));
   } catch (error) {
     throw new Error(
       `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and building ${source} ` +

@@ -38,6 +38,11 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 - An agent is shown only through `features/refs/AgentName.tsx`, or through `useAgentText()` for a string.
 
+## End-to-end provider inputs
+
+The PostgreSQL harness also emits runtime-input metadata from its execution argument builders, without starting a provider.
+The browser preparation helper passes this metadata to `tools/bazelci/runtimeinputs`, so execution and declarations have one source for initialization, server settings and stall arguments.
+
 ## Component notes
 
 The notes in `.dispatch/architecture/` at the repository root that describe this package:

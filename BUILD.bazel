@@ -522,8 +522,8 @@ filegroup(
     ],
 )
 
-# Browser shards read these setup declarations as well as their package data. These pins
-# describe the runtime; they do not stand in for separately supplied executable/build bytes.
+# Browser targets read these setup declarations as well as their package data. These pins
+# do not stand in for the producer bytes declared by the shared runtime-input writer.
 # keep
 filegroup(
     name = "dispatch_browser_runtime_inputs",
@@ -537,6 +537,7 @@ filegroup(
         "//.github/actions/setup-bun:all_files",
         "//.github/scripts:ci-tools.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
+        "//tools/bazelci/cmd/runtime-inputs",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )

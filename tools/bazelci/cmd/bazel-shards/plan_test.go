@@ -186,35 +186,49 @@ func TestPlanOutputNamesMatchRouterCallers(t *testing.T) {
 }
 
 func TestPlanAdmitsPullRequestProfileOnScheduleOnly(t *testing.T) {
-	catalog := &configurations.File{Configurations: []configurations.Configuration{{
-		Name: "dispatch-browser-pr-shard", Architecture: "x86-64", Execution: "bazel", Command: "test",
-		Profile: "pull-request",
-		Executor: configurations.Executor{
-			Workflow: ".github/workflows/dispatch-browser.yaml", Job: "shard",
-			Matrix: []map[string]any{{"shard": 1}}, DeadlineMinutes: 56, Runner: "ubuntu-24.04",
-		},
-		PatternSets: []configurations.PatternSet{{From: "dispatch-browser-pr/shard", Patterns: []string{"//p:pr_test"}}},
-	}}}
-	query := func(string) ([]target, error) { return []target{{Label: "//p:pr_test"}}, nil }
-	for _, tc := range []struct {
-		event string
-		want  string
+	for _, unit := range []struct {
+		name, label, job string
+		deadline         int
+		matrix           []map[string]any
 	}{
-		{event: "pull_request", want: "true"},
-		{event: "schedule", want: "true"},
-		{event: "merge_group", want: "false"},
-		{event: "workflow_dispatch", want: "false"},
+		{"shard", "//p:pr_test", "shard", 56, []map[string]any{{"shard": 1}}},
+		{"ask-card", "//packages/dispatch:e2e_ask_card", "ask-card", 20, []map[string]any{{}}},
 	} {
-		p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: tc.event, mode: "head"}, dependencies{query: query})
-		if err != nil {
-			t.Fatalf("%s: %v", tc.event, err)
-		}
-		if got := p.Outputs["dispatch_browser_pr"]; got != tc.want {
-			t.Fatalf("%s: dispatch_browser_pr=%q, want %q", tc.event, got, tc.want)
-		}
-		if got, want := p.Entries[0].Selected, tc.want == "true"; got != want {
-			t.Fatalf("%s: entry selected=%v, want %v", tc.event, got, want)
-		}
+		t.Run(unit.name, func(t *testing.T) {
+			catalog := &configurations.File{Configurations: []configurations.Configuration{{
+				Name: "dispatch-browser-pr-" + unit.name, Architecture: "x86-64", Execution: "bazel", Command: "test",
+				Profile: "pull-request",
+				Executor: configurations.Executor{
+					Workflow: ".github/workflows/dispatch-browser.yaml", Job: unit.job,
+					Matrix: unit.matrix, DeadlineMinutes: unit.deadline, Runner: "ubuntu-24.04",
+				},
+				PatternSets: []configurations.PatternSet{{From: "dispatch-browser-pr/" + unit.name, Patterns: []string{unit.label}}},
+			}}}
+			query := func(string) ([]target, error) { return []target{{Label: unit.label}}, nil }
+			for _, tc := range []struct {
+				event string
+				want  string
+			}{
+				{event: "pull_request", want: "true"},
+				{event: "schedule", want: "true"},
+				{event: "merge_group", want: "false"},
+				{event: "workflow_dispatch", want: "false"},
+			} {
+				p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: tc.event, mode: "head"}, dependencies{query: query})
+				if err != nil {
+					t.Fatalf("%s: %v", tc.event, err)
+				}
+				if got := p.Outputs["dispatch_browser_pr"]; got != tc.want {
+					t.Fatalf("%s: dispatch_browser_pr=%q, want %q", tc.event, got, tc.want)
+				}
+				if got, want := p.Entries[0].Selected, tc.want == "true"; got != want {
+					t.Fatalf("%s: entry selected=%v, want %v", tc.event, got, want)
+				}
+				if tc.want == "true" && !reflect.DeepEqual(p.Entries[0].Groups[0].Labels, []string{unit.label}) {
+					t.Fatalf("%s: admitted another target: %+v", tc.event, p.Entries[0])
+				}
+			}
+		})
 	}
 }
 
@@ -595,6 +609,7 @@ func TestPlanNativeBrowserAndImageReachIsolation(t *testing.T) {
 		unit := caller
 		if caller == "dispatch-browser-pr" {
 			unit, c.Profile = "ask-card", "pull-request"
+			c.Execution = "bazel"
 		}
 		c.PatternSets = []configurations.PatternSet{{From: caller + "/" + unit, Patterns: []string{populations[caller], "//.github/ci/jobs:" + caller + "_steps"}}}
 		catalog.Configurations = append(catalog.Configurations, c)

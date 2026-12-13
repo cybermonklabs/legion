@@ -27,6 +27,7 @@ type Browser struct {
 	NATSD            string
 	BrowserPaths     []string
 	NativePaths      []string
+	DiscoverRuntime  bool
 	PreviousWebDist  string
 	RetentionWebDist string
 	PostgreSQLImage  string
@@ -205,7 +206,7 @@ func preparedBrowserInputs(host Host, prepared Browser) (map[string]any, map[str
 			return nil, nil, fmt.Errorf("browser PostgreSQL phase %s requires server_settings and run settings from the native producer", name)
 		}
 	}
-	if len(prepared.BrowserPaths) == 0 || len(prepared.NativePaths) == 0 {
+	if !prepared.DiscoverRuntime && (len(prepared.BrowserPaths) == 0 || len(prepared.NativePaths) == 0) {
 		return nil, nil, errors.New("browser requires selected browser and native payload paths")
 	}
 	r := newRunner(host)
@@ -300,6 +301,17 @@ func preparedBrowserInputs(host Host, prepared Browser) (map[string]any, map[str
 	images, settings := map[string]any{}, map[string]any{}
 	postgres := map[string]any{"connections": json.Number(connections.String())}
 	projection := map[string]any{"profile": prepared.Profile, "postgresql": postgres}
+	if prepared.DiscoverRuntime {
+		value, err := r.browserRuntimeFor(prepared.Root, prepared.Profile)
+		if err != nil {
+			return nil, nil, err
+		}
+		identity, err := inputidentity.Identity(value)
+		if err != nil {
+			return nil, nil, err
+		}
+		projection["browser_runtime"] = identity
+	}
 	if alone {
 		container, err := browserContainer(prepared.Root, "alone")
 		if err != nil {
@@ -314,6 +326,25 @@ func preparedBrowserInputs(host Host, prepared Browser) (map[string]any, map[str
 		for _, name := range []string{"postgres", "initdb", "pg_ctl"} {
 			if err := add("postgresql/"+name, filepath.Join(prepared.PostgreSQLBin, name), "executable"); err != nil {
 				return nil, nil, err
+			}
+		}
+		if prepared.DiscoverRuntime {
+			config := filepath.Join(prepared.PostgreSQLBin, "pg_config")
+			if err := closure.inspection(config); err != nil {
+				return nil, nil, err
+			}
+			for _, option := range []string{"--pkglibdir", "--sharedir"} {
+				output, _, err := commandWithinLimit(commandTimeout, browserDiscoveryBytes, prepared.Root, nil, config, option)
+				if err != nil {
+					return nil, nil, inspectionError(err)
+				}
+				path := strings.TrimSuffix(string(output), "\n")
+				if !filepath.IsAbs(path) {
+					return nil, nil, fmt.Errorf("PostgreSQL %s returned no absolute payload directory", option)
+				}
+				if err := add("postgresql/"+option, path, "directory"); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 		images["dispatch-browser"] = container.Image

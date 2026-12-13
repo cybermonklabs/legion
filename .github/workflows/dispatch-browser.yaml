@@ -402,13 +402,24 @@ jobs:
       - *retry_dashboard
       - *place_dashboard
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *setup_bazel
+      - &setup_browser_bazel
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ inputs.job }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          publish-bun-checkout: 'true'
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
+      - name: Declare the prepared alone inputs through the shared runtime contract
+        id: browser-inputs
+        run: .github/scripts/dispatch-browser-shard-by-name.sh prepare "${{ matrix.project }}" "${{ needs.binaries.outputs.connections }}" >> "$GITHUB_OUTPUT"
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
@@ -431,10 +442,12 @@ jobs:
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           PROJECT: ${{ matrix.project }}
-        run: >-
-          bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
-          "//packages/dispatch:e2e_${PROJECT//-/_}"
+          SERVICE_IMAGES_JSON: ${{ steps.browser-inputs.outputs.images }}
+          SERVICE_SETTINGS_JSON: ${{ steps.browser-inputs.outputs.settings }}
+        run: .github/scripts/dispatch-browser-shard-by-name.sh run "${{ inputs.job }}" "$PROJECT" "${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}"
+      - name: Restore the alone reports and record from Bazel test outputs
+        if: always()
+        run: .github/scripts/dispatch-browser-shard-outputs.sh alone "${{ matrix.project }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-alone-${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}/bep.json"
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -537,7 +550,9 @@ jobs:
         working-directory: packages/dispatch
       - name: Build the Dispatch server
         # why: .github/ci-notes/dispatch-browser.md#multiprocess-server
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
+        run: |
+          go build -o ./dispatch-e2e ./cmd/dispatch
+          go build -o ./dev-oidc-issuer-e2e ./cmd/dev-oidc-issuer
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
@@ -557,10 +572,17 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *setup_bazel
+      - *setup_browser_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
+      - name: Declare the prepared multiprocess inputs through the shared runtime contract
+        id: browser-inputs
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+          DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
+          DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
+        run: .github/scripts/dispatch-browser-shard-by-name.sh prepare multiprocess "${{ steps.connections.outputs.connections }}" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         if: inputs.ci-ok-changes != ''
@@ -584,12 +606,12 @@ jobs:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
-        run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
-          --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_PG_STALL_DIR
-          --test_env=DISPATCH_E2E_RETENTION_BUILD --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG
-          //packages/dispatch:e2e_multiprocess
+          SERVICE_IMAGES_JSON: ${{ steps.browser-inputs.outputs.images }}
+          SERVICE_SETTINGS_JSON: ${{ steps.browser-inputs.outputs.settings }}
+        run: .github/scripts/dispatch-browser-shard-by-name.sh run "${{ inputs.job }}" multiprocess 1
+      - name: Restore the multiprocess reports from Bazel test outputs
+        if: always()
+        run: .github/scripts/dispatch-browser-shard-outputs.sh multiprocess "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-multiprocess-1/bep.json"
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
@@ -659,10 +681,15 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *setup_bazel
+      - *setup_browser_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
+      - name: Declare the prepared embedder inputs through the shared runtime contract
+        id: browser-inputs
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+        run: .github/scripts/dispatch-browser-shard-by-name.sh prepare embedder "${{ steps.connections.outputs.connections }}" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
         if: inputs.ci-ok-changes != ''
@@ -682,10 +709,12 @@ jobs:
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
-        run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
-          --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
+          SERVICE_IMAGES_JSON: ${{ steps.browser-inputs.outputs.images }}
+          SERVICE_SETTINGS_JSON: ${{ steps.browser-inputs.outputs.settings }}
+        run: .github/scripts/dispatch-browser-shard-by-name.sh run "${{ inputs.job }}" embedder 1
+      - name: Restore the embedder reports from Bazel test outputs
+        if: always()
+        run: .github/scripts/dispatch-browser-shard-outputs.sh embedder "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-embedder-1/bep.json"
       # why: .github/ci-notes/dispatch-browser.md#embedder
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
@@ -752,14 +781,37 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      - *setup_browser_bazel
+      - name: Declare the prepared ask-card inputs through the shared runtime contract
+        id: browser-inputs
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+        run: .github/scripts/dispatch-browser-shard-by-name.sh prepare ask-card "${{ steps.connections.outputs.connections }}" >> "$GITHUB_OUTPUT"
       - name: Browser-test the ask card against the stand-in model
+        if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#ask-card-rows
         timeout-minutes: 5 # 258 s × 1.15 = 297 s -> 5 min.
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          bun run e2e:ask-card:run
-        working-directory: packages/dispatch
+        uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: ask-card
+      - name: Browser-test the ask card against the stand-in model, the target by name
+        if: inputs.ci-ok-changes == ''
+        timeout-minutes: 5
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+          SERVICE_IMAGES_JSON: ${{ steps.browser-inputs.outputs.images }}
+          SERVICE_SETTINGS_JSON: ${{ steps.browser-inputs.outputs.settings }}
+        run: .github/scripts/dispatch-browser-shard-by-name.sh run "${{ inputs.job }}" ask-card 1
+      - name: Restore the ask-card reports from Bazel test outputs
+        if: always()
+        run: .github/scripts/dispatch-browser-shard-outputs.sh ask-card "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-ask-card-1/bep.json"
       # why: .github/ci-notes/dispatch-browser.md#ask-card
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()

@@ -5,7 +5,7 @@
 //	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--docker-images-json JSON] [--bazelrc PATH]
 //	runtime-inputs checkout [--root DIR] [--verify]
 //	runtime-inputs browser --lane {full,pull-request,references}
-//	runtime-inputs browser --profile PROFILE --dispatch-bin PATH --connections N --browser-path PATH --native-path PATH --postgresql-settings-json JSON [provider options]
+//	runtime-inputs browser --profile PROFILE --dispatch-bin PATH --connections N --postgresql-settings-json JSON {--discover-runtime|--browser-path PATH --native-path PATH} [provider options]
 //
 // Exit codes: 0 done, 1 computation/refusal failure, 2 usage error. Checkout verification
 // is silent on success; browser prints images/settings JSON for GITHUB_OUTPUT. Services with
@@ -64,6 +64,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.browser.PreviousWebDist, "previous-web-dist", "", "multiprocess: actual previous build web directory, with sibling COMMIT")
 	flags.StringVar(&opts.browser.RetentionWebDist, "retention-web-dist", "", "multiprocess: selected retention web directory with sibling COMMIT; empty means no retention build")
 	flags.StringVar(&opts.postgresqlSettings, "postgresql-settings-json", "{}", "native phase objects with complete ordered server_settings and effective run settings; phases: default, or two-builds/multiprocess/oidc")
+	flags.BoolVar(&opts.browser.DiscoverRuntime, "discover-runtime", false, "profiles only: resolve native project browser payloads and host inputs through the installed Playwright registry")
 	flags.Func("browser-path", "selected browser payload file or dedicated directory (repeatable)", func(path string) error {
 		opts.browser.BrowserPaths = append(opts.browser.BrowserPaths, path)
 		return nil
@@ -109,7 +110,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case "verify":
 			invalid = invalid || opts.kind != "checkout"
 		case "lane", "profile", "dispatch-bin", "issuer-bin", "natsd", "postgresql-bin", "postgresql-image",
-			"connections", "previous-web-dist", "retention-web-dist", "postgresql-settings-json", "browser-path", "native-path":
+			"connections", "previous-web-dist", "retention-web-dist", "postgresql-settings-json", "browser-path", "native-path", "discover-runtime":
 			invalid = invalid || opts.kind != "browser"
 		case "services-json", "images-json", "settings-json", "docker-images-json":
 			invalid = invalid || opts.kind != "runner" && opts.kind != "services"
@@ -122,6 +123,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		switch opts.browser.Profile {
 		case "shard":
 			invalid = invalid || opts.lane == ""
+			invalid = invalid || opts.browser.DiscoverRuntime
 		case "chromium-alone", "chromium-bus", "firefox-alone", "webkit-alone", "multiprocess", "embedder", "ask-card":
 		default:
 			invalid = true

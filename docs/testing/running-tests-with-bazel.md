@@ -233,6 +233,16 @@ Combine it with `--settings-json '{"judge":{"cpus":"2","memory":"4g","read_only"
 The configured action does not accept `docker-images` or service-settings inputs.
 The shared writer and two-BEP comparator are available; configured named-service wiring and scheduled comparison registration remain pending.
 
+The seven non-shard Dispatch browser labels use `runtime-inputs browser --profile <name>`.
+Their existing direct-call helper prepares actual Dispatch/issuer/dashboard/previous/optional-retention inputs, native PostgreSQL phase metadata and the selected browser/native payloads through the same Go collector.
+Explicit prepared-path mode remains available; `--discover-runtime` reads the installed Playwright registry with the current project configuration and reuses the existing bounded loader/font/locale/timezone primitives.
+The four alone profiles keep the unchanged image's PostgreSQL 18 binaries and producer-selected `pg_config` support trees.
+Multiprocess, embedder and ask-card keep the native digest-pinned Docker provider, image defaults, Unix sockets and stall semantics.
+These targets use the shared Bun checkout publisher and tool executor and retain their reports through the existing BEP restorer.
+Ask-card's configured catalog entry now executes its sole public Bazel label; its empty-plan reusable-workflow route runs the same label directly.
+The configured action still does not consume prepared image/settings JSON, and the existing Chromium screenshot capture does not prove Firefox/WebKit dynamic-module completeness.
+Configured transport, per-selection native reads and scheduled-pair evidence remain separate prerequisites.
+
 The Go, shell and Bun test macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
 No target currently uses that opt-out.
 A later opt-out requires both target-owned service lifecycle from declared inputs and a matching scheduled comparison for the target's current configuration.

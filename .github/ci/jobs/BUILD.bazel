@@ -611,6 +611,7 @@ job_steps_test(
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
+        "//packages/dispatch:e2e/harness-postgres.ts",
         "//packages/dispatch:e2e/legacy-web-dist.ts",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
@@ -648,6 +649,7 @@ job_steps_test(
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
+        "//packages/dispatch:e2e/harness-postgres.ts",
         "//packages/dispatch:e2e/legacy-web-dist.ts",
         "//packages/envoy:go.mod",
     ],

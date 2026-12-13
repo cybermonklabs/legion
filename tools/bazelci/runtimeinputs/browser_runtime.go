@@ -31,7 +31,7 @@ const browserRuntimeProbe = `
 const fs = require('node:fs');
 const path = require('node:path');
 const {createRequire} = require('node:module');
-const sourceRequire = createRequire(path.resolve('docs/site/media/shots.ts'));
+const sourceRequire = createRequire(path.resolve(sourceRoot, profile ? 'packages/dispatch/e2e/playwright.config.ts' : 'docs/site/media/shots.ts'));
 const testRequire = createRequire(sourceRequire.resolve('@playwright/test/package.json'));
 const playwrightRequire = createRequire(testRequire.resolve('playwright/package.json'));
 const corePackage = playwrightRequire.resolve('playwright-core/package.json');
@@ -39,8 +39,37 @@ const core = createRequire(corePackage);
 const bundle = core('playwright-core/lib/coreBundle');
 const {registry, registryDirectory} = bundle.registry;
 if (process.env.SELENIUM_REMOTE_URL) throw Error('Screenshot source selects a remote browser');
-const browser = registry.findExecutable(bundle.utils.debugMode() === 'inspector' ? 'chromium' : 'chromium-headless-shell');
-if (!browser || !browser.directory || !browser.executablePath()) throw Error('No headless Chromium payload');
+let browser;
+const browsers = [];
+if (!profile) {
+  browser = registry.findExecutable(bundle.utils.debugMode() === 'inspector' ? 'chromium' : 'chromium-headless-shell');
+  if (!browser || !browser.directory || !browser.executablePath()) throw Error('No headless Chromium payload');
+} else {
+  if (profile === 'multiprocess') process.env.DISPATCH_E2E_PROCESSES = '2';
+  const config = sourceRequire(path.resolve(sourceRoot, 'packages/dispatch/e2e/playwright.config.ts')).default;
+  let names;
+  if (profile === 'multiprocess') names = config.projects.map(project => project.name);
+  else if (profile === 'embedder' || profile === 'ask-card') {
+    const manifest = sourceRequire(path.resolve(sourceRoot, 'packages/dispatch/package.json'));
+    const command = manifest.scripts['e2e:' + profile + ':run'];
+    names = [...command.matchAll(/--project(?:=|\s+)([^\s]+)/g)].map(match => match[1]);
+  } else names = [profile];
+  if (!names.length) throw Error('Browser command selects no project');
+  for (const name of names) {
+    const project = config.projects.find(project => project.name === name);
+    if (!project) throw Error('Browser command selects unknown project ' + name);
+    const use = {...config.use, ...project.use};
+    const launch = use.launchOptions || {};
+    if (use.channel || launch.channel || launch.executablePath || use.connectOptions)
+      throw Error('Browser runtime requires the native registry launch selector');
+    const engine = use.browserName || use.defaultBrowserType || 'chromium';
+    const headless = bundle.utils.debugMode() === 'inspector' ? false : (use.headless ?? launch.headless ?? true);
+    const selected = registry.findExecutable(engine === 'chromium' && headless ? 'chromium-headless-shell' : engine);
+    if (!selected || !selected.directory || !selected.executablePath()) throw Error('No selected browser payload for ' + name);
+    browsers.push({project:name, engine, executable:selected.executablePath(), directory:selected.directory});
+  }
+  browser = {executablePath:() => browsers[0].executable, directory:browsers[0].directory};
+}
 const stylesheets = new Set();
 const families = new Set(['sans-serif', 'serif', 'monospace', 'system-ui', 'emoji']);
 function css(file) {
@@ -74,8 +103,8 @@ function css(file) {
   }
   for (const m of text.matchAll(/local\(\s*['"]([^'"]+)['"]\s*\)/g)) families.add(m[1]);
 }
-css(path.resolve('packages/dispatch/web/src/styles.css'));
-const appRequire = createRequire(path.resolve('packages/dispatch/web/src/main.tsx'));
+css(path.resolve(sourceRoot, 'packages/dispatch/web/src/styles.css'));
+const appRequire = createRequire(path.resolve(sourceRoot, 'packages/dispatch/web/src/main.tsx'));
 css(appRequire.resolve('@legion/proof-editor/style.css'));
 const absolute = file => path.isAbsolute(file) ? file : process.cwd() + '/' + file;
 const localeDirectories = ['/usr/lib/locale'];
@@ -102,32 +131,56 @@ const loaderFiles = ['/etc/ld.so.cache', ...existing(['/etc/ld.so.preload'])];
 const triplet = process.arch === 'x64' ? 'x86_64-linux-gnu' : process.arch === 'arm64' ? 'aarch64-linux-gnu' : null;
 if (!triplet) throw Error('Unresolved native loader search directories');
 const loaderDirectories = ['/lib/' + triplet, '/usr/lib/' + triplet, '/lib', '/usr/lib'];
-console.log(JSON.stringify({executable:browser.executablePath(), directory:browser.directory, registry:registryDirectory,
+console.log(JSON.stringify({...(profile ? {browsers} : {}), executable:browser.executablePath(), directory:browser.directory, registry:registryDirectory,
   modules:[...new Set([...Object.keys(require.cache).filter(path.isAbsolute),corePackage,path.join(path.dirname(corePackage),'browsers.json')])],
   stylesheets:[...stylesheets],families:[...families],locale_directories:localeDirectories,locale_files:localeFiles,
   locale_aliases:localeAliases,gconv_directories:gconvDirectories,timezone_files:timezoneFiles,loader_files:loaderFiles,loader_directories:loaderDirectories}));
 `
 
 type browserRuntimeSelection struct {
-	Executable        string   `json:"executable"`
-	Directory         string   `json:"directory"`
-	Registry          string   `json:"registry"`
-	Modules           []string `json:"modules"`
-	Stylesheets       []string `json:"stylesheets"`
-	Families          []string `json:"families"`
-	LocaleDirectories []string `json:"locale_directories"`
-	LocaleFiles       []string `json:"locale_files"`
-	LocaleAliases     []string `json:"locale_aliases"`
-	GconvDirectories  []string `json:"gconv_directories"`
-	TimezoneFiles     []string `json:"timezone_files"`
-	LoaderFiles       []string `json:"loader_files"`
-	LoaderDirectories []string `json:"loader_directories"`
+	Executable        string                  `json:"executable"`
+	Directory         string                  `json:"directory"`
+	Registry          string                  `json:"registry"`
+	Modules           []string                `json:"modules"`
+	Stylesheets       []string                `json:"stylesheets"`
+	Families          []string                `json:"families"`
+	LocaleDirectories []string                `json:"locale_directories"`
+	LocaleFiles       []string                `json:"locale_files"`
+	LocaleAliases     []string                `json:"locale_aliases"`
+	GconvDirectories  []string                `json:"gconv_directories"`
+	TimezoneFiles     []string                `json:"timezone_files"`
+	LoaderFiles       []string                `json:"loader_files"`
+	LoaderDirectories []string                `json:"loader_directories"`
+	Browsers          []browserRuntimePayload `json:"browsers"`
+}
+
+type browserRuntimePayload struct {
+	Project    string `json:"project"`
+	Engine     string `json:"engine"`
+	Executable string `json:"executable"`
+	Directory  string `json:"directory"`
 }
 
 func (r *runner) browserRuntime() (any, error) {
+	return r.browserRuntimeFor("", "")
+}
+
+func (r *runner) browserRuntimeFor(root, profile string) (any, error) {
+	directory := root
+	if profile != "" {
+		absolute, err := filepath.Abs(root)
+		if err != nil {
+			return nil, err
+		}
+		root = absolute
+		directory = filepath.Join(root, "packages/dispatch")
+	}
 	c := newBrowserClosure(r, browserRuntimeEntries, browserRuntimeBytes)
 	inspections := map[string]any{}
 	inspect := func(name, dir string, args ...string) (string, error) {
+		if profile != "" && dir == "" {
+			dir = directory
+		}
 		path := lookPath(name, r.host.Path)
 		if path == "" && name == "ldconfig" {
 			path = lookPath(name, "/usr/sbin:/sbin")
@@ -148,7 +201,10 @@ func (r *runner) browserRuntime() (any, error) {
 		inspections[name] = path
 		return string(out), nil
 	}
-	report, err := inspect("bun", "", "--eval", browserRuntimeProbe)
+	encoded, _ := json.Marshal(profile)
+	encodedRoot, _ := json.Marshal(root)
+	probe := "const profile = " + string(encoded) + "; const sourceRoot = " + string(encodedRoot) + ";\n" + browserRuntimeProbe
+	report, err := inspect("bun", directory, "--eval", probe)
 	if err != nil {
 		return nil, err
 	}
@@ -279,12 +335,35 @@ func (r *runner) browserRuntime() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	value := map[string]any{
 		"executable": selected.Executable, "directory": selected.Directory, "registry": selected.Registry,
 		"closure": c.value(), "inspections": inspections, "environment": browserRuntimeEnvironment(),
 		"font_configurations": configs, "font_catalog": catalog, "font_resolutions": resolutions,
 		"locale_selection": locale, "dynamic_libraries": libraries,
-	}, nil
+	}
+	if profile != "" {
+		if len(selected.Browsers) == 0 {
+			return nil, errors.New("profile discovery selected no browser payloads")
+		}
+		payloads := make([]any, len(selected.Browsers))
+		for index, payload := range selected.Browsers {
+			if !filepath.IsAbs(payload.Executable) || !filepath.IsAbs(payload.Directory) || !isExecutable(payload.Executable) {
+				return nil, errors.New("profile discovery returned an invalid browser payload")
+			}
+			if err := c.add(payload.Directory, false); err != nil {
+				return nil, err
+			}
+			if err := c.inspection(payload.Executable); err != nil {
+				return nil, err
+			}
+			payloads[index] = map[string]any{
+				"project": payload.Project, "engine": payload.Engine,
+				"executable": payload.Executable, "directory": payload.Directory,
+			}
+		}
+		value["browsers"] = payloads
+	}
+	return value, nil
 }
 
 func escapeFontPattern(family string) string {

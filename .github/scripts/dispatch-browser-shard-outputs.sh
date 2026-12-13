@@ -4,7 +4,8 @@
 # Never borrow a previous lane's RUNNER_TEMP files or a fresh comparison's live output.
 #
 #   dispatch-browser-shard-outputs.sh <shard> <full|pull-request|references> <bep.json>
-#   dispatch-browser-shard-outputs.sh ask-card <bep.json>
+#   dispatch-browser-shard-outputs.sh <ask-card|embedder|multiprocess> <bep.json>
+#   dispatch-browser-shard-outputs.sh alone <project> <bep.json>
 #
 # The workflow passes --nozip_undeclared_test_outputs and --remote_download_outputs=all.
 # Ask-card's native JSON remains playwright-report.json for the bazel-cache reader.
@@ -12,11 +13,25 @@
 # Missing required output fails, while available diagnostics remain available for upload.
 set -euo pipefail
 
-if [ "$#" -eq 2 ] && [ "$1" = ask-card ]; then
-  mode=ask-card
-  label="//packages/dispatch:e2e_ask_card"
-  leg=ask-card
+if [ "$#" -eq 2 ]; then
+  case "$1" in
+    ask-card | embedder | multiprocess) ;;
+    *) echo "::error::invalid browser profile: $1" >&2; exit 1 ;;
+  esac
+  mode=$1
+  label="//packages/dispatch:e2e_${1//-/_}"
+  leg=$1
   bep=$2
+elif [ "$#" -eq 3 ] && [ "$1" = alone ]; then
+  case "$2" in
+    chromium-alone | chromium-bus | firefox-alone | webkit-alone) ;;
+    *) echo "::error::invalid alone project: $2" >&2; exit 1 ;;
+  esac
+  mode=alone
+  project=$2
+  label="//packages/dispatch:e2e_${project//-/_}"
+  leg=$project
+  bep=$3
 elif [ "$#" -eq 3 ]; then
   mode=shard
   shard=$1
@@ -27,20 +42,23 @@ elif [ "$#" -eq 3 ]; then
   label="//packages/dispatch:e2e_${lane//-/_}_shard_$shard"
   leg="shard-$shard"
 else
-  echo "::error::dispatch-browser-shard-outputs.sh takes <shard> <full|pull-request|references> <bep.json> or ask-card <bep.json>" >&2
+  echo "::error::expected a shard/lane, alone/project or host profile and its BEP path" >&2
   exit 1
 fi
 targetdir="packages/dispatch/${label##*:}"
 
 # A later lane or failed invocation must not upload a previous invocation's restored files.
-if [ "$mode" = ask-card ]; then
+if [ "$mode" = shard ]; then
+  rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP/test-results"
+else
   if [[ ${GITHUB_WORKSPACE:-} != /* ]]; then
-    echo "::error::$label ($leg): ask-card restoration requires an absolute GITHUB_WORKSPACE" >&2
+    echo "::error::$label ($leg): restoration requires an absolute GITHUB_WORKSPACE" >&2
     exit 1
   fi
   rm -rf -- "$RUNNER_TEMP/playwright-report.json" "$GITHUB_WORKSPACE/packages/dispatch/e2e/test-results"
-else
-  rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP/test-results"
+  if [ "$mode" = alone ]; then
+    rm -rf -- "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record"
+  fi
 fi
 if [ ! -s "$bep" ]; then
   echo "::error::$label ($leg): no Bazel result file at $bep" >&2
@@ -101,10 +119,14 @@ while IFS= read -r -d '' name && IFS= read -r -d '' source && IFS= read -r -d ''
       continue
       ;;
   esac
-  if [ "$mode" = ask-card ]; then
+  if [ "$mode" != shard ]; then
     case "$relative" in
       playwright-report.json) destination="$RUNNER_TEMP/$relative" ;;
       e2e/test-results/*) destination="$GITHUB_WORKSPACE/packages/dispatch/$relative" ;;
+      leg-report/* | dispatch-e2e-record/*)
+        [ "$mode" = alone ] || continue
+        destination="$RUNNER_TEMP/$relative"
+        ;;
       *) continue ;;
     esac
   else
@@ -119,7 +141,7 @@ while IFS= read -r -d '' name && IFS= read -r -d '' source && IFS= read -r -d ''
     failed=1
     continue
   fi
-  if [ "$mode" = ask-card ] || [ -d "$retained" ]; then
+  if [ "$mode" != shard ] || [ -d "$retained" ]; then
     # The shared action snapshots this invocation before its daily fresh run can overwrite
     # Bazel's live testlogs. Every output is relative to this result's own test.log directory.
     if [[ $log != /*/testlogs/*/test.log ]]; then
@@ -144,7 +166,7 @@ while IFS= read -r -d '' name && IFS= read -r -d '' source && IFS= read -r -d ''
         continue
         ;;
     esac
-    if [ "$mode" = ask-card ] && [ "$source" != "${log%/test.log}/$name" ]; then
+    if [ "$mode" != shard ] && [ "$source" != "${log%/test.log}/$name" ]; then
       echo "::error::$label ($leg): output path does not match its test.log: $name at $source" >&2
       failed=1
       continue
@@ -162,7 +184,12 @@ while IFS= read -r -d '' name && IFS= read -r -d '' source && IFS= read -r -d ''
   cp -L -- "$source" "$destination" || failed=1
 done < "$files"
 
-if [ "$mode" = ask-card ]; then
+if [ "$mode" = alone ]; then
+  required_outputs=(
+    "leg-report/blob-report/report-alone-$project.zip"
+    "leg-report/rows/alone-$project.txt"
+  )
+elif [ "$mode" != shard ]; then
   required_outputs=(playwright-report.json)
 else
   required_outputs=(

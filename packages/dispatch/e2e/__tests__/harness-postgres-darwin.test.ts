@@ -15,7 +15,14 @@ import { afterEach, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { pgBinVariable, pgImageVariable, socketUrl, stackPostgres } from "../harness-postgres";
+import {
+  pgBinVariable,
+  pgConnectionsVariable,
+  pgImageVariable,
+  postgresRuntimeInputs,
+  socketUrl,
+  stackPostgres,
+} from "../harness-postgres";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 afterEach(() => {
@@ -67,4 +74,22 @@ test("a socket directory holding a comma is refused, whatever its length", () =>
   expect(() => socketUrl("postgres", "dispatch_e2e", join(tmpdir(), "a,b"))).toThrow(
     "holds a comma, which pgx and libpq read as a list of hosts"
   );
+});
+
+test("explicit connection limits are recomputed for each provider preparation", async () => {
+  const env = { [pgBinVariable]: "/prepared/postgresql/18/bin" };
+  const first = await postgresRuntimeInputs({ ...env, [pgConnectionsVariable]: "72" });
+  const second = await postgresRuntimeInputs({ ...env, [pgConnectionsVariable]: "73" });
+  expect(first.server_settings[0]).toBe("max_connections=75");
+  expect(second.server_settings[0]).toBe("max_connections=76");
+  await expect(postgresRuntimeInputs({ ...env, [pgConnectionsVariable]: "0" })).rejects.toThrow(
+    "not a positive whole number"
+  );
+  await expect(
+    postgresRuntimeInputs({
+      ...env,
+      [pgImageVariable]: "example/postgres@sha256:prepared",
+      [pgConnectionsVariable]: "72",
+    })
+  ).rejects.toThrow("exactly one");
 });

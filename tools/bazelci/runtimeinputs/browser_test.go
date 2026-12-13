@@ -493,3 +493,50 @@ func testBrowserPreparedProfiles(t *testing.T) {
 		}
 	})
 }
+
+func TestBrowserPreparedDiscoveredInputs(t *testing.T) {
+	for _, profile := range []string{"firefox-alone", "ask-card"} {
+		t.Run(profile, func(t *testing.T) {
+			host, prepared := browserPreparedProfileFixture(t, profile)
+			runtimeRoot, runtimeHost := fixtureBrowserRuntime(t, profile)
+			host.Path += ":" + runtimeHost.Path
+			t.Setenv("PATH", host.Path)
+			prepared.DiscoverRuntime = true
+			prepared.BrowserPaths, prepared.NativePaths = nil, nil
+			alone := strings.HasSuffix(profile, "-alone") || profile == "chromium-bus"
+			if alone {
+				support := prepared.Root + "/postgres/support"
+				writeFixture(t, support+"/lib/vector.so", "native extension", 0o644)
+				writeFixture(t, support+"/share/postgresql.conf.sample", "native defaults", 0o644)
+				writeFixture(t, prepared.PostgreSQLBin+"/pg_config",
+					"#!/bin/sh\ncase \"$1\" in\n--pkglibdir) printf '%s\\n' '"+support+"/lib' ;;\n--sharedir) printf '%s\\n' '"+support+"/share' ;;\n*) exit 2 ;;\nesac\n", 0o755)
+			}
+			compute := func() string {
+				t.Helper()
+				images, settings, err := BrowserInputs(host, prepared)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return identityOf(t, map[string]any{"images": images, "settings": settings})
+			}
+			before := compute()
+			writeFixture(t, runtimeRoot+"/selected/"+profile, "\x7fELF changed selected profile", 0o755)
+			changed := compute()
+			if changed == before {
+				t.Fatal("discovered browser bytes did not reach the canonical browser outputs")
+			}
+			if alone {
+				writeFixture(t, prepared.Root+"/postgres/support/share/postgresql.conf.sample", "changed native defaults", 0o644)
+				if compute() == changed {
+					t.Fatal("provider-selected PostgreSQL support bytes were omitted")
+				}
+			}
+			if err := os.Remove(runtimeRoot + "/selected/" + profile); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := BrowserInputs(host, prepared); err == nil {
+				t.Fatal("missing discovered browser payload produced canonical inputs")
+			}
+		})
+	}
+}

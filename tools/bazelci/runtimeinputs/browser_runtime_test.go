@@ -101,7 +101,7 @@ func TestBrowserRuntimeLibraryCyclesReuseScanAndAccountAliases(t *testing.T) {
 	}
 }
 
-func fixtureBrowserRuntime(t *testing.T) (string, Host) {
+func fixtureBrowserRuntime(t *testing.T, profile ...string) (string, Host) {
 	t.Helper()
 	root, host := fixtureRunner(t)
 	for name, text := range map[string]string{
@@ -131,6 +131,16 @@ func fixtureBrowserRuntime(t *testing.T) (string, Host) {
 		"gconv_directories": []string{root + "/gconv"}, "timezone_files": []string{root + "/zones/Etc/UTC", root + "/timezone"},
 		"loader_files":       []string{root + "/loader/cache"},
 		"loader_directories": []string{root + "/dynamic"},
+	}
+	if len(profile) != 0 {
+		if err := os.MkdirAll(root+"/packages/dispatch", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFixture(t, root+"/selected/"+profile[0], "\x7fELF selected browser", 0o755)
+		selection["browsers"] = []browserRuntimePayload{{
+			Project: profile[0], Engine: strings.TrimSuffix(profile[0], "-alone"),
+			Executable: root + "/selected/" + profile[0], Directory: root + "/selected",
+		}}
 	}
 	data, err := json.Marshal(selection)
 	if err != nil {
@@ -519,4 +529,36 @@ func TestBrowserRuntimeLoaderDiscoveryOutputBound(t *testing.T) {
 	if err := c.add(root+"/program", false); !errors.Is(err, errInspectionOutputLimit) {
 		t.Fatalf("loader discovery bypassed the selected response bound: %v", err)
 	}
+}
+
+func TestBrowserRuntimeProfilePayloads(t *testing.T) {
+	t.Run("additional selected payload", func(t *testing.T) {
+		const profile = "firefox-alone"
+		root, host := fixtureBrowserRuntime(t, profile)
+		compute := func() string {
+			t.Helper()
+			value, err := newRunner(host).browserRuntimeFor(root, profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return identityOf(t, value)
+		}
+		before := compute()
+		writeFixture(t, root+"/selected/"+profile, "\x7fELF changed selected browser", 0o755)
+		if compute() == before {
+			t.Fatal("profile omitted a registry-selected executable beyond its primary payload")
+		}
+		if err := os.Remove(root + "/selected/" + profile); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newRunner(host).browserRuntimeFor(root, profile); err == nil {
+			t.Fatal("missing selected browser produced runtime inputs")
+		}
+	})
+	t.Run("missing profile selection", func(t *testing.T) {
+		root, host := fixtureBrowserRuntime(t)
+		if _, err := newRunner(host).browserRuntimeFor(root, "firefox-alone"); err == nil {
+			t.Fatal("docs-only discovery satisfied a Firefox profile")
+		}
+	})
 }

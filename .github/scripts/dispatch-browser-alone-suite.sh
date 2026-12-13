@@ -10,8 +10,8 @@
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
 # the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
 # blob report this leg writes, the row count file beside it and the title of the sampler's
-# readings. `chromium-bus`'s stack starts a natsd of its own, the one the binaries job built
-# into the DISPATCH_E2E_BROKER_BIN_DIR exported below (packages/dispatch/e2e/harness-bus.ts).
+# readings. `chromium-bus` receives the declared Bazel natsd as its third argument;
+# the existing harness reads it through DISPATCH_E2E_BROKER_BIN_DIR.
 # <connections> is the connection limit the stack's Postgres must allow, which the binaries job
 # reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
 # has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
@@ -36,43 +36,63 @@ set -euo pipefail
 usage() {
   echo "::error::dispatch-browser-alone-suite.sh takes this leg's Playwright project and the" \
     "stack's connection limit: .github/scripts/dispatch-browser-alone-suite.sh <project>" \
-    "<connections>. It was given: $*"
+    "<connections> [<natsd>]. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 2 ] || usage "$@"
+[ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage "$@"
 project=$1
 connections=$2
 
-# $RUNNER_TEMP holds everything this step writes, the run directory the stack pool
-# makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
-# the upload steps below read. TMPDIR is exported on the command line, not in this
-# step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
-export TMPDIR="$RUNNER_TEMP"
-# The two directories this step's output is sorted into, each of them one artifact
-# below, as the shard job sorts its own and for the same reason: only the first line
-# of a multi-line `path:` is translated into the container's own filesystem.
-mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record"
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the retained outputs directory}
+# Short paths preserve the native provider's Unix-socket limit.
+RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/browser-alone.XXXXXX")
+export RUNNER_TEMP TMPDIR="$RUNNER_TEMP"
+mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs/e2e"
 # The sampler, started as a background process of this step's own shell and killed by
 # the trap below, as the shard job starts and kills it. It writes memory-samples.txt
 # and cpu-samples.txt into the directory it is given, which the record below is, and
 # the reading at the end of this step takes them from there.
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
+setsid "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
-trap 'kill "$sampler" 2>/dev/null || true' EXIT
-# This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
-# binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
-# container has no docker to run the image provider's digest with.
-export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-# Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
+stop_sampler() {
+  [ -n "$sampler" ] || return 0
+  local deadline=$((SECONDS + 5))
+  kill -TERM -- "-$sampler" 2>/dev/null || kill "$sampler" 2>/dev/null || true
+  while { kill -0 -- "-$sampler" 2>/dev/null || kill -0 "$sampler" 2>/dev/null; } &&
+    [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
+  kill -KILL -- "-$sampler" 2>/dev/null || true
+  kill -KILL "$sampler" 2>/dev/null || true
+  wait "$sampler" 2>/dev/null || true
+  sampler=
+}
+finish() {
+  local status=$? cleanup_status=0
+  trap - EXIT
+  set +e
+  stop_sampler
+  "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-alone-record.sh" || cleanup_status=$?
+  if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
+    cp "$RUNNER_TEMP/playwright-log.txt" "$RUNNER_TEMP/dispatch-e2e-record/" || cleanup_status=$?
+  fi
+  mv "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs/" || cleanup_status=$?
+  if [ "$cleanup_status" -eq 0 ]; then
+    rm -rf -- "$RUNNER_TEMP" || cleanup_status=$?
+  else
+    echo "::error::alone output collection failed; diagnostics remain in $RUNNER_TEMP"
+  fi
+  [ "$status" -ne 0 ] || status=$cleanup_status
+  exit "$status"
+}
+trap finish EXIT
+: "${DISPATCH_E2E_PG_BIN:?prepare the unchanged browser image PostgreSQL 18 inputs}"
+: "${DISPATCH_E2E_SERVER_BIN:?prepare the downloaded Dispatch executable}"
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which this leg executes instead of building: run-server.sh
-# executes the server by its path, and harness-bus.ts executes the natsd of the chromium-bus leg
-# from the directory that holds it. These projects select no row of broker-approval.e2e.ts, so
-# this leg starts no run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
-export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
-export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
+unset DISPATCH_E2E_BROKER_BIN_DIR
+if [ "$project" = chromium-bus ]; then
+  [ "$#" -eq 3 ] && [ -x "$3" ] || usage "$@"
+  export DISPATCH_E2E_BROKER_BIN_DIR="${3%/*}"
+fi
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
@@ -105,11 +125,11 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length.
 rm -f "$RUNNER_TEMP/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --reporter=list,blob,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 --reporter=list,blob,./e2e/failure-reporter.ts --output "$outputs/e2e/test-results" 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0
 [ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")
-kill "$sampler" 2>/dev/null || true
+stop_sampler
 # The row count this leg printed, for the merge job's first reading. It travels beside
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |

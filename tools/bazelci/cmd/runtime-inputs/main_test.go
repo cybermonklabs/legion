@@ -103,6 +103,8 @@ func TestCommandUsageErrors(t *testing.T) {
 		{"browser", "--profile", "ask-card", "--lane", "unknown"},
 		{"checkout", "--browser-path", "/unused"}, {"runner", "--postgresql-settings-json", "{}"},
 		{"services", "--require", "browser_runtime"},
+		{"browser", "--lane", "full", "--discover-runtime"},
+		{"runner", "--discover-runtime"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(args, &stdout, &stderr)

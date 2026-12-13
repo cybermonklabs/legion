@@ -148,6 +148,10 @@ A run writes its traces and failure shots under `e2e/test-results` (`outputDir` 
 checkout deletes the first one's: give each of two runs that share a checkout its own
 `--output <dir>`.
 
+The four alone targets, multiprocess, embedder and ask-card pass their output directories beneath `TEST_UNDECLARED_OUTPUTS_DIR`.
+Their workflow restores the invocation's retained files through its BEP before the existing artifact uploads.
+Multiprocess keeps separate `two-builds`, `multiprocess` and `oidc` subdirectories so a later phase does not empty an earlier phase's failure diagnostics.
+
 For a spec you add or change, the browser CI checks that run it must pass at the head to prove
 the change: `dispatch-browser-pr` on a pull request, and `dispatch-browser` under the
 `lane:dispatch_browser` label and in the merge queue.
@@ -196,6 +200,9 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+The CI job runs the unchanged `bun run e2e:ask-card:run` package selection through `//packages/dispatch:e2e_ask_card`, after its native preparations and setup-Bazel.
+An empty `ci-ok-changes` input runs that label directly; configured callers use the existing Bazel action.
+Both routes retain Chromium and iPhone, the four specs, native reporters, one CI retry and the trace policy.
 `e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
 It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
 On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
@@ -794,7 +801,7 @@ Their complete logs are in `bazel-bep-dispatch-two-builds-browser-1`.
 The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
 Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
 Native browser commands outside Bazel print their output in the GitHub job log.
-The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
+The ask-card target's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
 
 The Bazel browser targets with an early timing preload inherit five CI identity fields through `env_inherit` in `packages/dispatch/BUILD.bazel`.
 The fields are `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.

@@ -42,7 +42,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
+import { buildStallLibrary, diskStallDir, stallBuildArgs, stallEnvironment } from "./disk-stall";
 import { Interrupted } from "./local-instance-support";
 import { sqlAt } from "./psql";
 
@@ -59,6 +59,9 @@ export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
 /** The database every stack's server holds, named the same in each: the stacks are separate
  *  clusters, and nothing outside a stack reads it. */
 const databaseName = "dispatch_e2e";
+const templateDatabaseSQL = [`create database ${databaseName}`];
+const templateExtensionSQL = ["create extension vector"];
+const imageExtensionSQL = ["create extension if not exists vector"];
 /** packages/envoy, the Go module `connectionsArgs` runs in. */
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 /** `go` with these prints `testlimits.FullSizeServerConnections`
@@ -173,8 +176,14 @@ const settings = [
 ];
 /** Every setting a stack's server starts with: its connection limit, then `settings`. */
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
-  maxConnections ??= readMaxConnections(env);
-  return [`max_connections=${await maxConnections}`, ...settings];
+  let connections: Promise<number>;
+  if (env[pgConnectionsVariable] === undefined) {
+    maxConnections ??= readMaxConnections(env);
+    connections = maxConnections;
+  } else {
+    connections = readMaxConnections(env);
+  }
+  return [`max_connections=${await connections}`, ...settings];
 }
 /** How long a stack's server may take to answer `select 1`. */
 const readyMs = 120_000;
@@ -303,6 +312,112 @@ async function ready(
   }
 }
 
+function clusterInitArgs(data: string): string[] {
+  return ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"];
+}
+
+function clusterStartArgs(data: string, dir: string, started: readonly string[]): string[] {
+  const options = [
+    `-p ${socketPort}`,
+    "-c listen_addresses=",
+    `-k ${dir}`,
+    ...started.map((setting) => `-c ${setting}`),
+  ];
+  return ["-D", data, "-l", join(dir, "postgres.log"), "-o", options.join(" "), "-w", "start"];
+}
+
+// Postgres 18 rejects a mount at the old data directory; the image must place its own data
+// (docker-library/postgres#1259). Only the Unix socket and optional stall inputs are mounted.
+function imageStartArgs(
+  image: string,
+  container: string,
+  socketDirectory: string,
+  started: readonly string[],
+  stall: Pick<Stall, "dir" | "environment"> | undefined
+): string[] {
+  return [
+    "run",
+    "--detach",
+    "--name",
+    container,
+    "--user",
+    "postgres",
+    "--volume",
+    `${socketDirectory}:/var/run/postgresql`,
+    "--env",
+    "POSTGRES_PASSWORD=dispatch",
+    "--env",
+    `POSTGRES_DB=${databaseName}`,
+    "--env",
+    "POSTGRES_INITDB_ARGS=--no-sync",
+    ...(stall === undefined
+      ? []
+      : [
+          "--volume",
+          `${stall.dir}:${stall.dir}:ro`,
+          ...Object.entries(stall.environment).flatMap(([name, value]) => [
+            "--env",
+            `${name}=${value}`,
+          ]),
+        ]),
+    image,
+    "-c",
+    "listen_addresses=",
+    ...started.flatMap((setting) => ["-c", setting]),
+  ];
+}
+
+export async function postgresRuntimeInputs(env: NodeJS.ProcessEnv = process.env) {
+  const image = (env[pgImageVariable] ?? "").trim();
+  const bin = (env[pgBinVariable] ?? "").trim();
+  if ((image === "") === (bin === "")) {
+    throw new Error(
+      `Runtime inputs require exactly one of ${pgImageVariable} and ${pgBinVariable}.`
+    );
+  }
+  const started = await serverSettings(env);
+  // Generated connection handles never identify provider inputs.
+  const dir = "/<stack>";
+  const stallDir = diskStallDir(env);
+  const stall =
+    stallDir === undefined
+      ? undefined
+      : { dir: "/<stall>", environment: stallEnvironment("/<stall>") };
+  return {
+    server_settings: started,
+    run: {
+      provider: image === "" ? "binaries" : "image",
+      start_args:
+        image === ""
+          ? clusterStartArgs(`${dir}/pgdata`, dir, started)
+          : imageStartArgs(image, "<container>", dir, started, stall),
+      initdb_args: image === "" ? clusterInitArgs("/<template>/pgdata") : null,
+      template_database: image === "" ? databaseName : null,
+      initialization:
+        image === "" ? [templateDatabaseSQL, templateExtensionSQL] : [imageExtensionSQL],
+      server_environment:
+        image === ""
+          ? {
+              ...Object.fromEntries(
+                Object.entries(env).filter(
+                  ([name]) =>
+                    name === "PGCTLTIMEOUT" ||
+                    name === "LANG" ||
+                    name.startsWith("LC_") ||
+                    name.startsWith("LD_")
+                )
+              ),
+              ...stall?.environment,
+            }
+          : null,
+      stall_build: stall === undefined ? null : { command: "cc", args: stallBuildArgs(stall.dir) },
+      ready_ms: readyMs,
+      socket_port: socketPort,
+      socket_path_limit: socketPathLimit,
+    },
+  };
+}
+
 /** Starts the cluster in `data`, with its log and its unix socket in `dir` and no TCP address
  *  (`listen_addresses` empty): its databases are `socketUrl(…, dir)`'s. Returns or throws with no
  *  postmaster of `data` left running. `server` is the environment pg_ctl, and so the postmaster,
@@ -315,18 +430,9 @@ async function startCluster(
   env: NodeJS.ProcessEnv,
   server: NodeJS.ProcessEnv
 ): Promise<void> {
-  const options = [
-    `-p ${socketPort}`,
-    "-c listen_addresses=",
-    `-k ${dir}`,
-    ...(await serverSettings(env)).map((s) => `-c ${s}`),
-  ];
+  const args = clusterStartArgs(data, dir, await serverSettings(env));
   try {
-    await execFileAsync(
-      join(bin, "pg_ctl"),
-      ["-D", data, "-l", join(dir, "postgres.log"), "-o", options.join(" "), "-w", "start"],
-      { env: server }
-    );
+    await execFileAsync(join(bin, "pg_ctl"), args, { env: server });
   } catch (error) {
     // `pg_ctl -w start` gives up its own wait after `PGCTLTIMEOUT` and exits non-zero, but the
     // postmaster it started goes on running and holding `postmaster.pid`: a throw that left it
@@ -390,27 +496,14 @@ function binariesProvider(
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
-    await execFileAsync(join(bin, "initdb"), [
-      "-D",
-      data,
-      "-U",
-      "postgres",
-      "--auth=trust",
-      "--no-sync",
-      "-E",
-      "UTF8",
-    ]);
+    await execFileAsync(join(bin, "initdb"), clusterInitArgs(data));
     await stall?.built();
     await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
       await ready(admin, "the stacks' Postgres template", signal);
-      await sqlAt(admin, [`create database ${databaseName}`], signal);
-      await sqlAt(
-        socketUrl("postgres", databaseName, templateDir),
-        ["create extension vector"],
-        signal
-      );
+      await sqlAt(admin, templateDatabaseSQL, signal);
+      await sqlAt(socketUrl("postgres", databaseName, templateDir), templateExtensionSQL, signal);
     } finally {
       // Whatever happened above: the postmaster is up from `startCluster` on, and a throw that
       // left it running would leave it serving while the pool removes the data directory under
@@ -490,19 +583,6 @@ function imageProvider(
         `${pgImageVariable}.`
     );
   }
-  // The stall's directory, read-only at its own path, and the library preloaded into every
-  // process of the container, the server's among them.
-  const stalled =
-    stall === undefined
-      ? []
-      : [
-          "--volume",
-          `${stall.dir}:${stall.dir}:ro`,
-          ...Object.entries(stall.environment).flatMap(([name, value]) => [
-            "--env",
-            `${name}=${value}`,
-          ]),
-        ];
   return {
     name: `the Postgres image ${image}`,
     start: (index, signal) =>
@@ -527,36 +607,12 @@ function imageProvider(
           await execFileAsync("docker", ["rm", "--force", "--volumes", container]).catch(() => {});
         };
         try {
-          await execFileAsync("docker", [
-            "run",
-            "--detach",
-            "--name",
-            container,
-            "--user",
-            "postgres",
-            "--volume",
-            `${socketDirectory}:/var/run/postgresql`,
-            "--env",
-            "POSTGRES_PASSWORD=dispatch",
-            "--env",
-            `POSTGRES_DB=${databaseName}`,
-            "--env",
-            "POSTGRES_INITDB_ARGS=--no-sync",
-            // Nothing is mounted at the data directory, so the image places it itself and it
-            // dies with the container, which is what a stack's data is meant to do. Two mounts
-            // were tried and refused: a bind mount of a directory this process made, which the
-            // image's own user may neither write nor chown, and a tmpfs at
-            // /var/lib/postgresql/data, which this image's Postgres 18 entrypoint reports as
-            // "an unused mount/volume" and then exits, since 18 wants one mount a level up
-            // (docker-library/postgres#1259).
-            ...stalled,
-            image,
-            // No TCP address: the stack reaches the server through its socket alone, and no port
-            // is published, so none is one another process could take first.
-            "-c",
-            "listen_addresses=",
-            ...started.flatMap((setting) => ["-c", setting]),
-          ]);
+          // A postgres user preserves the stall preload; arbitrary users trigger nss_wrapper.
+          // No TCP port is published: the stack reaches only its own mounted Unix socket.
+          await execFileAsync(
+            "docker",
+            imageStartArgs(image, container, socketDirectory, started, stall)
+          );
         } catch (error) {
           const said = await containerLog(container);
           await remove();
@@ -569,7 +625,7 @@ function imageProvider(
           await ready(url, what, signal, true);
           // The image carries the extension; the database the image made still has to install it,
           // as migration 0072 needs it.
-          await sqlAt(url, ["create extension if not exists vector"], signal);
+          await sqlAt(url, imageExtensionSQL, signal);
         } catch (error) {
           // It is the server inside that never answered. Its own last lines are read before it is
           // removed.
@@ -626,4 +682,36 @@ export function stackPostgres(options: {
   if (image !== "") return imageProvider(image, options.dir, options.run, env, stall);
   if (bin !== "") return binariesProvider(options.dir, bin, env, stall);
   return undefined;
+}
+
+if (import.meta.main) {
+  const [command, profile, ...extra] = process.argv.slice(2);
+  if (
+    command !== "runtime-inputs" ||
+    extra.length !== 0 ||
+    ![
+      "chromium-alone",
+      "chromium-bus",
+      "firefox-alone",
+      "webkit-alone",
+      "multiprocess",
+      "embedder",
+      "ask-card",
+    ].includes(profile ?? "")
+  ) {
+    throw new Error("usage: bun e2e/harness-postgres.ts runtime-inputs <browser-profile>");
+  }
+  if (profile === "multiprocess") {
+    const withoutStall = { ...process.env };
+    delete withoutStall.DISPATCH_E2E_PG_STALL_DIR;
+    console.log(
+      JSON.stringify({
+        "two-builds": await postgresRuntimeInputs(withoutStall),
+        multiprocess: await postgresRuntimeInputs(),
+        oidc: await postgresRuntimeInputs(),
+      })
+    );
+  } else {
+    console.log(JSON.stringify({ default: await postgresRuntimeInputs() }));
+  }
 }

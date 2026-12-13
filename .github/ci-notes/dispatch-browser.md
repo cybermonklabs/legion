@@ -80,8 +80,8 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 
 ## Bazel budgets
 
-The modelled jobs run rows as Bazel targets; ask-card retains its complete native command and setup.
-For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
+The browser jobs run their existing native selections as Bazel targets, including ask-card.
+Setup-Bazel follows the native preparations; the non-shard jobs also publish and verify the declared Bun checkout before collecting runtime inputs.
 "Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 The execution-job ceilings below stay fixed on every event; the dashboard producer's guard is derived separately.
@@ -103,17 +103,18 @@ The alone row is chromium-alone's, whose browser step also runs `conversation-la
 Its set-up is 10 s, the most "Set up Bazel" took over the four alone legs of run 48960447382 (chromium-bus, job 150594178567), above the 5 s of the cold run the other maxima are read from; its data build keeps that cold run's 62 s, above the 44 to 53 s the legs of run 48960447382 took.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 6 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
-The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
-The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
+The multiprocess target receives the previous build's actual `web/` path and optional retention build from preparation, and keeps the three native invocations in their original order.
+Each phase writes failure output into its own subdirectory beneath the target's retained `e2e/test-results/` tree.
+The host jobs still pass HOME: their Chromium installation remains under the runner's unchanged browser root.
 Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
 The shard, alone and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 that historical accounting left: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
 That historical accounting put the ordinary 56, 18 and 15-minute ceilings 9 s, 267 s and 44 s below their sums.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
-The suite script reads the placed binaries under GITHUB_WORKSPACE, writes into a fresh private directory under RUNNER_TEMP, and moves reports and diagnostics into TEST_UNDECLARED_OUTPUTS_DIR.
-The workflow restores that invocation's outputs through its BEP before uploading them.
-The legs also pass PLAYWRIGHT_BROWSERS_PATH for the image's browsers.
+The suite scripts read the prepared producer paths and write reports beneath `TEST_UNDECLARED_OUTPUTS_DIR`.
+Alone's sampler and stack diagnostics use a fresh short runtime directory, preserving the PostgreSQL Unix-socket limit.
+The workflow restores each invocation's own outputs through its BEP before the unchanged uploads.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
 The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than the 30 the job's 56 leave beside that step's 3, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
 The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
@@ -1002,19 +1003,38 @@ The same `runtime-inputs browser` command accepts `--profile chromium-alone`, `c
 It hashes the supplied prepared inputs without building them or starting a provider.
 The default profile and explicit `--profile shard` retain the existing shard projection.
 
-Every new profile requires `--dispatch-bin`, positive `--connections`, repeatable `--browser-path` and `--native-path`, and `--postgresql-settings-json`.
-Paths resolve from `--root`; selected browser and native payloads share the existing bounded byte closure.
+Every profile requires the actual Dispatch executable, positive connection count and native PostgreSQL phase metadata.
+Explicit prepared-path callers keep repeatable `--browser-path` and `--native-path`.
+The workflow's `prepare <profile> <connections>` mode in `dispatch-browser-shard-by-name.sh` instead passes `--discover-runtime` to the same Go writer.
+That mode reads the current Playwright configuration and package-script project selectors through the installed registry, choosing Chromium's headless shell, Firefox or WebKit as the selected project does.
+It reuses the bounded loader, fontconfig, locale and timezone collector; it walks only the selected browser payload and producer-selected support paths, not HOME or broad system-library roots.
 The four alone profiles require the unchanged image's `--postgresql-bin` tree and read the `alone` job's pinned container image/options.
+Discovery asks that exact tree's `pg_config` for `--pkglibdir` and `--sharedir`, so extension libraries, initialization data and `postgresql.conf.sample` enter the same byte closure.
 The three host profiles require `--postgresql-image` and inspect the existing Docker engine and image defaults through the shared service encoder.
 Only Chromium bus consumes `--natsd`, bound by its caller to the declared Bazel-built executable.
 Multiprocess also requires `--issuer-bin`, `--previous-web-dist` and its sibling `COMMIT`; a supplied `--retention-web-dist` requires the same complete build shape, while absence remains explicit.
 
-The settings JSON comes from the native provider's own settings/argument producer, not another PostgreSQL flag table.
-Each phase contains the complete ordered `server_settings` array and effective `run` object.
-Multiprocess names `two-builds`, `multiprocess` and `oidc`; other profiles name `default`.
-The output remains the same two canonical `images=` and `settings=` lines.
-These profile inputs do not grant cache eligibility or establish native rendering/lifecycle equivalence.
-Their production caller wiring and configured identity transport remain separate from this API.
+`bun e2e/harness-postgres.ts runtime-inputs <profile>` emits the PostgreSQL phase JSON without starting a server.
+Execution and metadata use the same `serverSettings`, binary initialization/start argument builders, Docker argument builder and stall-library compiler arguments.
+The ordered settings retain the three reserved connection slots, compression, crash-safety, buffer, JIT, parallel, WAL and checkpoint options.
+Generated container names, socket paths and stall paths use symbolic roles in metadata; execution retains its native paths, Unix sockets, user, mounts and initialization.
+Multiprocess names `two-builds`, `multiprocess` and `oidc`; only the first removes the stall input.
+Other profiles name `default`.
+The output remains two canonical `images=` and `settings=` lines.
+
+The four alone profiles consume the downloaded Dispatch executable; Chromium bus binds the declared Bazel `natsd` through the existing broker-directory seam.
+Host profiles consume the native `dispatch-e2e`; multiprocess also prepares and binds `dev-oidc-issuer-e2e`.
+Every target receives the exact current-dashboard path preparation hashes.
+Multiprocess receives the actual previous web path and sibling `COMMIT`, the optional retention web/`COMMIT`, and the existing checkout-state identity for history/tag reads.
+An absent retention build stays absent.
+All seven targets compose the existing Bun, checkout publisher and PostgreSQL-client tools; none starts a generic database or file store.
+
+These declarations do not prove a complete native runtime closure.
+The existing successful native capture is Chromium screenshot evidence, not a capture of these seven selections.
+Firefox and WebKit's dynamically loaded platform modules, including WebKit's GStreamer plugins, still need per-selection native-read evidence; the shared Chromium SONAME candidates and loader inspection cannot establish those reads alone.
+The configured action still does not consume the prepared image/settings JSON.
+Only the existing direct caller consumes those outputs through `runtime-inputs services`.
+Final configured transport and scheduled ordinary/fresh registration remain upstream prerequisites; no all-input-key or daily proof is claimed here.
 
 ## Ask-card retained outputs
 
@@ -1024,7 +1044,8 @@ The report keeps its native BEP spelling for the Playwright reader.
 A missing report fails while available diagnostics remain; a passing report needs no fabricated trace or nonempty results directory.
 Adjacent retained testlogs take precedence over overwritten live results.
 The three-argument shard interface retains its own blob, row and file-store requirements; ask-card does not acquire them.
-The native ask-card workflow/producer conversion is separate from this restoration mode.
+The existing workflow restores this mode after either the configured Bazel action or the empty-plan direct-by-name call.
+The same restorer handles embedder and multiprocess reports and the four alone profiles' blob/count/diagnostic outputs without imposing shard file-store requirements.
 
 ## File store check
 
@@ -1278,15 +1299,12 @@ readers as the stack's
 server as its NATS_URLS, and `packages/dispatch/e2e/fake-envoy.ts#readBusFrames` reads the
 frames the outbox publishes on `notifications.agent.>` off it, which the rows read through
 `GET /__fixture/bus-frames`; a listener started with no bus answers that read 409, and a row
-fails on it. The binary is the one the binaries job builds beside the server
-(`.github/scripts/ci_workflow_rules.py#BINARIES_FILLS`),
-from the go-browser-binaries objects that job restores, which ci-caches.yaml's fill builds with
-the same text, natsd included: this job runs no Go, for the container reason the binaries job's
-head gives, and no second build of nats-server is made. It lands in the directory the leg's
-script exports as DISPATCH_E2E_BROKER_BIN_DIR
-(`.github/scripts/dispatch-browser-alone-suite.sh#DISPATCH_E2E_BROKER_BIN_DIR`), made executable
-with the rest. A run outside CI builds natsd once itself, with the caller's toolchain, into
-packages/envoy/out.
+fails on it.
+The target declares `//packages/envoy/internal/testnats/cmd/natsd:natsd` and passes its resolved runfile to the existing alone suite.
+That suite binds the binary's directory to `DISPATCH_E2E_BROKER_BIN_DIR`, which `harness-bus.ts` already consumes.
+Preparation hashes the same Bazel output bytes through the shared Go collector.
+The binaries artifact and shard consumers retain their existing five-command preparation.
+A run outside this target keeps the native harness's existing build route.
 
 What it costs. Three rows on one stack: the two answer rows, each an answer through the Inbox
 and the outbox's publish and record of it, and the answer box's row, a walk of the writing
@@ -1300,10 +1318,9 @@ budget gives every leg. That is well under one shard leg, whose browser step too
 
 What the binaries job built, in place of this job's own actions/setup-go
 and go-envoy cache restore, which are gone: the shard job's step of this name says why.
-This job runs the server out of the same directory as the shard job, through run-server.sh, and
-`chromium-bus`'s natsd out of it, through packages/dispatch/e2e/harness-bus.ts; its projects
-select no row of packages/dispatch/e2e/broker-approval.e2e.ts, so it starts no run-broker.sh
-(packages/dispatch/e2e/harness-real-broker.ts).
+The alone targets consume the downloaded Dispatch executable through `DISPATCH_E2E_SERVER_BIN`.
+Chromium bus consumes its separately declared Bazel `natsd` through `DISPATCH_E2E_BROKER_BIN_DIR`.
+These projects select no broker-approval row and start no `run-broker.sh`.
 The shard job's steps of these names say why each attempt carries its own budget and
 directory and why there is a second; the four steps are the same here.
 
@@ -1369,11 +1386,9 @@ The memory and CPU sampler both this job and the shard job run is
 every 5 s for the length of this step, started by .github/scripts/dispatch-browser-alone-suite.sh and read back at the end of it.
 Its head says what each reading holds and what it does not; on this job `everything
 else` is also the reading that says the machine was quiet, which is the claim these
-rows rest on. Both sample files are written into the record directory that the step
-"What the run left behind" collects and the upload after it uploads, under $RUNNER_TEMP
-beside the stack's own run directory: a file
-this step wrote into the checkout would leave it dirty afterwards. The blob report
-goes beside the list reporter's output, so a green run reports what it ran too.
+rows rest on.
+The target retains the sampler, Playwright log and stack diagnostics in `dispatch-e2e-record`.
+The workflow restores that invocation's record and blob/row reports before their existing uploads.
 
 The step's budget is 6 minutes for chromium-alone and 3 for the other legs, which
 [the alone job's budget](#alone-budget) derives: chromium-alone's 293 s in job 150594178574 of
@@ -1402,10 +1417,8 @@ of this job is retried and none is reported flaky.
 
 ## Alone traces
 
-The traces of the rows that failed, which the "What the run left behind" step does not collect: they are
-under the checkout, so this path needs no translation and stays as it was. A row that
-fails fails the leg, and the trace it carries is of its one attempt, which the config's
-`trace: 'retain-on-first-failure'` keeps. A green run's upload is small.
+The failed rows' traces are written directly under retained `e2e/test-results` and restored to the existing checkout upload path.
+A row that fails fails the leg, and the trace is its one attempt, kept by the unchanged `retain-on-first-failure` policy.
 
 ## Multiprocess rows
 
@@ -1609,9 +1622,8 @@ budget above re-derives from the first runs after that change.
 
 ## Multiprocess server
 
-run-server.sh builds it too, inside the harness's boot wait for each server
-(e2e/harness-start.ts, bounded by the listener's bootMs); built here, both servers find it
-current and start in seconds.
+The native preparation builds Dispatch and the OIDC issuer before collecting their actual bytes.
+The target binds both existing prebuilt-binary seams, so neither harness command rebuilds them inside its boot wait.
 
 ## Chromium install
 
@@ -1775,17 +1787,23 @@ runs, makes both (packages/dispatch/package.json).
 
 ## Embedder server
 
-run-server.sh builds it too, inside the harness's boot wait; built here, the server
-finds it current and starts in seconds. The name carries the lane to distinguish it from the
-multiprocess job's step that builds the same binary.
+The native preparation builds Dispatch before collecting its actual bytes.
+The target binds `DISPATCH_E2E_SERVER_BIN`, so the harness executes that producer's file without another build.
 
 ## Ask card
 
-The ask card's four spec files run in the pull-request lane's native ask-card job when the configured plan selects `dispatch-browser-pr/ask-card`.
+The ask card's four spec files run in `//packages/dispatch:e2e_ask_card` when the configured plan selects `dispatch-browser-pr/ask-card`.
 They carry no `@pr`, so the normal pull-request shards do not duplicate them.
 The full lane's Chromium and iPhone shards cover them with the other untagged rows.
 The references lane covers different spec files.
 The job requires `inputs.lane == 'pull-request'` and its unit's selection; an empty `ci-ok-changes` input runs it directly for that lane.
+The existing catalog entry uses Bazel execution, retains its pull-request profile and sole public label, and is admitted on schedule as well as pull requests.
+Merge groups and ordinary `workflow_dispatch` runs do not select this profile.
+Both configured and direct routes run `bun run e2e:ask-card:run` through that target, not the rebuilding `e2e:ask-card` script.
+Setup-Bazel follows the unchanged contracts/dashboard/server/browser/image/connections preparations.
+The target keeps the native list, failure, shard and optional measurement reporters; the configuration adds its existing native `playwright-report.json` under Bazel.
+It passes only `--output` to place failure diagnostics beneath retained `e2e/test-results`, then the existing restorer recreates the native failure-upload path.
+The artifact name, `if: failure()`, retry count, trace policy, runner and job/step bounds are unchanged.
 `bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`, retaining its files, projects and pull-request-only eligibility.
 
 It is the embedder job's shape: one Chromium install, one stack on the harness's own Postgres, the server built once so the harness finds it current, its own contracts build, and the dashboard job's build, downloaded and placed as every job that runs rows takes it ([that section](#dashboard-downloads)), so the job needs the dashboard job.
@@ -1811,7 +1829,7 @@ The job's budget is 4 + 5 + 2 + 2 + 2 min plus 171 s and 120 s = 19 min 51 s -> 
 
 ## Ask card server
 
-run-server.sh builds it too, inside the harness's boot wait; built here, the server finds it current and starts in seconds.
+The native preparation builds Dispatch before collecting its actual bytes, and the target binds `DISPATCH_E2E_SERVER_BIN` so the harness executes that file without rebuilding it.
 The name carries the lane to distinguish this server build in the logs from the multiprocess and embedder jobs' builds of the same binary.
 
 ## Ask card rows
@@ -2026,7 +2044,7 @@ succeed and the row durations - and is the one job of this workflow that reports
 and not nine.
 
 When both blob-producing jobs were skipped, no blob report is owed, so the merge job skips.
-That includes a pull-request call whose only test job is native ask-card.
+That includes a pull-request call whose only test job is ask-card.
 Standalone jobs still decide the called workflow's result directly: their failure or cancellation cannot become success because the report merge skipped.
 
 `!cancelled()` prevents the report job from surviving a cancelled run.
