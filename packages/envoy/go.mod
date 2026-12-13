@@ -208,5 +208,5 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 // Keep the fork's version equal in packages/daemon/go.mod: Go refuses conflicting replacements.
 // The root go.work holds the websocket version for workspace builds; this replacement also
 // holds it for standalone server builds (docker/Dockerfile and build-envoy-command.sh).
-// .github/ci-notes/ci.md, "The gorilla/websocket hold", says why and when it ends.
+// The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

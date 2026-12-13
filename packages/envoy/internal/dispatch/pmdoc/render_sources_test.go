@@ -56,6 +56,7 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 		want []fragment
 	}{
 		{"plain text", document(plain), []fragment{literal("plain"), syntax("\n")}},
+		{"leading byte order mark", prose("\ufeffx"), []fragment{spelled("&#xFEFF;", "x"), syntax("\n")}},
 		{"underscore", prose("_a_"), []fragment{spelled(`\_`, "a", `\_`), syntax("\n")}},
 		{"asterisk", prose("***"), []fragment{spelled(`\*`, "*", "*"), syntax("\n")}},
 		{"ampersand", prose("&amp;"), []fragment{spelled("&amp;"), literal("amp;"), syntax("\n")}},

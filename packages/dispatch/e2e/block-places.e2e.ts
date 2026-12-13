@@ -727,6 +727,7 @@ for (const { label, viewport } of WIDTHS) {
           const height = async () =>
             (await settledValue("editor box", () => editor.boundingBox()))?.height ?? Number.NaN;
           const read = async (what: "fresh" | "places") => {
+            // Retrying after the explicit settle could hide a missing publication.
             const places = await page.evaluate(
               (which) => (window as unknown as CheckWindow).placementChecks[which](),
               what

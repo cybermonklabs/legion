@@ -15,6 +15,8 @@ import (
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // DisplayMode is which of a stored text's three readings for display ReadForDisplay makes: a
@@ -102,6 +104,13 @@ const (
 // maxNesting or maxTypedNesting: the guard declines the opener, which is then the paragraph text
 // the browser's tokenizer reads it as, so there is no refusal left to answer.
 //
+// A U+FEFF the text starts with, a byte order mark, is dropped before anything else is read, as
+// the browser's reader drops it (micromark's preprocess) and Parse does (parseMarkdown), so a
+// text that starts with it is shown exactly as the same text without it: front matter behind it
+// is front matter, and its first line opens the block it would open at the text's start. It is
+// dropped once, from the whole text, and never from a block the read reads on its own
+// (displayBlockByBlock), which stands inside the text; a second U+FEFF after it is text.
+//
 // The text is read with line feeds alone (LineFeeds), as every write of caller text is, since a
 // text stored before that was true of a message or a comment still holds the carriage returns it
 // was sent with. CR LF and a lone carriage return each end a line for the browser's reader
@@ -154,7 +163,8 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 // read of a tree's sources (ReadForDisplayWithSources) go through it too, in the mode of the tree
 // its reader is shown, so each reads the trees ReadForDisplay draws.
 func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor, sources *displaySourceReader) *Node {
-	normalized := nulAsReplacement(LineFeeds(markdown))
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	normalized := nulAsReplacement(LineFeeds(unmarked))
 	if normalized != markdown {
 		sources.normalize(markdown)
 	}
@@ -162,7 +172,8 @@ func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor, sou
 }
 
 // displayVisitor is handed, by the display read (displayDocument), where what it draws stands in
-// the text it reads, which is the text as ReadForDisplay writes it (LineFeeds, nulAsReplacement).
+// the text it reads, which is the text as ReadForDisplay writes it (text.WithoutLeadingMark,
+// LineFeeds, nulAsReplacement).
 type displayVisitor interface {
 	// spans is where the body starts in the text, past the front matter, and the body's top-level
 	// blocks, each a span of the body (displaySpans), handed before any tree is drawn.

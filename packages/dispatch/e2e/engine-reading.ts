@@ -8,6 +8,8 @@
 // `[tree, markdown]` as JSON and prints the shape of the tree and the shape of the markdown's
 // parse, which goes through JSON text first, as `document`'s answer does on its way to `shapes`.
 // Each tree is rebuilt against the engine's schema (`documentFromJSON`) before it is shaped.
+// `drawings` reads displayed HTML with the schema's DOM rules and checks its blocks against the
+// live DOM's recorded parents, so a parse that repairs nesting cannot hide a misplaced block.
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
@@ -20,6 +22,7 @@ import {
   isIdentifiedBlock,
 } from "@legion/proof-editor/headless";
 import { readDocument } from "@legion/proof-editor/reading";
+import { DOMParser } from "@legion/proof-editor/testing";
 import { Window } from "happy-dom";
 
 /** A mark of a `DocumentShape`: its type and the attributes it holds other than their defaults. */
@@ -42,6 +45,69 @@ export type DocumentShape = {
   readonly marks?: readonly MarkShape[];
   readonly content?: readonly DocumentShape[];
 };
+
+export interface DisplayedDocument {
+  readonly html: string;
+  readonly elements: readonly {
+    readonly parent: number | null;
+    readonly drawn: boolean;
+  }[];
+}
+
+export interface DocumentDrawing {
+  readonly blocks: number;
+  readonly misplaced: string[];
+  readonly tree: DocumentJSON;
+}
+
+function drawingOf(
+  doc: ProseMirrorNode,
+  displayed: DisplayedDocument,
+  blockElements: ReadonlyMap<string, number>,
+  misplaced: string[]
+): DocumentDrawing {
+  const placed: { at: string; element: number | undefined; parent: number | null | undefined }[] =
+    [];
+  const visit = (node: ProseMirrorNode, parent: number | null | undefined, at: string) => {
+    node.forEach((child, _offset, index) => {
+      if (!child.isBlock) return;
+      const where = `${at}/${index}:${child.type.name}`;
+      const element = blockElements.get(child.attrs[BLOCK_ID_ATTR]);
+      placed.push({ at: where, element, parent });
+      visit(child, element, where);
+    });
+  };
+  visit(doc, null, "doc");
+  const elements = new Set<number>();
+  for (const { at, element } of placed) {
+    if (element === undefined) continue;
+    if (elements.has(element)) misplaced.push(`${at}: more than one parsed block uses its element`);
+    elements.add(element);
+  }
+  for (const { at, element, parent } of placed) {
+    const drawn = element === undefined ? undefined : displayed.elements[element];
+    if (drawn === undefined || !drawn.drawn) {
+      misplaced.push(`${at}: not drawn in the document`);
+      continue;
+    }
+    // A DOM parse can repair invalid nesting. Only the browser's original parents can prove
+    // that the parsed block was drawn inside its parent block.
+    let around = drawn.parent;
+    while (around !== null && !elements.has(around)) {
+      around = displayed.elements[around].parent;
+    }
+    if (parent === undefined) {
+      misplaced.push(`${at}: its parent block is not drawn`);
+    } else if (around !== parent) {
+      misplaced.push(`${at}: not drawn inside its parent block's element`);
+    }
+  }
+  for (const element of blockElements.values()) {
+    if (!elements.has(element))
+      misplaced.push(`element ${element}: drawn block has no parsed node`);
+  }
+  return { blocks: placed.length, misplaced, tree: doc.toJSON() };
+}
 
 /** The attributes of `attrs` that a shape keeps, by name: each but one equal to its definition's
  *  default, and the block id where `withoutBlockId`. Undefined where none is kept. */
@@ -110,6 +176,55 @@ if (mode === "shapes") {
   process.stdout.write(JSON.stringify([shape(tree), shape(read)]));
 } else if (mode === "document") {
   process.stdout.write(JSON.stringify(engine.parseMarkdown(input).toJSON()));
+} else if (mode === "drawings") {
+  const displayed: DisplayedDocument[] = JSON.parse(input);
+  const window = new Window();
+  const document = window.document as unknown as Document;
+  Object.assign(globalThis, { document, HTMLElement: window.HTMLElement });
+  try {
+    const drawings = displayed.map((snapshot) => {
+      const root = document.createElement("div");
+      root.innerHTML = snapshot.html;
+      const blockElements = new Map<string, number>();
+      const misplaced: string[] = [];
+      const rules = DOMParser.fromSchema(engine.schema).rules.map((rule) => {
+        if (
+          rule.tag === undefined ||
+          rule.node === undefined ||
+          !engine.schema.nodes[rule.node].isBlock
+        ) {
+          return rule;
+        }
+        return {
+          ...rule,
+          getAttrs(dom: HTMLElement) {
+            const attrs = rule.getAttrs === undefined ? rule.attrs : rule.getAttrs(dom);
+            if (attrs === false) return false;
+            const element = dom.getAttribute("data-deep-element");
+            if (element === null) throw new Error("a parsed block has no browser element index");
+            // Ordinary display blocks have no stored id. A temporary one maps each parsed node
+            // back to its live element; explicit typed-block ids still reach the shape comparison.
+            const id = attrs?.[BLOCK_ID_ATTR] ?? `deep-element-${element}`;
+            if (blockElements.has(id) && blockElements.get(id) !== Number(element)) {
+              misplaced.push(`${id}: more than one drawn block has this id`);
+            }
+            blockElements.set(id, Number(element));
+            return { ...attrs, [BLOCK_ID_ATTR]: id };
+          },
+        };
+      });
+      const parser = new DOMParser(engine.schema, rules);
+      return drawingOf(
+        parser.parse(root, { preserveWhitespace: "full" }),
+        snapshot,
+        blockElements,
+        misplaced
+      );
+    });
+    process.stdout.write(JSON.stringify(drawings));
+  } finally {
+    await window.happyDOM.close();
+  }
 } else {
   const doc = engine.parseMarkdown(input);
   // The reading is the serialized document's DOM, so this command brings a document of its own.

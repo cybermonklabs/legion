@@ -9,6 +9,8 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 	gmtext "github.com/yuin/goldmark/text"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // DisplaySourceRange is a half-open byte range in the original Markdown.
@@ -66,14 +68,16 @@ type recordedDisplayTextblock struct {
 	runs []DisplaySourceRun
 }
 
-// normalize records only the edits that move a byte boundary. The reader
-// still uses LineFeeds and nulAsReplacement to make the bytes it parses.
+// Source ranges address the submitted bytes, even when parsing discards or rewrites them.
 func (r *displaySourceReader) normalize(markdown string) {
 	if r == nil {
 		return
 	}
-	delta := 0
-	for i := 0; i < len(markdown); i++ {
+	_, delta := text.WithoutLeadingMark(markdown)
+	if delta != 0 {
+		r.changes = append(r.changes, displayOffsetChange{0, delta})
+	}
+	for i := delta; i < len(markdown); i++ {
 		switch markdown[i] {
 		case '\r':
 			if i+1 < len(markdown) && markdown[i+1] == '\n' {

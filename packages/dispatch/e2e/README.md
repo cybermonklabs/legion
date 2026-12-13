@@ -148,8 +148,9 @@ A run writes its traces and failure shots under `e2e/test-results` (`outputDir` 
 checkout deletes the first one's: give each of two runs that share a checkout its own
 `--output <dir>`.
 
-For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
-must pass at the head to prove the change.
+For a spec you add or change, the browser CI checks that run it must pass at the head to prove
+the change: `dispatch-browser-pr` on a pull request, and `dispatch-browser` under the
+`lane:dispatch_browser` label and in the merge queue.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -681,6 +682,9 @@ As the row's negative control, the same comparison runs against the read-back wi
 text block removed, and must find differences, one of which names that block by its path.
 It stores the document, then has a reader who may not write open a numbered version of it and a
 priority whose description is it.
+The numbered version draws with no editor, so the row parses that display's HTML with the
+headless engine's schema and checks each block against the parent the browser drew it in.
+Removing the deepest displayed text block must fail that comparison.
 It cold-loads the issue's spec page, types at the end of the deepest text block, and writes and
 reads the edited document back.
 The runner gives every step a deadline, so a page that hangs fails that step softly and the row
