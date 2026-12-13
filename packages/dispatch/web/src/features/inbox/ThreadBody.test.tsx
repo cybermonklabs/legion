@@ -1597,25 +1597,33 @@ test("an Agent thread heads each turn with the author and the time, and names no
  *  keeps every one of them in view, as a long unread thread's is. */
 function longReplies<Post>(
   count: number,
-  make: (id: string, body: string, at: string) => Post
+  make: (id: string, body: string, at: string) => Post,
+  body = (index: number) => `Reply ${index}.`
 ): Post[] {
   return Array.from({ length: count }, (_, index) =>
     make(
       `reply-${index}`,
-      `Reply ${index}.`,
+      body(index),
       `2026-10-12T01:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z`
     )
   );
 }
 
-function longCommentThread(count: number): CommentRead {
+function longCommentThread(count: number, body?: (index: number) => string): CommentRead {
   return {
     comment: comment("comment-1", "The retry budget is too small."),
-    replies: longReplies(count, (id, body, created_at) =>
-      comment(id, body, { created_at, reply_to: "comment-1" })
+    replies: longReplies(
+      count,
+      (id, text, created_at) => comment(id, text, { created_at, reply_to: "comment-1" }),
+      body
     ),
   } as CommentRead;
 }
+
+/** A reply of about 6,500 characters, the average of the production seed's longest comment
+ *  thread, whose last words say it was drawn whole. */
+const longBody = (index: number) =>
+  `Reply ${index} begins. ${"Words of a long reply. ".repeat(280)}Reply ${index} ends.`;
 
 const drawnTurns = (body: HTMLElement) => body.querySelectorAll("[data-inbox-thread-turn]").length;
 const laterPlace = (body: HTMLElement) => body.querySelector("[data-inbox-open-later]");
@@ -1671,6 +1679,51 @@ test("an Agent conversation of hundreds of replies draws its first 40, then the 
   expect(laterPlace(body)).not.toBeNull();
   await waitFor(() => expect(drawnTurns(body)).toBe(201));
   expect(laterPlace(body)).toBeNull();
+});
+
+// Text 14 px on 20 px lines, about 7 px a character, fills a screen of the widest layout (1440 ×
+// 900) with at most 205 × 45 ≈ 9,200 characters: three replies of 6,500 are the fewest that fill
+// two.
+test("a comment thread of long replies draws in its first commit only the few that fill two screens, each whole", async () => {
+  // No later frame runs, so what is drawn is the first draw.
+  restores.push(spyOn(window, "requestAnimationFrame").mockImplementation(() => 0));
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getComment", longCommentThread(60, longBody));
+  renderCard(commentRow());
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await waitFor(() => expect(drawnTurns(body)).toBeGreaterThan(0));
+  expect(drawnTurns(body)).toBe(4);
+  for (const index of [0, 1, 2]) {
+    expect(body.querySelector(`[data-inbox-thread-turn="reply-${index}"]`)?.textContent).toContain(
+      `Reply ${index} ends.`
+    );
+  }
+  expect(laterPlace(body)).not.toBeNull();
+});
+
+test("an Agent conversation of long replies draws in its first commit only the few that fill two screens", async () => {
+  restores.push(spyOn(window, "requestAnimationFrame").mockImplementation(() => 0));
+  listed([session]);
+  const replies = longReplies(
+    60,
+    (id, body, created_at) =>
+      message(id, body, {
+        author: { id: "planner", kind: "session" },
+        created_at,
+        in_reply_to: "message-1",
+      }),
+    longBody
+  );
+  spy("listAgentMessages", [
+    { message: message("message-1", "Have a look at the build"), replies } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: replies.map(({ id }) => id) }));
+
+  const body = await screen.findByTestId("inbox-thread-agent");
+  await waitFor(() => expect(drawnTurns(body)).toBeGreaterThan(0));
+  expect(drawnTurns(body)).toBe(4);
+  expect(laterPlace(body)).not.toBeNull();
 });
 
 /** The answered ask on CORE-1 an Inbox thread is on, with bob's reply in its thread. */

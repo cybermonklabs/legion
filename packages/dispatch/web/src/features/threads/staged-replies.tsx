@@ -4,15 +4,25 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useState,
 } from "react";
 import { flushSync } from "react-dom";
 
 import { INBOX_OPEN_LATER_ATTRIBUTE } from "../../lib/timing-contract";
 
-/** How many of a thread's shown replies its first draw holds past the top of the drawn order, and
- *  past the reply the thread opens at: more than two tall panes show, so the first screen and the
- *  next are replies, not the place of the ones still to draw. */
+/** How much a thread's first draw holds past the top of the drawn order, and past the reply the
+ *  thread opens at, in characters of the replies' Markdown, so an open lays out the few long
+ *  replies its screens show and not dozens. The text is 14 px on 20 px lines, about 7 px a
+ *  character: a screen shows at most about 9,200 characters at the desktop layout (1440 × 900,
+ *  205 a line, 45 lines) even with the column as wide as the window, 5,500 at the intermediate one
+ *  (1024 × 768) and 2,300 on a phone (390 × 844). This is about two of the widest, so the first
+ *  screen and the next are replies, not the place of the ones still to draw; text that draws
+ *  shorter than its Markdown (a link's address, a code line that scrolls) is made up before the
+ *  paint. */
+const FIRST_DRAWN_CHARACTERS = 18_000;
+/** The most replies the first draw holds however short they are: one with a line of text stands
+ *  about 60 px tall with its head and padding, so this many fill two tall screens too. */
 const FIRST_DRAWN_REPLIES = 40;
 /** How many more each later frame draws, so no frame lays out hundreds of replies at once. */
 const LATER_REPLIES_PER_FRAME = 40;
@@ -33,19 +43,35 @@ const VIEW_KEYS = new Set([
  *  thread elsewhere scrolls with the page. */
 const THREAD_SCROLLERS = "[data-inbox-pane-scroller], [data-margin-sheet]";
 
+/** Where a first draw of `shown` from `from` ends: past the replies whose Markdown reaches
+ *  `FIRST_DRAWN_CHARACTERS`, `FIRST_DRAWN_REPLIES` of them at most. */
+function firstDrawnEnd(shown: readonly { readonly body: string }[], from: number): number {
+  let end = from;
+  for (
+    let characters = 0;
+    end < shown.length && end - from < FIRST_DRAWN_REPLIES && characters < FIRST_DRAWN_CHARACTERS;
+    end += 1
+  ) {
+    characters += shown[end].body.length;
+  }
+  return end;
+}
+
 /**
- * The replies of `shown` drawn so far. A thread of hundreds of replies, read whole, draws the
- * first `FIRST_DRAWN_REPLIES` of them (more where the reply it opens at, `current`, is a later
- * one), paints its first screen, and draws the rest `LATER_REPLIES_PER_FRAME` a frame after,
- * below every reply already drawn, so nothing the reader sees moves. `later` holds the place of
- * the replies still to draw (`LaterReplies`). Until all are drawn, every one is drawn at once, in
- * the same task and before the browser acts on it, by: a press, a wheel or a touch in the
- * scroller that holds that place, which the listeners take as cancellable so the browser waits
- * for them rather than scrolling first; a key of `VIEW_KEYS`; a scroll that brings that place
- * within two screens; and `finish`. New data of the thread (`dataAt`) is drawn whole at once
- * too, so no update waits on the staging.
+ * The replies of `shown` drawn so far. A thread of hundreds of replies, read whole, draws from the
+ * top of the drawn order the replies whose text fills two screens (`firstDrawnEnd`), more where
+ * the reply it opens at, `current`, is a later one: every reply through it and those that fill two
+ * screens past it. Where they still leave the place of the rest in view, it draws as many again
+ * before the paint until that place is below the view. It paints its first screen, and draws the
+ * rest `LATER_REPLIES_PER_FRAME` a frame after, below every reply already drawn, so nothing the
+ * reader sees moves. `later` holds the place of the replies still to draw (`LaterReplies`). Until
+ * all are drawn, every one is drawn at once, in the same task and before the browser acts on it,
+ * by: a press, a wheel or a touch in the scroller that holds that place, which the listeners take
+ * as cancellable so the browser waits for them rather than scrolling first; a key of `VIEW_KEYS`;
+ * a scroll that brings that place within two screens; and `finish`. New data of the thread
+ * (`dataAt`) is drawn whole at once too, so no update waits on the staging.
  */
-export function useStagedReplies<Reply extends { readonly id: string }>(
+export function useStagedReplies<Reply extends { readonly id: string; readonly body: string }>(
   shown: readonly Reply[],
   current: string | undefined,
   key: string,
@@ -53,7 +79,7 @@ export function useStagedReplies<Reply extends { readonly id: string }>(
   later: RefObject<HTMLElement | null>
 ): { readonly drawn: readonly Reply[]; readonly finish: () => void } {
   const target = shown.findIndex((reply) => reply.id === current);
-  const first = target < 0 ? FIRST_DRAWN_REPLIES : target + 1 + FIRST_DRAWN_REPLIES;
+  const first = firstDrawnEnd(shown, target + 1);
   // `at` is when the answer the staging draws came, null until the thread holds a reply.
   const [stage, setStage] = useState<{
     readonly key: string;
@@ -73,6 +99,20 @@ export function useStagedReplies<Reply extends { readonly id: string }>(
   const drawAll = useCallback(() => {
     flushSync(() => setStage((prior) => ({ ...prior, count: Number.POSITIVE_INFINITY })));
   }, []);
+  // Each draw doubles what is drawn, so however little the replies stand, the draws before the
+  // paint stay few, far under the 50 updates in a row React allows.
+  useLayoutEffect(() => {
+    const place = later.current;
+    if (!staged || place === null) return;
+    const { bottom, top } = place.getBoundingClientRect();
+    const view = place.closest(THREAD_SCROLLERS)?.getBoundingClientRect();
+    const viewTop = Math.max(0, view?.top ?? 0);
+    const viewBottom = Math.min(window.innerHeight, view?.bottom ?? Number.POSITIVE_INFINITY);
+    if (top >= viewBottom || bottom <= viewTop) return;
+    setStage((prior) =>
+      prior.key === key ? { ...prior, count: Math.max(prior.count, 2 * count) } : prior
+    );
+  }, [count, key, later, staged]);
   useEffect(() => {
     if (!staged) return;
     const scroller: HTMLElement | Window =

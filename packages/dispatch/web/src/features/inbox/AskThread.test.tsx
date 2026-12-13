@@ -590,10 +590,14 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
 
 /** A thread of `count` unread replies to `answeredAsk`, oldest first, as its read answered at
  *  `at`: unread, so the fold keeps every one in view, as an Inbox row's thread does. */
-function longThread(count: number, at = 1): { thread: AskThreadQuery; unread: Set<string> } {
+function longThread(
+  count: number,
+  at = 1,
+  body = (index: number) => `Reply ${index}.`
+): { thread: AskThreadQuery; unread: Set<string> } {
   const replies = Array.from({ length: count }, (_, index) => ({
     ...reply,
-    body: `Reply ${index}.`,
+    body: body(index),
     created_at: `2026-09-09T02:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z`,
     id: `comment-${index}`,
   }));
@@ -689,5 +693,71 @@ test("a reply a link names past the first 40 is drawn with the 40 after it", () 
     ).toContain("Reply 60.");
   } finally {
     view.unmount();
+  }
+});
+
+/** A reply of about 6,500 characters, the average of the production seed's longest comment
+ *  thread, whose last words say it was drawn whole. */
+const longBody = (index: number) =>
+  `Reply ${index} begins. ${"Words of a long reply. ".repeat(280)}Reply ${index} ends.`;
+
+test("a thread of long replies draws in its first commit only the few that fill two screens, each whole", () => {
+  // No later frame runs, so what is drawn is the first commit's.
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  const view = render(drawLong(longThread(60, 1, longBody)));
+  try {
+    // Text 14 px on 20 px lines, about 7 px a character, fills a screen of the widest layout
+    // (1440 × 900) with at most 205 × 45 ≈ 9,200 characters: three replies of 6,500 are the fewest
+    // that fill two.
+    const drawn = [...view.container.querySelectorAll("[data-reply]")];
+    expect(drawn).toHaveLength(3);
+    for (const [index, drawnReply] of drawn.entries()) {
+      expect(drawnReply.textContent).toContain(`Reply ${index} ends.`);
+    }
+    expect(laterPlace(view.container)).not.toBeNull();
+  } finally {
+    view.unmount();
+    frames.mockRestore();
+  }
+});
+
+test("a thread of short replies the first draw leaves short of the view draws more before its first paint", () => {
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  // Each drawn reply stands a hundredth of the window tall from its top, and the place of the
+  // rest under them: the view needs 100 replies.
+  const replyHeight = window.innerHeight / 100;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (!this.matches("[data-inbox-open-later]")) return new DOMRect();
+    return new DOMRect(0, drawnReplies(document.body) * replyHeight, 600, 400);
+  });
+  const view = render(drawLong(longThread(200)));
+  try {
+    expect(drawnReplies(view.container)).toBeGreaterThanOrEqual(100);
+    expect(drawnReplies(view.container)).toBeLessThan(200);
+    const place = laterPlace(view.container);
+    if (place === null) throw new Error("the thread drew every reply");
+    expect(place.getBoundingClientRect().top).toBeGreaterThanOrEqual(window.innerHeight);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    frames.mockRestore();
+  }
+});
+
+test("a reply a link names in a thread of long replies is drawn with the few after it that fill two screens", () => {
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  const view = render(drawLong(longThread(60, 1, longBody), "comment-30"));
+  try {
+    // The 31 replies through the one named, and the three after it that fill two screens.
+    expect(drawnReplies(view.container)).toBe(34);
+    expect(
+      view.container.querySelector('[data-reply][aria-current="true"]')?.textContent
+    ).toContain("Reply 30 ends.");
+    expect(laterPlace(view.container)).not.toBeNull();
+  } finally {
+    view.unmount();
+    frames.mockRestore();
   }
 });
