@@ -6,22 +6,18 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolegeneration"
 	"github.com/sjawhar/envoy/rolegeneration/rolegenerationtest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The object the generation tests read and write. Its name holds a slash, which each request
@@ -191,43 +187,35 @@ func TestRolesGenerationShowPrintsBodyAndNumber(t *testing.T) {
 	})
 }
 
-// TestRolesGenerationCommandNeedsNoNATS: the built command, run with no NATS_URL or NATS_URLS,
-// creates, advances and shows the object through the fake alone, and dials nothing at the address
-// a NATS client given no URL dials (nats.DefaultURL), where the test listens and counts each
-// connection.
+// TestRolesGenerationCommandNeedsNoNATS: package roles, which holds the whole roles command,
+// compiles no NATS client, since go list -deps of it, its tests aside, names no package under
+// github.com/nats-io/. The closure checked is the package's, not the binary's: envoy-infra links a
+// NATS client for its topology command. The built command, run with a whole environment that holds
+// no NATS_URL or NATS_URLS, creates, advances and shows the object through the fake alone.
 func TestRolesGenerationCommandNeedsNoNATS(t *testing.T) {
+	const rolesPackage = "github.com/sjawhar/envoy/infra/roles"
+	list := exec.CommandContext(testwait.Context(t), "go", "list", "-deps", "-f", "{{.ImportPath}}", rolesPackage)
+	list.Dir = testcheckout.In(t, filepath.Join("..", ".."))
+	var listErr strings.Builder
+	list.Stderr = &listErr
+	out, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list -deps %s: %v: %s", rolesPackage, err, listErr.String())
+	}
+	deps := strings.Fields(string(out))
+	// go list -deps names the package it is given among its dependencies; a list without it is not
+	// the package's closure, and finding no NATS package in it would prove nothing.
+	if !slices.Contains(deps, rolesPackage) {
+		t.Fatalf("go list -deps %s did not name the package itself: %q", rolesPackage, out)
+	}
+	for _, dep := range deps {
+		if strings.HasPrefix(dep, "github.com/nats-io/") {
+			t.Errorf("%s compiles %s, a NATS package", rolesPackage, dep)
+		}
+	}
+
 	binary := buildCLI(t, "envoy-infra")
 	server := rolegenerationtest.NewServer(t)
-	natsDefault, err := url.Parse(nats.DefaultURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", natsDefault.Host)
-	if err != nil {
-		t.Fatalf("listen on %s, where a NATS client given no URL dials: %v; the port is held, so this test cannot see a dial there",
-			natsDefault.Host, err)
-	}
-	// Each connection is counted before it is closed, and a NATS client waits for the server's
-	// first line before it goes on, so a command that dialled has been counted when it exits.
-	var accepted atomic.Int64
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			accepted.Add(1)
-			_ = conn.Close()
-		}
-	}()
-	stop := func() {
-		_ = listener.Close()
-		<-stopped
-	}
-	t.Cleanup(stop)
-
 	env := []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "STORAGE_EMULATOR_HOST=" + server.Host()}
 	for _, c := range []struct {
 		args []string
@@ -247,10 +235,6 @@ func TestRolesGenerationCommandNeedsNoNATS(t *testing.T) {
 	}
 	if shown := flatObject(t, stdout); shown["generation"] != "2" || shown["recovery_id"] != `"B"` {
 		t.Errorf("show printed %q, want generation 2 and recovery id B", stdout)
-	}
-	stop()
-	if n := accepted.Load(); n != 0 {
-		t.Errorf("the commands dialled %s, where a NATS client given no URL dials, %d times", natsDefault.Host, n)
 	}
 }
 

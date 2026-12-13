@@ -1,4 +1,6 @@
-package main
+// Package roles is `envoy-infra roles`: it raises and reads a role's holder generation in the Cloud
+// Storage object package rolegeneration keeps it in.
+package roles
 
 import (
 	"context"
@@ -12,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/rolegeneration"
 )
 
-const rolesUsageText = `usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]
+const usageText = `usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]
        envoy-infra roles generation show --object gs://<bucket>/<name>
   advance raises the role's holder generation in the object by one for the recovery --recovery-id
     names, and prints the generation the object then holds: the count, never the Cloud Storage
@@ -45,25 +47,25 @@ type shownGeneration struct {
 	ObjectGeneration string               `json:"object_generation"`
 }
 
-// rolesCommand runs `envoy-infra roles` with args, the words after "roles", and returns its exit
-// code. Its one command is generation advance|show, on the Cloud Storage object package
-// rolegeneration keeps a role's holder generation in, reached with Application Default
-// Credentials alone: neither subcommand opens a NATS connection or reaches the role service, so a
-// recovery runs them with neither up.
-func rolesCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+// Command runs `envoy-infra roles` with args, the words after "roles", and returns its exit code.
+// Its one command is generation advance|show, on the Cloud Storage object package rolegeneration
+// keeps a role's holder generation in, reached with Application Default Credentials alone: neither
+// subcommand opens a NATS connection or reaches the role service, so a recovery runs them with
+// neither up.
+func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
 	}
 	switch word {
 	case "-h", "-help", "--help":
-		fmt.Fprint(stderr, rolesUsageText)
+		fmt.Fprint(stderr, usageText)
 		return 0
 	case "generation":
 	default:
 		// The word given is not echoed, as the rest of the command line echoes none.
 		fmt.Fprintln(stderr, "envoy-infra roles: the command is generation")
-		fmt.Fprint(stderr, rolesUsageText)
+		fmt.Fprint(stderr, usageText)
 		return 2
 	}
 	sub := ""
@@ -72,12 +74,12 @@ func rolesCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	switch sub {
 	case "-h", "-help", "--help":
-		fmt.Fprint(stderr, rolesUsageText)
+		fmt.Fprint(stderr, usageText)
 		return 0
 	case "advance", "show":
 	default:
 		fmt.Fprintln(stderr, "envoy-infra roles generation: the subcommand is advance or show")
-		fmt.Fprint(stderr, rolesUsageText)
+		fmt.Fprint(stderr, usageText)
 		return 2
 	}
 	program := "envoy-infra roles generation " + sub
@@ -91,12 +93,12 @@ func rolesCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	usage := func(problem string) int {
 		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
-		fmt.Fprint(stderr, rolesUsageText)
+		fmt.Fprint(stderr, usageText)
 		return 2
 	}
 	if err := flags.Parse(args[2:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stderr, rolesUsageText)
+			fmt.Fprint(stderr, usageText)
 			return 0
 		}
 		// flag's own error quotes the word or value it refused; this one does not.

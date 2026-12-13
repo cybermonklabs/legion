@@ -4,7 +4,7 @@
 // records a clustered hub's pods at its route authorization's env stage and checks its routes once
 // authorization is on (package routes); topology applies and checks the hub's declared JetStream
 // stores and consumers (package topology); roles generation advance and show raise and read a
-// role's holder generation in its Cloud Storage object (package rolegeneration); and
+// role's holder generation in its Cloud Storage object (package roles); and
 // `envoy-infra --version` prints the release it was built as.
 package main
 
@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/infra/render"
+	"github.com/sjawhar/envoy/infra/roles"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/topology"
@@ -53,7 +54,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		return topology.Command(ctx, args[1:], stdout, stderr, os.Getenv)
 	}
 	if len(args) > 0 && args[0] == "roles" {
-		return rolesCommand(ctx, args[1:], stdout, stderr)
+		return roles.Command(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
@@ -72,7 +73,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	render.Command([]string{"--help"}, stdout, stderr)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr, os.Getenv)
-	rolesCommand(ctx, []string{"--help"}, stdout, stderr)
+	roles.Command(ctx, []string{"--help"}, stdout, stderr)
 	if help {
 		return 0
 	}

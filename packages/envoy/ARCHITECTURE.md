@@ -41,7 +41,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `rolegeneration`: a role's holder generation, kept in one Cloud Storage object outside NATS, which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
   It imports neither NATS nor Pulumi, so a recovery runs it with neither the store nor the role service up.
-  `envoy-infra roles generation` in `infra/` is its command, and `rolegeneration/rolegenerationtest` is its fake of Cloud Storage.
+  `envoy-infra roles generation`, in package `infra/roles`, is its command, and `rolegeneration/rolegenerationtest` is its fake of Cloud Storage.
 
 - `cmd/natstail` prints the envelopes on a NATS subject;
   `cmd/mcp` is the MCP bridge; `cmd/spec-check` and `cmd/architecture-check` judge a checkout's `.dispatch/` as Dispatch's importer does;
