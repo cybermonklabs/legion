@@ -111,11 +111,9 @@ func loadIdentifierInventory(t *testing.T) identifierInventoryFile {
 	return inv
 }
 
-// --- Extension API: entry builders & subtest families ---
-//
-// Later workers register additional inventory entry builders and subtest family
-// implementations from separate identifier_refusals_*_e2e_test.go files in package main
-// via init() without modifying this file.
+// Entry builders and subtest families are registered from the other
+// identifier_refusals_*_e2e_test.go files through init(), so one file per inventory row or family
+// owns its requests.
 
 type identifierEntryKey struct {
 	Method  string
@@ -284,8 +282,8 @@ func registerIdentifierStackEnv(fn identifierStackEnvContributor) {
 }
 
 func init() {
-	// Register all required Plan v27 Step 4/9 subtest families as unimplemented skeletons.
-	// inventory/every-entry-ran reports every unimplemented family until a worker registers it.
+	// Every family the check requires starts unimplemented, so inventory/every-entry-ran names
+	// a family whose file is missing instead of the run passing without it.
 	allModes := []string{idRefModeComplete, idRefModeProduction}
 	completeOnly := []string{idRefModeComplete}
 	for _, spec := range []struct {
