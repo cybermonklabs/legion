@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -654,11 +655,29 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		er.awaitState("k1", y, "yes", func(held scratchCIState) bool { return held.State == "yes" })
 		e.completes(claim.RoleTester, "test", y)
 		er.waitPhase(phase.Reviewing)
-		task := e.worker(claim.RoleReviewer).take()
-		if !strings.Contains(task.Message, e.x) {
+		reviewer := e.worker(claim.RoleReviewer)
+		// The relaunched pane must not say ready before the round is pending, or its first prompt
+		// is the relaunch's own delivery rather than the round's task.
+		er.await(e.key+"'s reviewer holding the round's task", func() bool { return er.d.claim(reviewer.token).Pending != nil })
+		task := er.taskOf(reviewer)
+		launch := lastLaunch(t, er.rt, reviewer.token)
+		if launch.ReviewHead != y || launch.ReviewBase != fixRigBase || launch.ResumeSessionFile != reviewer.sessionFile() {
+			t.Fatalf("the reviewer's launch of %s = %+v, want Y %s over %s in its kept session %s", e.key, launch, y, fixRigBase, reviewer.sessionFile())
+		}
+		if held := er.d.claim(reviewer.token); held.Generation != launch.Generation || held.Generation < 2 {
+			t.Fatalf("%s's reviewer took its task at generation %d, want the relaunch's generation %d past the first", e.key, held.Generation, launch.Generation)
+		}
+		if !strings.Contains(task.Message, reviewround.LaunchHeadLabel+": "+y+".") {
+			t.Fatalf("the reviewer's task of %s does not name its launch head Y %s: %q", e.key, y, task.Message)
+		}
+		if !strings.Contains(task.Message, reviewround.CommitLabel+": "+e.x+".") {
 			t.Fatalf("the reviewer's task of %s at Y does not name X %s, the commit it last reviewed", e.key, e.x)
 		}
-		e.review("approved", y, y, fixRigEntry(t, task.Message))
+		entry := fixRigEntry(t, task.Message)
+		if entry != entries[e]+1 || entry != er.phaseOf(claim.RoleReviewer).Entry {
+			t.Fatalf("the reviewer's task of %s names entry %d, want the next recorded entry after %d", e.key, entry, entries[e])
+		}
+		e.review("approved", y, y, entry)
 		if stands := e.awaitEndOrHold(); stands.Phase != phase.Held || stands.HoldReason != string(record.HoldForCI) {
 			t.Fatalf("%s stands in %s held for %q after the approval of Y while unit runs there, want held for %q", e.key, stands.Phase, stands.HoldReason, record.HoldForCI)
 		}
@@ -666,12 +685,21 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		er.setRun(y, run)
 		er.settle(y, run)
 		er.awaitState(scratchCICheck, y, "yes", func(held scratchCIState) bool { return held.State == "yes" })
-		if stands := e.standing(); stands.Phase != phase.Retro {
-			t.Fatalf("%s stands in %s once k-ci passed at Y, want its retro, which the hold's release starts in that fact", e.key, stands.Phase)
+		if stands := e.standing(); stands.Phase != phase.Merging {
+			t.Fatalf("%s stands in %s once k-ci passed at Y, want merging beside its retro, which the hold's release starts in that fact", e.key, stands.Phase)
 		}
 		e.completes(claim.RoleReviewer, "review", y)
 		e.worker(claim.RoleImplementer).take()
 		e.retroAndMerge(y)
+		e.assertBesideBranchesDeleted(t)
+		if adoptions := e.fixAdoptions(); len(adoptions) != 1 {
+			t.Fatalf("the fix adoptions of %s's implementer = %+v, want one", e.key, adoptions)
+		}
+		for _, call := range er.rt.CallsOf("AdoptWorkingCopy") {
+			if call.Locator.Claim == reviewer.token {
+				t.Fatalf("%s's reviewer adopted the working copy: %+v, want no reviewer adoption", e.key, call.Adoption)
+			}
+		}
 		var plans struct {
 			Issues []fixEndPlan `json:"issues"`
 		}
@@ -699,8 +727,8 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 			t.Fatalf("%s's implementer holds a pending delivery of fix %d with no fix flag, want none", e.key, fix)
 		}
 		e.review("approved", e.x, e.x, entries[e])
-		if stands := e.awaitEndOrHold(); stands.Phase != phase.Retro {
-			t.Fatalf("%s stands in %s held for %q after the approval of X while k-ci fails there, want its retro: a run that takes no fix waits for no check at its end",
+		if stands := e.awaitEndOrHold(); stands.Phase != phase.Merging {
+			t.Fatalf("%s stands in %s held for %q after the approval of X while k-ci fails there, want merging beside its retro: a run that takes no fix waits for no check at its end",
 				e.key, stands.Phase, stands.HoldReason)
 		}
 		e.awaitRowsFinished(record.OutboxKindNotice)

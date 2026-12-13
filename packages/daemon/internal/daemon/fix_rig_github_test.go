@@ -24,9 +24,11 @@ import (
 const fixRigBase = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
 
 // fixRigGitHub is GitHub's REST API as the fix rig's daemon reads it: any repository, on its
-// default branch main at fixRigBase, and the create of an issue branch, which admission and the
-// launches read; each issue's pull request, by its number, once the rig has opened it (open), at
-// the head and with the updated_at the rig last gave it (move), mergeable and clean while it is
+// default branch main at fixRigBase, the create of an issue branch, which admission and the
+// launches read, and the read, list and delete of the branches it holds, from main and each branch
+// a create made (refs, githubtest.Refs), as the deletion of the branches beside a fix reads them;
+// each issue's pull request, by its number, once the rig has opened it (open), at the head and
+// with the updated_at the rig last gave it (move), mergeable and clean while it is
 // open, but `mergeable: false` and dirty at a head the rig said conflicts with the base
 // (conflicts), and closed and merged at its merge commit once the rig has merged it (merge); the
 // list of the open pull requests of a branch; each pull request's reviews as none; and a GraphQL
@@ -40,8 +42,9 @@ const fixRigBase = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
 // (readMergeState), and its per-issue read reads it and then its reviews (readIssuePullRequest), so
 // the order tells which read brought each merge state the daemon recorded.
 type fixRigGitHub struct {
-	t   *testing.T
-	url string
+	t    *testing.T
+	url  string
+	refs *githubtest.Refs
 
 	mu       sync.Mutex
 	pulls    map[int]*fixRigStandInPull
@@ -72,6 +75,17 @@ type fixRigRequest struct {
 	served string
 }
 
+// Refs writes its own status, which the request log must retain.
+type fixRigResponse struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *fixRigResponse) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
 func (request fixRigRequest) String() string {
 	line := fmt.Sprintf("%s %s answered %d", request.method, request.path, request.status)
 	if request.served != "" {
@@ -83,7 +97,8 @@ func (request fixRigRequest) String() string {
 // newFixRigGitHub starts the stand-in, which holds no pull request until the rig adds one.
 func newFixRigGitHub(t *testing.T) *fixRigGitHub {
 	t.Helper()
-	g := &fixRigGitHub{t: t, pulls: map[int]*fixRigStandInPull{}}
+	g := &fixRigGitHub{t: t, refs: githubtest.NewRefs(), pulls: map[int]*fixRigStandInPull{}}
+	g.refs.Set(liveRepo, "main", fixRigBase)
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	return g
 }
@@ -163,13 +178,12 @@ func (g *fixRigGitHub) notAnswered() []string {
 func (g *fixRigGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	status, served := g.answer(w, r)
-	g.answered = append(g.answered, fixRigRequest{at: time.Now(), method: r.Method, path: r.URL.RequestURI(), status: status, served: served})
+	response := &fixRigResponse{ResponseWriter: w, status: http.StatusOK}
+	served := g.answer(response, r)
+	g.answered = append(g.answered, fixRigRequest{at: time.Now(), method: r.Method, path: r.URL.RequestURI(), status: response.status, served: served})
 }
 
-// answer writes the stand-in's answer to r, and says its status and, for a read of a pull
-// request, what it served. Its caller holds g.mu.
-func (g *fixRigGitHub) answer(w http.ResponseWriter, r *http.Request) (int, string) {
+func (g *fixRigGitHub) answer(w http.ResponseWriter, r *http.Request) string {
 	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 	parts := strings.SplitN(rest, "/", 3)
 	tail := ""
@@ -187,23 +201,24 @@ func (g *fixRigGitHub) answer(w http.ResponseWriter, r *http.Request) (int, stri
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
-		return http.StatusOK, ""
+		return ""
 	case !isRepository || len(parts) < 2:
 	case r.Method == http.MethodGet && len(parts) == 2:
 		g.write(w, map[string]any{"full_name": parts[0] + "/" + parts[1], "default_branch": "main"})
-		return http.StatusOK, ""
+		return ""
 	case parts[0]+"/"+parts[1] != liveRepo:
-	case r.Method == http.MethodGet && tail == "git/ref/heads/main":
-		g.write(w, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": fixRigBase, "type": "commit"}})
-		return http.StatusOK, ""
+	case g.refs.Handle(w, r):
+		return ""
 	case r.Method == http.MethodPost && tail == "git/refs":
 		var create struct {
 			Ref string `json:"ref"`
+			SHA string `json:"sha"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&create)
+		g.refs.Set(liveRepo, strings.TrimPrefix(create.Ref, "refs/heads/"), create.SHA)
 		w.WriteHeader(http.StatusCreated)
-		g.write(w, map[string]any{"ref": create.Ref, "object": map[string]string{"sha": fixRigBase}})
-		return http.StatusCreated, ""
+		g.write(w, map[string]any{"ref": create.Ref, "object": map[string]string{"sha": create.SHA, "type": "commit"}})
+		return ""
 	case r.Method == http.MethodGet && tail == "pulls":
 		// The daemon lists the open pull request of a branch (openPullRequestOn), naming it as
 		// `<owner>:<branch>`: each pull request of that branch the rig opened and did not merge.
@@ -215,19 +230,19 @@ func (g *fixRigGitHub) answer(w http.ResponseWriter, r *http.Request) (int, stri
 			}
 		}
 		g.write(w, listed)
-		return http.StatusOK, fmt.Sprintf("%d open pull request(s)", len(listed))
+		return fmt.Sprintf("%d open pull request(s)", len(listed))
 	case r.Method == http.MethodGet && pull != nil && pull.opened && !reviews:
 		answer := pull.answer()
 		g.write(w, answer)
-		return http.StatusOK, fmt.Sprintf("#%d state %s, head %s, mergeable_state %s, updated_at %s", number, answer["state"], pull.head,
+		return fmt.Sprintf("#%d state %s, head %s, mergeable_state %s, updated_at %s", number, answer["state"], pull.head,
 			answer["mergeable_state"], answer["updated_at"])
 	case r.Method == http.MethodGet && pull != nil && pull.opened && reviews:
 		g.write(w, []any{})
-		return http.StatusOK, fmt.Sprintf("#%d no review", number)
+		return fmt.Sprintf("#%d no review", number)
 	}
 	w.WriteHeader(http.StatusNotFound)
 	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-	return http.StatusNotFound, ""
+	return ""
 }
 
 // answer is the pull request as GitHub's REST API answers it now: open, mergeable and clean at its

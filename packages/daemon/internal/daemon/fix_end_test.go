@@ -285,15 +285,14 @@ func (e *fixEnd) standing() api.Issue {
 	return e.r.d.state().Issues[e.key]
 }
 
-// awaitEndOrHold waits for the issue to be held or in its retro, one of which comes whatever the
-// end hold decides, and answers where it stands.
+// Both outcomes must reach this barrier, so bypassing the CI hold fails the next assertion.
 func (e *fixEnd) awaitEndOrHold() api.Issue {
 	r := e.at()
 	r.t.Helper()
 	var stands api.Issue
-	r.await(e.key+" held before its retro, or in its retro", func() bool {
+	r.await(e.key+" held before its merge, or merging beside its retro", func() bool {
 		stands = e.standing()
-		return stands.Phase == phase.Held || stands.Phase == phase.Retro
+		return stands.Phase == phase.Held || stands.Phase == phase.Merging
 	})
 	return stands
 }
@@ -615,13 +614,10 @@ func fixEndCommitOrEmpty(value *string) string {
 	return *value
 }
 
-// retroAndMerge is the retro at head and the merger's launch (retroToTheMerge), GitHub's merge of
-// the pull request at head and its closed event; it returns once Dispatch holds the issue done
-// with its closed_at.
 func (e *fixEnd) retroAndMerge(head string) {
 	r := e.at()
 	r.t.Helper()
-	e.retroToTheMerge(head)
+	e.reportRetro()
 	merged := r.tick()
 	mergeSHA := scratchCIHead(e.key, "merge")
 	r.pulls.merge(r.number, mergeSHA, merged)
@@ -633,25 +629,61 @@ func (e *fixEnd) retroAndMerge(head string) {
 	})
 }
 
-// retroToTheMerge is the implementer's retro rating the plan at head, which the implementer has
-// taken, and the merger's launch; it returns once the issue stands in merging with its merger
-// launched.
-func (e *fixEnd) retroToTheMerge(head string) {
+// D and E both stand in merging; the run's retro record distinguishes their failure windows.
+func (e *fixEnd) retroOpen() bool {
+	r := e.r
+	r.t.Helper()
+	var open bool
+	if err := r.st.Pool().QueryRow(context.Background(), `select opened_at is not null and ended_at is null from run_retros
+		where issue = $1 and generation = 1`, e.key).Scan(&open); err != nil {
+		r.t.Fatalf("read the retro of %s's run 1: %v", e.key, err)
+	}
+	return open
+}
+
+// A retro beside the merge is a no-phase report, not a phase handoff.
+func (e *fixEnd) reportRetro() {
 	r := e.at()
 	r.t.Helper()
+	if !e.retroOpen() {
+		r.t.Fatalf("%s's retro beside the merge is not open when its implementer reports it", e.key)
+	}
 	implementer := e.worker(claim.RoleImplementer)
-	rating, reason := 4, "The plan fit the work."
-	if status, body := r.complete(implementer, api.HandoffCompleteRequest{Summary: "retro written", Commit: head, PlanRating: &rating, PlanReason: &reason}); status != http.StatusOK {
-		r.t.Fatalf("%s's retro at %s = %d %s, want 200", e.key, head, status, body)
+	if status, body := r.complete(implementer, r.retroCompletion(&record.PlanRating{Rating: 4, Reason: "The plan fit the work."})); status != http.StatusOK {
+		r.t.Fatalf("%s's retro report = %d %s, want 200", e.key, status, body)
 	}
 	implementer.endTurn()
+	r.await(e.key+"'s retro beside the merge ended by its report", func() bool { return !e.retroOpen() })
 	r.waitPhase(phase.Merging)
 	r.awaitLaunch(r.token(claim.RoleMerger))
 }
 
-// walkToTheEndWhileTheJobRuns walks task A's or B's form, `implementer tester`, to its end while
-// unit runs at X: the implementer completes at X, the tester records k1 and completes there with no
-// run of unit concluded. It answers where the issue stands then, held or in its retro.
+// Waiting only for merging would leave failed branch-deletion rows retrying unnoticed.
+func (e *fixEnd) assertBesideBranchesDeleted(t *testing.T) {
+	t.Helper()
+	e.awaitRowsFinished(record.OutboxKindBesideBranchesDelete)
+	prefix, err := claim.BesideFixPrefix(e.key, 1, "a", 1)
+	if err != nil {
+		t.Fatalf("name the prefix of the branches beside fix 1 of %s: %v", e.key, err)
+	}
+	listed := false
+	for _, request := range e.r.pulls.refs.Requests() {
+		if request.Method == http.MethodGet && request.Path == "/git/matching-refs/heads/"+prefix {
+			if request.Status != http.StatusOK {
+				t.Fatalf("the list of the branches beside fix 1 of %s was answered %d, want 200", e.key, request.Status)
+			}
+			listed = true
+		}
+	}
+	if !listed {
+		t.Fatalf("the deletion of the branches beside fix 1 of %s made no list request under %s: %+v", e.key, prefix, e.r.pulls.refs.Requests())
+	}
+	if left := e.r.pulls.refs.Branches(liveRepo, prefix); len(left) != 0 {
+		t.Fatalf("the branches beside fix 1 of %s left after the deletion = %v, want none", e.key, left)
+	}
+}
+
+// Completing the tester while unit still runs must exercise the task's CI hold.
 func (e *fixEnd) walkToTheEndWhileTheJobRuns() api.Issue {
 	e.r.t.Helper()
 	e.planAndGate(phase.Implementing, "implementer", "tester")
@@ -767,12 +799,13 @@ func TestVFixEnd(t *testing.T) {
 		}
 		b.unitRunsAgain()
 		b.unitPasses()
-		br.waitPhase(phase.Retro)
+		br.waitPhase(phase.Merging)
 		if returns := b.returns(); returns != 0 {
 			t.Fatalf("%s's task counts %d returns, want none: its fix made no commit", b.key, returns)
 		}
 		implementer.take()
 		b.retroAndMerge(b.x)
+		b.assertBesideBranchesDeleted(t)
 	})
 
 	r.walk("C, a tester alone, starts no fix, stops with one notice, and a later plan starts it again", func() {
@@ -803,18 +836,24 @@ func TestVFixEnd(t *testing.T) {
 		d.unitPasses()
 		d.testerCompletes()
 		dr := d.at()
-		dr.waitPhase(phase.Retro)
+		dr.waitPhase(phase.Merging)
 		implementer := d.worker(claim.RoleImplementer)
 		implementer.take()
+		if !d.retroOpen() {
+			t.Fatalf("%s's retro beside the merge is not open before unit fails, want the failure while it runs", d.key)
+		}
 		d.unitFails()
+		if held := dr.d.claim(implementer.token); held.State != string(supervise.StateWorking) || !d.retroOpen() {
+			t.Fatalf("%s's retro beside the merge is not still running at unit's failure: implementer %s, want its turn and retro open", d.key, held.State)
+		}
 		if fixes := d.fixes(); len(fixes) != 0 {
 			t.Fatalf("the fixes of %s after unit failed in its retro = %+v, want none", d.key, fixes)
 		}
 		if failures, want := d.failures(), []string{scratchCICheck + "@" + d.x + " merger 0"}; !slices.Equal(failures, want) {
 			t.Fatalf("the failures of %s = %q, want %q: a failure in the retro is the merger's", d.key, failures, want)
 		}
-		if stands := d.standing(); stands.Phase != phase.Retro {
-			t.Fatalf("%s stands in %s once unit failed in its retro, want its retro", d.key, stands.Phase)
+		if stands := d.standing(); stands.Phase != phase.Merging {
+			t.Fatalf("%s stands in %s once unit failed while its retro runs, want merging beside its retro", d.key, stands.Phase)
 		}
 		d.retroAndMerge(d.x)
 	})
@@ -822,11 +861,14 @@ func TestVFixEnd(t *testing.T) {
 	r.walk("E's job fails while its merge runs: no fix, no stop, and the merger's return stops E", func() {
 		e.testerAloneToItsEnd(true, true)
 		er := e.at()
-		er.waitPhase(phase.Retro)
+		er.waitPhase(phase.Merging)
 		e.worker(claim.RoleImplementer).take()
-		e.retroToTheMerge(e.x)
+		e.reportRetro()
 		merger := e.worker(claim.RoleMerger)
 		merger.take()
+		if e.retroOpen() {
+			t.Fatalf("%s's retro beside the merge is open before unit fails, want the failure in the merge after the retro ended", e.key)
+		}
 		e.unitFails()
 		if fixes := e.fixes(); len(fixes) != 0 {
 			t.Fatalf("the fixes of %s after unit failed in its merge = %+v, want none", e.key, fixes)

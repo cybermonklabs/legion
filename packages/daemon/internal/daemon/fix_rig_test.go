@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -271,6 +272,22 @@ func (r *fixRig) restart() {
 	for _, c := range r.claims {
 		c.reconnect()
 	}
+}
+
+// A reviewer's process can be replaced between rounds without changing its claim or session.
+func (r *fixRig) taskOf(c *stepClaimant) shimwire.Prompt {
+	r.t.Helper()
+	prompt, told := c.receiveWithin(stepRecordsWait, (*stepClaimant).relaunched)
+	if !told {
+		held := r.d.claim(c.token)
+		r.t.Fatalf("%s was told no task within %s: its claim is %s at generation %d; %s", c.token, stepRecordsWait, held.State, held.Generation, r.readout())
+	}
+	c.mu.Lock()
+	c.taken = append(c.taken, prompt.Message)
+	c.mu.Unlock()
+	c.answer()
+	c.startTurn(prompt)
+	return prompt
 }
 
 // wake wakes the lane that runs kind for issue on the daemon booted last, as the commit of a row
