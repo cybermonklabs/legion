@@ -638,7 +638,8 @@ func (scan *blockScan) continueBlock(block *scanBlock, line *scanLine) scanConti
 
 // continueList is goldmark's listParser.Continue, which emptyItemGuard keeps from closing
 // the list at a line that holds its empty last item's content: a line that reaches the item's
-// content column, a list marker there included, with no blank line before it.
+// content column, a list marker there included, with no blank line before it. Nor does it close a
+// list whose last item holds content at a line as far in as that content (continueListAt).
 func (scan *blockScan) continueList(list *scanBlock, line *scanLine) scanContinuation {
 	last := list.last
 	if line.blank() {
@@ -686,8 +687,10 @@ func (scan *blockScan) continueListAt(list *scanBlock, line *scanLine, width, at
 	if lastIsEmpty && width < offset {
 		return scanClose
 	}
-	// Content cannot follow an empty item and blank lines in the same list.
-	if scan.emptyItemWithBlankLines {
+	// Content cannot follow an empty item and blank lines in the same list. The flag is the whole
+	// scan's, as goldmark's is; emptyItemGuard reads it as this list's only while this list's last
+	// item is the empty one.
+	if scan.emptyItemWithBlankLines && lastIsEmpty {
 		return scanClose
 	}
 	return scanChildren

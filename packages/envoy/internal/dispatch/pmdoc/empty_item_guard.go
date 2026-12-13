@@ -43,19 +43,34 @@ func (p emptyItemGuard) Open(parent ast.Node, reader gmtext.Reader, pc parser.Co
 // marker there included. Goldmark closes the list when that marker cannot continue it - another
 // bullet character, or an ordered marker under a bullet - so `-\n  1.` read as two lists and
 // `> 1.\n>    2) a` as two quoted lists.
+//
+// It also keeps open a list whose last item holds content, for a line at least as far in as that
+// item's content: goldmark marks an empty item followed by a blank line in one flag of the whole
+// parse (emptyListItemWithBlankLines), so a list nested in the item set it and the outer list
+// closed too, and `- -\n\n  text` read as a list ended before a paragraph where the browser
+// editor's parser reads the text as the outer item's.
 func (p emptyItemGuard) Continue(node ast.Node, reader gmtext.Reader, pc parser.Context) parser.State {
 	state := p.BlockParser.Continue(node, reader, pc)
 	item, ok := node.LastChild().(*ast.ListItem)
-	if state != parser.Close || !ok || item.ChildCount() != 0 {
+	if state != parser.Close || !ok {
 		return state
 	}
 	line, segment := reader.PeekLine()
-	source := reader.Source()
-	start := lineStart(source, segment.Start)
-	if util.IsBlank(line) || start == 0 || markersOrWhitespace(source[lineStart(source, start-1):start]) {
+	if util.IsBlank(line) {
 		return state
 	}
-	if indent, _ := util.IndentWidth(line, reader.LineOffset()); indent < item.Offset {
+	indent, _ := util.IndentWidth(line, reader.LineOffset())
+	if item.ChildCount() != 0 {
+		// With content in its last item and the line as far in as that content, the one close
+		// goldmark's list has left is the flag's.
+		if indent >= item.Offset {
+			return parser.Continue | parser.HasChildren
+		}
+		return state
+	}
+	source := reader.Source()
+	start := lineStart(source, segment.Start)
+	if start == 0 || markersOrWhitespace(source[lineStart(source, start-1):start]) || indent < item.Offset {
 		return state
 	}
 	return parser.Continue | parser.HasChildren

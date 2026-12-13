@@ -710,8 +710,10 @@ function continueListAt(
     if (!lastIsEmpty) return "close";
   }
   if (lastIsEmpty && width < offset) return "close";
-  // Content cannot follow an empty item and blank lines in the same list.
-  if (scan.emptyItemWithBlankLines) return "close";
+  // Content cannot follow an empty item and blank lines in the same list. The flag is the whole
+  // scan's, as goldmark's is; pmdoc's emptyItemGuard reads it as this list's only while this
+  // list's last item is the empty one.
+  if (scan.emptyItemWithBlankLines && lastIsEmpty) return "close";
   return "children";
 }
 
