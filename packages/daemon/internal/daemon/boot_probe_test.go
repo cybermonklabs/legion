@@ -29,7 +29,7 @@ func TestAPendingImageProbeKeepsIntakeCurrentAndHoldsItsEffectsUntilItPasses(t *
 	r.stopFirstBoot()
 	r.seedProbeClaims()
 	r.publishProbeEvents()
-	b := r.launchProbeBoot(false)
+	b := r.launchProbeBoot(false, func(o *overrides) { o.restoreBeforeVerdict = true })
 	shim := r.startProbeShim(r.bootToken)
 	r.holdProbe(b, shim, false)
 	b.gate.letGo()
