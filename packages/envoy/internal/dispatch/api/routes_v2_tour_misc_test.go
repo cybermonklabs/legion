@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -271,11 +272,18 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusNotFound,
-			Setup: asAlice(url.Values{
-				"issue": {"NONE-1"}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
-				"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-			}),
+			// A head of the repository the toured issue's project defaults to, which the tour's CI
+			// reader stamps (tourCIRecords).
+			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				setDefaultRepository(t, tour.handler, project, "acme/widgets")
+				return tourRequest{Query: url.Values{
+					"issue": {issue.Key}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
+					"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Status: http.StatusOK,

@@ -143,9 +143,12 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}, nil
 }
 
-// windowCIRecords binds through the client's current connection so an HTTP or merge-window read
-// after a reconnect never holds the old connection. A bus that is down fails the read rather than
-// stopping boot.
+// windowCIRecords is a read of the listener's CI record bucket (delivery.CIRecords), for the merge
+// window reconcile and the API's CI verification read, bound as ciReconciler's writer is: through
+// the client's own connection and JetStream context, so a read after a reconnect binds the
+// connection the client now holds. It binds once per connection rather than once per read. A bus
+// that is down answers an error, which marks the head's checks unread in the window and fails the
+// API's read, and does not stop the boot.
 type windowCIRecords struct {
 	client *bus.Client
 	mu     sync.Mutex

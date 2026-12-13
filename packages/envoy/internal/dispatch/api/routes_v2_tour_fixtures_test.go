@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -20,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,6 +97,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		agentStream:     agentStream,
 		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets: holdingSourceMap(tourSourceMap),
+		ciRecords:       tourCIRecords{},
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -110,6 +113,14 @@ func newRouteTour(t *testing.T) *routeTour {
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 	}
+}
+
+// tourCIRecords is the listener's CI bucket as the tour reads it: every head it is asked for holds
+// one verification stamp.
+type tourCIRecords struct{}
+
+func (tourCIRecords) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	return cistore.State{Owner: owner, Repo: repo, Number: number, SHA: sha, VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 // requireMounted is the route /api/v2 serves at method and pattern (version-free), and fails t for
