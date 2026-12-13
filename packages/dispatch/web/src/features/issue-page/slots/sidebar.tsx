@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -78,15 +78,30 @@ export interface SidebarPlace {
  * the properties stand in the sidebar.
  */
 export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace }): ReactNode {
+  return <SidebarContents host={place.box} issue={issue} report={place.report} />;
+}
+
+/**
+ * When `SidebarSlot` renders with the same issue and place, as on an address change,
+ * `SidebarContents` skips that render. A change in what its own hooks read still renders it.
+ */
+const SidebarContents = memo(function SidebarContents({
+  host,
+  issue,
+  report,
+}: Pick<SlotProps, "issue"> & {
+  readonly host: SidebarPlace["box"];
+  readonly report: SidebarPlace["report"];
+}): ReactNode {
   const state = useQuery(userStateQuery()).data;
   // A portal remounts its children when its container changes. Keep one container, as
   // DocumentStage does for an editor, and move it between the page's sidebar boxes instead.
   // Otherwise crossing the fold's breakpoint resets History's visit mark and its open list.
   const [groupsBox] = useState(() => document.createElement("div"));
   useLayoutEffect(() => {
-    place.box?.append(groupsBox);
+    host?.append(groupsBox);
     return () => groupsBox.remove();
-  }, [groupsBox, place.box]);
+  }, [groupsBox, host]);
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
   // The one editor open in a row of the sidebar - the parent's, the route's or the issues this
   // one waits on - which the rows' own controls and the header's "⋯" open. The blocked-by
@@ -112,7 +127,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
   const requestedOfTheReader = requested.length === 0 ? undefined : requested;
   // The keeper of the box the groups are drawn into: a ref of its own, since the page owns the
   // box and hands it over as it mounts.
-  const box = useMemo(() => ({ current: place.box }), [place.box]);
+  const box = useMemo(() => ({ current: host }), [host]);
   useFocusKeeper(box, SIDEBAR_FOCUS_FALLBACKS, { readerPressOnly: true });
   useKeymap("issue", [
     {
@@ -133,7 +148,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
     writes.updateIssue.isPending && writes.updateIssue.variables?.input.route !== undefined;
   const groups = (
     <NoTooltips>
-      <SidebarRefusals.Provider value={place.report}>
+      <SidebarRefusals.Provider value={report}>
         <IssueSidebarGroups
           after={
             <>
@@ -205,7 +220,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
       <MarginFill />
     </>
   );
-}
+});
 
 /** The labels' control in the sidebar, by the name it has for the issue as it is now
  *  (`labelsControlName`): "Add a label to" followed by the key while it has no label,

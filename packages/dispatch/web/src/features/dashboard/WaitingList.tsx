@@ -27,7 +27,7 @@ import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import type { PriorityUrgentMark } from "../issue/PriorityControl";
 import { authorText, pageChrome } from "../issue/text-marks";
 import { AskRowCard, useIssueRowAsk } from "../issue-page/AskRowCard";
-import { useSetFocusedNode } from "../issue-page/focused-node";
+import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import {
   DASHBOARD_WORDS,
   EMPTY_STATE_LINES,
@@ -112,8 +112,10 @@ function AskItem({
     });
   // The focus leaving the item hands the page back to the issue itself, as the outline does
   // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to the sidebar, where the reader reads
-  // the ask's facts, or stays inside the item.
+  // the ask's facts, or stays inside the item. A switch that keeps Dashboard hidden blurs the item
+  // (`stage.tsx`'s `KeptSlot`), which keeps the ask, as the outline keeps its node.
   const release = (event: FocusEvent<HTMLDivElement>) => {
+    if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
     if (to instanceof Element && to.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`) !== null) return;

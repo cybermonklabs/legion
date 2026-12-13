@@ -110,6 +110,11 @@ type harness struct {
 	// verify says startListener opens the listener's store with ENVOY_CI_VERIFY on
 	// (cistore.WithVerify), so its summary loop publishes only after a verify pass answers.
 	verify bool
+	// mergeWindowApp is the App whose merge-window run the listener may first mark.
+	// startListener gives it only to the listener's store (cistore.WithMergeWindowApp).
+	// Writers preserve the same run's stored mark and never first mark one.
+	// Empty, as newHarness leaves it, names no App. A test sets it before startListener.
+	mergeWindowApp string
 	// loopLogs is what the listener's summary loop logged.
 	loopLogs *syncBuffer
 	// defaults counts the projects seedProjectDefault has made, so each one it makes has a key of
@@ -331,7 +336,7 @@ func (h *harness) startListener() {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
 	listener := listenertest.OpenCIStore(h.t, h.bus.Conn, cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary))
+		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp))
 	// The bucket the listener has just made, which the test's own reads and writes go through (ci).
 	ci, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
 	if err != nil {

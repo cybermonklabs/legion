@@ -70,6 +70,10 @@ export interface PanelTriggerProps {
    *  with no 20 rem cap, and the trigger keeps its pressed look, the muted fill, while the panel
    *  stands open (the panels design, 4.1). Off by default, so every other panel keeps its frame. */
   readonly fields?: boolean;
+  /** Whether a press inside the panel arms a hand-off for a control it removes while the panel
+   *  stays open. A display menu whose choice always closes the panel passes false: its close
+   *  returns the focus to the trigger itself, so no internal hand-off needs arming or recording. */
+  readonly handOffOnPress?: boolean;
   readonly label: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time rather than a row of them. */
@@ -140,6 +144,7 @@ export function PanelTrigger({
   describedBy,
   fields = false,
   focusOnOpen,
+  handOffOnPress = true,
   label,
   onOpenChange,
   open,
@@ -259,8 +264,13 @@ export function PanelTrigger({
           onDismiss={() => onOpenChange(false)}
           role="dialog"
         >
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the panel took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the panel (`armOnPress`), so the box needs no role of its own. */}
-          <div className="contents" {...ARM_ON_PRESS} onFocus={noteFocus} ref={content}>
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - where a press can remove a control while the panel stays open, the focus handler records its place and the capture handlers arm its hand-off (`useFocusPlace`, `armOnPress`). A menu whose choice closes it returns focus through close instead. */}
+          <div
+            className="contents"
+            {...(handOffOnPress ? ARM_ON_PRESS : undefined)}
+            onFocus={handOffOnPress ? noteFocus : undefined}
+            ref={content}
+          >
             {children(close)}
           </div>
         </AnchoredPanel>

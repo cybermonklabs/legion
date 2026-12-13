@@ -445,6 +445,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
     unsubscribeIssueSession.mockRestore();
   }
 });
+
 // Under "The row you are on", the facts of the row the reader is on: its kind, its state where
 // its kind has one, and who wrote it. They draw no line of its text, since the row beside them
 // draws it whole.

@@ -9,7 +9,7 @@ import {
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
@@ -65,7 +65,7 @@ import { type DocumentBridge, MarginProvider, useMargin } from "../margin/margin
 import { issue as marginIssue, specArtifact } from "../margin/margin-fixture";
 import { addPriorityControlName, priorityTriggerName } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
@@ -99,6 +99,7 @@ import { FollowingReaderActsProvider } from "./reader-acts";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { SidebarSlot } from "./slots/sidebar";
+import { AppProviders, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { firstUsableControlIn, firstUsableIn } from "./usable-control";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
@@ -2558,6 +2559,73 @@ test("the margin's own cards are drawn only while a document's editor is on the 
     expect(detailsPanel(), "the sidebar was drawn again when the margin's cards went").toBe(groups);
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+// A press of the view row changes the address alone, and the sidebar's groups skip that draw
+// (`slots/sidebar.tsx`'s `SidebarContents`): an editor the reader opened in a row keeps what
+// they typed, while the issue's cache and the document's context still reach the groups.
+test("the sidebar keeps its parent editor through a preset switch while cache and document context stay live", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  const references = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const client = detailsQueryClient();
+  const place = sidebarPlace();
+  function Sidebar(): ReactNode {
+    const { pathname, search } = useLocation();
+    const route = parseIssuePath(pathname, search);
+    const details = useQuery(issueQuery(issue.key)).data;
+    if (route === undefined || details === undefined) return null;
+    return (
+      <MarginSlotProvider drawsSlot>
+        <SidebarSlot issue={details} place={place} route={route} />
+        <MarginBody />
+        <DocumentEditor />
+      </MarginSlotProvider>
+    );
+  }
+  const view = renderAtBrowserEntry(
+    "/issues/CORE-1/plan",
+    <AppProviders client={client}>
+      <Sidebar />
+    </AppProviders>
+  );
+  try {
+    await user.click(
+      within(await drawnRow(PROPERTY_LABELS.parent)).getByRole("button", {
+        name: SET_PARENT_IN_ROW,
+      })
+    );
+    const editor = await screen.findByLabelText(PROPERTY_LABELS.parent);
+    await user.type(editor, "CORE-9");
+    view.follow("/issues/CORE-1/spec");
+    expect(screen.getByLabelText(PROPERTY_LABELS.parent)).toHaveValue("CORE-9");
+
+    drawIssue(getIssue, client, { ...issue, due_date: "2026-12-03" });
+    expect(
+      await screen.findByRole("button", { name: dueDateTextName("2026-12-03") })
+    ).toHaveTextContent("2026-12-03");
+    expect(screen.getByLabelText(PROPERTY_LABELS.parent)).toHaveValue("CORE-9");
+
+    await user.click(screen.getByRole("button", { name: "Open the document" }));
+    await screen.findByText("A thread anchored in the document");
+    expect(screen.getByLabelText(PROPERTY_LABELS.parent)).toHaveValue("CORE-9");
+    await user.click(screen.getByRole("button", { name: "Close the document" }));
+    await waitFor(() =>
+      expect(screen.queryByText("A thread anchored in the document")).not.toBeInTheDocument()
+    );
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
+    );
+    await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", { name: /CORE-9/ });
+  } finally {
+    view.unmount();
+    place.box.remove();
+    references.mockRestore();
+    priorities.mockRestore();
     restore();
   }
 });
