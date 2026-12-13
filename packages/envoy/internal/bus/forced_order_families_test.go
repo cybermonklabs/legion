@@ -732,10 +732,11 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	}
 	name := forcedName(again, s.id)
 	var consumer *natsgo.ConsumerInfo
+	reads := testnats.NewReadLimit()
 	testwait.Until(t, "the server configuration of "+name, func() (error, bool) {
 		var err error
-		consumer, err = infoSend(ctx, storedMessageWait, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
-			return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
+		consumer, err = testnats.ReadAgain(ctx, reads, func(send context.Context) (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(Stream, name, natsgo.Context(send))
 		})
 		return err, err == nil
 	})

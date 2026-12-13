@@ -57,15 +57,13 @@ func forcedName(start SessionConsumerStart, _ string) string { return start.Name
 
 // A registration can answer a candidate before its members apply the assignment, so forcedPull
 // starts on a led INFO, not on the registration's answer. Unanswered and no-leader INFO sends
-// are retried under ctx's unchanged give-up, each clipped at storedMessageWait (infoSend).
+// are retried under ctx's unchanged give-up, each bounded by the adaptive read limit (ReadAgain).
 func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
 	t.Helper()
 	reads := testnats.NewReadLimit()
 	testwait.Until(t, "consumer "+start.Name+" to have a leader", func() (string, bool) {
 		info, err := testnats.ReadAgain(ctx, reads, func(send context.Context) (*jetstream.ConsumerInfo, error) {
-			return infoSend(send, storedMessageWait, func(attempt context.Context) (*jetstream.ConsumerInfo, error) {
-				return consumers.info(attempt, start.Name)
-			})
+			return consumers.info(send, start.Name)
 		})
 		if ended := ctx.Err(); ended != nil {
 			err = ended

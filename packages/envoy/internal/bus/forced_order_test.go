@@ -205,24 +205,6 @@ func cameBack(w connWatch) (string, bool) {
 		reconnects > w.reconnects && now.IsConnected()
 }
 
-// infoSend makes one INFO send, which waits at most wait inside ctx. An INFO sent across a
-// consumer's election can draw no answer, so an unanswered send ends alone and the shared wait that
-// calls infoSend reads again, while ctx keeps its give-up. A send whose wait or ctx had ended when
-// it returned reports that end in place of its answer, which cannot then be told from one that
-// came too late.
-func infoSend[T any](ctx context.Context, wait time.Duration, send func(context.Context) (T, error)) (T, error) {
-	attempt, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	answer, err := send(attempt)
-	// ctx is read first: its cancellation reaches attempt only after ctx itself has ended.
-	if ended := ctx.Err(); ended != nil {
-		err = ended
-	} else if ended := attempt.Err(); ended != nil {
-		err = ended
-	}
-	return answer, err
-}
-
 // publish stores n messages on subject and answers their stream sequences. A publish no server
 // answers is sent again until one does, with sends and retries ending at the test's shared give-up
 // (testwait.Context): after a restart (forcedorder's Restart
@@ -337,17 +319,18 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	}
 	// Explicit INFO gives requests the shared parent and preserves this plain-pull bind's
 	// active validation and subscription state. Tolerated lookup errors retry until the parent
-	// ends instead of allowing the SDK's unvalidated fallback. Each send is cut at nats.go's
-	// default JetStream request wait (defaultRequestWait, 5 s) and sent again.
+	// ends instead of allowing the SDK's unvalidated fallback. Each send waits up to the
+	// adaptive read limit (testnats.ReadAgain), which grows to 10 s before it cuts a send.
 	bindControl := func() (*natsgo.Subscription, error) {
 		var info *natsgo.ConsumerInfo
+		reads := testnats.NewReadLimit()
 		lookupErr := testwait.Until(t, "the same-name control's INFO for "+name, func() (error, bool) {
 			if err := ctx.Err(); err != nil {
 				return err, true
 			}
 			var err error
-			info, err = infoSend(ctx, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
-				return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
+			info, err = testnats.ReadAgain(ctx, reads, func(send context.Context) (*natsgo.ConsumerInfo, error) {
+				return js.ConsumerInfo(Stream, name, natsgo.Context(send))
 			})
 			if err := ctx.Err(); err != nil {
 				return err, true
