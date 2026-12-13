@@ -230,29 +230,16 @@
     "expect": 1
   },
   {
-    "label": "control-parser-empty-ordered-in-item",
-    "entry": "e2e/container-boundaries.e2e.ts::newline preserves list items after code: J-begin-in-item$",
-    "dist": "dist-parser-items",
+    "label": "control-pre-indented-code-empty-item",
+    "entry": "e2e/container-boundaries.e2e.ts::newline refuses an unreadable empty item after indented code: K-code-bullet$",
+    "dist": "dist-pre-indented-code",
     "expect": 1
   },
   {
-    "label": "control-parser-empty-ordered-top",
-    "entry": "e2e/container-boundaries.e2e.ts::newline preserves list items after code: J-begin-top$",
-    "dist": "dist-parser-items",
+    "label": "control-overbroad-indented-code",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves a readable empty item after code: E-code-after-list$",
+    "dist": "dist-overbroad-indented-code",
     "expect": 1
-  },
-  {
-    "label": "control-parser-empty-ordered-after-blank",
-    "entry": "e2e/container-boundaries.e2e.ts::newline preserves list items after code: K-code-top-blank$",
-    "dist": "dist-parser-items",
-    "expect": 1
-  },
-  {
-    "label": "control-parser-fence-still-splits",
-    "entry": "e2e/container-boundaries.e2e.ts::newline preserves list items after code: K-fence-bullet$",
-    "dist": "dist-parser-items",
-    "expect": 0,
-    "titles": ["newline preserves list items after code: K-fence-bullet"]
   },
   {
     "label": "control-pre-v90-task-start",

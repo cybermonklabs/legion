@@ -81,7 +81,7 @@ import {
   NO_OP_CHANGED,
   pathsDiffering,
 } from "./named.ts";
-import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, type ReadBackRefusal, readBackRefusalAt, splitColumnKept } from "./noop.ts";
+import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt, splitColumnKept } from "./noop.ts";
 import {
   holdsShapesAndPaths,
   openTyping,
@@ -740,7 +740,7 @@ async function collect(args: Args) {
     const byId = new Map(plans.map((plan) => [plan.spec.id, plan]));
     const cells = [
       ...dimensionMatrix().cells,
-      ...plans.filter((plan) => /\/(tab-after-nested-marker|new-item-marker|outer-quote-tab|move-regressions|reviewer-item37|empty-first-block|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17)\//.test(plan.spec.id)).map((plan) => ({
+      ...plans.filter((plan) => /\/(tab-after-nested-marker|new-item-marker|outer-quote-tab|move-regressions|reviewer-item37|empty-first-block|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92)\//.test(plan.spec.id)).map((plan) => ({
         kind: plan.spec.kind,
         shape: plan.spec.id.split("/").at(-1) ?? plan.spec.shape,
         dimension: plan.spec.id.split("/")[2],
@@ -1593,7 +1593,7 @@ async function compare(args: Args) {
   const byKind = (list: readonly Result[]) =>
     NO_OP_KINDS.map((kind) => `${list.filter((result) => result.noOp?.kind === kind).length} ${kind}`).join(", ");
   const byReason = (list: readonly Result[]) =>
-    ["outside-block-changed", "moved-item-not-preserved", "typed-word-changes-later-block"]
+    READ_BACK_REASONS
       .map((reason) => `${list.filter((result) => result.noOp?.readBack?.reason === reason).length} ${reason}`)
       .join(", ");
   const held = results.filter((result) => result.afterKey.class === HELD_NO_OP);

@@ -532,14 +532,15 @@ export function item37Texts(): TextSpec[] {
 }
 
 /** Plan item 37's closed-family gate over the generated plans: each combination of the declared
- *  piece dimensions (`PIECE_*`) and of the empty-first-block ones (`EMPTY_FIRST_*`) is one cell,
- *  each cell is one text of the set, and each text has a caret Enter, Tab and Shift+Tab case, and
- *  Tab and Shift+Tab selections where two of its items have places. `coverage` in run.ts and the
- *  fixtures fail on any error. */
+ *  piece dimensions (`PIECE_*`), of the empty-first-block ones (`EMPTY_FIRST_*`) and of spec
+ *  v92's after-code ones (`AFTER_CODE_*`) is one cell, each cell is one text of the set, and each
+ *  text has a caret Enter, Tab and Shift+Tab case, and Tab and Shift+Tab selections where two of
+ *  its items have places. `coverage` in run.ts and the fixtures fail on any error. */
 export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
   const errors: string[] = [];
   const pieceCells = pieceMatrix().cells;
   const emptyCells = emptyFirstMatrix().cells;
+  const afterCodeCells = afterCodeMatrix().cells;
   for (const layout of PIECE_LAYOUTS)
     for (const piece of PIECE_KINDS)
       for (const padding of PIECE_PADDINGS)
@@ -552,7 +553,13 @@ export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
     for (const block of EMPTY_FIRST_BLOCKS)
       if (emptyCells.filter((cell) => cell.layout === layout && cell.block === block).length !== 1)
         errors.push(`empty-first-block cell ${layout}/${block} is not one cell`);
-  const cells = [...pieceCells, ...emptyCells];
+  for (const holder of AFTER_CODE_HOLDERS)
+    for (const marker of AFTER_CODE_MARKERS)
+      for (const gap of AFTER_CODE_GAPS)
+        for (const block of AFTER_CODE_BLOCKS)
+          if (afterCodeCells.filter((cell) => cell.holder === holder && cell.marker === marker && cell.gap === gap && cell.block === block).length !== 1)
+            errors.push(`after-code cell ${holder}/${marker}/${gap}/${block} is not one cell`);
+  const cells = [...pieceCells, ...emptyCells, ...afterCodeCells];
   const seen = new Set<string>();
   for (const { textId } of cells) {
     if (seen.has(textId)) errors.push(`piece-family cell repeated: ${textId}`);
@@ -678,6 +685,90 @@ export function reviewerV17Texts(): TextSpec[] {
     ["m-empty-tab-numbered", "numbered", "1. z\n2.\t"],
     ["u-empty-tab-kept", "bullet", "- z\n- a\n-\t"],
   ] as const).map(([id, kind, text]) => ({ id: `${kind}/dimensions/reviewer-v17/${id}`, kind, shape: "dimensions-reviewer-v17", text }));
+}
+
+/** Spec v92 R7's closed family: a list item right after indented code (`indented-code`), after
+ *  fenced code (`fenced-code`), and after indented code and then another item of its list
+ *  (`code-then-item`), with no line or a blank line between (`AFTER_CODE_GAPS`); the code and the
+ *  item at the top level, in an item, in a sublist's item and in a quoted item
+ *  (`AFTER_CODE_HOLDERS`); a bullet and a numbered item. The newline key before the item's words
+ *  leaves the item empty right there; inside its words it splits the item as anywhere. */
+export const AFTER_CODE_HOLDERS = ["top", "item", "deeper", "quote"] as const;
+export const AFTER_CODE_MARKERS = ["bullet", "numbered"] as const;
+export const AFTER_CODE_GAPS = ["none", "blank"] as const;
+export const AFTER_CODE_BLOCKS = ["indented-code", "fenced-code", "code-then-item"] as const;
+export interface AfterCodeCell {
+  readonly holder: (typeof AFTER_CODE_HOLDERS)[number];
+  readonly marker: (typeof AFTER_CODE_MARKERS)[number];
+  readonly gap: (typeof AFTER_CODE_GAPS)[number];
+  readonly block: (typeof AFTER_CODE_BLOCKS)[number];
+  readonly textId: string;
+}
+
+export function afterCodeMatrix(): { readonly cells: AfterCodeCell[]; readonly texts: TextSpec[] } {
+  const holders = {
+    top: { column: 0, lines: [] as readonly string[], quote: "" },
+    item: { column: 2, lines: ["- Parent", ""], quote: "" },
+    deeper: { column: 4, lines: ["- Outer", "  - Parent", ""], quote: "" },
+    quote: { column: 2, lines: ["> - Parent", ">"], quote: "> " },
+  };
+  const cells: AfterCodeCell[] = [];
+  const texts: TextSpec[] = [];
+  for (const holder of AFTER_CODE_HOLDERS)
+    for (const marker of AFTER_CODE_MARKERS)
+      for (const gap of AFTER_CODE_GAPS)
+        for (const block of AFTER_CODE_BLOCKS) {
+          const { column, lines, quote } = holders[holder];
+          const lead = `${quote}${" ".repeat(column)}`;
+          const code = block === "fenced-code" ? [`${lead}\`\`\``, `${lead}code`, `${lead}\`\`\``] : [`${lead}    code`];
+          const token = marker === "bullet" ? "-" : "1.";
+          const second = marker === "bullet" ? "-" : "2.";
+          const kind: Kind = marker === "bullet" ? "bullet" : holder === "top" ? "numbered" : "mixed";
+          const textId = `${kind}/dimensions/spec-v92/${holder}-${marker}-${gap}-${block}`;
+          cells.push({ block, gap, holder, marker, textId });
+          texts.push({
+            id: textId,
+            kind,
+            shape: "dimensions-spec-v92",
+            text: [...lines, ...code, ...(gap === "blank" ? [quote.trimEnd()] : []),
+              ...(block === "code-then-item" ? [`${lead}${token} Alpha`] : []),
+              `${lead}${block === "code-then-item" ? second : token} Bravo`].join("\n"),
+          });
+        }
+  return { cells, texts };
+}
+
+/** Spec v92's and spec v93's rows, reviewer fixture v30's and the reader observations beside them,
+ *  after the family's texts in its group: the keys that change nothing, the newline key where the
+ *  item it leaves empty would read as words after indented code (J-begin-in-item, J-begin-top,
+ *  K-code-bullet, K-code-bullet-blank, K-code-top-blank, K-code-quote, K-code-deeper) and Tab
+ *  where the empty item it moves would (K-tab-code); and the moves around them: after fenced code
+ *  (K-fence-bullet, K-tab-fence), after code that a list or a quote ended (the E rows, code after
+ *  a list, code after a quoted heading), a split inside the words (J-begin-control) and a task's
+ *  box left after code. */
+export function specV92Texts(): TextSpec[] {
+  return ([
+    ["j-begin-in-item", "mixed", "- a\n\n      code\n  1) b", []],
+    ["j-begin-top", "numbered", "    code\n1) b", []],
+    ["k-code-bullet", "bullet", "- a\n\n      code\n  - b", []],
+    ["k-code-top-blank", "numbered", "    code\n\n1) b", []],
+    ["k-code-quote", "bullet", "> - a\n>\n>       code\n>   - b", []],
+    ["k-fence-bullet", "bullet", "- a\n\n  ```\n  code\n  ```\n  - b", []],
+    ["e-list-end", "numbered", "    code\n1) a", []],
+    ["e-list-start", "numbered", "    code\n1) a\n2) b", []],
+    ["e-quote-earlier", "bullet", "    code\n>\n> - b", []],
+    ["e-heading-quote", "bullet", "    code\n> # x\n> - b", []],
+    ["j-begin-control", "mixed", "- a\n\n      code\n  1) b c", [{ item: 1, offset: 23 }]],
+    ["after-list-code", "numbered", "1.\n\n    code\n2. b", []],
+    ["after-heading-quote-code", "bullet", "> # x\n    code\n- b", []],
+    ["task-after-code", "mixed", "- a\n\n      code\n  - [x] b", []],
+    ["k-code-bullet-blank", "bullet", "- a\n\n      code\n\n  - b", []],
+    ["k-code-deeper", "bullet", "- x\n  - a\n\n        code\n    - b", []],
+    ["k-tab-code", "bullet", "- a\n\n      code\n- ", []],
+    ["k-tab-fence", "bullet", "- a\n\n  ```\n  code\n  ```\n- ", []],
+    ["e-code-after-list", "mixed", "-    a\n\n    code\n\n1) b", []],
+    ["e-heading-quote-code", "numbered", "> # x\n    code\n\n1) b", []],
+  ] as const).map(([id, kind, text, carets]) => ({ carets, id: `${kind}/dimensions/spec-v92/${id}`, kind, shape: "dimensions-spec-v92", text }));
 }
 
 /** Every text of the set, each with a stable id. */
@@ -1287,6 +1378,8 @@ export function generateTexts(): TextSpec[] {
     seen.add(spec.text);
     texts.push(spec);
   }
+  // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
+  texts.push(...afterCodeMatrix().texts, ...specV92Texts());
   return texts;
 }
 
@@ -1728,8 +1821,9 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const v84 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/spec-v84/"));
   const v15 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v15/"));
   const v17 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v17/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, plans.length];
+  const v92 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/spec-v92/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {

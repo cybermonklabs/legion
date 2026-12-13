@@ -71,8 +71,6 @@ Each step must exit 0; the first that does not ends the run.
 5. `rows-driver-tests`: `scripts/e2e/lib/dispatch-browser-rows-job.test.ts` and `start-settings.test.ts`.
 6. `web-build`: Dispatch's web build of the tested tree.
 7. `proof-typecheck`, `proof-<file>`, `proof-copies`: the Proof editor's typecheck, `task-enter`, `list-tab`, `list-tab-exit` and `empty-list-paragraph` tests, and `check:copies`.
-   `proof-parser-parity` runs the fixed corpus, including both upstream indented-code regressions, against the PR273-only reference with no random-family samples and no block bound.
-   `proof-parity-control-source` makes a private reference copy carrying the workspace's optimized micromark initializers; `proof-parity-self-control` requires the CLI to reject that actual optimized reference before comparing documents.
 8. `writer-rows`, `fixture-check`: pmdoc's three named writer tests (`go test -count=1`) and `gen.ts --check`.
 9. `checkout-base`, `install-base`, `compare-writers`: a checkout of `--base`, its install, and `gen/compare-writers.ts --base <base checkout> --head /work/src`.
 
@@ -81,7 +79,7 @@ Each step must exit 0; the first that does not ends the run.
 Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
 
 1. `install-head`, `contracts`.
-2. Eleven control clients, each `bun run build:web` with changes that are restored afterward, the build moved to `web/dist-<name>`:
+2. Twelve control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
@@ -92,10 +90,11 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    - `kept-task-state`: all non-test `textarea-list-*.ts` helper modules from `2aa6ba1b1fde735f976fa5e33136a8a43d04e726`, which writes a plain empty item where the editor holds an unchecked task above the kept box.
    - `pre-v90`: all non-test `textarea-list-*.ts` helper modules from `18d74b3b32fbbb185761de95f6cf22b45928caa1`, before the newline key refused where typed words would change a later block.
    - `v87-rule`: all non-test `textarea-list-*.ts` helper modules from `163b964a324cea0e8d973e6c631b14ab6877e8ea` (branch `legion/LINUX-2760.v87-control`), the head with spec v87's rule, under which typed words join no paragraph.
-   - `parser-items`: the micromark patch from `8c7ffe1002e448c3f0050447a8c52f8da7c16fad`, before the indented-code correctness fix; a frozen install switches to that patch for the build and restores the head's patch and install afterward.
+   - `pre-indented-code`: all non-test `textarea-list-*.ts` helper modules from `8c7ffe1002e448c3f0050447a8c52f8da7c16fad`, without the newline key's empty-item read-back after indented code.
+   - `overbroad-indented-code`: the tested helper with that read-back replaced by an unconditional refusal after indented code, even where the empty item reads as an item.
 
    Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
-   Then `helper-restored` (`git diff --exit-code` of every helper module and the parser patch), `web-build` and `harness-server` (the dispatch-e2e server).
+   Then `helper-restored` (`git diff --exit-code` of every helper module), `web-build` and `harness-server` (the dispatch-e2e server).
 3. `initdb`, `pg-start`: a PostgreSQL of the run's own at `127.0.0.1:5433`, its data and socket under `$RUNNER_TEMP/pg`, with `pg_textsearch` preloaded, from `/usr/lib/postgresql/18/bin`.
 4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes; `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, as they were written; `marker-padding.e2e.ts`, which drives Enter and Tab on marker lines whose padding or block indent holds tabs; `new-item-marker.e2e.ts`, which checks later blocks after padded markers and outer-quote padding; and `container-boundaries.e2e.ts`, which checks nested markers, literal quote tabs, Enter before a tab-padded empty sublist, and plain moves without added blank lines. Its Tab rows move an empty item before a fence, a quote, indented code, a heading, HTML, a table, a thematic break or a list from 2. Its Shift+Tab rows cover the five lift shapes and preserve tab bytes on nonempty adopted lines whose columns do not change, with and without an outer quote. Empty moved marker lines instead get one space, with empty nested descendants included; an unmoved tab ending at the content column keeps its bytes and its child when words follow. The HTML rows check the block's exact value and item owner after typing at a marker moved by Tab or Shift+Tab. The newline rows check outside-block refusals at the end of words and at a line end inside a continued paragraph, and their inside-block and no-later-block move controls.
    A line whose column, marker and words do not change keeps its bytes, even when an empty sibling enters a different item; the nested-adopted row checks this without converting its tabs.
@@ -107,7 +106,7 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    The kept-task-state client must fail both task probes on their task-state assertions. The ten-flow probe compares the real editor document through its existing test handle, including item order, list kind, task state, every paragraph and every list or quote block. Unmapped blocks, inline atoms or marks fail rather than disappearing. The textarea recognizes only the literal empty-task spellings `[ ]` and `[x]`; uppercase, escaped, marked or code-only boxes bypass that mapping, and ordinary GFM tasks retain their checked state.
    The pre-v90 client must fail the three refusal rows `B-blank-split-code`, `E-end-code-moves` and `P-lift-para` (`control-pre-v90-*`), which it fails by moving, and Enter at the start of task words (`control-pre-v90-task-start`), which it fails by copying the tab into the new empty task.
    The v87-rule client must fail `X-para-control` (`control-v87-rule-para`), which it fails by refusing the move whose later paragraph becomes the new item's first.
-   The parser-items client must fail `J-begin-in-item`, `J-begin-top` and `K-code-top-blank` by keeping the old text, while `K-fence-bullet` still splits and passes.
+   The pre-indented-code client must fail `K-code-bullet` by splitting where the empty marker reads as a word; the overbroad-indented-code client must fail `E-code-after-list` by refusing where the empty item reads as an ordered item.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
 `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.

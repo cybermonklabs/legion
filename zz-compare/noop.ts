@@ -344,13 +344,18 @@ interface TakenBlocks {
   readonly elsewhere: ReadonlySet<number>;
 }
 
+/** The reasons of a `read-back-refusal`. */
+export const READ_BACK_REASONS = ["outside-block-changed", "moved-item-not-preserved", "typed-word-changes-later-block", "empty-item-read-as-words"] as const;
+
 /** Evidence for a `read-back-refusal`: the first outside unit the plain move changes, or the
- *  first adopted parent block that no longer reads inside the lifted item. `expected` is the
- *  reading the read-back needed (for an adopted block, with the lifted item as its container) and
- *  `actual` what it read; each is JSON `[kind, words, container, depth, quotes, checked]`, null
- *  where the unit is absent. */
+ *  first adopted parent block that no longer reads inside the lifted item; for the newline key,
+ *  also the first later block a typed word would change (`typedWordRefusal`), or the item it
+ *  leaves empty after indented code, which its reader reads as words (`emptyItemRefusal`).
+ *  `expected` is the reading the read-back needed (for an adopted block, with the lifted item as
+ *  its container) and `actual` what it read; each is JSON `[kind, words, container, depth,
+ *  quotes, checked]`, null where the unit is absent. */
 export interface ReadBackRefusal {
-  readonly reason: "outside-block-changed" | "moved-item-not-preserved" | "typed-word-changes-later-block";
+  readonly reason: (typeof READ_BACK_REASONS)[number];
   readonly unit: string;
   readonly expected: string | null;
   readonly actual: string | null;
@@ -911,7 +916,9 @@ export function readBackRefusalAt(
 }
 
 /** Diagnostic seam for fixtures: the actual plain text sent to read-back, constructed by the
- *  same move and source-line builder as `readBackRefusalAt`, without depending on a refusal. */
+ *  same move and source-line builder as `readBackRefusalAt`, without depending on a refusal; for
+ *  a newline key with words after its caret, the split as written that spec v88's and spec v92's
+ *  read-backs judge (`splitOf`). */
 export function plainMoveAt(
   text: string,
   parse: (text: string) => MdNode,
@@ -919,8 +926,8 @@ export function plainMoveAt(
   spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">
 ): string {
   const model = keyModel(text, parse, places, spec);
-  const result = plainLinesOf(model.reading, plainMoveFor(places, spec, model));
-  return result.map((each) => each.text).join("\n");
+  const move = plainMoveFor(places, spec, model);
+  return splitOf(model, move)?.text ?? plainLinesOf(model.reading, move).map((each) => each.text).join("\n");
 }
 
 /** Whether `spec` is the newline key that leaves its new item's marker line without words
@@ -1119,7 +1126,7 @@ function readBackRefusalFor(
   if (known !== undefined) return known ?? undefined;
   const move = plainMoveFor(places, spec, model);
   const refusal = (move.moved.size === 0 && move.inserted.size === 0 ? undefined : readBack(reading, parse, move, spec.key === "Enter" && wordless !== undefined)) ??
-    (spec.key === "Enter" ? typedWordRefusalFor(model, move, parse) : undefined);
+    (spec.key === "Enter" ? newlineRefusalFor(model, move, parse) : undefined);
   cache.set(key, refusal ?? null);
   return refusal;
 }
@@ -1254,28 +1261,102 @@ function typedWordRefusal(candidate: string, caret: number, parse: (text: string
   return undefined;
 }
 
-/** Spec v88's refusal for every newline key that changes the text, from the model's own result:
- *  for a key with words after its caret on its line, whose plain move writes nothing, the split as
- *  written (`splitCandidate`); else the plain move, its caret at the end of the inserted empty
- *  item's line, or, on an empty item or a box-only line, of that item's own line after its lift or
- *  its marker's removal. */
-function typedWordRefusalFor(model: KeyModel, move: PlainMove, parse: (text: string) => MdNode): ReadBackRefusal | undefined {
+/** The newline key's split as written (`splitCandidate`): a key with words after its caret on its
+ *  line, whose plain move writes nothing. R7: every place before the item's words, a line start
+ *  or inside its marker, is the start of its first paragraph, so the key splits there and the
+ *  whole line goes to the new item. Undefined for any other key or place. */
+function splitOf(model: KeyModel, move: PlainMove): { readonly text: string; readonly caret: number } | undefined {
   const { caret, reading, touched, wordless } = model;
   const item = reading.items[touched[0]];
-  if (item === undefined) return undefined;
-  const unmoved = move.moved.size === 0 && move.inserted.size === 0;
-  if (caret !== -1 && wordless === undefined && unmoved && !model.onContinuation) {
-    // R7: every place before the item's words, a line start or inside its marker, is the start
-    // of its first paragraph, so the key splits there and the whole line goes to the new item.
-    const split = splitCandidate(reading, item, Math.max(caret, item.node.children?.[0]?.position?.start.offset ?? caret));
-    return typedWordRefusal(split.text, split.caret, parse);
+  if (item === undefined || caret === -1 || wordless !== undefined || model.onContinuation || move.moved.size > 0 || move.inserted.size > 0)
+    return undefined;
+  return splitCandidate(reading, item, Math.max(caret, item.node.children?.[0]?.position?.start.offset ?? caret));
+}
+
+/** Where the newline key leaves the item it acts on empty (`newlineResult`): its line in the key's
+ *  result, the offset of its marker in that line, and whether the key lifted it. */
+interface LeftItem {
+  readonly line: number;
+  readonly marker: number;
+  readonly lifted: boolean;
+}
+
+/** The newline key's own result, for every newline key that changes the text: the split as
+ *  written (`splitOf`), its caret before the new item's words; else the plain move, its caret at
+ *  the end of the inserted empty item's line, or, on an empty item or a box-only line, of that
+ *  item's own line after its lift or its marker's removal. `left` is the item the key leaves
+ *  empty: the split item, where the split takes all of its words off its marker line, or the
+ *  lifted item; undefined after a split inside the words or the removal of a marker. The empty
+ *  item the key writes at the end of an item's words is none: it stands right under those words. */
+function newlineResult(model: KeyModel, move: PlainMove): { readonly text: string; readonly caret: number; readonly left: LeftItem | undefined } | undefined {
+  const { reading, touched, wordless } = model;
+  const item = reading.items[touched[0]];
+  const split = splitOf(model, move);
+  if (split !== undefined) {
+    // A task's paragraph can start at its box, before its first words.
+    const words = item.node.children?.[0]?.children?.[0]?.position?.start.offset ?? model.caret;
+    const whole = model.caret <= words && lineOf(lineStarts(reading.text), words) === item.startLine;
+    return { ...split, left: whole ? { lifted: false, line: lineOf(lineStarts(split.text), split.caret) - 1, marker: item.markerIndex } : undefined };
   }
-  if (unmoved) return undefined;
+  if (item === undefined || (move.moved.size === 0 && move.inserted.size === 0)) return undefined;
   const result = plainLinesOf(reading, move);
   const source = reading.sourceLines[item.startLine];
   const at = wordless !== undefined ? result.findIndex((line) => line.source === undefined) : result.findLastIndex((line) => line.source === source);
   if (at === -1) return undefined;
-  return typedWordRefusal(result.map((line) => line.text).join("\n"), result.slice(0, at + 1).reduce((sum, line) => sum + line.text.length + 1, 0) - 1, parse);
+  const lifted = wordless === undefined && move.separators.size === 0;
+  return {
+    caret: result.slice(0, at + 1).reduce((sum, line) => sum + line.text.length + 1, 0) - 1,
+    left: lifted ? { lifted, line: at, marker: result[at].text.length - indentOf(result[at].text).rest.length } : undefined,
+    text: result.map((line) => line.text).join("\n"),
+  };
+}
+
+/** Spec v92 R7: Dispatch's readers can hold indented code open past its last line, blank lines
+ *  included, and then read an empty item that starts there as words, so the stored text would show
+ *  its marker as a word. Only where the item that the newline key leaves empty follows indented
+ *  code in the text before the key, with nothing but lines blank in that code's quotes between,
+ *  does the box's reader read the key's result back; the key changes nothing where no item starts
+ *  at that item's marker there. After fenced code, any other block, or a quote or an item opened on
+ *  a line between, the key acts without that read-back. */
+function emptyItemRefusal(model: KeyModel, result: string, left: LeftItem, parse: (text: string) => MdNode): ReadBackRefusal | undefined {
+  const { reading, touched } = model;
+  const item = reading.items[touched[0]];
+  const starts = lineStarts(reading.text);
+  const lines = reading.text.split("\n");
+  const afterCode = reading.units.some((unit) => {
+    const start = unit.node.position?.start.offset ?? 0;
+    if (unit.kind !== "code" || reading.text[start] === "`" || reading.text[start] === "~") return false;
+    const last = lineOf(starts, Math.max(start, (unit.node.position?.end?.offset ?? start) - 1));
+    return last < item.startLine &&
+      lines.slice(last + 1, item.startLine).every((line) => indentOf(line).rest === "" && (LEAD.exec(line)?.[0].match(/>/g) ?? []).length === unit.quotes);
+  });
+  if (!afterCode) return undefined;
+  const box = boxTextOf(result, parse);
+  const tree = parse(box.text);
+  const line = box.lineIn[left.line];
+  if (listItemsOf(box.text, tree).some((each) => each.startLine === line && each.markerIndex === left.marker)) return undefined;
+  const at = lineStarts(box.text)[line] + left.marker;
+  const holder = unitsOf(box.text, tree, box.sourceLines)
+    .filter((unit) => (unit.node.position?.start.offset ?? 0) <= at && at < (unit.node.position?.end?.offset ?? 0))
+    .at(-1);
+  const unit = reading.units.find((each) => each.node === item.node);
+  const container = left.lifted ? (reading.units.find((each) => each.node === reading.items[item.parent]?.node)?.container ?? null) : (unit?.container ?? null);
+  return {
+    actual: holder === undefined ? null : readingOf(holder, holder.container),
+    expected: unit === undefined ? null : JSON.stringify(["item", left.lifted ? unit.words : "", container, unit.depth - Number(left.lifted), unit.quotes, unit.checked]),
+    reason: "empty-item-read-as-words",
+    unit: unit?.id ?? "",
+  };
+}
+
+/** Spec v88's and spec v92's refusals for every newline key that changes the text, from the
+ *  model's own result (`newlineResult`). The empty item's goes first: where the reader reads that
+ *  item as words, the typed word's read-back sees the loss only as a later block it changes. */
+function newlineRefusalFor(model: KeyModel, move: PlainMove, parse: (text: string) => MdNode): ReadBackRefusal | undefined {
+  const result = newlineResult(model, move);
+  if (result === undefined) return undefined;
+  return (result.left === undefined ? undefined : emptyItemRefusal(model, result.text, result.left, parse)) ??
+    typedWordRefusal(result.text, result.caret, parse);
 }
 
 /** The independent line move shared by refusal checking and the diagnostic plain-text seam. */

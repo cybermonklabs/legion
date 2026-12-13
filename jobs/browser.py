@@ -4,10 +4,11 @@
 At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. eleven control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
+2. twelve control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
    an earlier helper; marker-padding, new-item-marker, reader-boundaries, kept-task-state,
-   pre-v90 and v87-rule use other helper modules; parser-items uses the parser patch before its
-   indented-code fix. Restore each control, then build the checkout's own client and server;
+   pre-v90, v87-rule and pre-indented-code use other helper modules; overbroad-indented-code
+   refuses without its read-back. Restore the modules after each build, then build the checkout's
+   own client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
 5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
@@ -51,7 +52,6 @@ CONTROL_ROWS = json.loads((HERE / 'browser-controls.json').read_text())
 HELPER = 'packages/dispatch/web/src/features/conversation/textarea-list-keys.ts'
 CONTROL_FILE = 'packages/dispatch/web/src/features/conversation/textarea-list-tab.ts'
 HELPER_DIR = 'packages/dispatch/web/src/features/conversation'
-PARSER_PATCH = 'patches/micromark@4.0.2.patch'
 # The application commit before the marker-padding fix: its textarea-list helper modules make the
 # marker-padding control client.
 MARKER_PADDING_CONTROL = '634779c1727272e71e6ad8b5a02d2ace7c88df21'
@@ -70,7 +70,17 @@ CONTROL_CLIENTS = [
     # The head with spec v87's rule, which lets typed words join no paragraph, so it refuses the
     # newline key where a later paragraph becomes the new item's first.
     ('v87-rule', 'helpers', '163b964a324cea0e8d973e6c631b14ab6877e8ea'),
-    ('parser-items', 'parser', '8c7ffe1002e448c3f0050447a8c52f8da7c16fad'),
+    ('pre-indented-code', 'helpers', '8c7ffe1002e448c3f0050447a8c52f8da7c16fad'),
+    ('overbroad-indented-code', 'replace', (
+        'packages/dispatch/web/src/features/conversation/textarea-list-newline.ts',
+        '    if (afterCode) {\n'
+        '      const written = `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;\n'
+        '      const at = head.at + blank.length;\n'
+        '      const left = caretLineItem(written, lineStart(written, at), at + head.token.length);\n'
+        '      if (left?.head.at !== at) return { caret, end: caret, start: caret, text: "" };\n'
+        '    }\n',
+        '    if (afterCode) return { caret, end: caret, start: caret, text: "" };\n',
+    )),
 ]
 PG_BIN = Path('/usr/lib/postgresql/18/bin')
 PG_URL = 'postgres://legion_test@127.0.0.1:5433/'
@@ -93,14 +103,17 @@ def helper_modules():
 def build_control_clients(job, dispatch):
     modules = helper_modules()
     originals = {path: (jobs.SRC / path).read_bytes() for path in modules}
-    originals[PARSER_PATCH] = (jobs.SRC / PARSER_PATCH).read_bytes()
     for name, how, what in CONTROL_CLIENTS:
         if how == 'commit':
             controls = {HELPER: job.file_at('fetch-control-' + name, what, CONTROL_FILE)}
         elif how == 'helpers':
             controls = job.files_at('fetch-control-' + name, what, modules)
-        elif how == 'parser':
-            controls = {PARSER_PATCH: job.file_at('fetch-control-' + name, what, PARSER_PATCH)}
+        elif how == 'replace':
+            path, before, after = what
+            passage = before.encode()
+            if originals[path].count(passage) != 1:
+                raise jobs.Failure('control client ' + name + ': its passage is not in ' + path + ' exactly once')
+            controls = {path: originals[path].replace(passage, after.encode())}
         else:
             passage = what.encode()
             if originals[HELPER].count(passage) != 1:
@@ -109,16 +122,12 @@ def build_control_clients(job, dispatch):
         try:
             for path, control in controls.items():
                 (jobs.SRC / path).write_bytes(control)
-            if how == 'parser':
-                job.run('install-control-' + name, ['bun', 'install', '--frozen-lockfile', '--ignore-scripts'], jobs.SRC)
             job.run('web-build-' + name, ['bun', 'run', 'build:web'], dispatch)
         finally:
             for path, original in originals.items():
                 (jobs.SRC / path).write_bytes(original)
-            if how == 'parser':
-                job.run('restore-parser-install', ['bun', 'install', '--frozen-lockfile', '--ignore-scripts'], jobs.SRC)
         shutil.move(str(dispatch / 'web/dist'), str(dispatch / ('web/dist-' + name)))
-    job.run('helper-restored', ['git', 'diff', '--exit-code', '--', *originals], jobs.SRC)
+    job.run('helper-restored', ['git', 'diff', '--exit-code', '--', *modules], jobs.SRC)
 
 
 def copy_probes(job, dispatch):

@@ -1,6 +1,6 @@
 /** @stack real */
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { blockValues, gfmItems, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
+import { blockValues, gfmItems, gfmTree, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { expect, test } from "./test";
 import { caret, openBox } from "./textarea-lists";
 import { seedWritingBoxes } from "./writing-boxes";
@@ -214,16 +214,44 @@ test("newline lifts an empty last task and keeps its separator: T-lift-tab", asy
   await expect(field).toHaveValue(before);
 });
 
-for (const [id, before, at, after, placed, items] of [
-  ["J-begin-in-item", "- a\n\n      code\n  1) b", 21, "- a\n\n      code\n  1) \n  2) b", 27, [["a", 1], ["", 2], ["b", 2]]],
-  ["J-begin-top", "    code\n1) b", 12, "    code\n1) \n2) b", 16, [["", 1], ["b", 1]]],
-  ["J-begin-control", "- a\n\n      code\n  1) b c", 23, "- a\n\n      code\n  1) b \n  2) c", 29, [["a", 1], ["b", 2], ["c", 2]]],
-  ["K-code-bullet", "- a\n\n      code\n  - b", 20, "- a\n\n      code\n  - \n  - b", 25, [["a", 1], ["", 2], ["b", 2]]],
-  ["K-code-top-blank", "    code\n\n1) b", 13, "    code\n\n1) \n2) b", 17, [["", 1], ["b", 1]]],
-  ["K-fence-bullet", "- a\n\n  ```\n  code\n  ```\n  - b", 28, "- a\n\n  ```\n  code\n  ```\n  - \n  - b", 33, [["a", 1], ["", 2], ["b", 2]]],
+for (const [id, before, at] of [
+  ["J-begin-in-item", "- a\n\n      code\n  1) b", 21],
+  ["J-begin-top", "    code\n1) b", 12],
+  ["K-code-bullet", "- a\n\n      code\n  - b", 20],
+  ["K-code-top-blank", "    code\n\n1) b", 13],
+  ["K-code-quote", "> - a\n>\n>       code\n>   - b", 27],
+  ["K-bullet-top-blank", "    code\n\n- b", 12],
+  ["K-code-bullet-blank", "- a\n\n      code\n\n  - b", 21],
+  ["K-code-deeper", "- x\n  - a\n\n        code\n    - b", 30],
 ] as const) {
-  // SLOW(>=2s): Splits the real textarea and reads back its empty item, sibling and native undo.
-  test(`newline preserves list items after code: ${id}`, async ({ page }) => {
+  // SLOW(>=2s): Keeps the real textarea unchanged where its empty item would read as words.
+  test(`newline refuses an unreadable empty item after indented code: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(before);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([at, at]);
+  });
+}
+
+for (const [id, before, at, after, placed, items, codePath] of [
+  ["J-begin-control", "- a\n\n      code\n  1) b c", 23, "- a\n\n      code\n  1) b \n  2) c", 29, [["a", null, 1], ["b", "a", 2], ["c", "a", 2]], [0, 0, 1]],
+  ["K-fence-bullet", "- a\n\n  ```\n  code\n  ```\n  - b", 28, "- a\n\n  ```\n  code\n  ```\n  - \n  - b", 33, [["a", null, 1], ["", "a", 2], ["b", "a", 2]], [0, 0, 1]],
+  ["E-list-end", "    code\n1) a", 13, "    code\n1) a\n2) ", 17, [["a", null, 1], ["", null, 1]], [0]],
+  ["E-list-start", "    code\n1) a\n2) b", 17, "    code\n1) a\n2) \n3) b", 21, [["a", null, 1], ["", null, 1], ["b", null, 1]], [0]],
+  ["E-quote-earlier", "    code\n>\n> - b", 15, "    code\n>\n> - \n> - b", 20, [["", null, 1], ["b", null, 1]], [0]],
+  ["E-heading-quote", "    code\n> # x\n> - b", 19, "    code\n> # x\n> - \n> - b", 24, [["", null, 1], ["b", null, 1]], [0]],
+  ["E-code-after-empty-list", "1.\n\n    code\n2. b", 16, "1.\n\n    code\n2. \n3. b", 20, [["", null, 1], ["", null, 1], ["b", null, 1]], [1]],
+  ["E-code-after-heading-quote", "> # x\n    code\n- b", 17, "> # x\n    code\n- \n- b", 20, [["", null, 1], ["b", null, 1]], [1]],
+  ["T-empty-task-after-code", "- a\n\n      code\n  - [x] b", 24, "- a\n\n      code\n  - [ ] \n  - [x] b", 33, [["a", null, 1], ["[ ]", "a", 2], ["b", "a", 2]], [0, 0, 1]],
+  ["E-code-after-list", "-    a\n\n    code\n\n1) b", 21, "-    a\n\n    code\n\n1) \n2) b", 25, [["a", null, 1], ["", null, 1], ["b", null, 1]], [1]],
+  ["E-heading-quote-code", "> # x\n    code\n\n1) b", 19, "> # x\n    code\n\n1) \n2) b", 23, [["", null, 1], ["b", null, 1]], [1]],
+] as const) {
+  // SLOW(>=2s): Splits the real textarea and preserves its intended items, code holder and undo.
+  test(`newline preserves a readable empty item after code: ${id}`, async ({ page }) => {
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, "comment");
     await field.fill(before);
@@ -233,12 +261,45 @@ for (const [id, before, at, after, placed, items] of [
     await expect(field).toBeFocused();
     expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
     const actual = await field.inputValue();
-    expect(gfmItems(actual).map(([words, , depth]) => [words, depth])).toEqual(items);
+    expect(gfmItems(actual).map(([words, parent, depth]) => [words, parent, depth])).toEqual(items);
+    const code = codePath.reduce<MarkdownNode | undefined>((node, index) => node?.children?.[index], gfmTree(actual));
+    expect(code).toMatchObject({ type: "code", value: "code" });
     expect(blockValues(actual)).toEqual(blockValues(before));
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
   });
 }
+
+test("Tab refuses an unreadable empty item after indented code: K-tab-code", async ({ page }) => {
+  // SLOW(>=2s): Checks R2's unchanged value, focus and caret in the real textarea.
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const before = "- a\n\n      code\n- ";
+  await field.fill(before);
+  await caret(field, 18);
+  await field.press("Tab");
+  await expect(field).toHaveValue(before);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([18, 18]);
+});
+
+test("Tab preserves a readable empty item after fenced code: K-tab-fence", async ({ page }) => {
+  // SLOW(>=2s): Moves the real item and checks its reader's holder, code and native undo.
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const before = "- a\n\n  ```\n  code\n  ```\n- ";
+  await field.fill(before);
+  await caret(field, 26);
+  await field.press("Tab");
+  const after = "- a\n\n  ```\n  code\n  ```\n  - ";
+  await expect(field).toHaveValue(after);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([28, 28]);
+  expect(gfmItems(await field.inputValue()).map(([words, parent, depth]) => [words, parent, depth])).toEqual([["a", null, 1], ["", "a", 2]]);
+  expect(blockValues(await field.inputValue())).toEqual(["code"]);
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(before);
+});
 
 for (const [id, before, at] of [
   ["X-heading", "- a\n\n  ===", 3],

@@ -51,6 +51,7 @@ import {
   tabPaddedEmpty,
 } from "./named.ts";
 import {
+  afterCodeMatrix,
   type CaseSpec,
   dimensionMatrix,
   DIMENSIONS,
@@ -67,7 +68,7 @@ import {
   seededPlaces,
   withPlaceholders,
 } from "./cases.ts";
-import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, noOpOf, plainMoveAt, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
+import { boxEmptySinkColumns, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, noOpOf, plainMoveAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
 import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor } from "./editor.ts";
 import {
   holdsShapesAndPaths,
@@ -3322,7 +3323,7 @@ const planById = new Map(allPlans.map((plan) => [plan.spec.id, plan]));
 want(
   "M every kind × shape × dimension cell names a generated text: 3 × 16 × 16 cells, 48 + 6 + 3 reused, 711 appended",
   [matrix.cells.length, matrix.cells.filter((cell) => !planById.has(cell.textId)).length, matrix.cells.filter((cell) => cell.reused).length,
-    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17)\//.test(plan.spec.id)).length],
+    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92)\//.test(plan.spec.id)).length],
   [768, 0, 57, 711]
 );
 want(
@@ -3843,7 +3844,7 @@ want("L3 paragraph ownership is named without changing the comparison's class", 
 ], [["Para"], []]);
 // The item 37 families are read the same way, apart: a text whose editor document differs from
 // GFM before any key fails the gate, so none may be generated; their carried count is printed.
-const item37Family = (id: string) => /\/dimensions\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17)\//.test(id);
+const item37Family = (id: string) => /\/dimensions\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92)\//.test(id);
 const dimensionBaselines: string[] = [];
 const item37Baselines: string[] = [];
 const linkSplitBaselines: string[] = [];
@@ -4428,9 +4429,14 @@ const dimensionWitnesses = dimensionPlans.flatMap((plan) =>
     return refusal === undefined ? [] : [{ ...refusal, input: plan.spec.text, plainMove: plainMoveAt(plan.spec.text, parse, plan.items, spec), spec }];
   })
 );
+// Every refusal names its unit, a reason of the model's (spec v88/v90 adds the typed-word refusal
+// to the two read-back ones, and spec v92 the empty item read as words after indented code), the
+// plain move it judged, which is not the input (for a split, the split as written), and two
+// readings that differ.
+const REFUSAL_REASONS = READ_BACK_REASONS;
 want(
   "M each dimension refusal has its own complete witness",
-  dimensionWitnesses.filter((each) => each.unit === "" || !["outside-block-changed", "moved-item-not-preserved"].includes(each.reason) || each.plainMove === each.input || each.expected === each.actual).length,
+  dimensionWitnesses.filter((each) => each.unit === "" || !REFUSAL_REASONS.includes(each.reason) || each.plainMove === each.input || each.expected === each.actual).length,
   0
 );
 console.log(`dimension read-back refusals: ${dimensionWitnesses.length} (${[...new Set(dimensionWitnesses.map((each) => each.spec.textId))].join(", ")})`);
@@ -4449,8 +4455,8 @@ const refusals = plans.flatMap((plan) =>
 const refusedTexts = (reason: string) => [...new Set(refusals.filter((each) => each.reason === reason && !each.wordless).map((each) => each.text))].sort();
 const wordlessRefusals = refusals.filter((each) => each.wordless);
 want(
-  "11 plan v133: every wordless-new-line refusal is an outside block that reads otherwise, with its unit and both readings",
-  wordlessRefusals.filter((each) => each.reason !== "outside-block-changed" || each.unit === "" || each.expected === each.actual).length,
+  "11 plan v133: every wordless-new-line refusal is an outside block that reads otherwise, or a later block a typed word would change (spec v88/v90), with its unit and both readings",
+  wordlessRefusals.filter((each) => !["outside-block-changed", "typed-word-changes-later-block"].includes(each.reason) || each.unit === "" || each.expected === each.actual).length,
   0
 );
 console.log(`plan v133 wordless-new-line refusals outside the dimension group: ${wordlessRefusals.length} (${[...new Set(wordlessRefusals.map((each) => each.text))].join(", ")})`);
@@ -4487,7 +4493,7 @@ want("11 the texts whose correctly moved adopted block is not preserved", refuse
   "mixed/readback-adopted-break-setext",
 ]);
 console.log(
-  `cases of the set the plain move's read-back refuses: ${refusals.length} (${refusals.filter((each) => each.reason === "outside-block-changed").length} outside-block-changed, ${refusals.filter((each) => each.reason === "moved-item-not-preserved").length} moved-item-not-preserved)`
+  `cases of the set the plain move's read-back refuses: ${refusals.length} (${REFUSAL_REASONS.map((reason) => `${refusals.filter((each) => each.reason === reason).length} ${reason}`).join(", ")})`
 );
 const keyedCases = allPlans.reduce((sum, plan) => sum + plan.specs.filter((spec) => spec.scope !== "selection").length, 0);
 console.log(
@@ -4935,4 +4941,142 @@ want("v90 P-lift-para refuses, B-blank-split-more moves, P-lift-para-indented re
   readBackRefusalAt("- a b\n\n  more", parse, adHoc("- a b\n\n  more").items, enterAt("- a b\n\n  more", 3)),
   readBackRefusalAt("- P\n  - B\n  -\n  para", parse, adHoc("- P\n  - B\n  -\n  para").items, enterAt("- P\n  - B\n  -\n  para", 13))?.reason,
 ], ["typed-word-changes-later-block", undefined, "outside-block-changed"]);
+// Spec v92 R7 and spec v93 R2 (plans v147 and v151): Dispatch's readers let no empty item start
+// where they still hold indented code open. Where the item the newline key leaves empty follows
+// indented code, the box's reader reads the key's result back; Tab's read-back already reads each
+// item it moves so. Reviewer fixture v30's keys that change nothing, by their generated ids, each
+// with the text the read-back judged and its witness: for the newline key, the item it leaves
+// empty, that empty item as the read-back needed it, and the paragraph the reader holds there
+// instead; for Tab, the empty item it moves, which no longer reads as an item.
+const v92Case = (id: string, key: KeySpec["key"], caret: number) => {
+  const plan = planOf(id);
+  const spec = plan.specs.find((each) => each.key === key && each.scope !== "selection" && offsetOf(plan.items, each.from) === caret);
+  assert.ok(spec !== undefined, `${id} has ${key} at ${caret}`);
+  return { plan, spec };
+};
+for (const [id, key, caret, plain, witness] of [
+  ["mixed/dimensions/spec-v92/j-begin-in-item", "Enter", 21, "- a\n\n      code\n  1) \n  2) b",
+    { actual: '["paragraph","1) 2) b","0:item:0",1,0,null]', expected: '["item","","0:item:0",2,0,null]', reason: "empty-item-read-as-words", unit: "3:item:0" }],
+  ["numbered/dimensions/spec-v92/j-begin-top", "Enter", 12, "    code\n1) \n2) b",
+    { actual: '["paragraph","1) 2) b",null,0,0,null]', expected: '["item","",null,1,0,null]', reason: "empty-item-read-as-words", unit: "1:item:0" }],
+  ["bullet/dimensions/spec-v92/k-code-bullet", "Enter", 20, "- a\n\n      code\n  - \n  - b",
+    { actual: '["paragraph","-","0:item:0",1,0,null]', expected: '["item","","0:item:0",2,0,null]', reason: "empty-item-read-as-words", unit: "3:item:0" }],
+  ["bullet/dimensions/spec-v92/k-code-bullet-blank", "Enter", 21, "- a\n\n      code\n\n  - \n  - b",
+    { actual: '["paragraph","-","0:item:0",1,0,null]', expected: '["item","","0:item:0",2,0,null]', reason: "empty-item-read-as-words", unit: "4:item:0" }],
+  ["numbered/dimensions/spec-v92/k-code-top-blank", "Enter", 13, "    code\n\n1) \n2) b",
+    { actual: '["paragraph","1) 2) b",null,0,0,null]', expected: '["item","",null,1,0,null]', reason: "empty-item-read-as-words", unit: "2:item:0" }],
+  ["bullet/dimensions/spec-v92/k-code-quote", "Enter", 27, "> - a\n>\n>       code\n>   - \n>   - b",
+    { actual: '["paragraph","-","0:item:0",1,1,null]', expected: '["item","","0:item:0",2,1,null]', reason: "empty-item-read-as-words", unit: "3:item:0" }],
+  ["bullet/dimensions/spec-v92/k-code-deeper", "Enter", 30, "- x\n  - a\n\n        code\n    - \n    - b",
+    { actual: '["paragraph","-","1:item:0",2,0,null]', expected: '["item","","1:item:0",3,0,null]', reason: "empty-item-read-as-words", unit: "4:item:0" }],
+  ["bullet/dimensions/spec-v92/k-tab-code", "Tab", 18, "- a\n\n      code\n  - ",
+    { actual: null, expected: '["item","",null,1,0,null]', reason: "moved-item-not-preserved", unit: "3:item:0" }],
+] as const) {
+  const { plan, spec } = v92Case(id, key, caret);
+  const text = plan.spec.text;
+  want(`v92 ${id}: ${key} changes nothing, the item it would leave or move after indented code read as words`, [
+    plainMoveAt(text, parse, plan.items, spec),
+    readBackRefusalAt(text, parse, plan.items, spec),
+    await noOpIn(plan, spec),
+  ], [plain, witness, "read-back-refusal"]);
+}
+// The application before the newline key's rule writes the split on K-code-bullet and
+// K-code-quote (v29's outcome at aa58e87c): the comparison fails that box as no-op-changed, never
+// `same` though the editor's text reads the marker as the same word, and holds a kept box.
+for (const [id, caret, oldBox] of [
+  ["bullet/dimensions/spec-v92/k-code-bullet", 20, "- a\n\n      code\n  - \n  - b"],
+  ["bullet/dimensions/spec-v92/k-code-quote", 27, "> - a\n>\n>       code\n>   - \n>   - b"],
+] as const) {
+  const { plan, spec } = v92Case(id, "Enter", caret);
+  const text = plan.spec.text;
+  const kind = await noOpIn(plan, spec);
+  want(`v92 ${id}: the box that writes the split fails the gate, the kept box is held`, [
+    classOf({ beforeKey: text, box: oldBox, editor: oldBox, noOp: kind === undefined ? undefined : { kept: false, kind } }),
+    classOf({ beforeKey: text, box: text, editor: oldBox, noOp: kind === undefined ? undefined : { kept: true, kind } }),
+  ], [NO_OP_CHANGED, HELD_NO_OP]);
+}
+// Regression rows, not failing controls, since the key moves there before these rules and after
+// them: fenced code, code that an item or a quote ended before the empty item (the E rows, code
+// after a list or a quoted heading), a split inside the words after code, a task's box left after
+// code, which the reader reads as an item whose words are the box, and Tab after fenced code.
+for (const [id, key, caret, plain] of [
+  ["bullet/dimensions/spec-v92/k-fence-bullet", "Enter", 28, "- a\n\n  ```\n  code\n  ```\n  - \n  - b"],
+  ["numbered/dimensions/spec-v92/e-list-end", "Enter", 13, "    code\n1) a\n2) "],
+  ["numbered/dimensions/spec-v92/e-list-start", "Enter", 17, "    code\n1) a\n2) \n3) b"],
+  ["bullet/dimensions/spec-v92/e-quote-earlier", "Enter", 15, "    code\n>\n> - \n> - b"],
+  ["bullet/dimensions/spec-v92/e-heading-quote", "Enter", 19, "    code\n> # x\n> - \n> - b"],
+  ["mixed/dimensions/spec-v92/e-code-after-list", "Enter", 21, "-    a\n\n    code\n\n1) \n2) b"],
+  ["numbered/dimensions/spec-v92/e-heading-quote-code", "Enter", 19, "> # x\n    code\n\n1) \n2) b"],
+  ["mixed/dimensions/spec-v92/j-begin-control", "Enter", 23, "- a\n\n      code\n  1) b \n  2) c"],
+  ["numbered/dimensions/spec-v92/after-list-code", "Enter", 16, "1.\n\n    code\n2. \n3. b"],
+  ["bullet/dimensions/spec-v92/after-heading-quote-code", "Enter", 17, "> # x\n    code\n- \n- b"],
+  ["mixed/dimensions/spec-v92/task-after-code", "Enter", 24, "- a\n\n      code\n  - [x] \n  - [ ] b"],
+  ["bullet/dimensions/spec-v92/k-tab-fence", "Tab", 26, "- a\n\n  ```\n  code\n  ```\n  - "],
+] as const) {
+  const { plan, spec } = v92Case(id, key, caret);
+  want(`v92 ${id}: ${key} moves`, [
+    plainMoveAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+  ], [plain, undefined]);
+}
+// Verification v40's six moves: Dispatch's readers read each result back with the intended items,
+// the empty item an item of its own and never the word `-`, and the code where it stood.
+for (const [id, key, caret, items, code] of [
+  ["bullet/dimensions/spec-v92/k-fence-bullet", "Enter", 28, [["a", null, 1, null], ["", "a", 2, null], ["b", "a", 2, null]], ["code", "code", "a", 1, 0, 1]],
+  ["numbered/dimensions/spec-v92/e-list-end", "Enter", 13, [["a", null, 1, null], ["", null, 1, null]], ["code", "code", null, 0, 0, 0]],
+  ["mixed/dimensions/spec-v92/e-code-after-list", "Enter", 21, [["a", null, 1, null], ["", null, 1, null], ["b", null, 1, null]], ["code", "code", null, 0, 0, 1]],
+  ["numbered/dimensions/spec-v92/e-heading-quote-code", "Enter", 19, [["", null, 1, null], ["b", null, 1, null]], ["code", "code", null, 0, 0, 0]],
+  ["bullet/dimensions/spec-v92/e-quote-earlier", "Enter", 15, [["", null, 1, null], ["b", null, 1, null]], ["code", "code", null, 0, 0, 0]],
+  ["bullet/dimensions/spec-v92/k-tab-fence", "Tab", 26, [["a", null, 1, null], ["", "a", 2, null]], ["code", "code", "a", 1, 0, 1]],
+] as const) {
+  const { plan, spec } = v92Case(id, key, caret);
+  const result = plainMoveAt(plan.spec.text, parse, plan.items, spec);
+  want(`v40 ${id}: the result read back holds the intended items and the code`, [read(result), readBlocks(result).filter(([kind]) => kind === "code")], [items, [code]]);
+}
+// The after-code family: before Bravo's words, the key refuses right after indented code, with a
+// blank line between or none, and moves after fenced code; after code and then Alpha, it refuses
+// before Alpha's words and moves before Bravo's. Inside Bravo's words it splits as anywhere.
+const afterCode = afterCodeMatrix();
+want("v92 the after-code family is closed: 48 cells, none repeated; a missing cell fails the family gate", [
+  afterCode.cells.length,
+  new Set(afterCode.cells.map(({ textId }) => textId)).size,
+  pieceFamilyErrors(set.plans.filter(({ spec }) => spec.id !== afterCode.cells[0].textId)),
+], [48, 48, [`piece-family cell has 0 texts: ${afterCode.cells[0].textId}`]]);
+want(
+  "v92 the after-code family's newline key before the words of the item after the block, and inside Bravo's",
+  afterCode.cells.map(({ block, textId }) => {
+    const plan = planOf(textId);
+    const bravo = plan.items.length - 1;
+    const reasonAt = (item: number, name: "words-start" | "word-middle") => {
+      const spec = plan.specs.find((each) => each.key === "Enter" && each.from.item === item && each.from.name === name);
+      return spec === undefined ? "no case" : (readBackRefusalAt(plan.spec.text, parse, plan.items, spec)?.reason ?? "moves");
+    };
+    return [textId, ...(block === "code-then-item" ? [reasonAt(bravo - 1, "words-start")] : []), reasonAt(bravo, "words-start"), reasonAt(bravo, "word-middle")];
+  }),
+  afterCode.cells.map(({ block, textId }) => [
+    textId,
+    ...(block === "code-then-item" ? ["empty-item-read-as-words"] : []),
+    block === "indented-code" ? "empty-item-read-as-words" : "moves",
+    "moves",
+  ])
+);
+// No other text of the set gains this refusal: only spec v92's texts whose item follows indented code.
+want(
+  "v92 the texts whose newline key leaves an item empty that the reader reads as words",
+  [...new Set([...refusals, ...dimensionWitnesses.map((each) => ({ ...each, text: each.spec.textId }))]
+    .filter((each) => each.reason === "empty-item-read-as-words").map((each) => each.text))].sort(),
+  [
+    ...afterCode.cells.filter(({ block }) => block !== "fenced-code").map(({ textId }) => textId),
+    "mixed/dimensions/spec-v92/j-begin-in-item",
+    "numbered/dimensions/spec-v92/j-begin-top",
+    "mixed/dimensions/spec-v92/j-begin-control",
+    "bullet/dimensions/spec-v92/k-code-bullet",
+    "bullet/dimensions/spec-v92/k-code-bullet-blank",
+    "bullet/dimensions/spec-v92/k-code-deeper",
+    "numbered/dimensions/spec-v92/k-code-top-blank",
+    "bullet/dimensions/spec-v92/k-code-quote",
+    "numbered/dimensions/spec-v92/e-list-end",
+    "numbered/dimensions/spec-v92/e-list-start",
+  ].sort()
+);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
