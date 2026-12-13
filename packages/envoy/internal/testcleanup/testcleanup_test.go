@@ -44,6 +44,21 @@ func TestAFinishedTestKeepsNothingItsCleanupCaptured(t *testing.T) {
 	}
 }
 
+func TestAddAcceptsANoncomparableTestWrapper(t *testing.T) {
+	t.Parallel()
+	ran := false
+	t.Cleanup(func() {
+		if !ran {
+			t.Error("the wrapper's cleanup did not run")
+		}
+	})
+	wrapper := struct {
+		testing.TB
+		values []string
+	}{TB: t}
+	Add(wrapper, func() { ran = true })
+}
+
 func TestAScopeDrainsOnceInReverseOrder(t *testing.T) {
 	t.Parallel()
 	var got []string
