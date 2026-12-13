@@ -10,13 +10,15 @@ import (
 // the limit the safe rule replaces the probe; no clock or cache moves that boundary.
 //
 // Calibration (TestCodeSpanReadCalibration) read 655 probe inputs of the generated procedures and
-// the long-line spans 2,000 times each on a 2-CPU gVisor builds-linux runner at GOMAXPROCS=2. The
-// largest mean per unit was 3,797.0 ns, for the one-byte head `|` (7,594 ns a read in 2 units), and
-// the largest median per unit 2,065 ns. A short read's mean moves with the machine's pauses, by a
-// quarter between two passes over the same inputs, so B leaves each unit 0.5 s / 93,462 = 5,349.8
-// ns, 1.41 times that largest mean. These are finite calibration figures, not a timing bound for
-// every input or machine.
-var codeLineReadBudget = 93_462
+// the long-line spans 2,000 times each, in six passes on 2-CPU gVisor builds-linux runners at
+// GOMAXPROCS=2, two of them over the 12 fixed rows alone. The largest mean per unit was 4,712.5 ns,
+// for the one-byte head `|` (9,425 ns a read in 2 units), about twice its median; every other
+// input stayed at or below 2,778 ns, and the largest median per unit was 2,205 ns. Each pass reads
+// `|` first in a fresh process, which may put the process's first reads and their garbage
+// collection on that 2-unit read; that cause is not isolated. B leaves each unit
+// 0.5 s / 70,000 = 7,142.9 ns, 1.52 times that largest mean. These are finite calibration figures,
+// not a timing bound for every input or machine.
+var codeLineReadBudget = 70_000
 
 // codeLineReadBytes is C in the read budget's 1+floor(bytes/C) units. C=1 directly bounds both
 // calls and parsed bytes: total units equal reads+bytes, so even one very long line cannot hide
