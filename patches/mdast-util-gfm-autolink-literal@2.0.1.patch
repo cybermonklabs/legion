@@ -1,8 +1,8 @@
 diff --git a/lib/index.js b/lib/index.js
-index c5ca771c24dd914e342f791716a822431ee32b3a..2dcfce717ffa3775a123865d8269d57aae8aa61e 100644
+index c5ca771c24dd914e342f791716a822431ee32b3a..16a6f7af36aa1ea82a0394136d72778005da1901 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -128,11 +128,26 @@ function exitLiteralAutolink(token) {
+@@ -128,11 +128,111 @@ function exitLiteralAutolink(token) {
  
  /** @type {FromMarkdownTransform} */
  function transformGfmAutolinkLiterals(tree) {
@@ -21,12 +21,120 @@ index c5ca771c24dd914e342f791716a822431ee32b3a..2dcfce717ffa3775a123865d8269d57a
 +    return exec.call(this, value)
 +  }
 +
++  const url = /(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi
++  const urlExec = url.exec
++  const urlStart = /https?:\/\/|www(?=\.)/gi
++  /** @type {string | undefined} */
++  let cachedValue
++  let runStart = 0
++  let runEnd = 0
++  let lastDot = -1
++  let prevDot = -1
++  let suffixStart = -1
++  let suffixOk = false
++  // Skip candidates `findUrl` rejects by `previous` or `isCorrectDomain` before running the full
++  // pattern, whose `[^ \t\r\n]*` group and `domain.split('.')` would otherwise scan to the end of
++  // the run from every rejected candidate.
++  url.exec = function (value) {
++    if (value !== cachedValue) {
++      cachedValue = value
++      runStart = 0
++      runEnd = 0
++      lastDot = -1
++      prevDot = -1
++      suffixStart = -1
++    }
++
++    urlStart.lastIndex = this.lastIndex
++    let head = urlStart.exec(value)
++
++    while (head) {
++      const position = head.index
++      const protocol = head[0]
++      const isWww = protocol.charCodeAt(0) === 87 || protocol.charCodeAt(0) === 119
++      const domainStart = isWww ? position : position + protocol.length
++      const firstCode = value.charCodeAt(domainStart)
++
++      if (!isDomainCode(firstCode)) {
++        urlStart.lastIndex = position + 1
++        head = urlStart.exec(value)
++        continue
++      }
++
++      if (previous({index: position, input: value, stack: []})) {
++        if (domainStart < runStart || domainStart >= runEnd) {
++          runStart = domainStart
++          runEnd = domainStart + 1
++          while (runEnd < value.length && isDomainCode(value.charCodeAt(runEnd))) {
++            runEnd++
++          }
++
++          lastDot = -1
++          prevDot = -1
++          for (let i = runEnd - 1; i >= runStart; i--) {
++            if (value.charCodeAt(i) === 46) {
++              if (lastDot < 0) lastDot = i
++              else {
++                prevDot = i
++                break
++              }
++            }
++          }
++
++          suffixStart = -1
++        }
++
++        if (lastDot >= domainStart) {
++          const checkStart = prevDot >= domainStart ? prevDot + 1 : domainStart
++          if (checkStart !== suffixStart) {
++            suffixStart = checkStart
++            suffixOk = isCorrectDomain(value.slice(checkStart, runEnd))
++          }
++
++          if (suffixOk) {
++            this.lastIndex = position
++            return urlExec.call(this, value)
++          }
++        }
++      }
++
++      urlStart.lastIndex = position + 1
++      head = urlStart.exec(value)
++    }
++
++    this.lastIndex = 0
++    return null
++  }
++
    findAndReplace(
      tree,
      [
-       [/(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi, findUrl],
+-      [/(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi, findUrl],
 -      [/(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
++      [url, findUrl],
 +      [email, findEmail]
      ],
      {ignore: ['link', 'linkReference']}
    )
+@@ -234,6 +334,21 @@ function isCorrectDomain(domain) {
+   return true
+ }
+ 
++/**
++ * @param {number} code
++ * @returns {boolean}
++ */
++function isDomainCode(code) {
++  return (
++    code === 45 ||
++    code === 46 ||
++    code === 95 ||
++    (code >= 48 && code <= 57) ||
++    (code >= 65 && code <= 90) ||
++    (code >= 97 && code <= 122)
++  )
++}
++
+ /**
+  * @param {string} url
+  * @returns {[string, string | undefined]}
