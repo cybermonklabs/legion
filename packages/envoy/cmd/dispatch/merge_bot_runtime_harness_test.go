@@ -954,7 +954,11 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	page := map[string]any{"hasNextPage": false, "endCursor": nil}
 	pull := func(p runtimePull) any {
 		review := map[string]any{"databaseId": 700 + p.Number, "state": "APPROVED", "submittedAt": h.day.Add(-time.Hour), "author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": p.Head}, "authorCanPushToRepository": true}
-		return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": nil, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}}
+		var stack any
+		if h.scenario.Stacked && (p.Number == 1 || p.Number == 2) {
+			stack = map[string]any{"number": 1, "baseRefName": "main"}
+		}
+		return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}}
 	}
 	switch {
 	case strings.Contains(request.Query, "enqueuePullRequest") || strings.Contains(request.Query, "dequeuePullRequest"):
