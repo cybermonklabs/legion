@@ -34,11 +34,12 @@ func IssueLastEventOnConflict(alias string) string {
 }
 
 // IssueLastEventIDFillBatch is the number of issues with an event and no row of issue_last_event
-// that each committed batch of the boot fill locks and writes a row for. An append to an issue the
-// batch holds waits for its commit, which may stop a write for at most one second. At 221,230
-// issues a batch of 1,000 took 546 ms at the median, 899 ms at p95 and 998 ms at most, and on an
-// upgraded database a batch of 500 took 413 ms at the median, 657 ms at p95 and 732 ms at most.
-const IssueLastEventIDFillBatch = 500
+// that each committed batch of the boot fill locks and writes a row for. A batch holds the rows it
+// writes until it commits, so its span is the longest wait it can cause an append, and that wait
+// is bounded at one second. Under the upgrade's concurrent writes at 221,230 issues, a batch of 500
+// spanned 674 ms at the median, 1,169 ms at p99 and 2,055 ms at most, about 4.1 ms a row at worst;
+// this size keeps that worst rate at three quarters of the bound.
+const IssueLastEventIDFillBatch = 180
 
 // issueLastEventUnfilled is the where clause of the boot fill over the issues aliased i: each issue
 // that has an event and no row of issue_last_event, which a batch locks and writes a row for and
