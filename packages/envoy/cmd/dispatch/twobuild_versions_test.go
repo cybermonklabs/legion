@@ -578,7 +578,7 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 // read again at the cut, where it answers the version visible then, or 404 for one written after
 // it. A route that takes no as_of has no answer at a cut, only its refusal of the key, so it is read
 // at the present alone.
-func (w *previousWorld) reads(t *testing.T) (present, atCut []versionRead) {
+func (w *previousWorld) reads(t *testing.T) (present []versionRead, cuts []cutRead) {
 	t.Helper()
 	add := func(subject, route, target string, trees bool) {
 		present = append(present, versionRead{subject: subject, route: route, target: target, trees: trees})
@@ -643,9 +643,9 @@ func (w *previousWorld) reads(t *testing.T) (present, atCut []versionRead) {
 		cut := read
 		cut.subject = read.subject + " at the cut " + w.cut.String()
 		cut.target = atTheCut(t, read.target, w.cut)
-		atCut = append(atCut, cut)
+		cuts = append(cuts, cutRead{present: read, atCut: cut})
 	}
-	return present, atCut
+	return present, cuts
 }
 
 // routesServedAsOf answers, for each operation of this build's public documents ("GET <pattern>",
@@ -700,14 +700,34 @@ func routesServedAsOf(t *testing.T) map[string]bool {
 	return served
 }
 
-// refusedAtTheCut names each read of atCut that reading answers 400. Each reads a route this build
-// serves as of a cut (routesServedAsOf), so its refusal is a build that answers no version there.
-func refusedAtTheCut(atCut []versionRead, reading versionManifest) []string {
-	var refused []string
-	for _, read := range atCut {
-		if answer := reading.answers[read.key()]; answer.status == http.StatusBadRequest {
-			refused = append(refused, read.subject+", "+read.String()+": 400 "+abbreviatedBody(answer.body))
+// cutRead is a read at the cut beside the same read at the present.
+type cutRead struct {
+	present, atCut versionRead
+}
+
+// refusedAtTheCut names each read at the cut that reading answers 400 where it does not answer the
+// same read at the present 400 with the same code. Each reads a route this build serves as of a cut
+// (routesServedAsOf), so such a refusal is a build that answers no version there. A route that
+// refuses the thing it reads, as GET /api/v1/artifacts/{id}/events does a document an issue holds
+// (ARTIFACT_LINKED), refuses it at the present too, and that refusal is compared as any answer is.
+func refusedAtTheCut(cuts []cutRead, reading versionManifest) []string {
+	code := func(body []byte) string {
+		var refusal struct {
+			Code string `json:"code"`
 		}
+		_ = json.Unmarshal(body, &refusal)
+		return refusal.Code
+	}
+	var refused []string
+	for _, cut := range cuts {
+		answer := reading.answers[cut.atCut.key()]
+		if answer.status != http.StatusBadRequest {
+			continue
+		}
+		if now := reading.answers[cut.present.key()]; now.status == answer.status && code(now.body) == code(answer.body) {
+			continue
+		}
+		refused = append(refused, cut.atCut.subject+", "+cut.atCut.String()+": 400 "+abbreviatedBody(answer.body))
 	}
 	return refused
 }
@@ -742,9 +762,10 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // that return version text (previousWorld.reads), each at the present and, where its route answers
 // as of a cut, at the cut, which falls strictly between the chain's versions 3 and 4; each version's
 // id and raw SHA-256; and each approval's content hash. The previous build refuses none of the reads
-// at the cut: each reads a route this build serves as of a cut, so a refusal is a build that answers
-// no version there. The text at the cut must be the chain's version 3, and the manifest must hold
-// answers, versions and approvals, or the comparison would hold nothing.
+// at the cut for its cut (refusedAtTheCut): each reads a route this build serves as of a cut, so a
+// refusal is a build that answers no version there. The text at the cut must be the chain's version
+// 3, and the manifest must hold answers, versions and approvals, or the comparison would hold
+// nothing.
 //
 // Then this build starts beside the previous build, which runs its migrations, and once every pass
 // its boot started has run, every answer of this build equals the manifest: its status; every
@@ -773,12 +794,16 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	world := writePreviousWorld(t, builds)
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, 0)
-	present, atCut := world.reads(t)
+	present, cuts := world.reads(t)
+	atCut := make([]versionRead, len(cuts))
+	for index, cut := range cuts {
+		atCut[index] = cut.atCut
+	}
 	reads := slices.Concat(present, atCut)
 	manifest := recordManifest(t, previous, reads)
-	if refused := refusedAtTheCut(atCut, manifest); len(refused) > 0 {
-		t.Fatalf("the previous build refuses %d of the %d reads at the cut %s, each of a route this build serves as of a cut:\n%s",
-			len(refused), len(atCut), world.cut, strings.Join(refused, "\n"))
+	if refused := refusedAtTheCut(cuts, manifest); len(refused) > 0 {
+		t.Fatalf("the previous build refuses %d of the %d reads at the cut %s for the cut, each of a route this build serves as of a cut:\n%s",
+			len(refused), len(cuts), world.cut, strings.Join(refused, "\n"))
 	}
 
 	type versionFact struct {
@@ -1006,16 +1031,18 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 
 	t.Run("control: a read at the cut of a route that takes no as_of is refused, and the refusal fails the read-back, naming the read", func(t *testing.T) {
 		servedAsOf := routesServedAsOf(t)
-		index := slices.IndexFunc(present, func(read versionRead) bool { return !servedAsOf[read.route] })
+		index := slices.IndexFunc(present, func(read versionRead) bool {
+			return !servedAsOf[read.route] && manifest.answers[read.key()].status == http.StatusOK
+		})
 		if index < 0 {
-			t.Fatal("the control needs a read of a route that takes no as_of, and the route of every read takes it")
+			t.Fatal("the control needs a read the previous build answers 200 of a route that takes no as_of, and the manifest holds none")
 		}
-		read := present[index]
-		read.subject += " at the cut " + world.cut.String()
-		read.target = atTheCut(t, read.target, world.cut)
-		refused := refusedAtTheCut([]versionRead{read}, readEvery([]versionRead{read}, readThrough(t, previous)))
-		if len(refused) != 1 || !strings.HasPrefix(refused[0], read.subject+", "+read.String()+": 400 ") {
-			t.Errorf("the previous build's answer to %s, %s, a route that takes no as_of, read at the cut, fails the read-back with %q; want one refusal naming that read", read.subject, read, refused)
+		cut := cutRead{present: present[index], atCut: present[index]}
+		cut.atCut.subject += " at the cut " + world.cut.String()
+		cut.atCut.target = atTheCut(t, cut.atCut.target, world.cut)
+		refused := refusedAtTheCut([]cutRead{cut}, readEvery([]versionRead{cut.present, cut.atCut}, readThrough(t, previous)))
+		if len(refused) != 1 || !strings.HasPrefix(refused[0], cut.atCut.subject+", "+cut.atCut.String()+": 400 ") {
+			t.Errorf("the previous build's answer to %s, %s, a route that takes no as_of, read at the cut, fails the read-back with %q; want one refusal naming that read", cut.atCut.subject, cut.atCut, refused)
 		}
 	})
 
