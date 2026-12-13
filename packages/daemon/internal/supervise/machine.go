@@ -562,6 +562,12 @@ type Claim struct {
 	SuspensionHeld     bool
 	SuspensionHeldBy   SuspendSource
 	SuspensionHeldStep bool
+	// LaunchWaitsForReads distinguishes a spec-read wait (ErrLaunchWaits) from a launch
+	// still to start a process, so an outbox start waits only for the former. It is memory
+	// only: current reads the marker on the pending retry (waitingRelaunch.specReads), which
+	// running, replacing or dropping that retry clears. A restart retries the unfinished launch
+	// from the stored claim and learns the wait again from its spec.
+	LaunchWaitsForReads bool
 	// SessionLost is the cause of the forget that the launch this claim is being built a spec for
 	// follows (startFresh): the launch is one the machine keeps that cause for (Machine.lostCause,
 	// which says until when), and it is "" for every other launch. It is an argument of that one
@@ -4083,6 +4089,7 @@ func (m *Machine) current() Claim {
 	}
 	c.Compacting = m.compacting != nil
 	c.ProcessGone = m.processGone
+	c.LaunchWaitsForReads = m.relaunch != nil && m.relaunch.specReads
 	c.AwaitsPod, c.AwaitsPodSince = nil, time.Time{}
 	if awaited := m.awaitsPod; awaited != nil {
 		c.AwaitsPod, c.AwaitsPodSince = cloneLocator(&awaited.pod), awaited.since
@@ -4093,10 +4100,10 @@ func (m *Machine) current() Claim {
 
 // StoredClaim is c in the form a claim write hands the store. A pending delivery has a table of
 // its own, and the store holds none of the fields current overlays on the claim the machine
-// reports: a suspension held for its turn (SuspensionHeld, SuspensionHeldBy, SuspensionHeldStep), a compaction in
-// flight (Compacting), a process the runtime reported gone (ProcessGone), the pod a launch waits
-// on and since when (AwaitsPod, AwaitsPodSince) and the pods an agent of the claim registered in
-// (RegisteredPods). Only the
+// reports: a suspension held for its turn (SuspensionHeld, SuspensionHeldBy, SuspensionHeldStep), a
+// launch waiting for its spec's reads (LaunchWaitsForReads), a compaction in flight (Compacting),
+// a process the runtime reported gone (ProcessGone), the pod a launch waits on and since when
+// (AwaitsPod, AwaitsPodSince) and the pods an agent of the claim registered in (RegisteredPods). Only the
 // machine holds them, in memory, and internal/store writes none of them, so the one statement
 // below clears every one, and no stored claim, nor a claim compared with one, carries any of
 // them. A field that current comes to overlay belongs in that statement too.
@@ -4107,8 +4114,8 @@ func (m *Machine) current() Claim {
 // hands it the claim one of those writes built (internal/daemon's projectPause.stopTx). Call
 // NormalizeClaim before this when c will also construct a machine.
 func StoredClaim(c Claim) Claim {
-	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.SuspensionHeldStep, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
-		nil, false, "", false, false, false, nil, time.Time{}, RegisteredPods{}
+	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.SuspensionHeldStep, c.LaunchWaitsForReads, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
+		nil, false, "", false, false, false, false, nil, time.Time{}, RegisteredPods{}
 	return c
 }
 
@@ -5153,6 +5160,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = errors.Join(err, m.stopPrevious(starting))
 			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation)
 			m.relaunchAtProbe(l)
+			m.relaunch.specReads = true
 			return errors.Join(err, m.persist(starting))
 		}
 		if errors.Is(err, runtime.ErrSessionStore) {

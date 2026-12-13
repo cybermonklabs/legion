@@ -32,8 +32,9 @@ body: |-
   the daemon records run at their events too: a claim that stops, a tree that runs again, a role
   stop or a workspace check that finishes, an earlier notice to the same architect that ends.
   A start on a claim suspended for its step runs when that step's agent starts, or when the
-  workflow moves past that step. A start whose launch still has no process keeps waiting until
-  the launch starts one. Between events such a row waits on the same capped backoff. A wait whose
+  workflow moves past that step. A start whose launch waits for what its spec reads keeps waiting
+  for a retry to start a process. An ordinary launch in progress does not create that wait.
+  Between events such a row waits on the same capped backoff. A wait whose
   end the daemon does not record, such as a Dispatch that does not serve a route yet, keeps its
   backoff of at most 64 seconds.
 
@@ -79,9 +80,6 @@ body: |-
   columns in each read and write of `outbox` and ignores the seven, so a rollback takes no step for
   them.
 
-  The outbox's read of a project's held controller todo, and the order and lane rules' reads of
-  an issue's branch, teardown and running rows, read through the project's own index entries, so
-  no plan walks every project's rows at the shared held moment or of one kind.
 time: 2026-11-28T04:57:38Z
 custom:
     Issue: infra-4131

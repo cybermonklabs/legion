@@ -4946,7 +4946,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// whatever the issue's phase. A newer entry's start of another plan task is delivered too:
 		// it replaces the kept task rather than repeating its work (Delivery.SupersededByPlanTask).
 		held, gave := machine.Claim(), false
-		if held.State == supervise.StateLaunching && held.Locator == nil {
+		// A spec-read wait is retried at the probe interval, and every try changes the claim, so
+		// the start waits on that key. A launch still to start a process, paced or held for its
+		// failed launches, does not hold the start.
+		if held.LaunchWaitsForReads {
 			return claimWait(token, issue.Tree,
 				wait.Errorf("start of claim %s waits for its launch to start a process: %w", token, supervise.ErrLaunchWaits))
 		}
