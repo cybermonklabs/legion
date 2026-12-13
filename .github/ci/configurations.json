@@ -229,7 +229,6 @@
             "-//packages/daemon/internal/sessionproxy:all",
             "-//packages/daemon/internal/shimwire:all",
             "-//packages/daemon/internal/launcher:launcher_test",
-            "-//packages/daemon/internal/rolefile:rolefile_test",
             "-//packages/daemon/internal/textcheck:all",
             "-//packages/daemon/internal/supervise:supervise_table_pins_test",
             "-//packages/daemon/internal/api:api_census_test",

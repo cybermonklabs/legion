@@ -98,7 +98,9 @@ measurements:
 
 The rules the legs keep under Bazel:
 
-- **Each target runs once, in one unit.** A package added under `packages/daemon` lands in
+- **Each target runs once, in one unit**, but internal/rolefile's, which runs plain in a leg a pull
+  request runs and under the detector in the merge group
+  ([below](#why-cmdlegion-and-internalrolefile-run-under-the-race-detector)). A package added under `packages/daemon` lands in
   `//packages/daemon/...` (subtracting the race, text-check and standalone units) with no hand
   edit; `bazel/test-inventory.sh` holds every test file to a test target, and
   `.github/scripts/ci-bazel-jobs.test.sh` every test target to a configured population.
@@ -189,12 +191,16 @@ kind while the read was recorded (`packages/daemon/cmd/legion/gh_visibility.go#g
 (`packages/daemon/internal/rolefile/rolefile.go#walk`).
 `TestARequestTheRelayObservesWhileTheReadIsRecordedIsNoDataRace` reproduces the race in every run
 under the detector, and in none without it. The memory bound failed only under the detector at the
-walk before `walk`, and catches a buffer made for every directory with or without it. So both
-packages left the plain unit, and each runs once, under the detector, as every race package does.
-Neither carries a `!race` test, so nothing of either is left to the plain legs.
+walk before `walk`, and catches a buffer made for every directory with or without it. So both run
+under the detector. Neither carries a `!race` test.
 
-cmd/legion ran in plain leg 1, which `.github/ci/pull-request-held-back.json` holds for the merge
-group, so a pull request ran none of its tests before the move either.
+cmd/legion left the plain unit: it ran in plain leg 1, which `.github/ci/pull-request-held-back.json`
+holds for the merge group, so a pull request ran none of its tests before the move either.
+internal/rolefile stays in the plain unit too, the one target of the job in two units: it runs in
+plain leg 2, which a pull request runs (run 49052256439 of #9320, job 150884372273,
+`rolefile_test PASSED in 3.9s`), so a pull request keeps its result, and its race run in the merge
+group costs about 6 s more. Leg 1 lost cmd/legion and the split by count went from 35, 34 and 34
+targets to 34 each, so each plain leg holds what it held before, less cmd/legion.
 
 internal/rolefile joined `.github/ci/configurations.json#daemon-go/race`, run by
 `daemon-go-race-rest`. cmd/legion first joined it too, and in the first run with both

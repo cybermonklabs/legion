@@ -13,12 +13,13 @@ name: CI job daemon-go
 # why: .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
-# packages/daemon but the five concurrent ones, cmd/legion, internal/rolefile and the text checks,
-# less the two pure table pins of internal/supervise and the two admission operation race tests,
-# which have separate targets, and internal/ompsessions' left-setting test, which a step of its
-# own runs by name with -v. The shape gate of internal/api runs a second time, stamped with HEAD's
-# merge order. The race steps cover the five concurrent packages, cmd/legion, internal/rolefile
-# and the admission operation tests.
+# packages/daemon but the five concurrent ones, cmd/legion and the text checks, less the two pure
+# table pins of internal/supervise and the two admission operation race tests, which have separate
+# targets, and internal/ompsessions' left-setting test, which a step of its own runs by name with
+# -v. The shape gate of internal/api runs a second time, stamped with HEAD's merge order. The race
+# steps cover the five concurrent packages, cmd/legion, internal/rolefile and the admission
+# operation tests: internal/rolefile alone runs in both, plain for pull requests and under the
+# detector in the merge group.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-cmdlegion-and-internalrolefile-run-under-the-race-detector
 # The forced-order steps run the daemon's TestForcedOrder tests on two hooked nats-servers.
 # The Stage 1 live proof builds ./cmd/legion and boots it against this job's Postgres.
@@ -32,8 +33,9 @@ name: CI job daemon-go
 # internal/rolefile and the admission operation tests, plus the stamped
 # shape gate. Each leg runs its share of its configured group's targets, which bazel-shards splits
 # across the legs in contiguous runs with no target dropped, so every leg uses one Bazel configuration.
-# A new test lands in its package's last group without an edit. No two of the job's four
-# units share a target, so nothing orders the producers. ci-ok reads them through the caller's
+# A new test lands in its package's last group without an edit. The job's four units share one
+# target, internal/rolefile's, run plain in one and under the detector in another, and nothing
+# orders the producers. ci-ok reads them through the caller's
 # result, which GitHub makes out of every job of this file: a leg that failed or was cancelled
 # fails it. Only the stable memory-guard case proof waits for daemon-go-legs to judge its evidence.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
