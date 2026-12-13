@@ -637,18 +637,9 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
     distinct: new Counts(),
     processed,
     measured: {},
-    steps: {
-      base: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-      candidate: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-      mixed: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-      browser: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-      cutBase: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-      cutHead: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-      specBase: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-      specOutline: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-      specHead: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-      compare: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
-    },
+    steps: Object.fromEntries(
+      STEPS.map((step) => [step, { cpuSeconds: 0, startupSeconds: 0, starts: 0 }])
+    ) as Checkpoint["steps"],
     coordinator: { cpuSeconds: 0, readSeconds: 0, readBytes: 0 },
     samples: [],
     peak: { rss: 0, workBytes: 0, ratio: 0, pipelineRss: 0, pipelines: 0, inFlight: 0 },

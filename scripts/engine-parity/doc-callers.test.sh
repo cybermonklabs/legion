@@ -40,4 +40,5 @@ if env -u DISPATCH_TEST_DATABASE_URL_FROM DISPATCH_TEST_DATABASE_URL="$ENGINE_PA
 fi
 grep -q 'input line 1 is no JSON object' "$out/invalid.log"
 echo 'controlled callers: malformed input refused'
+bash "$tool/controlled-requests.test.sh" "$out"
 echo 'controlled callers: fixture run passed'

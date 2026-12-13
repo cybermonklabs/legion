@@ -28,12 +28,15 @@ At stage 1, each `pmdoc` entry point is answered by the engine read its caller m
 | --- | --- |
 | `Parse`, `ParseRendering`, `ParseFragment` at a document's start | strict read, soft breaks `space`, raw HTML refused |
 | `ParseWritten`, `ParseWrittenAsReplacement` | strict read, then the write and its read-back, refused where the read-back is another tree |
-| `ReadForDisplay` `DisplayVersion` | live read, soft breaks `space`, raw HTML refused, no ids minted, block HTML's terminal line feeds trimmed |
-| `ReadForDisplay` `DisplayLatest` | read-only read, soft breaks `space`, raw HTML refused, no ids minted, block HTML's terminal line feeds trimmed |
-| `ReadForDisplay` `DisplayBody` | read-only read, soft breaks `space`, raw HTML as text, no ids minted |
+| `ReadForDisplay` `DisplayVersion` | live read, misplaced typed blocks drawn as literal source, soft breaks `space`, raw HTML refused, no ids minted, block HTML's terminal line feeds trimmed |
+| `ReadForDisplay` `DisplayLatest` | read-only read, misplaced typed blocks drawn as literal source, soft breaks `space`, raw HTML refused, no ids minted, block HTML's terminal line feeds trimmed |
+| `ReadForDisplay` `DisplayBody` | read-only read, misplaced typed blocks drawn as literal source, soft breaks `space`, raw HTML as text, no ids minted |
 | `Render` and its variants | write, after stripping the marks `Render` does not write (Proof and Dispatch anchors) |
 
-The display rows are `DISPLAY_POLICIES` in `engine.ts`; `bash scripts/engine-parity/display-policies.test.sh --head <dir>` builds the head's Go dump and holds each of them to the server's own `displayPolicy` (`api/display_policy_test.go`), and a Version read with strict typed blocks fails it.
+The display rows are `DISPLAY_POLICIES` in `engine.ts`.
+`bash scripts/engine-parity/display-policies.test.sh --head <dir>` builds the head's Go dump and compares each mode's engine readings with the server's own `ReadForDisplay` readings.
+Its inputs reuse `pmdoc/testdata/display-reading-placement.json`, the block-cut and literal-tag fixtures, and soft-break, HTML and refused-directive controls.
+Removing `displayMisplaced` must change the quoted misplaced typed block's reading in every mode; reading Version with strict typed blocks must also change a reading and fail the comparison.
 
 A read or a fact the engine does not give is counted as uncompared, with its reason, never as equal.
 Until the server's engine host (`packages/proof-editor/src/engine-host.ts`) is in the head, the engine is the headless entry point (`createHeadlessProof`), which gives no source facts, block offsets or layouts, reads no fragment without front matter and has no inline-only or typed-block-children read.
@@ -229,6 +232,8 @@ Document latest and approved versions share the document context; comments, repl
 **Pipelines.** A pipeline is one process of each step, started once and kept across chunks: the Go dump at N, the candidate (the Go dump at H, or at stage 1 the engine dump of the head), the base engine's dump, the two cut callers, the base broker, the head outline caller, the head broker and the comparison.
 With `ENGINE_PARITY_CALLER_DATABASE_URL` set, two more processes apply the controlled rebuild and approval-carry scenarios below.
 Each answers one request a chunk (`serve.ts`), so no later chunk pays for a process's start or an engine's build.
+A controlled row whose database or fixture setup fails ends its request unsuccessfully, without `engine-parity-done`.
+The coordinator rejects the chunk before comparing or checkpointing it, so a resume reads that chunk again.
 Script-owned files copied only into the parity test binaries replace pmdoc's display-tree and verdict caches after each chunk and the API's footnote-parse cache after each caller chunk.
 They add no product API and do not close or replace the engine instances.
 The production summary reports the peaks of the released caches in bytes; no previous chunk's text or tree is retained for reuse.
@@ -351,6 +356,7 @@ The carry approves version 1 as the fixture user, parses the same text through `
 The test form gate `formKept` finds no form break, so this scenario measures the carry rules alone.
 Its final answer records whether version 2 received a review, its state, kind and carried-from version.
 Each path retains its real refusal or panic as an outcome instead of treating it as equality or silently omitting it.
+A failed database or fixture setup is a failed dump request, not a caller refusal or a `not run` result.
 Minted block ids are normalized as in the ordinary dumps; source-held ids remain compared.
 Neither scenario reconstructs a production document's history, form-gate decision, ask state or reviewer context, and neither proves completeness for those histories.
 
@@ -376,6 +382,9 @@ bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline scripts/en
 ```
 
 The fixture check runs `run.sh` without `--production`, prints both builds' fixture answers and refuses malformed input.
+It also runs `controlled-requests.test.sh`: a literal-tag serve request fails without acknowledgment against an unavailable disposable database and answers against the working one.
+The same harness gives the coordinator one constructed text in a separate disposable database: a failed controlled worker leaves the chunk's cursor, hashes and results uncommitted, and a resume with the working caller database completes it.
+It also checks that enabling controlled callers refuses a checkpoint written without them before starting any step.
 The controls independently replace each of the three comparisons with a self-comparison in a temporary copy and require the regression test to fail.
 
 
