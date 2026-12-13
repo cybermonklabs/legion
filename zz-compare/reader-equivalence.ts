@@ -441,20 +441,33 @@ function compareCorpus(run: Run, name: string, source: string, texts: readonly T
     texts: texts.length,
     textsWithChains: 0,
   };
+  // Repeated audit entries keep their IDs and comparisons without rereading identical text.
+  const readings = new Map<string, {
+    readonly starts: readonly number[];
+    readonly references: Record<ReferenceName, Reading>;
+    readonly head: Facts;
+  }>();
   for (const [index, { id, text }] of texts.entries()) {
-    const starts = lineStarts(text);
-    const references = {} as Record<ReferenceName, Reading>;
-    for (const reference of REFERENCE_NAMES) {
-      const read = factsOf(run.readers[reference], text, starts, false);
-      if ("throws" in read) {
-        throw new SetupError(
-          `${REFERENCES[reference].flag} throws on ${name} text ${id} ${JSON.stringify(text)}: ${read.throws}`
-        );
+    let reading = readings.get(text);
+    if (reading === undefined) {
+      const starts = lineStarts(text);
+      const references = {} as Record<ReferenceName, Reading>;
+      for (const reference of REFERENCE_NAMES) {
+        const read = factsOf(run.readers[reference], text, starts, false);
+        if ("throws" in read) {
+          throw new SetupError(
+            `${REFERENCES[reference].flag} throws on ${name} text ${id} ${JSON.stringify(text)}: ${read.throws}`
+          );
+        }
+        references[reference] = read;
       }
-      references[reference] = read;
-      result.chainLines[reference] += read.chains.length;
+      reading = { starts, references, head: factsOf(run.readers.head, text, starts, run.raw) };
+      readings.set(text, reading);
     }
-    const head = factsOf(run.readers.head, text, starts, run.raw);
+    const { starts, references, head } = reading;
+    for (const reference of REFERENCE_NAMES) {
+      result.chainLines[reference] += references[reference].chains.length;
+    }
     result.lines += starts.length;
     if ("throws" in head) {
       result.headThrows++;

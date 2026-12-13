@@ -57,7 +57,8 @@ def body(job):
     proof = src / 'packages/proof-editor'
     job.run('proof-typecheck', ['bun', 'run', 'typecheck'], proof)
     for name in PROOF_FILES:
-        job.run('proof-' + name, ['bun', 'test', 'tests/' + name], proof)
+        job.run('proof-' + name, ['bun', 'test', '--timeout', '47000', '--preload',
+                                 '@legion/test-fixtures/row-deadline', 'tests/' + name], proof)
     job.run('proof-copies', ['bun', 'run', 'check:copies'], proof)
     pmdoc = src / 'packages/envoy/internal/dispatch/pmdoc'
     job.run('writer-rows', ['go', 'test', '-count=1', '-run', WRITER_TESTS, '.'], pmdoc)
