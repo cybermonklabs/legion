@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -154,4 +155,32 @@ func (s *Service) singleContextChange(ctx context.Context, sid, cid string, verb
 		return request.Change, encoded, err
 	}
 	return "", nil, refusedWith(listenerwire.CatchupRefusalBadRequest)
+}
+
+// pastTopicsBound reports whether err, body's refusal as a Req, is its topics list past
+// listenerwire.CatchupTopicsMax and nothing else: the codec refused a list past its bound
+// (listenerwire.ErrCatchupListPastBound), and body decodes once its topics are cut to that bound,
+// which it returns so. The codec stops at its first refusal, so the cut body is decoded whole to
+// find any other.
+func pastTopicsBound[Req listenerwire.CatchupWireType](body []byte, err error) (Req, bool) {
+	var cut Req
+	if !errors.Is(err, listenerwire.ErrCatchupListPastBound) {
+		return cut, false
+	}
+	var fields map[string]json.RawMessage
+	var topics []json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["topics"], &topics) != nil || len(topics) <= listenerwire.CatchupTopicsMax {
+		return cut, false
+	}
+	within, err := json.Marshal(topics[:listenerwire.CatchupTopicsMax])
+	if err != nil {
+		return cut, false
+	}
+	fields["topics"] = within
+	trimmed, err := json.Marshal(fields)
+	if err != nil {
+		return cut, false
+	}
+	cut, err = listenerwire.DecodeCatchup[Req](trimmed)
+	return cut, err == nil
 }

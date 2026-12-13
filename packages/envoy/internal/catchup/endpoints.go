@@ -3,7 +3,6 @@ package catchup
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/serviceboot"
@@ -25,9 +24,11 @@ type endpoint struct {
 }
 
 // answering is how an endpoint whose requests are Req answers with Ans: a request's request id,
-// and the answer to a request id that carries refusal in place of a result.
+// the request's member that holds it where that is not request_id (idField), and the answer to a
+// request id that carries refusal in place of a result.
 type answering[Req, Ans listenerwire.CatchupWireType] struct {
 	requestID func(Req) string
+	idField   string
 	refused   func(requestID string, refusal *listenerwire.CatchupRefusal) Ans
 }
 
@@ -38,11 +39,11 @@ type answering[Req, Ans listenerwire.CatchupWireType] struct {
 // envoy.catchup.v1.replay.operator.<identity>; neither of the last three does the session account
 // import.
 //
-// The tail check (serveTail), the catch-up request's store in the work queue (serveCatchup), the
-// contexts' registration, follow, unfollow and retirement (contextEndpoint), the dead letter
-// (serveDeadLetter), the sender budget's reserve and settle (serveReserve, serveSettle), the stored
-// read (serveStoredRead), the daemon's read (serveDaemonRead) and the operator's replay
-// (serveReplay) are served. The three read endpoints
+// The tail check (serveTail), the catch-up request's and the inherited read's store in the work
+// queue (serveCatchup, serveInherited), the contexts' registration, follow, unfollow and
+// retirement (contextEndpoint), the dead letter (serveDeadLetter), the sender budget's reserve and
+// settle (serveReserve, serveSettle), the stored read (serveStoredRead), the daemon's read
+// (serveDaemonRead) and the operator's replay (serveReplay) are served. The three read endpoints
 // share one handler (reads), so a read that matches two of their subjects is answered alike by
 // either, and a read of a kind the closed list does not hold is refused bad_request.
 func (s *Service) endpoints() []endpoint {
@@ -56,6 +57,13 @@ func (s *Service) endpoints() []endpoint {
 		requestID: func(r listenerwire.CatchupCatchupRequest) string { return r.RequestID },
 		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupCatchupAnswer {
 			return listenerwire.CatchupCatchupAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	inherited := answering[listenerwire.CatchupInheritedRequest, listenerwire.CatchupInheritedAnswer]{
+		requestID: func(r listenerwire.CatchupInheritedRequest) string { return r.Request },
+		idField:   "request",
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupInheritedAnswer {
+			return listenerwire.CatchupInheritedAnswer{RequestID: id, Refusal: refusal}
 		},
 	}
 	deadLetter := answering[listenerwire.CatchupDeadLetterRequest, listenerwire.CatchupDeadLetterAnswer]{
@@ -101,6 +109,7 @@ func (s *Service) endpoints() []endpoint {
 	return []endpoint{
 		session(listenerwire.CatchupVerbTail, handler(tail, s.serveTail)),
 		session(listenerwire.CatchupVerbCatchup, handler(catchup, s.serveCatchup)),
+		session(listenerwire.CatchupVerbInherited, handler(inherited, s.serveInherited)),
 		session(listenerwire.CatchupVerbRegister, s.contextEndpoint(listenerwire.CatchupVerbRegister)),
 		session(listenerwire.CatchupVerbFollow, s.contextEndpoint(listenerwire.CatchupVerbFollow)),
 		session(listenerwire.CatchupVerbUnfollow, s.contextEndpoint(listenerwire.CatchupVerbUnfollow)),
@@ -149,34 +158,6 @@ func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve
 	}
 }
 
-// pastTopicsBound reports whether err, body's refusal as a Req, is its topics list past
-// listenerwire.CatchupTopicsMax and nothing else: the codec refused a list past its bound
-// (listenerwire.ErrCatchupListPastBound), and body decodes once its topics are cut to that bound,
-// which it returns so. The codec stops at its first refusal, so the cut body is decoded whole to
-// find any other.
-func pastTopicsBound[Req listenerwire.CatchupWireType](body []byte, err error) (Req, bool) {
-	var cut Req
-	if !errors.Is(err, listenerwire.ErrCatchupListPastBound) {
-		return cut, false
-	}
-	var fields map[string]json.RawMessage
-	var topics []json.RawMessage
-	if json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["topics"], &topics) != nil || len(topics) <= listenerwire.CatchupTopicsMax {
-		return cut, false
-	}
-	within, err := json.Marshal(topics[:listenerwire.CatchupTopicsMax])
-	if err != nil {
-		return cut, false
-	}
-	fields["topics"] = within
-	trimmed, err := json.Marshal(fields)
-	if err != nil {
-		return cut, false
-	}
-	cut, err = listenerwire.DecodeCatchup[Req](trimmed)
-	return cut, err == nil
-}
-
 // refuseBody answers a request whose body does not decode as the endpoint's request type with the
 // bad_request refusal. Where the body is a JSON object whose request_id the endpoint's answer can
 // carry, it answers that answer, so the client that sent it takes the refusal as its attempt's
@@ -186,7 +167,11 @@ func pastTopicsBound[Req listenerwire.CatchupWireType](body []byte, err error) (
 func refuseBody[Req, Ans listenerwire.CatchupWireType](req *bus.ServiceRequest, a answering[Req, Ans]) error {
 	var fields map[string]json.RawMessage
 	var requestID string
-	if json.Unmarshal(req.Data(), &fields) == nil && json.Unmarshal(fields["request_id"], &requestID) == nil && requestID != "" {
+	idField := a.idField
+	if idField == "" {
+		idField = "request_id"
+	}
+	if json.Unmarshal(req.Data(), &fields) == nil && json.Unmarshal(fields[idField], &requestID) == nil && requestID != "" {
 		refusal := &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}
 		if answer, err := listenerwire.EncodeCatchup(a.refused(requestID, refusal)); err == nil {
 			return req.Respond(answer, nil)

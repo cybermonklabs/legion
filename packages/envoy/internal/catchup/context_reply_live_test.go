@@ -3,8 +3,8 @@
 package catchup_test
 
 import (
-	"testing"
 	"fmt"
+	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"

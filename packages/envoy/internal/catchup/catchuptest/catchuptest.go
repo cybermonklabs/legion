@@ -255,7 +255,7 @@ func NewWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*cat
 	if err != nil {
 		t.Fatalf("the catch-up settings for the cluster: %v", err)
 	}
-	config := catchup.Config{Settings: values, ProfileHistory: NewHistories()}
+	config := catchup.Config{Settings: values, ProfileHistory: NewHistories(), Chain: NewChains()}
 	if configure != nil {
 		configure(&config)
 	}

@@ -580,7 +580,7 @@ func (row *drainRow) hold(n int) heldRequests {
 		row.writer.QueuedRequest(listenerwire.CatchupQueuedRequest{
 			SessionID:    drainSession,
 			ContextID:    ctx,
-			Request:      listenerwire.CatchupCatchupRequest{RequestID: requestID, MailboxSeq: &from},
+			Request:      &listenerwire.CatchupCatchupRequest{RequestID: requestID, MailboxSeq: &from},
 			ReplySubject: held.replies + "." + requestID,
 			ReceivedAt:   time.Now(),
 		})

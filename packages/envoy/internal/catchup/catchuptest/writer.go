@@ -603,9 +603,15 @@ func (w *Writer) QueuedRequest(q listenerwire.CatchupQueuedRequest) uint64 {
 	if err != nil {
 		w.t.Fatalf("encode a queued request: %v", err)
 	}
+	requestID := ""
+	if q.Request != nil {
+		requestID = q.Request.RequestID
+	} else if q.Inherited != nil {
+		requestID = q.Inherited.Request
+	}
 	msg := &natsgo.Msg{
 		Subject: topology.CatchupRequestsSubjectPrefix + q.SessionID + "." + q.ContextID,
-		Header:  natsgo.Header{jetstream.MsgIDHeader: []string{q.SessionID + "." + q.ContextID + "." + q.Request.RequestID}},
+		Header:  natsgo.Header{jetstream.MsgIDHeader: []string{q.SessionID + "." + q.ContextID + "." + requestID}},
 		Data:    data,
 	}
 	return w.store(msg)

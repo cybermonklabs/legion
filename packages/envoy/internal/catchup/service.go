@@ -78,6 +78,9 @@ type Config struct {
 	// registration (readProfile). New refuses a Config without one, so no program serves
 	// registrations with none bound: cmd/catchup binds the program's reader, and a test its own.
 	ProfileHistory ProfileHistory
+	// Chain reads each session's predecessor chain. A nil reader leaves the service healthy but
+	// makes every tail check and inherited read unavailable.
+	Chain ChainReader
 	// hooks are the points a test of this package watches or holds a replica's work at, which only
 	// the package's own tests set (export_test.go).
 	hooks hooks
@@ -106,6 +109,7 @@ type Service struct {
 	hooks hooks
 	// history is Config.ProfileHistory.
 	history ProfileHistory
+	chain   ChainReader
 	// retentionTTL is a session copy's TTL as the retention rule reads it: native.FanoutCopyTTL,
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
@@ -157,7 +161,8 @@ type Service struct {
 	consumption *bus.Consumption
 	// pageBytes is the byte bound of one stored-read page: Settings.PageBytes, or where that is
 	// unset the page budget of one source at the deployed source limit, which Start reads.
-	pageBytes int64
+	pageBytes   int64
+	sourceLimit int64
 }
 
 // New is a catch-up service of cfg, not yet started. It refuses Settings that break the table's
@@ -194,6 +199,7 @@ func New(cfg Config) (*Service, error) {
 		startDone:           make(chan struct{}),
 		hooks:               cfg.hooks,
 		history:             cfg.ProfileHistory,
+		chain:               cfg.Chain,
 		retentionTTL:        retentionTTL,
 		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
 		readers:             make(chan struct{}, maxReaders),
@@ -238,6 +244,9 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	s.started = true
 	s.mu.Unlock()
+	if s.chain == nil {
+		s.logger.Warn("catch-up has no chain reader bound")
+	}
 	defer close(s.startDone)
 	ctx, cancel := serviceboot.FromStop(ctx, s.stop)
 	defer cancel()
@@ -509,6 +518,7 @@ func (s *Service) takePageBytes(maxMsgSize int32, maxPayload int64) error {
 	}
 	s.mu.Lock()
 	s.pageBytes = pageBytes
+	s.sourceLimit = sourceLimit
 	s.mu.Unlock()
 	return nil
 }

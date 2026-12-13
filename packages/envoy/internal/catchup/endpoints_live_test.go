@@ -140,7 +140,8 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	if err := json.Unmarshal(ackBody, &named); err != nil {
 		t.Fatalf("read the acknowledgement body as an object: %v", err)
 	}
-	named["request_id"] = requestID
+	// An inherited read names its request id in the native form's field, request.
+	named["request_id"], named["request"] = requestID, requestID
 	namedBody, err := json.Marshal(named)
 	if err != nil {
 		t.Fatalf("encode the acknowledgement body with a request id: %v", err)
@@ -257,6 +258,8 @@ var decoders = map[string]func([]byte) error{
 	"CatchupTailAnswer":        decodes[listenerwire.CatchupTailAnswer],
 	"CatchupCatchupRequest":    decodes[listenerwire.CatchupCatchupRequest],
 	"CatchupCatchupAnswer":     decodes[listenerwire.CatchupCatchupAnswer],
+	"CatchupInheritedRequest":  decodes[listenerwire.CatchupInheritedRequest],
+	"CatchupInheritedAnswer":   decodes[listenerwire.CatchupInheritedAnswer],
 	"CatchupRegisterRequest":   decodes[listenerwire.CatchupRegisterRequest],
 	"CatchupRegisterAnswer":    decodes[listenerwire.CatchupRegisterAnswer],
 	"CatchupFollowRequest":     decodes[listenerwire.CatchupFollowRequest],
