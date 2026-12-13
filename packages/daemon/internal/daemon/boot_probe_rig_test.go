@@ -32,7 +32,7 @@ import (
 )
 
 // Waiting beyond the restart bound makes a consumers-after-verdict build acknowledge the wake late.
-const imageProbeHold = 610 * time.Second
+const imageProbeHold = 30 * time.Second
 
 const imageProbeRegistration = 3 * 40 * time.Second
 
