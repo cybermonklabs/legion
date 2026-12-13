@@ -78,9 +78,9 @@ type Config struct {
 	// NewRequestID draws the request id of each catch-up service request: 32 lowercase hex
 	// characters of 128 random bits.
 	NewRequestID func() string
-	// NewChangeID draws the change id of each context change, a registration or a retirement, when
-	// the change sends its first attempt: 32 lowercase hex characters of 128 random bits, which
-	// every attempt of that change carries. An error draws none: the change counts it
+	// NewChangeID draws the change id of each context change, a registration, a follow, an unfollow
+	// or a retirement, when the change sends its first attempt: 32 lowercase hex characters of 128
+	// random bits, which every attempt of that change carries. An error draws none: the change counts it
 	// (CountChangeIDFailed) and draws again after Periods.Retry.
 	NewChangeID func() (string, error)
 }
@@ -258,6 +258,11 @@ type contextState struct {
 	predecessor *contextState
 	// retiring is the context's retirement, at a scope change or the session's end.
 	retiring *retirement
+	// changes are the context's follows and unfollows in the order they came, the first in
+	// progress, and recheckOwed says a retired or unknown refusal waits for a tail request sent
+	// after it.
+	changes     []*topicChange
+	recheckOwed bool
 }
 
 // activation is what the machine knows of a context's activation point: known with its point, or
@@ -286,6 +291,8 @@ const (
 	tailIdentity
 	// tailHeartbeat is the heartbeat's tail check.
 	tailHeartbeat
+	// tailRecheck is the check a retired or unknown refusal of a change or a retirement starts.
+	tailRecheck
 )
 
 // tailRequest is a context's one tail request: pending, or waiting for its retry timer.
@@ -296,6 +303,8 @@ type tailRequest struct {
 	sentAt  uint64
 	purpose tailPurpose
 	pending bool
+	// recheck says the request went after a retired or unknown refusal, so its result decides it.
+	recheck bool
 }
 
 // registration is one registration of a context: its change id, "" until its first attempt draws
@@ -565,6 +574,9 @@ func (m *Machine) Step(in Input) []Effect {
 		m.changeScope(in)
 		m.moveScopes(now)
 		return m.flush()
+	case ChangeTopics:
+		m.takeTopics(now, in)
+		return m.flush()
 	}
 	c, ok := m.contexts[in.contextID()]
 	if !ok {
@@ -587,6 +599,10 @@ func (m *Machine) Step(in Input) []Effect {
 		m.deadLetterAnswer(c, now, in.Answer)
 	case RetirementAnswer:
 		m.retirementAnswer(c, now, in.Answer)
+	case FollowAnswer:
+		m.topicsAnswer(c, now, listenerwire.CatchupVerbFollow, in.Answer.RequestID, in.Answer.Result, in.Answer.Refusal)
+	case UnfollowAnswer:
+		m.topicsAnswer(c, now, listenerwire.CatchupVerbUnfollow, in.Answer.RequestID, in.Answer.Result, in.Answer.Refusal)
 	case RequestFailed:
 		m.requestFailed(c, now, in.Verb, in.RequestID)
 	case HostAnswer:
@@ -643,6 +659,7 @@ func (m *Machine) View(ctx string) (ContextView, bool) {
 		Activated:          c.activated(),
 		Reading:            c.reading,
 		GapDue:             c.reading && (c.gapDue || c.gapQueued || c.gapReported),
+		Topics:             slices.Clone(c.topics),
 	}
 	for _, e := range c.buf {
 		if e.gap == nil && e.frame.Kind == native.FrameKindRepublished {
@@ -656,8 +673,8 @@ func (c *contextState) activated() bool {
 	return c.act.known && c.pos.ReadSeq >= c.act.point
 }
 
-// leaving says a scope change stops the context: it takes no new item, sends no read and is never
-// registered again.
+// leaving says a scope change stops the context's deliveries and reads. A retirement refused
+// retired or unknown still checks the tail and can register it again before resending.
 func (c *contextState) leaving() bool {
 	return c.successor != nil
 }
@@ -780,6 +797,10 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 			// No answer within R, or the retry of an unavailable or failed attempt: retire sends the
 			// next one under a new request id.
 			rt.wake()
+		}
+	case TimerChange:
+		if len(c.changes) > 0 {
+			c.changes[0].id, c.changes[0].hold = "", false
 		}
 	}
 }

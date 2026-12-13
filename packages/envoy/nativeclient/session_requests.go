@@ -33,6 +33,8 @@ const (
 	requestRegister
 	requestDeadLetter
 	requestRetire
+	requestFollow
+	requestUnfollow
 	requestReceipt
 	requestLease
 )
@@ -90,6 +92,10 @@ func (s *Session) request(c *contextLink, e Effect) {
 		catchup(requestDeadLetter, listenerwire.CatchupVerbDeadLetter, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendRetirement:
 		catchup(requestRetire, listenerwire.CatchupVerbRetire, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
+	case SendFollow:
+		catchup(requestFollow, listenerwire.CatchupVerbFollow, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
+	case SendUnfollow:
+		catchup(requestUnfollow, listenerwire.CatchupVerbUnfollow, e.Request.RequestID, func() ([]byte, error) { return listenerwire.EncodeCatchup(e.Request) })
 	case SendReceipt:
 		var mailbox string
 		mailbox, err = e.Request.MailboxSubject()
@@ -226,6 +232,18 @@ func (s *Session) answer(c *contextLink, p *pendingRequest, data []byte) (Input,
 			err = named(a.RequestID)
 		}
 		return RetirementAnswer{Now: now, Context: c.id, Answer: a}, err
+	case requestFollow:
+		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupFollowAnswer](data)
+		if err == nil {
+			err = named(a.RequestID)
+		}
+		return FollowAnswer{Now: now, Context: c.id, Answer: a}, err
+	case requestUnfollow:
+		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupUnfollowAnswer](data)
+		if err == nil {
+			err = named(a.RequestID)
+		}
+		return UnfollowAnswer{Now: now, Context: c.id, Answer: a}, err
 	case requestReceipt:
 		a, err := native.DecodeRoleReceiptAnswer(data)
 		if err == nil && a.ReceiptSeq != p.receipt.ReceiptSeq {

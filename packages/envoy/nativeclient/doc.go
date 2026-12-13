@@ -33,6 +33,16 @@
 // connection on its own period, moves to a new context's scope (ChangeScope), and ends the session
 // by retiring every context at once (EndSession) or suspends it with every context registered.
 //
+// A context's follows and unfollows (Follow, Unfollow) go one at a time in the order called, each
+// context apart from the others, as catch-up's follow and unfollow requests under one change id of
+// 128 random bits that every attempt keeps. The follows the session holds, which its view shows and
+// every later registration sends, take a change only at its commit. A follow, an unfollow, or a
+// running session's retirement of a scope change's old context refused retired or unknown is not
+// final: the context checks its tail first; where the tail answers retired or unknown it registers
+// again with the follows it holds, reports that gap once and sends the change again, and where
+// the tail answers that the context is registered it sends the change again with no gap. At the
+// session's end every pending change ends with ErrEnding, and a retirement's refusal is final.
+//
 // A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the current context's connection
 // under a publication id of 128 random bits that every retry of the send keeps (NewPublicationID),
 // with package publish's answers for each acknowledgement. An agent's send is reserved with the

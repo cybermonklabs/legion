@@ -22,10 +22,22 @@ body: |-
   permanent refusal before its position moves, delivers a held role's copies
   in stored order with ordered role receipts, and retires every context of a
   session that ends.
-  Each context change, a registration or a retirement, draws one change id of
-  128 bits from the session's random source and keeps it for every retry, a
-  lost answer, an `unavailable`, a reconnect or the session's end, each attempt
-  under a request id of its own. A registration takes catch-up's commit answer:
+  Each context change, a registration, a follow, an unfollow or a retirement,
+  draws one change id of 128 bits from the session's random source and keeps
+  it for every retry, a lost answer, an `unavailable`, a reconnect, a recovery
+  or the session's end, each attempt under a request id of its own.
+  `Session.Follow` and `Session.Unfollow` change a held context's follows one
+  at a time in call order, each context apart from the others, and return
+  once catch-up commits the change; the follows the session holds, which its
+  view shows and every later registration sends, take a change only at its
+  commit. A follow, an unfollow, or a running session's retirement of a scope
+  change's old context refused `retired` or `unknown` checks the tail first:
+  a tail answered `retired` or `unknown` registers the context again with the
+  follows it holds, reports one `context_retired` or `context_unknown` gap
+  and sends the change again, and a tail answered registered sends it again
+  with no gap. The session's end ends every pending change with `ErrEnding`
+  and takes a retirement's refusal as final.
+  A registration takes catch-up's commit answer:
   its `registration_seq` and `registration_stream`, which every native position
   write then carries, so a registration under another `registration_stream`
   at the same `registration_seq` takes no watermark of the earlier one.

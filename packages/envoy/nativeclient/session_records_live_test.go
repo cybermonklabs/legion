@@ -390,19 +390,19 @@ func (r *liveRig) startHandled(servers []string, configure func(*nativeclient.Se
 }
 
 // endRegistration ends the context's registration in force at the real service: a retirement
-// record stored after it for retired, as fan-out's absence retirement stores one, and for unknown
-// the context subject purged of every record (purgeRecords).
-func (r *liveRig) endRegistration(code listenerwire.CatchupRefusalCode) {
+// record stored after it for retired, as fan-out's absence retirement stores one, whose sequence it
+// returns, and for unknown the context subject purged of every record (purgeRecords), returning 0.
+func (r *liveRig) endRegistration(code listenerwire.CatchupRefusalCode) uint64 {
 	r.t.Helper()
 	if code == listenerwire.CatchupRefusalRetired {
-		r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+		return r.writer.ContextRecord(listenerwire.CatchupContextRecord{
 			SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, Change: id.New(),
 			Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{liveSendSubject}, RegistrationSeq: &r.registration,
 			MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 		})
-		return
 	}
 	r.purgeRecords(r.ctx)
+	return 0
 }
 
 // purgeRecords purges the session's context ctx's subject of ENVOY_NOTIFICATIONS of every record,

@@ -23,7 +23,7 @@ func (m *Machine) sendTail(c *contextState, now time.Time, purpose tailPurpose) 
 		c.tail = nil
 		return
 	}
-	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true}
+	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed}
 	m.emit(SendTail{Context: c.id, Request: listenerwire.CatchupTailRequest{RequestID: c.tail.id}})
 	m.arm(c, TimerTail, now.Add(m.periods.CatchupAnswer))
 }
@@ -58,13 +58,19 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 		// what it missed.
 		m.readRoles(c)
 	}
+	if t.recheck {
+		c.recheckOwed = false
+		m.rechecked(c)
+	} else if c.recheckOwed {
+		m.sendTail(c, now, tailRecheck)
+	}
 	switch {
 	case !c.registered:
 		// The registration's answer starts the read.
 	case c.replacing != "" || t.purpose == tailConnect:
 		m.startRead(c)
 	case t.purpose != tailHeartbeat:
-		// A frame's identity check that found the held identity current.
+		// A frame's identity check, or a refusal's recheck, that found the held identity current.
 	case r.TailSeq > c.pos.ReadSeq || m.retentionDue(c):
 		// Mail above the cursor that no live frame brought, a lost last republish among it, or a
 		// watermark old enough for a retention gap.
@@ -82,7 +88,7 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 // busy service is asked again after its interval.
 func (m *Machine) tailRefused(c *contextState, now time.Time, t *tailRequest, ref *listenerwire.CatchupRefusal) {
 	switch {
-	case ref != nil && (ref.Code == listenerwire.CatchupRefusalRetired || ref.Code == listenerwire.CatchupRefusalUnknown):
+	case ref != nil && gone(ref.Code):
 		m.contextGone(c, now, ref)
 	default:
 		c.tail = &tailRequest{purpose: t.purpose}
@@ -154,7 +160,7 @@ func (m *Machine) catchupAnswer(c *contextState, now time.Time, ans listenerwire
 	m.closeAttempt(c)
 	ref, r := ans.Refusal, ans.Result
 	switch {
-	case ref != nil && (ref.Code == listenerwire.CatchupRefusalRetired || ref.Code == listenerwire.CatchupRefusalUnknown):
+	case ref != nil && gone(ref.Code):
 		m.contextGone(c, now, ref)
 		return
 	case ref != nil || r == nil:
@@ -249,9 +255,10 @@ func (m *Machine) seeServiceTime(c *contextState, at time.Time) {
 // register sends the next attempt of the context's registration under a new request id. The
 // registration is one change: its first attempt draws its change id (changeID), and every retry,
 // after a lost answer, a refusal that asks again, a failed send or a reconnect, carries the same
-// one. No registration goes at the session's end or after, nor for a context a scope change stops.
+// one. No registration goes at the session's end or after, nor for a context a scope change stops,
+// except while its retirement recovers from a retired or unknown refusal.
 func (m *Machine) register(c *contextState, now time.Time) {
-	if m.ending || c.leaving() {
+	if m.ending || (c.leaving() && (c.retiring == nil || !c.retiring.recovering)) {
 		return
 	}
 	if c.reg == nil {
@@ -333,6 +340,9 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 // registration keeps read_seq and writes nothing new.
 func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
 	c.registered = true
+	if rt := c.retiring; rt != nil {
+		rt.recovering = false
+	}
 	if c.pos.MailboxStreamID == "" {
 		c.pos.MailboxStreamID = r.MailboxStreamID
 	}
@@ -359,9 +369,15 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 // contextGone takes a retired or unknown context: it reports the gap, context_retired from the
 // retirement record's position or context_unknown, and registers the context again with the
 // follows the host holds. The read in progress ends; the registration's answer starts the next.
+// A change that waits for its recheck goes again once that registration is in force.
 func (m *Machine) contextGone(c *contextState, now time.Time, ref *listenerwire.CatchupRefusal) {
+	m.recheckGone(c)
 	if !c.registered {
-		// A registration already follows an earlier such answer.
+		// A registration already follows an earlier such answer, or the context is leaving and
+		// registers only for its retirement's recovery.
+		if c.reg == nil {
+			m.register(c, now)
+		}
 		return
 	}
 	c.registered = false
@@ -418,6 +434,14 @@ func (m *Machine) requestFailed(c *contextState, now time.Time, verb listenerwir
 	case listenerwire.CatchupVerbDeadLetter:
 		if m.deadLetterFailed(c, id, retryAt) {
 			return
+		}
+	case listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbUnfollow:
+		if len(c.changes) > 0 {
+			if ch := c.changes[0]; ch.id != "" && ch.id == id && ch.verb == verb {
+				ch.id, ch.hold = "", true
+				m.arm(c, TimerChange, retryAt)
+				return
+			}
 		}
 	case listenerwire.CatchupVerbRetire:
 		if rt := c.retiring; rt != nil && rt.id != "" && rt.id == id {

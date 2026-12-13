@@ -267,6 +267,10 @@ type Session struct {
 	stopped       bool
 	// report is the session end's report, which EndSession returns once the session has closed.
 	report *EndReport
+	// topicWaits is where each Follow or Unfollow in progress takes its end, by its ticket, and
+	// topicTicket the last ticket given.
+	topicWaits  map[uint64]chan<- error
+	topicTicket uint64
 }
 
 // contextLink is one context's connection and what rides on it.
@@ -415,6 +419,7 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 		finished:        make(chan struct{}),
 		contexts:        map[string]*contextLink{},
 		timers:          map[Timer]*armedTimer{},
+		topicWaits:      map[uint64]chan<- error{},
 	}
 	s.contexts[cid] = c
 	return s, nil
@@ -762,6 +767,15 @@ func (s *Session) apply(e Effect) {
 		s.requestOn(e.Context, e)
 	case SendRetirement:
 		s.requestOn(e.Context, e)
+	case SendFollow:
+		s.requestOn(e.Context, e)
+	case SendUnfollow:
+		s.requestOn(e.Context, e)
+	case TopicsChanged:
+		if wait := s.topicWaits[e.Ticket]; wait != nil {
+			delete(s.topicWaits, e.Ticket)
+			wait <- e.Err
+		}
 	case SendReceipt:
 		s.requestOn(e.Context, e)
 	case ReadLease:

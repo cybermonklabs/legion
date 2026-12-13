@@ -149,6 +149,32 @@ type RetirementAnswer struct {
 	Answer  listenerwire.CatchupRetireAnswer
 }
 
+// ChangeTopics is a follow (Verb listenerwire.CatchupVerbFollow) or an unfollow
+// (listenerwire.CatchupVerbUnfollow) of Topics by the context. The context takes its changes one at a
+// time in the order they came; the follows the host holds take a change only once catch-up commits
+// it, and every later registration of the context sends them. A TopicsChanged naming Ticket ends it.
+type ChangeTopics struct {
+	Now     time.Time
+	Context string
+	Ticket  uint64
+	Verb    listenerwire.CatchupVerb
+	Topics  []string
+}
+
+// FollowAnswer is the answer to a SendFollow request.
+type FollowAnswer struct {
+	Now     time.Time
+	Context string
+	Answer  listenerwire.CatchupFollowAnswer
+}
+
+// UnfollowAnswer is the answer to a SendUnfollow request.
+type UnfollowAnswer struct {
+	Now     time.Time
+	Context string
+	Answer  listenerwire.CatchupUnfollowAnswer
+}
+
 // ChangeScope moves the session from its context From to the new context To, in the order of a
 // scope change: To registers; From's handler stops, and From's last position write becomes
 // durable; To reads its merged view until read_seq reaches its activation point; From retires on
@@ -204,6 +230,9 @@ func (in ReceiptAnswer) contextID() string       { return in.Context }
 func (in LeaseAnswer) contextID() string         { return in.Context }
 func (in DeadLetterAnswer) contextID() string    { return in.Context }
 func (in RetirementAnswer) contextID() string    { return in.Context }
+func (in ChangeTopics) contextID() string        { return in.Context }
+func (in FollowAnswer) contextID() string        { return in.Context }
+func (in UnfollowAnswer) contextID() string      { return in.Context }
 func (in ChangeScope) contextID() string         { return in.From }
 func (in EndSession) contextID() string          { return "" }
 func (in Suspend) contextID() string             { return "" }
@@ -224,6 +253,9 @@ func (in ReceiptAnswer) when() time.Time       { return in.Now }
 func (in LeaseAnswer) when() time.Time         { return in.Now }
 func (in DeadLetterAnswer) when() time.Time    { return in.Now }
 func (in RetirementAnswer) when() time.Time    { return in.Now }
+func (in ChangeTopics) when() time.Time        { return in.Now }
+func (in FollowAnswer) when() time.Time        { return in.Now }
+func (in UnfollowAnswer) when() time.Time      { return in.Now }
 func (in ChangeScope) when() time.Time         { return in.Now }
 func (in EndSession) when() time.Time          { return in.Now }
 func (in Suspend) when() time.Time             { return in.Now }
@@ -316,6 +348,30 @@ type SendRetirement struct {
 	Request listenerwire.CatchupRetireRequest
 }
 
+// SendFollow sends a follow of the context, envoy.catchup.v1.follow.session.<sid>.<ctx>, and
+// SendUnfollow an unfollow, envoy.catchup.v1.unfollow.session.<sid>.<ctx>: every attempt carries the
+// change's change id under a request id of its own.
+type SendFollow struct {
+	Context string
+	Request listenerwire.CatchupFollowRequest
+}
+
+type SendUnfollow struct {
+	Context string
+	Request listenerwire.CatchupUnfollowRequest
+}
+
+// TopicsChanged ends the ChangeTopics of Ticket: Commit is catch-up's commit answer, which the
+// follows the host holds have taken, or Err says why it ended without one: a final refusal
+// (*TopicsRefused), the session's end (ErrEnding), a scope change that stops the context
+// (ErrContextLeaving), or a change the machine cannot take.
+type TopicsChanged struct {
+	Context string
+	Ticket  uint64
+	Commit  *native.ContextCommitAnswer
+	Err     error
+}
+
 // EndReport is what the session end reports once every context's retirement has its final
 // answer: every answer the service gave, an unavailable one and its retry's answer included, in
 // the order they came. A Close of the session's connection follows it.
@@ -391,6 +447,9 @@ func (SendRoleCatchup) effect()  {}
 func (SendRegistration) effect() {}
 func (SendDeadLetter) effect()   {}
 func (SendRetirement) effect()   {}
+func (SendFollow) effect()       {}
+func (SendUnfollow) effect()     {}
+func (TopicsChanged) effect()    {}
 func (SendReceipt) effect()      {}
 func (ReadLease) effect()        {}
 func (Deliver) effect()          {}
@@ -465,8 +524,9 @@ const (
 	// CountInvalidRole: a RoleHeld that names no role mailbox, or a role mailbox another context
 	// holds; Detail says which.
 	CountInvalidRole = "invalid_role"
-	// CountChangeIDFailed: NewChangeID drew no change id for a context change, a registration or a
-	// retirement; the change draws again after Periods.Retry. Detail is the error.
+	// CountChangeIDFailed: NewChangeID drew no change id for a context change, a registration, a
+	// follow, an unfollow or a retirement; the change draws again after Periods.Retry. Detail is the
+	// error.
 	CountChangeIDFailed = "change_id_failed"
 )
 
@@ -554,6 +614,8 @@ const (
 	// TimerRetirement is the deadline of a retirement's answer (Periods.CatchupAnswer), or the
 	// retry of an unavailable or failed one.
 	TimerRetirement TimerKind = "retirement"
+	// TimerChange is the deadline or retry of a context's first pending follow or unfollow.
+	TimerChange TimerKind = "change"
 )
 
 // Timer is one timer of one context, and of one of its role mailboxes when Mailbox names it.
@@ -602,4 +664,6 @@ type ContextView struct {
 	// Live holds the mailbox sequences of the republished frames the context buffers, in arrival
 	// order (the model's live).
 	Live []uint64
+	// Topics are the applied follows, without any pending change.
+	Topics []string
 }

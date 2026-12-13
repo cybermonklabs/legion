@@ -23,11 +23,13 @@ import (
 //
 // The session's end stops every context's registration, its registration again after a retired or
 // unknown tail answer, its reconnect recovery and every other request and host delivery, so its
-// connections carry the retirements alone; the position writes in flight still finish. It sends
-// every context's retirement at once, reports every answer with its send and answer time, an
-// unavailable answer and its retry's answer included, and closes the session's connection once
-// every retirement has its final answer: a result, or a refusal no retry can change, which leaves
-// its context registered. A suspension is no end: it retires nothing.
+// connections carry the retirements alone; the position writes in flight still finish, and every
+// pending follow or unfollow ends. It sends every context's retirement at once, reports every
+// answer with its send and answer time, an unavailable answer and its retry's answer included, and
+// closes the session's connection once every retirement has its final answer: a result, or a
+// refusal no retry can change, which leaves its context registered. A suspension is no end: it
+// retires nothing. A running session's retirement refused retired or unknown checks the tail,
+// registers again where the context is gone, and sends the same retirement again.
 
 // retirement is a context's retirement and its attempt in progress. The retirement is one change:
 // its first attempt draws its change id, and every retry, after a lost answer, an unavailable
@@ -36,12 +38,14 @@ import (
 type retirement struct {
 	// change is the change id, "" until the first attempt draws it; id is the request id of the
 	// attempt in flight, "" while none is, and sentAt when it went; hold says the next attempt
-	// waits for its timer, and done that an answer was final.
-	change string
-	id     string
-	sentAt time.Time
-	hold   bool
-	done   bool
+	// waits for its timer, recovering that it waits for a retired or unknown refusal's recheck or
+	// registration, and done that an answer was final.
+	change     string
+	id         string
+	sentAt     time.Time
+	hold       bool
+	recovering bool
+	done       bool
 }
 
 // wake lets the next attempt go: the one in flight is lost, or the wait for a retry is over.
@@ -74,6 +78,7 @@ func (m *Machine) changeScope(in ChangeScope) {
 			m.contexts[n.id] = n
 			o.successor, n.predecessor = n, o
 			m.moves = append(m.moves, o)
+			m.endChanges(o, ErrContextLeaving)
 			return
 		}
 	}
@@ -106,7 +111,7 @@ func (m *Machine) moveScopes(now time.Time) {
 // retire sends the next attempt of the context's retirement, on its own connection once it is up.
 func (m *Machine) retire(c *contextState, now time.Time) {
 	rt := c.retiring
-	if rt == nil || rt.done || rt.id != "" || rt.hold || !c.subscribed {
+	if rt == nil || rt.done || rt.id != "" || rt.hold || rt.recovering || !c.subscribed {
 		return
 	}
 	change, ok := m.changeID(c, rt.change)
@@ -121,8 +126,9 @@ func (m *Machine) retire(c *contextState, now time.Time) {
 }
 
 // retirementAnswer takes the answer of the context's retirement in flight, which the session's
-// end reports. A result retires the context; a retry refusal asks again after its interval; any
-// other refusal is final, and leaves the context registered.
+// end reports. A result retires the context; a retry refusal asks again after its interval; a
+// retired or unknown refusal of a running session's retirement checks the tail first; any other
+// refusal, and every refusal at the session's end, is final, and leaves the context registered.
 func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans listenerwire.CatchupRetireAnswer) {
 	rt := c.retiring
 	if rt == nil || rt.id == "" || ans.RequestID != rt.id {
@@ -141,6 +147,10 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans listenerw
 	case ref != nil && retryable(ref.Code):
 		rt.hold = true
 		m.arm(c, TimerRetirement, now.Add(m.retryAfter(ref)))
+		return
+	case ref != nil && gone(ref.Code) && !m.ending:
+		rt.recovering = true
+		m.recheck(c, now)
 		return
 	default:
 		m.count(c, CountRefusal, refusalCode(ref))
@@ -183,6 +193,8 @@ func (m *Machine) endSession(now time.Time) {
 	m.ending = true
 	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
 		c := m.contexts[id]
+		m.endChanges(c, ErrEnding)
+		c.recheckOwed = false
 		var change string
 		if rt := c.retiring; rt != nil {
 			if rt.id != "" {

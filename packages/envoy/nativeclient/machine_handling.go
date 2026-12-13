@@ -15,8 +15,10 @@ import (
 // host.
 
 // pump moves the context, and each role mailbox it holds, as far as their state allows, then sends
-// the reads they wait for and the dead letter in progress. A context a scope change stops only
-// finishes its item; at the session's end no context takes or sends anything new.
+// the reads they wait for, the change in progress and the dead letter in progress. A context a scope
+// change stops only finishes its item, and while it retires it takes its notices, so a retirement
+// refused retired or unknown shows its gap and takes its registration again. At the session's end
+// no context takes or sends anything new.
 func (m *Machine) pump(c *contextState, now time.Time) {
 	if m.ending {
 		return
@@ -30,6 +32,11 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 		}
 		m.pumpRoles(c, now)
 		m.sendRead(c, now)
+		m.sendChange(c, now)
+	} else if c.retiring != nil {
+		for c.idle() && len(c.notices) > 0 {
+			m.takeNotice(c, now)
+		}
 	}
 	m.sendDeadLetter(c, now)
 }

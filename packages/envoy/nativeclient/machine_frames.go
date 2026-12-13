@@ -42,7 +42,7 @@ func (m *Machine) subscribe(c *contextState, now time.Time) {
 
 // disconnect drops what went with the connection: the buffered frames, the requests in progress
 // and the read. A copy with the host, a dead letter's refused copy and a position write go on, and
-// a dead letter or retirement in flight is sent again on the next connection.
+// a dead letter, retirement or follow or unfollow in flight is sent again on the next connection.
 func (m *Machine) disconnect(c *contextState) {
 	c.subscribed = false
 	c.held = ""
@@ -67,9 +67,13 @@ func (m *Machine) disconnect(c *contextState) {
 		rt.id = ""
 		m.disarm(c, TimerRetirement)
 	}
+	if len(c.changes) > 0 {
+		c.changes[0].id, c.changes[0].hold = "", false
+	}
 	m.disarm(c, TimerTail)
 	m.disarm(c, TimerCatchup)
 	m.disarm(c, TimerRegistration)
+	m.disarm(c, TimerChange)
 	m.disarm(c, TimerHeartbeat)
 	m.rolesDisconnected(c)
 }
