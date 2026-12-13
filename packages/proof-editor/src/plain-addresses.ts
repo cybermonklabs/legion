@@ -175,6 +175,16 @@ export function remarkPlainAddresses(
       const read = textblocksOf(readSyntax(markdown) as MarkdownNode).map(readingOf);
       return read.length === held.length ? read : undefined;
     };
+    const writtenWith = (at: readonly Set<number>[]): string => {
+      const replaced = new Map<MarkdownNode, MarkdownNode>();
+      for (const [index, block] of blocks.entries()) {
+        const placed = at[index];
+        if (placed !== undefined && placed.size > 0) {
+          replaced.set(block, withEmptyLinks(block, placed));
+        }
+      }
+      return String(compile(withReplaced(tree as MarkdownNode, replaced) as never, file));
+    };
     const first = readings(written);
     const places = held.map(() => new Set<number>());
     let reading = first;
@@ -205,16 +215,5 @@ export function remarkPlainAddresses(
       reading = readings(candidate);
     }
     return written;
-
-    function writtenWith(at: readonly Set<number>[]): string {
-      const replaced = new Map<MarkdownNode, MarkdownNode>();
-      for (const [index, block] of blocks.entries()) {
-        const placed = at[index];
-        if (placed !== undefined && placed.size > 0) {
-          replaced.set(block, withEmptyLinks(block, placed));
-        }
-      }
-      return String(compile(withReplaced(tree as MarkdownNode, replaced) as never, file));
-    }
   };
 }
