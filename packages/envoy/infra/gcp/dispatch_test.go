@@ -3314,6 +3314,7 @@ func legionStateTokenSecret(key string) string {
 // DISPATCH_LEGION_STATE_TOKEN_DIR names, with one per-secret accessor for the pods' principal on
 // each, which the app's Deployment waits for. A deployment that names none renders none of it.
 func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
+	t.Parallel()
 	args := dispatchArgs()
 	args.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{
 		{Project: "LEGION", Secret: pulumi.String(legionStateTokenSecret("LEGION"))},
@@ -3350,6 +3351,7 @@ func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
 // A token's project is a Dispatch project key, named once: the key is the file's name Dispatch
 // reads, so another shape or a second entry for one key is refused naming the input.
 func TestDispatchRefusesALegionStateTokenOfNoProjectKey(t *testing.T) {
+	t.Parallel()
 	for name, tokens := range map[string][]gcp.DispatchLegionStateTokenArgs{
 		"a lower-case key": {{Project: "legion", Secret: pulumi.String(legionStateTokenSecret("legion"))}},
 		"a key twice": {
