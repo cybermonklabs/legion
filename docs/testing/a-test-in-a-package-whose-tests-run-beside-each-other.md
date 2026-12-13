@@ -19,7 +19,6 @@ It also enables `nolintlint` with `require-explanation: true`, so each suppressi
 The existing `staticcheck` directives are excepted through `allow-no-explanation`.
 The directive belongs above the declaration because `paralleltest` reports a missing parallel call there.
 The convention applies in every build; lint reads the files selected by its build tags.
-`.github/scripts/go-tagged-tests.sh` selects tagged tests whose `//go:build` line names the tag alone and refuses other shapes that name the tag.
 
 The `cmd/dispatch` memory-build tests follow the same convention.
 Three top-level tests run alone:

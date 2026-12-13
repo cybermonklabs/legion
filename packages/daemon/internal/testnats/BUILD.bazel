@@ -30,6 +30,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "@com_github_nats_io_nats_go//:nats_go",
