@@ -25,6 +25,10 @@
   Its `tableCodePipes` operation applies `src/table-code-pipes.ts` to the document's table code spans.
   Its read places and element-budget refusals name UTF-8 offsets in the original Markdown, including the byte order mark the parser drops before counting its own positions.
 
+- `src/display-read.ts`: the server display's recovery after a misplaced typed block, shared by both readers, and the UTF-8 offset helpers those places use.
+  It rereads each top-level span with the caller's own read and shows a span refused on its own as its literal lines.
+  The engine host supplies its source tracing, offset translation and element budget, and keeps its raw exception path; `src/lib-headless.ts` recovers only for a read that sets `displayMisplaced`.
+
 - `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
 
 - There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.
