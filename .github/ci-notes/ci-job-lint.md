@@ -92,12 +92,6 @@ The step took 63 to 86 seconds in main's merge-group runs 47610493585, 476104959
 Those timings measure the boundary step only, not the quality report.
 A merge group runs no report, so there the boundary step only overlaps the pool.
 
-## Dispatch boundary lint prerequisites
-
-The blocking `Dispatch reaches Envoy through public packages` step in `.github/workflows/ci-job-lint.yaml` reads both the pinned `GolangciVersion` and `go env GOVERSION` before installing the linter.
-A missing version, a failed installation, or a failure of `dispatch-modules-mode.sh` stops the step immediately.
-Failures from the module checks, their refusal proof, package-pattern selection, and boundary lint are collected and fail the step at its end.
-
 ## Why every buildx step skips the builder's teardown
 
 `.github/scripts/check-action-pins.sh` holds every `docker/setup-buildx-action` step of the repository to `cleanup: false` under `with:`.
