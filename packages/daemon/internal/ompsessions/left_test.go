@@ -983,12 +983,9 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 }
 
 // heldAppend runs the client's Append to the session at path while the admin holds its row FOR
-// UPDATE, and answers the application_name the watcher read in pg_stat_activity for backend while
-// it waited for that row, "" where it never saw it wait, or why the admin could not hold the row.
-// The admin holds the row until the watcher sees backend wait, and then for leftRowHold: Append
-// sends its opening and the read-only check before it asks for the row, so a hold timed from
-// Append's start can end before the row is asked for. Where Append answers first, or leftBound
-// passes, the admin releases the row with no wait seen.
+// UPDATE for leftRowHold, and answers the application_name the watcher read in pg_stat_activity for
+// backend while it waited for that row, "" where it never saw it wait, or why the admin could not
+// hold the row.
 func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
@@ -1002,53 +999,32 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 		}
 		return "", fmt.Errorf("hold the session's row: %w", err)
 	}
-	appendCtx, cancelAppend := context.WithCancel(ctx)
+	held := time.Now()
 	done := make(chan error, 1)
-	var appended error
-	answered, observed := false, false
-	// operate's next calls use the client's connection, which serves one call at a time, so Append
-	// has ended by the time heldAppend returns.
-	defer func() {
-		cancelAppend()
-		if !answered {
-			<-done
-		}
-	}()
-	go func() { done <- client.appendTo(appendCtx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
-	var shown string
-	testwait.Holds(leftBound, 5*time.Millisecond, func() bool {
-		select {
-		case appended = <-done:
-			answered = true
-			return true
-		default:
-		}
+	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
+	shown := ""
+	for shown == "" && time.Since(held) < leftRowHold {
 		var name string
 		var waiting bool
 		if err := r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
 			int64(backend)).Scan(&name, &waiting); err == nil && waiting {
 			shown = name
-			observed = true
+		} else {
+			time.Sleep(5 * time.Millisecond)
 		}
-		return observed
-	})
-	if observed {
-		time.Sleep(leftRowHold)
 	}
+	time.Sleep(time.Until(held.Add(leftRowHold)))
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)
 		return shown, fmt.Errorf("release the session's row: %w", err)
 	}
-	if !answered {
-		select {
-		case appended = <-done:
-			answered = true
-		case <-time.After(leftBound):
-			appended = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
-		}
+	select {
+	case err = <-done:
+	case <-time.After(leftBound):
+		err = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
 	}
-	if o.ran("Append", appended) != nil {
-		o.fail(condOperations, "Append while the admin held the row = %v", appended)
+	if o.ran("Append", err) != nil {
+		o.fail(condOperations, "Append while the admin held the row for %s = %v", leftRowHold, err)
 	}
 	return shown, nil
 }
