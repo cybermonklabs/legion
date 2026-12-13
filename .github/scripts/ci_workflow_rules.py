@@ -2357,9 +2357,9 @@ OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_MERGE_
 # The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
 # rule refuses. Read from the tree checked, as every other input of the check is.
 CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
-# The step every job but `changes` and the exempt ones ends with (.github/actions/ci-ok-report):
-# it posts the failing ci-ok of a merge-group run its own job's result decides, so its inputs are
-# fixed.
+# The step every job but `changes`, the exempt ones and a call of an UNREPORTED_CALLS file ends
+# with (.github/actions/ci-ok-report): it posts the failing ci-ok of a merge-group run its own
+# job's result decides, so its inputs are fixed.
 REPORT_ACTION = "./.github/actions/ci-ok-report"
 REPORT_CHANGES = "${{ toJSON(needs.changes) }}"
 REPORT_STATUS = "${{ job.status }}"
@@ -2644,8 +2644,9 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         want = set(jobs) - {VERDICT_JOB} - set(exempt)
         if VERDICT_JOB not in exempt:
             problems.append(error(WORKFLOW, f"{EXEMPT_LIST} does not name {VERDICT_JOB}, which reports no "
-                                            f"verdict to itself: every other job ends with the report step and is judged through "
-                                            f"this one's needs:, so add it there"))
+                                            f"verdict to itself: every other job is judged through this one's needs:, "
+                                            f"and all but a call of an UNREPORTED_CALLS file end with the report step, "
+                                            f"so add it there"))
         for job_id in sorted(want - set(needed)):
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {job_id}, so it reaches the "
                                             f"verdict while that job is still running and says nothing about it; add {job_id} to "
