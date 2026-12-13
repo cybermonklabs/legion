@@ -101,7 +101,6 @@ jobs:
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-go-race-api
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
@@ -258,14 +257,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # This job runs only bazel query, which executes no action and never reads the disk cache.
+      # This job runs only bazel query, which executes no action, and passes no cache input, so
+      # setup-bazel restores the repository cache and starts no remote cache.
       # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
         name: Set up Bazel
         timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
         with:
-          restore-disk-cache: 'false'
           host-go: 'true'
 
       - name: Download the legs' Bazel test logs

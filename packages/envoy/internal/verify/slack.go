@@ -4,7 +4,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -23,8 +22,16 @@ func Slack(secret string, body []byte, timestamp string, signature string, now t
 	if delta := now.Unix() - ts; delta > 300 || delta < -300 {
 		return false
 	}
-	base := fmt.Sprintf("v0:%s:%s", timestamp, string(body))
+	return hmac.Equal([]byte(SlackSignature(secret, timestamp, body)), []byte(signature))
+}
+
+// SlackSignature is the X-Slack-Signature value Slack sends with body at timestamp (its
+// X-Slack-Request-Timestamp) under secret: v0= and the hex HMAC-SHA256 of the base string
+// v0:<timestamp>:<body>. A sender of test deliveries signs with it, so the signature it writes is
+// the one Slack checks.
+func SlackSignature(secret, timestamp string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(base))
-	return hmac.Equal([]byte("v0="+hex.EncodeToString(mac.Sum(nil))), []byte(signature))
+	mac.Write([]byte("v0:" + timestamp + ":"))
+	mac.Write(body)
+	return "v0=" + hex.EncodeToString(mac.Sum(nil))
 }
