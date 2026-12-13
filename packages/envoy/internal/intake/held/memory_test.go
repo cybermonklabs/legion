@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -413,6 +414,306 @@ func smallestHeldRecord(t *testing.T, route delivery.Route, sender string, objec
 		d.Body = nil // Hold stores an object's metadata, not its body.
 	}
 	return Record{Delivery: d}, identity
+}
+
+// The decoded header owns storage outside the retained gob bytes.
+func TestMaterializedBytesChargeAnAcceptedLargeTargetType(t *testing.T) {
+	t.Parallel()
+	r, identity := smallestHeldRecord(t, delivery.GitHub, "a", false)
+	r.Delivery.TargetType = strings.Repeat("t", 32<<10)
+	if _, err := r.Delivery.Message(); err != nil {
+		t.Fatalf("the receiver's writer refuses the long target type: %v", err)
+	}
+	stored, err := encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeRecord(Key(identity), stored)
+	if err != nil {
+		t.Fatalf("held validation refuses the long target type: %v", err)
+	}
+	if decoded.Delivery.TargetType != r.Delivery.TargetType {
+		t.Fatal("decoding changed the target type")
+	}
+	text := uintptr(unsafe.Pointer(unsafe.StringData(decoded.Delivery.TargetType)))
+	wire := uintptr(unsafe.Pointer(unsafe.SliceData(stored)))
+	if text >= wire && text < wire+uintptr(len(stored)) {
+		t.Fatal("the decoded target type shares the stored bytes, which the decoded gob term already charges")
+	}
+	without := decoded
+	without.Delivery.TargetType = ""
+	charged := materializedBytes(decoded) - materializedBytes(without)
+	if want := allocationRound(uint64(len(decoded.Delivery.TargetType)), false); charged != want {
+		t.Errorf("materialized bytes charge %d B for a %d-byte target type, want its %d-byte allocation", charged, len(decoded.Delivery.TargetType), want)
+	}
+}
+
+func pickNonLocalOffset(instants []time.Time, candidates ...int) int {
+	for _, candidate := range candidates {
+		matched := false
+		for _, at := range instants {
+			if _, localOffset := at.In(time.Local).Zone(); candidate == localOffset {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return candidate
+		}
+	}
+	panic(fmt.Sprintf("all candidate offsets %v matched time.Local", candidates))
+}
+
+func TestMaterializedBytesChargeOwnedDecodedTimeLocations(t *testing.T) {
+	t.Parallel()
+	// Hand-derived Go 1.27 time.fixedZone("", offset) heap allocations:
+	// 64-bit: Location (104->112 B) + [1]zone (32 B) + [1]zoneTrans (16 B) = 160 B.
+	// 32-bit: Location (60/64->64 B) + [1]zone (16 B) + [1]zoneTrans (12/16->16 B) = 96 B.
+	var wantPerLocation uint64 = 160
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		wantPerLocation = 96
+	} else if got := unsafe.Sizeof(time.Location{}); got != 104 {
+		t.Fatalf("Go 1.27 64-bit time.Location size = %d B, want 104 B", got)
+	}
+
+	receivedAt := time.Date(2026, 6, 15, 12, 34, 56, 789, time.UTC)
+	nextTryAt := receivedAt.Add(5 * time.Minute)
+	instants := []time.Time{receivedAt, nextTryAt}
+
+	for _, tc := range []struct {
+		name   string
+		offset int
+	}{
+		{
+			name:   "non-whole-hour",
+			offset: pickNonLocalOffset(instants, 5*3600+30*60, -(3*3600 + 30*60), 5*3600+45*60),
+		},
+		{
+			name:   "out-of-range-whole-hour",
+			offset: pickNonLocalOffset(instants, 15*3600, -13*3600, 16*3600),
+		},
+		{
+			name:   "sub-minute-v2",
+			offset: pickNonLocalOffset(instants, 5*3600+30*60+17, -(3*3600 + 30*60 + 17), 3600+2*60+3),
+		},
+	} {
+		t.Run("owned/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, identity := smallestHeldRecord(t, delivery.GitHub, "a", false)
+			loc := time.FixedZone("TEST", tc.offset)
+			r.Delivery.Received = receivedAt.In(loc)
+			r.NextTry = nextTryAt.In(loc)
+			if _, err := r.Delivery.Message(); err != nil {
+				t.Fatalf("receiver writer refused non-UTC received time: %v", err)
+			}
+			stored, err := encode(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := decodeRecord(Key(identity), stored)
+			if err != nil {
+				t.Fatalf("held validation refused non-UTC record: %v", err)
+			}
+			second, err := decodeRecord(Key(identity), stored)
+			if err != nil {
+				t.Fatalf("second decode refused non-UTC record: %v", err)
+			}
+			if !decoded.Delivery.Received.Equal(receivedAt) || !decoded.NextTry.Equal(nextTryAt) {
+				t.Fatalf("decoding changed instants: received=%v nextTry=%v", decoded.Delivery.Received, decoded.NextTry)
+			}
+			if _, got := decoded.Delivery.Received.Zone(); got != tc.offset {
+				t.Fatalf("decoded Received offset = %d, want %d", got, tc.offset)
+			}
+			if _, got := decoded.NextTry.Zone(); got != tc.offset {
+				t.Fatalf("decoded NextTry offset = %d, want %d", got, tc.offset)
+			}
+
+			recLoc := decoded.Delivery.Received.Location()
+			nextLoc := decoded.NextTry.Location()
+			if recLoc == time.UTC || recLoc == time.Local {
+				t.Fatalf("decoded Received unexpectedly reused global location %v", recLoc)
+			}
+			if nextLoc == time.UTC || nextLoc == time.Local {
+				t.Fatalf("decoded NextTry unexpectedly reused global location %v", nextLoc)
+			}
+			if recLoc == nextLoc {
+				t.Fatal("decoded Received and NextTry shared one Location pointer instead of owning separate allocations")
+			}
+			if second.Delivery.Received.Location() == recLoc || second.NextTry.Location() == nextLoc {
+				t.Fatal("independent decodes reused a dynamic Location instead of allocating per record")
+			}
+			wire := uintptr(unsafe.Pointer(unsafe.SliceData(stored)))
+			wireEnd := wire + uintptr(len(stored))
+			for field, ptr := range map[string]uintptr{
+				"Received": uintptr(unsafe.Pointer(recLoc)),
+				"NextTry":  uintptr(unsafe.Pointer(nextLoc)),
+			} {
+				if ptr >= wire && ptr < wireEnd {
+					t.Fatalf("decoded %s Location points inside stored gob bytes", field)
+				}
+			}
+
+			utcBaseline := decoded
+			utcBaseline.Delivery.Received = decoded.Delivery.Received.UTC()
+			utcBaseline.NextTry = decoded.NextTry.UTC()
+
+			onlyReceived := utcBaseline
+			onlyReceived.Delivery.Received = decoded.Delivery.Received
+			if got := materializedBytes(onlyReceived) - materializedBytes(utcBaseline); got != wantPerLocation {
+				t.Errorf("materializedBytes charge for owned Received location = %d B, want %d B", got, wantPerLocation)
+			}
+
+			onlyNextTry := utcBaseline
+			onlyNextTry.NextTry = decoded.NextTry
+			if got := materializedBytes(onlyNextTry) - materializedBytes(utcBaseline); got != wantPerLocation {
+				t.Errorf("materializedBytes charge for owned NextTry location = %d B, want %d B", got, wantPerLocation)
+			}
+
+			if got, want := materializedBytes(decoded)-materializedBytes(utcBaseline), 2*wantPerLocation; got != want {
+				t.Errorf("materializedBytes charge for both owned locations = %d B, want %d B", got, want)
+			}
+
+			layout := DeriveIndexMemory(nil, [2]int{}, false)
+			gotBoundDelta := layout.RefreshBound(1, uint64(len(stored)), materializedBytes(decoded)) -
+				layout.RefreshBound(1, uint64(len(stored)), materializedBytes(utcBaseline))
+			wantBoundDelta := 2 * uint64(RefreshReadsPerRoute) * (2 * wantPerLocation)
+			if gotBoundDelta != wantBoundDelta {
+				t.Errorf("RefreshBound delta for both owned locations = %d B, want %d B", gotBoundDelta, wantBoundDelta)
+			}
+		})
+	}
+
+	t.Run("owned/received-only-zero-next-try", func(t *testing.T) {
+		t.Parallel()
+		offset := pickNonLocalOffset(instants[:1], 5*3600+30*60, -(3*3600 + 30*60), 5*3600+45*60)
+		r, identity := smallestHeldRecord(t, delivery.GitHub, "a", false)
+		r.Delivery.Received = receivedAt.In(time.FixedZone("TEST", offset))
+		r.NextTry = time.Time{}
+		stored, err := encode(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeRecord(Key(identity), stored)
+		if err != nil {
+			t.Fatalf("held validation refused record with zero NextTry: %v", err)
+		}
+		if !decoded.NextTry.IsZero() || decoded.NextTry.Location() != time.UTC {
+			t.Fatalf("decoded zero NextTry = %v (%v), want zero UTC", decoded.NextTry, decoded.NextTry.Location())
+		}
+		if !decoded.Delivery.Received.Equal(receivedAt) {
+			t.Fatalf("decoding changed Received instant: got %v, want %v", decoded.Delivery.Received, receivedAt)
+		}
+		if _, got := decoded.Delivery.Received.Zone(); got != offset {
+			t.Fatalf("decoded Received offset = %d, want %d", got, offset)
+		}
+		utcBaseline := decoded
+		utcBaseline.Delivery.Received = decoded.Delivery.Received.UTC()
+		if got := materializedBytes(decoded) - materializedBytes(utcBaseline); got != wantPerLocation {
+			t.Errorf("materializedBytes charge for owned Received with zero NextTry = %d B, want %d B", got, wantPerLocation)
+		}
+	})
+
+	t.Run("shared/utc", func(t *testing.T) {
+		t.Parallel()
+		r, identity := smallestHeldRecord(t, delivery.GitHub, "a", false)
+		r.Delivery.Received = receivedAt
+		r.NextTry = nextTryAt
+		stored, err := encode(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeRecord(Key(identity), stored)
+		if err != nil {
+			t.Fatalf("held validation refused UTC record: %v", err)
+		}
+		if !decoded.Delivery.Received.Equal(receivedAt) || !decoded.NextTry.Equal(nextTryAt) {
+			t.Fatalf("decoding changed UTC instants: received=%v nextTry=%v", decoded.Delivery.Received, decoded.NextTry)
+		}
+		if decoded.Delivery.Received.Location() != time.UTC || decoded.NextTry.Location() != time.UTC {
+			t.Fatalf("decoded UTC locations = (%v, %v), want UTC", decoded.Delivery.Received.Location(), decoded.NextTry.Location())
+		}
+		if got, want := materializedBytes(decoded), materializedBytes(r); got != want {
+			t.Errorf("UTC decoded record materializedBytes = %d B, want %d B", got, want)
+		}
+	})
+
+	t.Run("shared/local", func(t *testing.T) {
+		t.Parallel()
+		localRec := receivedAt.In(time.Local)
+		localNext := nextTryAt.In(time.Local)
+		_, recOff := localRec.Zone()
+		_, nextOff := localNext.Zone()
+		if recOff == -60 || nextOff == -60 {
+			// Go's Time.MarshalBinary reserves -1 minute as its UTC sentinel.
+			return
+		}
+		r, identity := smallestHeldRecord(t, delivery.GitHub, "a", false)
+		r.Delivery.Received = localRec
+		r.NextTry = localNext
+		stored, err := encode(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeRecord(Key(identity), stored)
+		if err != nil {
+			t.Fatalf("held validation refused Local record: %v", err)
+		}
+		if !decoded.Delivery.Received.Equal(receivedAt) || !decoded.NextTry.Equal(nextTryAt) {
+			t.Fatalf("decoding changed Local instants: received=%v nextTry=%v", decoded.Delivery.Received, decoded.NextTry)
+		}
+		if decoded.Delivery.Received.Location() != time.Local || decoded.NextTry.Location() != time.Local {
+			t.Fatalf("decoded Local locations = (%v, %v), want time.Local", decoded.Delivery.Received.Location(), decoded.NextTry.Location())
+		}
+		utcBaseline := decoded
+		utcBaseline.Delivery.Received = decoded.Delivery.Received.UTC()
+		utcBaseline.NextTry = decoded.NextTry.UTC()
+		if got, want := materializedBytes(decoded), materializedBytes(utcBaseline); got != want {
+			t.Errorf("Local decoded record materializedBytes = %d B, want %d B for process-global time.Local", got, want)
+		}
+	})
+
+	t.Run("shared/cached-whole-hour", func(t *testing.T) {
+		t.Parallel()
+		offset := pickNonLocalOffset(instants, 2*3600, -4*3600, 7*3600)
+		r, identity := smallestHeldRecord(t, delivery.GitHub, "a", false)
+		loc := time.FixedZone("TEST", offset)
+		r.Delivery.Received = receivedAt.In(loc)
+		r.NextTry = nextTryAt.In(loc)
+		stored, err := encode(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeRecord(Key(identity), stored)
+		if err != nil {
+			t.Fatalf("held validation refused cached-hour record: %v", err)
+		}
+		second, err := decodeRecord(Key(identity), stored)
+		if err != nil {
+			t.Fatalf("second decode refused cached-hour record: %v", err)
+		}
+		if !decoded.Delivery.Received.Equal(receivedAt) || !decoded.NextTry.Equal(nextTryAt) {
+			t.Fatalf("decoding changed cached-hour instants: received=%v nextTry=%v", decoded.Delivery.Received, decoded.NextTry)
+		}
+		if _, got := decoded.Delivery.Received.Zone(); got != offset {
+			t.Fatalf("decoded Received offset = %d, want %d", got, offset)
+		}
+		if _, got := decoded.NextTry.Zone(); got != offset {
+			t.Fatalf("decoded NextTry offset = %d, want %d", got, offset)
+		}
+		recLoc := decoded.Delivery.Received.Location()
+		if recLoc == time.UTC || recLoc == time.Local {
+			t.Fatalf("decoded cached-hour location unexpectedly hit %v", recLoc)
+		}
+		if recLoc != decoded.NextTry.Location() || recLoc != second.Delivery.Received.Location() {
+			t.Fatal("whole-hour offset in [-12h, +14h] did not reuse Go's shared unnamed FixedZone cache")
+		}
+		utcBaseline := decoded
+		utcBaseline.Delivery.Received = decoded.Delivery.Received.UTC()
+		utcBaseline.NextTry = decoded.NextTry.UTC()
+		if got, want := materializedBytes(decoded), materializedBytes(utcBaseline); got != want {
+			t.Errorf("cached whole-hour decoded record materializedBytes = %d B, want %d B for shared global cache", got, want)
+		}
+	})
 }
 
 func TestMinimumEncodedRecordBytesCoversTrimmedRecords(t *testing.T) {

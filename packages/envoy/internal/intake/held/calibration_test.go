@@ -365,7 +365,16 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 	if err != nil {
 		return calibrationRead{}, err
 	}
-	read := calibrationRead{Shape: os.Getenv("ENVOY_HELD_TEST_SHAPE"), Count: count, PID: os.Getpid(), Processors: runtime.GOMAXPROCS(0)}
+	// Reporting buffers and driver join state are not retained index allocations.
+	read := calibrationRead{
+		Shape:      os.Getenv("ENVOY_HELD_TEST_SHAPE"),
+		Count:      count,
+		PID:        os.Getpid(),
+		Processors: runtime.GOMAXPROCS(0),
+		Stages:     make([]refreshStageRead, 0, 3),
+	}
+	stopped := make(chan struct{})
+	var timerErr error
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	client, err := bus.Connect([]string{os.Getenv("ENVOY_HELD_TEST_URL")}, bus.WithName("held isolated "+role),
 		bus.WithStreamMessageReads(), bus.WithLogger(logger), bus.WithEnvironment(func(string) (string, bool) { return "", false }))
@@ -430,8 +439,6 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 	// BOTH routes' dispatcher/refresher, after their initial complete scans.
 	// Real pools/queues exist, but the frozen clock makes no record due.
 	running, stop := context.WithCancel(ctx)
-	stopped := make(chan struct{})
-	var timerErr error
 	go func() { timerErr = timer.Run(running); close(stopped) }()
 	defer func() { stop(); <-stopped }()
 	for len(clk.Armed()) < 6 {
@@ -477,13 +484,13 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 		}
 	}
 	held.ProofAfterDecode(store, nil)
-	layout := held.ProofLayout(store, timer)
-	read.Terms, read.Reserves = layout.Terms, layout.Reserves
-	read.Derived, read.UpperBound = int64(layout.Retained()), int64(layout.UpperBound())
 	if err := client.Connection().Flush(); err != nil {
 		return read, err
 	}
 	read.Retained = postGCHeap() - read.Baseline
+	layout := held.ProofLayout(store, timer)
+	read.Terms, read.Reserves = layout.Terms, layout.Reserves
+	read.Derived, read.UpperBound = int64(layout.Retained()), int64(layout.UpperBound())
 	runtime.KeepAlive(store)
 	runtime.KeepAlive(timer)
 	runtime.KeepAlive(registry)

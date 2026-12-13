@@ -96,6 +96,10 @@ body: |-
   holds; worker attempt contexts, admission tickets, gates and readiness waiters are reserves that
   every upper bound still charges. The client response map is charged as its header, table,
   directory and one rounded group array.
+  Ordinary calibration also prepares stage-report storage and join state before its baseline,
+  and derives the returned layout after its retained sample. Materialization bounds charge the
+  decoded delivery target type and owned decoded time locations on `Received` and `NextTry`
+  separately from their gob encoding.
   Every CI settlement claim carries a claim ID that begins with `cs1-`, made in the write that
   grants the claim, and a settlement's EventID hashes that ID with its dedupe key. A claim keeps
   its ID through a takeover and through a failed publication, which no longer releases it: a

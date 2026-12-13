@@ -231,6 +231,19 @@ type respMapGroupLayout struct {
 	}
 }
 
+// Go 1.27 time/zoneinfo.go:zone and zoneTrans, allocated as one-element
+// backing arrays alongside time.Location by time.fixedZone.
+type timeZoneLayout struct {
+	name   string
+	offset int
+	isDST  bool
+}
+type timeZoneTransLayout struct {
+	when         int64
+	index        uint8
+	isstd, isutc bool
+}
+
 // refreshWorkerStackBytes charges the top cached small-stack class, NOT a
 // maximum goroutine stack. Go can grow beyond it. The resident proof retains
 // an additional conservative stack reserve for refresh workers and their
@@ -405,7 +418,7 @@ func IndexResizeTransientUpperBound(records int) uint64 {
 // RefreshReadsPerRoute concurrent leader reads and failed-scan late replies per
 // route, plus old shard/heap storage during growth, above the layout's
 // UpperBound. Encoded is the actual complete gob length; materialized includes
-// rounded strings/body.
+// rounded strings, body and owned decoded time locations.
 func (l IndexMemoryLayout) RefreshBound(listed int, encoded, materialized uint64) uint64 {
 	return l.UpperBound() + l.Growth + 2*refreshRouteBytesAt(RefreshReadsPerRoute, listed, encoded, materialized)
 }
@@ -535,10 +548,35 @@ func StoredKeyPageMemoryBound(subjects int) uint64 {
 
 func materializedBytes(r Record) uint64 {
 	n := allocationRound(uint64(len(r.Delivery.Body)), false)
-	for _, s := range [...]string{string(r.Delivery.Route), r.Delivery.Attempt, r.Delivery.Hook, r.Delivery.Event, r.Delivery.SenderID, r.Delivery.Digest, r.Delivery.Object, r.Reason} {
+	for _, s := range [...]string{string(r.Delivery.Route), r.Delivery.Attempt, r.Delivery.Hook, r.Delivery.TargetType, r.Delivery.Event, r.Delivery.SenderID, r.Delivery.Digest, r.Delivery.Object, r.Reason} {
 		n += allocationRound(uint64(len(s)), false)
 	}
+	for _, t := range [...]time.Time{r.Delivery.Received, r.NextTry} {
+		n += decodedTimeLocationBytes(t)
+	}
 	return n + allocationRound(uint64(unsafe.Sizeof(Record{})), true)
+}
+
+// Go 1.27 time.Time.UnmarshalBinary reuses time.UTC, time.Local or the shared
+// unnamed whole-hour FixedZone cache ([-12h, +14h]); every other offset
+// allocates an owned time.Location with one-element zone and zoneTrans slices.
+func decodedTimeLocationBytes(t time.Time) uint64 {
+	loc := t.Location()
+	if loc == time.UTC || loc == time.Local {
+		return 0
+	}
+	name, offset := t.Zone()
+	const (
+		hoursBeforeUTC = 12
+		hoursAfterUTC  = 14
+	)
+	hour := offset / 3600
+	if name == "" && -hoursBeforeUTC <= hour && hour <= hoursAfterUTC && hour*3600 == offset && loc == time.FixedZone("", offset) {
+		return 0
+	}
+	return allocationRound(uint64(unsafe.Sizeof(time.Location{})), true) +
+		allocationRound(uint64(unsafe.Sizeof(timeZoneLayout{})), true) +
+		allocationRound(uint64(unsafe.Sizeof(timeZoneTransLayout{})), false)
 }
 
 // MinimumEncodedRecordBytes returns the exact encoded gob size floors for the
