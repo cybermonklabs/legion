@@ -231,9 +231,9 @@ func testRuleProjectInitPlanCalls(t *testing.T) {
 	for _, statement := range []string{
 		`select issue_key from issue_links`,
 		`select l.issue_key from issue_links l join comments c on c.issue_key=l.issue_key`,
-		`insert into comments(issue_key,author,body) select 'ACME-1','{}','a comment' from generate_series(1,$1::int)`,
-		`update comments set body=body where id in (select id from comments order by id limit $1)`,
-		`delete from comments where id in (select id from comments order by id limit $1)`,
+		`insert into issue_links(issue_key,target_key,kind) select 'BETA-1','ACME-'||n,'blocked_by' from generate_series(1,$1::int)n`,
+		`update issue_links set kind=kind where issue_key in (select issue_key from issue_links order by issue_key limit $1)`,
+		`delete from issue_links where issue_key in (select issue_key from issue_links order by issue_key limit $1)`,
 		`insert into comment_watermarks(issue_key,seq) select 'ACME-'||n,1 from generate_series(1,$1::int) n on conflict(issue_key) where issue_key is not null do update set seq=excluded.seq`,
 	} {
 		t.Run(strings.Fields(statement)[0]+"_"+strconv.Itoa(len(statement)), func(t *testing.T) {

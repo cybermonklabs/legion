@@ -275,6 +275,13 @@ func ruleProjectCompareWrites(t *testing.T, base *ruleProjectBaseline) {
 							// Keep prior compared writes, but share setup's durable stamps and supplied times.
 							origin := ruleProjectCapture(t, history, history, t.TempDir())
 							seed := base.rows(t, history.Pool)
+							listener := fixture.tour.listener
+							listener.mu.Lock()
+							interests := make(map[string][]string, len(listener.interests))
+							for session, topics := range listener.interests {
+								interests[session] = slices.Clone(topics)
+							}
+							listener.mu.Unlock()
 							var want *httptest.ResponseRecorder
 							var wantRows map[string][]json.RawMessage
 							for index, database := range databases {
@@ -294,6 +301,13 @@ func ruleProjectCompareWrites(t *testing.T, base *ruleProjectBaseline) {
 									defer drain()
 									lifetime, cancel := context.WithCancel(t.Context())
 									defer cancel()
+									// Database restoration does not restore an earlier phase's unsubscribe.
+									listener.mu.Lock()
+									listener.interests = make(map[string][]string, len(interests))
+									for session, topics := range interests {
+										listener.interests[session] = slices.Clone(topics)
+									}
+									listener.mu.Unlock()
 									tour := fixture.open(t, database, lifetime)
 									sweep := &actorSweep{routeTour: tour, refused: &refusedStatements{}, project: "COMPARE", owner: rlsGrouped,
 										caller: writeCaller{login: caller.Login}, stand: stand}

@@ -32,19 +32,27 @@ func testRuleProjectMixedCallCounts(t *testing.T) {
 						copiedTriggerFixture(t, database, table)
 						copiedProjectExec(t, database.Pool, `update pull_request_attribution_moves set from_key='ACME-1',to_key='BETA-1'`)
 					}
+					predicate := ""
+					if table == "graph_tuples" {
+						predicate = " where kind='probe' and from_kind='issue' and from_id='ACME-1' and to_kind='issue' and to_id='BETA-1'"
+					}
 					copiedProjectExec(t, database.Pool, "alter table "+table+" disable trigger user")
 					if empty&1 != 0 {
-						copiedProjectExec(t, database.Pool, "update "+table+" set "+fromColumn+"=null")
+						copiedProjectExec(t, database.Pool, "update "+table+" set "+fromColumn+"=null"+predicate)
 					}
 					if empty&2 != 0 {
-						copiedProjectExec(t, database.Pool, "update "+table+" set "+toColumn+"=null")
+						copiedProjectExec(t, database.Pool, "update "+table+" set "+toColumn+"=null"+predicate)
 					}
 					copiedProjectExec(t, database.Pool, "alter table "+table+" enable trigger user")
 					counter := newRuleProjectCounter(t, database)
 					ruleProjectAs(t, database, model.Viewer{Person: "owner@example.com", Open: true, AnyPrivate: true, Sees: []string{"ACME", "BETA"}}, func(ctx context.Context, tx pgx.Tx) {
 						counter.reset(t)
-						if len(ruleProjectReadRows(t, tx, "select 1 from "+table)) == 0 {
+						rows := ruleProjectReadRows(t, tx, "select 1 from "+table+predicate)
+						if len(rows) == 0 {
 							t.Fatal("the mixed link was not read")
+						}
+						if table == "graph_tuples" && len(rows) != 1 {
+							t.Fatalf("the mixed tuple drive read %d rows, want its one exact probe", len(rows))
 						}
 						counts := counter.counts(t)
 						ends := int64(0)
@@ -242,8 +250,16 @@ func testRuleProjectSourceCallCounts(t *testing.T) {
 			allowed["dispatch_session_content_visible"] += allowed["dispatch_party_visible"]
 			ruleProjectAs(t, database, model.Viewer{Person: "owner@example.com", Session: "fixture-session", Open: true, AnyPrivate: true, Sees: []string{"ACME", "BETA"}}, func(ctx context.Context, tx pgx.Tx) {
 				counter.reset(t)
-				if len(ruleProjectReadRows(t, tx, "select 1 from "+table)) == 0 {
+				statement := "select 1 from " + table
+				if table == "graph_tuples" {
+					statement += " where kind in ('source-probe','block-source-probe')"
+				}
+				rows := ruleProjectReadRows(t, tx, statement)
+				if len(rows) == 0 {
 					t.Fatal("no source-constrained row was read")
+				}
+				if table == "graph_tuples" && len(rows) != 2 {
+					t.Fatalf("the source tuple drive read %d rows, want its two source probes", len(rows))
 				}
 				for name, calls := range counter.counts(t) {
 					if name != "dispatch_viewer_projects" && calls != allowed[name] {
