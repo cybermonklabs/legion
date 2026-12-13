@@ -1,5 +1,6 @@
 import { expect, jest, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
+import { QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import {
@@ -8,12 +9,14 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "../../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
+import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import {
   fullBatches,
   type ReadMember,
   type ReadSeveralAnswer,
   ReadsTogether,
 } from "./reference-reads-together";
+import { readTogetherOptions } from "./reference-target";
 
 /**
  * One turn of the loader's own flush: a zero-delay timer made after the loader scheduled its
@@ -39,12 +42,14 @@ const comment = (index: number) =>
 /** A question map's single read, which a reader holds the page's reads for. */
 const QUESTION_MAP = "/api/v1/references/questions?id=doc-1&kind=artifact";
 
-/** A read of several records whose every member answers 200 with a body naming its read, and
- *  the reads each request it was sent named. */
-function answeringEach(): {
+/** A stub read of several records, and the reads each request it was sent named. */
+interface StubReads {
   readonly sent: string[][];
   readonly readSeveral: (reads: readonly string[]) => Promise<ReadSeveralAnswer>;
-} {
+}
+
+/** A read of several records whose every member answers 200 with a body naming its read. */
+function answeringEach(): StubReads {
   const sent: string[][] = [];
   return {
     readSeveral: (reads) => {
@@ -56,6 +61,248 @@ function answeringEach(): {
     sent,
   };
 }
+
+/** The body each stub member answers; a stub that counts its requests adds the number of the
+ *  request that carried it, so a row can tell an earlier answer from a later one. */
+interface AskBody {
+  readonly read: string;
+  readonly request?: number;
+}
+
+/** A query function `readTogetherOptions` replaces, there to type each fixture query's data. */
+const replacedRead = (): Promise<AskBody> =>
+  Promise.reject(new Error("the page's reads answer this query"));
+
+/** A stub whose requests answer only once `release` is called. */
+interface HeldReads extends StubReads {
+  readonly release: () => void;
+}
+
+/** `answeringEach`, but each request answers only once `release` is called, and each member's
+ *  body names the request that carried it. */
+function holdingEach(): HeldReads {
+  const sent: string[][] = [];
+  const held: (() => void)[] = [];
+  return {
+    readSeveral: (reads) => {
+      sent.push([...reads]);
+      const request = sent.length;
+      const { promise, resolve } = Promise.withResolvers<ReadSeveralAnswer>();
+      held.push(() =>
+        resolve({
+          items: reads.map(
+            (read): ReadMember => ({ body: { read, request } satisfies AskBody, read, status: 200 })
+          ),
+        })
+      );
+      return promise;
+    },
+    release: () => {
+      for (const answer of held.splice(0)) answer();
+    },
+    sent,
+  };
+}
+
+function gatheredAskReads(reads: StubReads = answeringEach()) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const together = new ReadsTogether(reads.readSeveral);
+  const path = "/api/v1/asks/shared";
+  together.open();
+  return {
+    client,
+    path,
+    reads,
+    target: readTogetherOptions(
+      { meta: { referenceRead: path }, queryFn: replacedRead, queryKey: ["ask", "shared"] },
+      together
+    ),
+    thread: readTogetherOptions(
+      {
+        meta: { referenceRead: path, referenceReadAnswersSiblings: true },
+        queryFn: replacedRead,
+        queryKey: ["ask-thread", "shared"],
+      },
+      together
+    ),
+    together,
+  };
+}
+
+/** Answers the mounted thread's first read, then starts a refetch of it that `held` holds. */
+async function refetchHeld(
+  held: HeldReads,
+  client: QueryClient,
+  queryKey: QueryKey
+): Promise<{ readonly refetch: Promise<void> }> {
+  await until("the thread's first read is sent", () => held.sent.length === 1);
+  held.release();
+  await until("the thread holds its first answer", () => client.getQueryData(queryKey));
+  const refetch = client.refetchQueries({ exact: true, queryKey });
+  await until("the thread's refetch is sent", () => held.sent.length === 2);
+  return { refetch };
+}
+
+test("a first read does not take a sibling's answer that an event's refresh still owes", async () => {
+  const held = holdingEach();
+  const { client, target, thread } = gatheredAskReads(held);
+  trackQueryFetches(client);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    const { refetch } = await refetchHeld(held, client, thread.queryKey);
+    refreshQueries(client, [{ queryKey: ["ask-thread"] }]);
+    held.release();
+    await refetch;
+    // The read begun before the event landed and cleared the stale mark; the refresh it owes
+    // waits for the scheduler's interval.
+    const beforeTheEvent = client.getQueryData(thread.queryKey);
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    const answer = client.fetchQuery(target);
+    await afterTheLoadersTurn();
+    held.release();
+    expect(await answer).not.toEqual(beforeTheEvent);
+  } finally {
+    unsubscribe();
+    held.release();
+    client.clear();
+  }
+});
+
+test("a first read does not take a sibling's answer while the refresh an event made is out", async () => {
+  const held = holdingEach();
+  const { client, target, thread } = gatheredAskReads(held);
+  trackQueryFetches(client);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    const { refetch } = await refetchHeld(held, client, thread.queryKey);
+    refreshQueries(client, [{ queryKey: ["ask-thread"] }]);
+    held.release();
+    await refetch;
+    await until("the refresh the event owed the thread is sent", () => held.sent.length === 3);
+    // The scheduler forgave the debt as it sent that read, and the body from before the event is
+    // still the thread's, with no stale mark.
+    const beforeTheEvent = client.getQueryData(thread.queryKey);
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    const answer = client.fetchQuery(target);
+    await afterTheLoadersTurn();
+    held.release();
+    expect(await answer).not.toEqual(beforeTheEvent);
+  } finally {
+    unsubscribe();
+    held.release();
+    client.clear();
+  }
+});
+
+test("a first read does not take a sibling's answer while an event's check waits on its fetch", async () => {
+  const held = holdingEach();
+  const { client, target, thread } = gatheredAskReads(held);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    const { refetch } = await refetchHeld(held, client, thread.queryKey);
+    refreshQueries(client, [{ queryKey: ["ask-thread"], when: () => true }]);
+    const beforeTheEvent = client.getQueryData(thread.queryKey);
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    const answer = client.fetchQuery(target);
+    await afterTheLoadersTurn();
+    held.release();
+    expect(await answer).not.toEqual(beforeTheEvent);
+    await refetch;
+  } finally {
+    unsubscribe();
+    held.release();
+    client.clear();
+  }
+});
+
+test("a first read reuses a successful sibling's answer without another request", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  try {
+    const first = await client.fetchQuery(thread);
+    expect(first).toEqual({ read: "/api/v1/asks/shared" });
+    expect<AskBody>(await client.fetchQuery(target)).toBe(first);
+    await afterTheLoadersTurn();
+    expect(reads.sent).toEqual([[path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a first read does not reuse an invalidated sibling's answer", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  try {
+    await client.fetchQuery(thread);
+    await client.invalidateQueries({ exact: true, queryKey: thread.queryKey });
+    expect<AskBody>(await client.fetchQuery(target)).toEqual({ read: "/api/v1/asks/shared" });
+    expect(reads.sent).toEqual([[path], [path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a refresh reads again even while a successful sibling holds the same answer", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  try {
+    await client.fetchQuery(thread);
+    await client.fetchQuery(target);
+    expect(reads.sent).toEqual([[path]]);
+    expect<AskBody>(await client.fetchQuery({ ...target, staleTime: 0 })).toEqual({
+      read: "/api/v1/asks/shared",
+    });
+    expect(reads.sent).toEqual([[path], [path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a first read does not reuse a sibling whose refresh failed", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  const failure = new Error("the thread's refresh failed");
+  try {
+    await client.fetchQuery(thread);
+    await expect(
+      client.fetchQuery({
+        ...thread,
+        queryFn: () => Promise.reject(failure),
+        staleTime: 0,
+      })
+    ).rejects.toBe(failure);
+    expect(client.getQueryData<AskBody>(thread.queryKey)).toEqual({ read: "/api/v1/asks/shared" });
+    expect<AskBody>(await client.fetchQuery(target)).toEqual({ read: "/api/v1/asks/shared" });
+    expect(reads.sent).toEqual([[path], [path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a thread's first read does not take the answer of the ask's own key", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  try {
+    await client.fetchQuery(target);
+    expect<AskBody>(await client.fetchQuery(thread)).toEqual({ read: "/api/v1/asks/shared" });
+    expect(reads.sent).toEqual([[path], [path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a first read does not reuse a sibling that names another read path", async () => {
+  const { client, path, reads, target, thread, together } = gatheredAskReads();
+  const other = readTogetherOptions(
+    {
+      ...thread,
+      meta: { referenceRead: "/api/v1/asks/other", referenceReadAnswersSiblings: true },
+    },
+    together
+  );
+  try {
+    await client.fetchQuery(other);
+    expect<AskBody>(await client.fetchQuery(target)).toEqual({ read: "/api/v1/asks/shared" });
+    expect(reads.sent).toEqual([["/api/v1/asks/other"], [path]]);
+  } finally {
+    client.clear();
+  }
+});
 
 // Every request but the last is full: one more of the reads would pass the count or the
 // characters of query string the names read keeps (`referenceTargetBatches`), and every read is in

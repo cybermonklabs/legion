@@ -77,7 +77,12 @@ export function useAskThreadRead({
         queryKey: ["ask-thread", ask.id],
         queryFn: () => getAskThread(ask.id),
         staleTime: Number.POSITIVE_INFINITY,
-        ...(getAskThread === readAskThread ? { meta: askQuery(ask.id).meta } : {}),
+        // Every event that refreshes the ask's own key (`askQuery`) refreshes this thread too, and
+        // claim, route and assignee moves refresh the thread alone, so its answer may stand for the
+        // ask's first read; the ask's answer never stands for the thread's.
+        ...(getAskThread === readAskThread
+          ? { meta: { ...askQuery(ask.id).meta, referenceReadAnswersSiblings: true } }
+          : {}),
       },
       together
     )
