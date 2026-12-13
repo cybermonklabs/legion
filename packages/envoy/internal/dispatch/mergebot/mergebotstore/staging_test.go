@@ -149,6 +149,7 @@ func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 }
 
 func TestPassingLandingVerdictIsRecordedOnlyOnce(t *testing.T) {
+	t.Parallel()
 	s, p, g := pushStaging(t)
 	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
 		t.Fatalf("first verdict = %t %v", ok, err)

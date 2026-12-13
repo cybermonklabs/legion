@@ -87,8 +87,13 @@ func Ready(repo string, pr mergewindow.PullRequest, admission mergewindow.Admiss
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
+	// The window's approval rule reads the ruleset's checks; the bot's own head
+	// checks are judged below by strict success alone.
 	rules := required
-	required = mergewindow.RequiredHeadChecks(repo, defaultBranch, pr.BaseRef, rules)
+	if pr.BaseRef != defaultBranch {
+		rules = slices.DeleteFunc(slices.Clone(rules), func(name string) bool { return name == PrivateNamesCheck })
+	}
+	required = mergewindow.RequiredHeadChecks(repo, defaultBranch, pr.BaseRef, required)
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
@@ -109,7 +114,7 @@ func Ready(repo string, pr mergewindow.PullRequest, admission mergewindow.Admiss
 	case mergewindow.QueuePlaceUnread(pr):
 		return notRead(LeftOutFactQueue)
 	}
-	if r := mergewindow.ApprovalReadinessWithChecks(pr, rules, required, approval); !r.Ready {
+	if r := mergewindow.ApprovalReadiness(pr, rules, approval); !r.Ready {
 		switch {
 		case r.Fact != "":
 			return notRead(r.Fact)
