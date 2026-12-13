@@ -458,16 +458,11 @@ GO
 
 # The child benchmark has ten samples, not the edit benchmark verdict's six. Keep its evidence
 # separate. Historical docs overlays belong to dedicated remote control runs, not this runner.
-# The benchmark runs at Go's default heap target (GOGC=100), not the GOGC=20 every other command
-# here runs at: each sample builds its document outside the timer, and at GOGC=20 the collection
-# of that build's garbage lands inside the timed replacement once the alternating document passes
-# 64 runs, which puts a linear head past the bound. The base before the first child's merge stays
-# past it at GOGC=100, so the control still fails there.
 runChildLinear() {
   local tree=$1 dir="$SRC/$1/packages/envoy" status=0
   (
     cd "$dir"
-    GOGC=100 go test "${tags[@]}" -count=1 -json -run '^$' -bench '^BenchmarkUpdateReplacingEveryOtherBlock$' -benchmem -benchtime=50x -count=10 ./internal/dispatch/pmdoc/
+    go test "${tags[@]}" -count=1 -json -run '^$' -bench '^BenchmarkUpdateReplacingEveryOtherBlock$' -benchmem -benchtime=50x -count=10 ./internal/dispatch/pmdoc/
   ) > "$OUT/$tree-c-linear-walk.json" 2>&1 || status=$?
   say "$tree c-linear-walk exit=$status"
   put "$OUT/$tree-c-linear-walk.json"
