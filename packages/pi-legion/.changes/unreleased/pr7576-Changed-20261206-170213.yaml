@@ -2,7 +2,10 @@ kind: Changed
 body: |-
   The legion tool describes the state and held suspension returned by stop, retry,
   suspend and resume without naming the suspension's source. The operator's hold
-  still refuses an agent's resume with SUSPENDED_BY_OPERATOR.
+  still refuses an agent's resume with SUSPENDED_BY_OPERATOR. The replace_pod
+  description no longer says that the daemon releases an idle pod by itself: an
+  admitted issue keeps its pod until an update round, its leaving the workflow or
+  its tree's close.
 time: 2026-12-06T17:02:13Z
 custom:
   Issue: pr7576

@@ -46,7 +46,7 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	// waits for its last turn's report until that turn's grace ends. Only a timer ends that
 	// hold, so the daemon booted by the release runs on the real clock.
 	r.clock = supervise.RealClock{}
-	r.releaseIdlePod(implementer)
+	r.seedReleasedClaim(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)

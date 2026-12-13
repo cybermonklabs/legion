@@ -43,8 +43,7 @@ const (
 	loadCompletionMsg = "api: handoff completion answered"
 	// loadBehindMsg is intake's line for a durable consumer behind its stream (intake's lagWatch).
 	loadBehindMsg = "intake: a durable consumer is behind its stream; every event it has not reached yet waits for it"
-	// loadListenerOldMsg is the idle release's refusal for an old listener report (wake.go's
-	// listenerLive).
+	// Historical load-test logs can contain this refusal from the removed idle producer.
 	loadListenerOldMsg = "idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message"
 	// The base arm's stage sample calibrates handler cost at X; the head supplies no such sample.
 	loadStageMsg = "intake: fact stage timing"

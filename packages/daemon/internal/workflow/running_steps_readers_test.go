@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -81,8 +79,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
 //   - the stranded-claim report names each step's failed claim (Stranded);
-//   - a promotion brings back each step's role (PromotedOwners);
-//   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
+//   - a promotion brings back each step's role (PromotedOwners).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one
 // task that take work name the role of the phase it stands in, and at step the role of its step
@@ -268,70 +265,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	t.Run("the idle release", func(t *testing.T) {
-		// Each role's claim is its own, the claim the record gives a step whose row names none
-		// (record.WorkerClaim).
-		view := pods.IdleView{Issue: key, Project: wakeProjectToken(t), StepStanding: pods.StepStanding{Phase: stored.Phase, Planned: true,
-			Running: []pods.RunningRow{
-				{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
-				{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
-			}}, Generation: stored.Generation}
-		for _, role := range roles {
-			c := pods.IdleClaim{Token: wakeTokenOf(t, key, role), Role: role, ServingGeneration: stored.Generation}
-			if got, want := idlePhaseOpen(view, IdleOpenSteps(view), c), slices.Contains(reached, role); got != want {
-				t.Errorf("the %s's claim is the worker of an open step of the idle view %t, want %t", role, got, want)
-			}
-		}
-	})
-}
-
-// The idle release takes no claim of a running step: with task a at the implementer's step and
-// task b at the reviewer's while the issue stands in implementing, the phase reminder of each one's
-// claim, due now, holds the pod (IdleHoldReminder, idlePhaseOpen over the view's running steps), and
-// a due reminder of the tester's claim, whose role runs no step, holds nothing, so the pod is
-// released.
-//
-// The fault it catches is a release that reads the role of the issue's phase alone (its control:
-// idlePhaseOpen on phase.RoleFor(view.Phase), which releases the pod and takes the reviewer's claim
-// under its due reminder).
-func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
-	t.Parallel()
-	view := idleChild()
-	view.Planned = true
-	view.Running = []pods.RunningRow{
-		{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
-		{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
-	}
-	implementer := view.Claims[0]
-	liveOf := func(role claim.Role, due bool) pods.IdleClaim {
-		c := implementer
-		c.Role, c.Token = role, wakeTokenOf(t, view.Issue, role)
-		if due {
-			c.ActivityNextReminderAt = idleNow.Add(-time.Minute)
-		}
-		return c
-	}
-	for _, tc := range []struct {
-		name string
-		due  claim.Role
-		want IdleHold
-	}{
-		{"the implementer's reminder is due", claim.RoleImplementer, IdleHoldReminder},
-		{"the reviewer's reminder is due", claim.RoleReviewer, IdleHoldReminder},
-		{"the tester's reminder is due", claim.RoleTester, IdleHoldNone},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			v := view
-			v.Claims = nil
-			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester} {
-				v.Claims = append(v.Claims, liveOf(role, role == tc.due))
-			}
-			got := IdleRelease(v, idleNow, idlePeriod, runtime.PodImageConfigured, false)
-			if got.Hold != tc.want || got.Release != (tc.want == IdleHoldNone) {
-				t.Fatalf("the idle release = %+v, want the hold %s (a release where none)", got, tc.want)
-			}
-		})
-	}
 }
 
 // The steps of an issue of one task that take work (OpenStepsOf), in every phase of phase.All and

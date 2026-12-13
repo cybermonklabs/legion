@@ -275,7 +275,7 @@ var workspaceAfterReleaseFile string
 // two sentences of the review round (reviewround.Sentences), which the queue appends to it as to
 // every task of the reviewer (queuedRow, namingTheReviewRound): in reviewing, while the row holds
 // the task of an entry, they name that entry. The reason is the reviewer's normal path: one
-// waiting for CI it cannot judge yet is released after the idle period and woken by the CI
+// waiting for CI it cannot judge yet may have been released by a historical release and woken by the CI
 // settlement, so the wake is its newest task, and the review it then submits moves the commit it
 // read only when its footer names the entry that stands. The text here names no entry itself.
 func WakeTask(kind, detail string, stop WakeStop) string {
@@ -431,7 +431,7 @@ func retellWakeTask(kind, detail, task string, from, to WakeStop) (string, bool)
 }
 
 // listenerWake applies one wake report of the Envoy listener (intake.ListenerWake). A
-// `listener_ready` report is the positive liveness signal R7's gate reads and wakes nothing. A
+// `listener_ready` report is recorded and wakes nothing. A
 // role report names a role token, and an agent or followed-topic report names a session. This
 // daemon acts only on one of its own claims under that name: every daemon consumes the subject,
 // because the listener does not know which daemon owns a session and must not learn.
@@ -446,17 +446,11 @@ func retellWakeTask(kind, detail, task string, from, to WakeStop) (string, bool)
 // back while its tree takes it (retroWake).
 //
 // The claim in a release is read first, and the claim of that name in any state only when there
-// is none. The reads are statements of one READ COMMITTED transaction, so a release can record
-// the claim as released between them. A claim moves only from live to released, so in this order
-// the first read finds it live or the second finds it released. In the other order, the first
-// read could find it live and the second, once the release recorded it, miss it, and the report
-// would wake nothing. A release of a claim with no work (supervise's releaseWithoutWork) can
-// still record the claim as released after the second read found it live and before the mark, so
-// a claim the second read finds live is read a third time once the mark holds the claim row's
-// lock (markMessage, Pods.ClaimByToken). Where that release committed first, the third read finds
-// the claim released and this report wakes it; where this report's mark committed first, the
-// release's own transaction finds the mark under the same lock, and the claim's machine wakes the
-// claim (MessageMarked).
+// is none. The two reads are two statements of one READ COMMITTED transaction, so a release can
+// record the claim as released between them. A claim moves only from live to released, so in
+// this order the first read finds it live or the second finds it released. In the other order,
+// the first read could find it live and the second, once the release recorded it, miss it, and
+// the report would wake nothing.
 func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.ListenerWake) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
@@ -492,18 +486,6 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
-	}
-	if !named.Released() {
-		// Re-read the claim after MarkMessage took the claim row's lock: a concurrent release
-		// without work may have committed StateSuspended / SuspendedByReleased between readNamed
-		// and MarkMessage. If that release committed first, this read sees Released() == true and
-		// wakes the claim in this transaction; if MarkMessage committed first, OnCommit's
-		// MessageMarked event and the release transaction's own mark check wake it instead.
-		if current, ok, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(named.Token)); err != nil {
-			return intake.Result{}, err
-		} else if ok {
-			named = current
-		}
 	}
 	switch {
 	case named.Released():
@@ -899,10 +881,9 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 //
 // A backstop of an issue that waits for its admission slot fires and wakes no one. The issue gave
 // its slot back to wait on another, or had its work come back, and owes its worker a start that the
-// outbox holds until the slot comes (Pods.SlotWaitingStarts); the idle rule releases its pod
-// meanwhile. A wake would tell that worker to take up its phase while the admission cap says the
-// issue may not run, and its pod would go idle, be released and be woken again, each idle period
-// and backstop, for the whole wait. The slot's start brings the worker back, with its task. An
+// outbox holds until the slot comes (Pods.SlotWaitingStarts). A wake would tell that worker to
+// take up its phase while the admission cap says the issue may not run, so the slot's start is
+// what brings the worker back, with its task. An
 // issue the daemon records as waiting on another issue owes no such start while that mark stands,
 // so its backstop is read by the bound above first.
 //

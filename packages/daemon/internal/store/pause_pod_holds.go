@@ -18,7 +18,7 @@ import (
 // 13 of dispatch://INFRA-3759, as migrations/20261115194357_project_pause.up.sql defines them):
 // the issue's lock every writer of a hold takes first, the open and the ends of a hold, and its
 // reads. A hold keeps the pod of a role the pause stopped, with that role's unpushed work, from an
-// update round past its bound and from the idle rule. A hold's project is the pause's Dispatch
+// update round past its bound and from a left pod's close. A hold's project is the pause's Dispatch
 // key ("LEGION"), which may differ from the project its issue's key names, so every read of a
 // hold is by the project, never by the issue key's prefix, as every read of a pause for a claim
 // is (readOpenPauseByToken says why). Each function below says which spelling of the project it
@@ -305,7 +305,7 @@ const owedRolesOfHold = `coalesce((select array_agg(distinct r.role order by r.r
 //   - no claim of the issue may still run in the pod (claimMayRun, the store's one statement of
 //     such a claim: a state outside suspended, failed and retired, or a locator still recorded);
 //   - no outbox row of the issue that a pause held is still queued (outbox.held_by_pause), of any
-//     kind. For a held row that the idle rules' waiting rows (idleWaitingRow) leave out — a start
+//     kind. For a held row that lifecycle cleanup's waiting rows (idleWaitingRow) leave out — a start
 //     for news alone or one that waits for its slot, a kept role message whose claim is no claim
 //     this pod answers (heldMessageForNoClaimThisPodAnswers), and a row of a kind outside
 //     idleWaitingKinds, a role message among them — this is the one rule that keeps the pod; a
@@ -570,9 +570,8 @@ var holdRolesOnlySince = builtSQL(`case when h.ended_at is null and p.ended_at i
 // that reads the live role itself, so a stop transaction of a role of the same pod commits first
 // and the statement sees it: a hold that stop opened stays, since no role of the pod runs then.
 // A hold whose pauses owe a launch only to roles the pod was built without stays standing here too
-// so the unowned release or update round still reads every head of the disk
-// (workspace.ReadAllWork); it reads as unused from the latest pause's end instead
-// (PausePodHold.RolesOnly, pods.IdleView.PauseRolesOnly).
+// so an update round still reads every head of the disk (workspace.ReadAllWork). The hold's
+// RolesOnly reading lets the round judge whether the live pod has any role that still needs it.
 //
 // project is the project token, as the claims table holds it; the hold's own Dispatch key is read
 // as the key it lowercases.

@@ -697,9 +697,9 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 // pod 6, beyond the check's five (plan task t10), holds an idle worker of an open phase, an
 // architect still in a turn and an open update round, so that the replacement's wait for the
 // pause's hold (decision 12) is the only thing that keeps it past the round's bound. The test
-// pauses, advances the clock past the idle period and past the rounds' bound, resumes,
-// and releases the unused clean pods while keeping unpushed work and open rounds.
-// A later wake still uses the kept disk and session of pod 1.
+// pauses, advances the clock past the quiet period and past the rounds' bound, resumes, and reads
+// that no pod was taken for its quiet, before the resume or after it. A later wake still uses the
+// kept disk and session of pod 1.
 func TestPauseKeepsThePods(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
@@ -764,9 +764,9 @@ func TestPauseKeepsThePods(t *testing.T) {
 		t.Fatalf("pod 3's worker has %d backstops armed once its architect stopped, want the one its own stop armed", kept)
 	}
 
-	// Past the idle period and past the rounds' bound, with the project paused.
+	// Past the quiet period and past the rounds' bound, with the project paused.
 	r.advance(pauseRigPodUpdateGrace + time.Minute)
-	r.advance(pauseRigIdleMinutes * time.Minute)
+	r.advance(pauseRigQuietPeriod)
 	deleted, read := r.rt.podReads()
 	if !slices.Equal(deleted, []string{pods[4]}) || len(read) != 0 {
 		t.Fatalf("while the project is paused the runtime deleted the pods of %v and read the workspaces of %v, want pod 5's deletion alone",
@@ -805,26 +805,18 @@ func TestPauseKeepsThePods(t *testing.T) {
 		}
 	}
 
-	// The resume does not start idle roles. The unowned pass can now read their
-	// disks: clean pods 3 and 4 go, while pod 1's unpushed work and pod 2's round stay.
+	// The resume starts no idle role and takes no pod for its quiet: pods 1 to 4 and 6 stay with
+	// their disks, and no workspace is read.
 	resumed := r.resumeProject()
 	if resumed.Pause.ID != pause.ID {
 		t.Fatalf("the resume ended pause %d, want %d", resumed.Pause.ID, pause.ID)
 	}
-	r.advance(pauseRigIdleMinutes*time.Minute + time.Minute)
+	r.advance(pauseRigQuietPeriod)
 	r.advance(time.Minute)
-	wantDeleted := []string{pods[2], pods[3], pods[4]}
-	testwait.Eventually(t, "the post-pause pass to release both unused clean pods", func() bool {
-		deleted, read = r.rt.podReads()
-		return slices.Contains(deleted, pods[2]) && slices.Contains(deleted, pods[3]) && slices.Contains(read, pods[0])
-	})
-	slices.Sort(deleted)
-	slices.Sort(wantDeleted)
-	wantRead := []string{pods[0], pods[2], pods[3]}
-	slices.Sort(read)
-	slices.Sort(wantRead)
-	if !slices.Equal(deleted, wantDeleted) || !slices.Equal(read, wantRead) {
-		t.Fatalf("after resume deleted %v and read %v, want deleted %v and launcher reads %v", deleted, read, wantDeleted, wantRead)
+	deleted, read = r.rt.podReads()
+	if !slices.Equal(deleted, []string{pods[4]}) || len(read) != 0 {
+		t.Fatalf("after the resume the runtime deleted the pods of %v and read the workspaces of %v, want pod 5's deletion alone",
+			deleted, read)
 	}
 	readsBeforeWake := len(read)
 	for _, issue := range []string{pods[0], pods[1]} {

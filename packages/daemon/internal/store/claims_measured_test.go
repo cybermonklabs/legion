@@ -216,8 +216,8 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 	if failures := strings.Join(measuredFailures(pairs, planted, atMain, marks), "\n"); !strings.Contains(failures, "ReleasedClaimsOf 1's texts differ") {
 		t.Errorf("a text planted beside a statement's own, whose mark stays, passes:\n%s", failures)
 	}
-	unpaired := slices.DeleteFunc(slices.Clone(pairs), func(pair measuredPair) bool { return pair.now == "internal/store Store.IdlePods 1" })
-	if failures := strings.Join(measuredFailures(unpaired, now, atMain, marks), "\n"); !strings.Contains(failures, "Store.IdlePods 1's texts are this change's") {
+	unpaired := slices.DeleteFunc(slices.Clone(pairs), func(pair measuredPair) bool { return pair.now == "internal/store Store.PausePodHoldsSince 1" })
+	if failures := strings.Join(measuredFailures(unpaired, now, atMain, marks), "\n"); !strings.Contains(failures, "Store.PausePodHoldsSince 1's texts are this change's") {
 		t.Errorf("a marked statement with no pair passes:\n%s", failures)
 	}
 }
@@ -649,10 +649,17 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, _, err := nowStore.GrantClaim(ctx, "alpha", "ALPHA-7", "ALPHA-1", "ses-l32")
 			return err
 		},
-		"internal/store Store.IdlePods 1":      func() error { _, err := nowStore.IdlePods(ctx, "alpha"); return err },
 		"internal/store Store.IssueClaimsTx 1": func() error { _, err := nowStore.IssueClaims(ctx, "alpha", "ALPHA-7"); return err },
 		"internal/store Store.IssuesClaimsTx 1": func() error {
 			_, err := nowStore.IssuesClaims(ctx, "alpha", []string{"ALPHA-7", "ALPHA-8"})
+			return err
+		},
+		"internal/store Store.IssuesWithReleasedClaims 1": func() error {
+			_, err := nowStore.IssuesWithReleasedClaims(ctx, "alpha")
+			return err
+		},
+		"internal/store Store.LeftPods 1": func() error {
+			_, err := nowStore.LeftPods(ctx, "ALPHA", "alpha", []string{"done"})
 			return err
 		},
 		"internal/store Store.MergedHeads 1": func() error {
@@ -667,6 +674,10 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		}),
 		"internal/store pendingTreeClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := pendingTreeClaims(ctx, tx, "alpha", "ALPHA-1")
+			return err
+		}),
+		"internal/store recoveryCandidates 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, err := recoveryCandidates(ctx, tx, "alpha", "ALPHA-7", []string{string(token)})
 			return err
 		}),
 		"internal/store upsertClaim 1": tx(func(ctx context.Context, tx pgx.Tx) error {

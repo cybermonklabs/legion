@@ -1,20 +1,27 @@
 kind: Changed
 body: |-
-  With idle release and fresh listener wake reports, a claim with no task or waiting
-  message waits released after its pod is replaced or ends from outside. It keeps
-  its session and end record, clears its locator, and starts again when work arrives.
-  A held suspension keeps its source, and the controller still relaunches.
-  Only the claim working a role's step arms or cancels that role's recovery backstop.
-  A no-work release or message wake of another claim of the same role leaves the
-  worker's backstop and deadline unchanged.
-  A gone-pod sweep reports a pod only while a settled claim still records it, not
-  from an earlier snapshot whose claims have since released that pod.
-  Claim views show registrationDeadline, launchFailures and launchFailureLimit only
-  while the matching live incarnation has an armed registration timer. Contract
-  entry 20261206164843_claim-registration-view hides these fields from older callers.
-  Entry 20261206164851_agent-action-suspender-removal removes suspendedBy and
-  suspensionHeldBy from the controller's agent-action answers. Older action callers
-  receive unknown, not the actual source. The operator's claim routes keep both sources.
+  An admitted issue keeps its pod, Sandbox and disk across quiet periods, including
+  periods when every claim is failed, retired or suspended. Automatic idle release
+  and no-work release after process displacement are removed. Legacy idle_minutes
+  configuration loads with a warning and has no effect; backstop_minutes still
+  configures the retained backstop. Eligible claims suspended by an earlier
+  automatic release recover without another message or readmission, through durable
+  starts that preserve sessions and pending work and respect current lifecycle,
+  generation, project pause and explicit holds. Committed old teardown finishes
+  before recovery and cannot delete a recovered replacement. Pause, close,
+  withdrawal, explicit pod replacement, workspace protection and genuine process
+  recovery remain active. Image and non-breaking configuration changes reach
+  retained pods through the controller's replace_pod update round, not idle deletion.
+  Pod replacement does not preserve an ephemeral disk or unpushed work.
+  Claim views expose an armed registrationDeadline with launchFailures and
+  launchFailureLimit only for the matching live incarnation. An unstarted launch
+  exposes no deadline. Contract entry 20261206164843_claim-registration-view hides
+  the three fields from older callers. Entry
+  20261206164851_agent-action-suspender-removal removes suspendedBy and
+  suspensionHeldBy from current controller agent-action answers. Older action
+  callers receive unknown, not an actual source. State and issue records name no
+  suspender. Operator claim routes retain both fields, and SUSPENDED_BY_OPERATOR
+  still explains the controller's refused resume of an operator-held claim.
 time: 2026-12-06T17:02:13Z
 custom:
   Issue: pr7576

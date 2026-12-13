@@ -31,7 +31,7 @@ func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Pool, *bytes.Buffer) {
 	pool := isolatedOutboxPool(t)
 	st := outboxTreeStore(t, pool, "LEGION-208")
 	logged := &bytes.Buffer{}
-	w := &workflowRuntime{pool: pool, projectID: "legion", idleStore: st, idlePeriod: 10 * time.Minute,
+	w := &workflowRuntime{pool: pool, projectID: "legion", idleStore: st,
 		log: slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	return w, pool, logged
 }
@@ -60,38 +60,6 @@ func recordListenerReady(t *testing.T, pool *store.Pool, at time.Time) {
 		on conflict (project) do update set ready_at = excluded.ready_at`, at); err != nil {
 		t.Fatalf("record the listener's report: %v", err)
 	}
-}
-
-// R7: the daemon releases nothing unless the Envoy listener has reported itself ready within
-// fifteen minutes. The gate runs before the pass reads a single pod, so a daemon that has heard
-// nothing releases nothing at all rather than deciding each pod and then declining.
-func TestTheDaemonReleasesNothingWithoutAFreshListenerReport(t *testing.T) {
-	t.Parallel()
-	t.Run("no report at all", func(t *testing.T) {
-		w, _, logged := wakeRuntime(t)
-		w.releaseIdlePods(context.Background())
-		if !strings.Contains(logged.String(), "has not once reported itself ready") {
-			t.Fatalf("the daemon's log = %q, want it to say the listener has never reported", logged)
-		}
-	})
-	t.Run("a report older than the window", func(t *testing.T) {
-		w, pool, logged := wakeRuntime(t)
-		recordListenerReady(t, pool, time.Now().UTC().Add(-listenerReadyWindow-time.Minute))
-		if w.listenerLive(context.Background()) {
-			t.Fatalf("the listener reads live on a report older than %s", listenerReadyWindow)
-		}
-		w.releaseIdlePods(context.Background())
-		if !strings.Contains(logged.String(), "too old to release a pod on") {
-			t.Fatalf("the daemon's log = %q, want it to say the report is too old", logged)
-		}
-	})
-	t.Run("a report inside the window", func(t *testing.T) {
-		w, pool, _ := wakeRuntime(t)
-		recordListenerReady(t, pool, time.Now().UTC().Add(-listenerReadyWindow+time.Minute))
-		if !w.listenerLive(context.Background()) {
-			t.Fatalf("the listener does not read live on a report inside %s", listenerReadyWindow)
-		}
-	})
 }
 
 // R5: a resume with no first turn ten minutes after its wake writes one warning naming the
@@ -171,7 +139,7 @@ func TestABackstopThatCameDueWhileTheDaemonWasDownFiresAfterItStarts(t *testing.
 	// The daemon stops and starts again: a new runtime over the same database, holding nothing
 	// of the first one. The armed backstop is still due.
 	restarted := &workflowRuntime{pool: pool, projectID: "legion", idleStore: outboxTreeStore(t, pool),
-		idlePeriod: 10 * time.Minute, log: quietLogger()}
+		log: quietLogger()}
 	records, err := restarted.idleStore.PodRecordsOf("legion")
 	if err != nil {
 		t.Fatalf("read the pod records: %v", err)

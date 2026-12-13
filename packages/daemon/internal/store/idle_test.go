@@ -445,8 +445,8 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	releaseThroughTheStore(t, st, rootIssue)
 }
 
-// The release of a pod no role can use (workflow.UnownedPodRelease) suspends no role and reads
-// no workspace, so its mark names no role and records the rule that wrote it instead: every row of
+// A historical all-claims-stopped release suspended no role, so its mark names no role and records
+// the rule that wrote it instead: every row of
 // that release, and the cancel that ends it, read the kind to know what the release did. A mark
 // that names no role and is not that release is the rule's own fault, and is refused before
 // anything is written.
@@ -502,114 +502,6 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	if err != nil || !cancelled.SuspendsNoRole || len(cancelled.Resumed) != 0 {
 		t.Fatalf("the cancel = %+v, %v; want no role resumed and the release named as the one that suspends none",
 			cancelled, err)
-	}
-}
-
-// IdlePods is the tick's candidate list: every issue of the project with a live claim, and no
-// issue whose roles have all stopped — there is no role there to read the workspace through and
-// no claim to suspend.
-func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	openRunningTree(t, st)
-	for _, c := range []supervise.Claim{
-		{Token: claim.Token("legion-legion-legion-208-implementer"), Issue: rootIssue, Role: claim.RoleImplementer, State: supervise.StateIdle},
-		{Token: claim.Token("legion-legion-legion-208-tester"), Issue: rootIssue, Role: claim.RoleTester, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-209-implementer"), Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateRetired},
-	} {
-		c.Project, c.Tree, c.TreeEpoch, c.Generation = "legion", rootIssue, 1, 1
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pods, err := st.IdlePods(ctx, "legion")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pods) != 1 || pods[0] != rootIssue {
-		t.Fatalf("pods = %v, want %s alone", pods, rootIssue)
-	}
-}
-
-// UnownedPods is the other candidate list: the issues whose claims have all stopped and whose
-// pod no role can take a turn in, which is what the second release rule acts on. The claim
-// states alone are not the answer — every issue of the deployment whose roles ever stopped
-// would be one, and each candidate costs a transaction that takes the daemon's global fact
-// serializer — so the workflow filter is read here beside them: the member of a lingering tree,
-// the issue whose own phase is done and the one closed long ago all hold claims that have
-// stopped and are no candidates, and the pod with a live claim is the idle rule's. The one
-// exception to the filter is a pod a retro after a close holds: a closed child whose retro after
-// its close is open, and its lingering tree's root, whose architect that retro's finding wakes,
-// are candidates; so is a lingering root whose own retro after its close ended a minute ago, since
-// the wake of a finding that retro published stands for the hour Envoy keeps the message
-// (pods.RetroWakeWindow); and a closed issue whose retro after its close ended over that hour ago
-// is not.
-func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
-	t.Parallel()
-	const (
-		lingeringRoot = "LEGION-300"
-		unowned       = "LEGION-301"
-		underLinger   = "LEGION-302"
-		phaseDone     = "LEGION-303"
-		closedLongAgo = "LEGION-304"
-		stillLive     = "LEGION-305"
-		retroRoot     = "LEGION-306"
-		retroOpen     = "LEGION-307"
-		retroEnded    = "LEGION-308"
-		retroJustDone = "LEGION-309"
-	)
-	st := migratedStore(t)
-	ctx := context.Background()
-	if _, err := st.Pool().Exec(ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
-		($1, $1, 'LEGION', 'a tree lingering after its close', 'done', 1, 'done', 'A', now() + interval '1 hour', 1),
-		($2, $2, 'LEGION', 'a pod whose claims have all stopped', 'implementing', 1, 'in_progress', 'B', null, 1),
-		($3, $1, 'LEGION', 'a member of the lingering tree', 'implementing', 1, 'in_progress', 'C', null, 1),
-		($4, $4, 'LEGION', 'an issue whose own phase is done', 'done', 1, 'in_progress', 'D', null, 1),
-		($5, $5, 'LEGION', 'an issue closed long ago', 'done', 1, 'done', 'E', null, 1),
-		($6, $6, 'LEGION', 'a pod a live claim still holds', 'implementing', 1, 'in_progress', 'F', null, 1),
-		($7, $7, 'LEGION', 'a lingering root whose child''s retro after its close is open', 'done', 1, 'done', 'G', now() + interval '1 hour', 1),
-		($8, $7, 'LEGION', 'a closed child whose retro after its close is open', 'done', 1, 'done', 'H', null, 1),
-		($9, $9, 'LEGION', 'an issue whose retro after its close ended over an hour ago', 'done', 1, 'done', 'I', null, 1),
-		($10, $10, 'LEGION', 'a lingering root whose own retro after its close ended a minute ago', 'done', 1, 'done', 'J', now() + interval '1 hour', 1)`,
-		lingeringRoot, unowned, underLinger, phaseDone, closedLongAgo, stillLive, retroRoot, retroOpen, retroEnded, retroJustDone); err != nil {
-		t.Fatalf("seed the project's issues: %v", err)
-	}
-	if _, err := st.Pool().Exec(ctx, `insert into run_retros
-		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
-		($1, 1, $2, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
-			'legion-legion-legion-307-implementer', null, '', ''),
-		($3, 1, $3, now() - interval '4 hours', now() - interval '3 hours', now() - interval '3 hours', now() + interval '21 hours',
-			'legion-legion-legion-308-implementer', now() - interval '2 hours', 'passed', 'report'),
-		($4, 1, $4, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
-			'legion-legion-legion-309-implementer', now() - interval '1 minute', 'passed', 'report')`,
-		retroOpen, retroRoot, retroEnded, retroJustDone); err != nil {
-		t.Fatalf("seed the retros after a close: %v", err)
-	}
-	for _, c := range []supervise.Claim{
-		{Token: claim.Token("legion-legion-legion-301-implementer"), Issue: unowned, Tree: unowned, Role: claim.RoleImplementer, State: supervise.StateFailed},
-		{Token: claim.Token("legion-legion-legion-301-tester"), Issue: unowned, Tree: unowned, Role: claim.RoleTester, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-302-implementer"), Issue: underLinger, Tree: lingeringRoot, Role: claim.RoleImplementer, State: supervise.StateRetired},
-		{Token: claim.Token("legion-legion-legion-303-implementer"), Issue: phaseDone, Tree: phaseDone, Role: claim.RoleImplementer, State: supervise.StateRetired},
-		{Token: claim.Token("legion-legion-legion-304-implementer"), Issue: closedLongAgo, Tree: closedLongAgo, Role: claim.RoleImplementer, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-305-implementer"), Issue: stillLive, Tree: stillLive, Role: claim.RoleImplementer, State: supervise.StateIdle},
-		{Token: claim.Token("legion-legion-legion-306-architect"), Issue: retroRoot, Tree: retroRoot, Role: claim.RoleArchitect, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-307-implementer"), Issue: retroOpen, Tree: retroRoot, Role: claim.RoleImplementer, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-308-implementer"), Issue: retroEnded, Tree: retroEnded, Role: claim.RoleImplementer, State: supervise.StateRetired},
-		{Token: claim.Token("legion-legion-legion-309-architect"), Issue: retroJustDone, Tree: retroJustDone, Role: claim.RoleArchitect, State: supervise.StateSuspended},
-	} {
-		c.Project, c.TreeEpoch, c.Generation = "legion", 1, 1
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	candidates, err := st.UnownedPods(ctx, "LEGION", "legion", record.OutOfWorkflowStatuses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{unowned, retroRoot, retroOpen, retroJustDone}; !slices.Equal(candidates, want) {
-		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, and the root whose own retro ended within the hour", candidates, want)
 	}
 }
 
@@ -1582,10 +1474,6 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 			queueRecord()
 			if view := idleViewOf(t, st, rootIssue); view.Waiting {
 				t.Fatal("the idle view reads a step record as waiting for a role of the pod, which would keep the idle pod standing")
-			}
-			candidates, err := st.IdlePods(ctx, "legion")
-			if err != nil || !slices.Contains(candidates, rootIssue) {
-				t.Fatalf("IdlePods = %v, %v; want %s, whose claim is live, a candidate", candidates, err, rootIssue)
 			}
 			_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
 			queueRecord()

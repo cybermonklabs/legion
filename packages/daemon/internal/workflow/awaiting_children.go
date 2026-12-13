@@ -554,7 +554,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 //     same row keeps (entryWork) — after the architect's retry or the operator's restart, the
 //     retry's own, and otherwise the work the entry was raised with — whether or not the turn
 //     that took that task has ended, and that worker is told on its own topic that its phase
-//     ended (childrenHold.Ended, record.PhaseEnded), which wakes a pod the idle rule released.
+//     ended (childrenHold.Ended, record.PhaseEnded), which wakes a released claim.
 //
 // Each of those tasks is held as it was composed, before the daemon decorated its send with the
 // base-merge sentence of a testing task of a parent and the reviewer's round sentences: the row

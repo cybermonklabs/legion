@@ -134,7 +134,7 @@ type compacting struct {
 //
 // While it runs the claim is working, which is the daemon's one record of a busy agent: the
 // ladder's re-send waits, a newer task waits, a second compaction and a fresh session are
-// refused, and the idle release does not take the pod — each because the site that decides it
+// refused, and lifecycle cleanup does not take the pod — each because the site that decides it
 // already asks whether the claim is working, and none of them has learned a second word for busy
 // (compactStart).
 //
@@ -384,7 +384,7 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 // daemon already has for it. The one reader that must not take that word for a turn is the
 // record of what a let-go of the process cut off, which reads the compaction instead (endState).
 //
-// It is written, because the idle rule and the daemon's sweeps read the claim from the store
+// It is written, because lifecycle cleanup and the daemon's sweeps read the claim from the store
 // rather than from the machine. A claim left working by a daemon that stopped mid-compaction is
 // the shape a restart already knows: it asks the agent whether the turn is still running and
 // ends it when the agent says it is not (askTurnOver), and the owed task goes on that end.

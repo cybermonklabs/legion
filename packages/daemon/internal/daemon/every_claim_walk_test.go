@@ -38,9 +38,9 @@ import (
 // The walks are split by the package that owns each, and this test holds the rows of this
 // package's walks:
 //
-//   - this package (daemon): stopElsewhere, removeWorkspace's guard (daemon/outbox.go), the idle
-//     release's role stops and the left pod close's stops (idleReleaseRows, leftPodStopRows,
-//     daemon/idle.go), the whole idle release through the executor (release), the pause's stop
+//   - this package (daemon): stopElsewhere, removeWorkspace's guard (daemon/outbox.go), the
+//     left pod close's stops (leftPodStopRows, daemon/idle.go), a historical release's role stop
+//     and its recovery through the executor (release, recoverHistoricalIssue), the pause's stop
 //     (pause.StopRow) and the production check's look retirement (retireLook, driven through the
 //     exported RetireOpenLook).
 //
@@ -54,12 +54,11 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		reach func(t *testing.T)
 	}{
 		{"stopElsewhere stops every claim of a role carried to another tree", stopElsewhereReachesSecondClaim},
-		{"idleReleaseRows names the second claim of a role in its release row", idleReleaseRowsReachesSecondClaim},
 		{"leftPodStopRows names the second claim of a role in its suspend row", leftPodStopRowsReachesSecondClaim},
 		{"pause.StopRow names the second claim of a role in its pause_stop row", pauseStopRowReachesSecondClaim},
 		{"retireLook names the claim that works the check's step in its retire_look row", retireLookReachesSecondClaim},
 		{"removeWorkspace waits while the second claim of a role is not retired", removeWorkspaceWaitsForSecondClaim},
-		{"the idle release suspends the second claim of a role as released", releaseReachesSecondClaim},
+		{"a historical release's stop and recovery reach the second claim of a role", historicalReleaseReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
@@ -94,7 +93,7 @@ func markReaches(t *testing.T, mark store.IdleReleaseMark, op record.SuperviseOp
 
 // twoClaimView is the idle view of issue whose pod holds two claims of the implementer role: the
 // role's own token and a numbered agent's (second), which works the role's step. decision names both in
-// the order the view read them, as IdleRelease and leftPodStops build it.
+// the order the view read them, as historical release rows and leftPodStops build it.
 func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView, workflow.IdleDecision) {
 	t.Helper()
 	own := mustClaimToken(t, issue, claim.RoleImplementer)
@@ -106,26 +105,9 @@ func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView
 		},
 		Phases: map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: second, StepTask: "keyed-task"}}}
 	view.Root.Generation = 1
-	decision := workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
+	decision := workflow.IdleDecision{Close: true, Claims: []store.ReleasedClaim{
 		{Token: own, Role: claim.RoleImplementer}, {Token: second, Role: claim.RoleImplementer}}}
 	return view, decision
-}
-
-// idleReleaseRowsReachesSecondClaim checks that the idle release's role-stop rows (idleReleaseRows)
-// name the second claim of a role: a release row whose claim is the numbered agent's. A read narrowed
-// to the role's own token would name it in no row.
-func idleReleaseRowsReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	second := secondAgentToken(t, issue, claim.RoleImplementer)
-	view, decision := twoClaimView(t, issue, second)
-	mark, err := idleReleaseRows(view, decision, time.Now().UTC())
-	if err != nil {
-		t.Fatalf("idleReleaseRows = %v", err)
-	}
-	if !markReaches(t, mark, "release", issue, second) {
-		t.Fatalf("no release row of %s names the second claim %s: idleReleaseRows must reach every claim of the role", issue, second)
-	}
 }
 
 // leftPodStopRowsReachesSecondClaim checks that a left pod's close (leftPodStopRows) names the
@@ -341,11 +323,10 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	}
 }
 
-// releaseReachesSecondClaim seeds a pod whose implementer role holds two idle claims — the role's
-// own and a numbered agent's — and checks that the idle release suspends the second as released
-// (idleReleaseRows names each claim, the executor releases it). A release that named only the role's
-// own claim would leave the second running.
-func releaseReachesSecondClaim(t *testing.T) {
+// historicalReleaseReachesSecondClaim seeds a historical release over two idle claims of the
+// implementer role. Its stop must suspend the numbered agent, and its teardown's durable
+// recovery must resume that same claim; reaching only the role's own token strands the second.
+func historicalReleaseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newIdleRig(t)
@@ -375,10 +356,13 @@ func releaseReachesSecondClaim(t *testing.T) {
 	if !ok {
 		t.Fatalf("no machine for the second claim %s", second)
 	}
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	rig.drain(t)
+	rig.heldTeardown(t)
 	if got := machine.Claim(); !got.Released() {
-		t.Fatalf("the second claim %s = %s by %s, want it released: the idle release must reach every claim of the role",
-			second, got.State, got.SuspendedBy)
+		t.Fatalf("the second claim %s = %s by %s, want the historical stop to release it", second, got.State, got.SuspendedBy)
+	}
+	teardownDueAgain(t, rig, false)
+	rig.drain(t)
+	if got := machine.Claim(); got.Released() {
+		t.Fatalf("the second claim %s = %s by %s, want historical recovery to resume it", second, got.State, got.SuspendedBy)
 	}
 }

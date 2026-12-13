@@ -83,12 +83,10 @@ type PodResume struct {
 	Stuck bool
 }
 
-// PodHold is one streak of the idle rule keeping a pod past the idle period for one reason:
+// PodHold is one streak of lifecycle cleanup or historical teardown keeping a pod for one reason:
 // when the rule first read that reason for that pod, when it last did, and how many passes it
-// has made. Holds are what tell a deployment whether release is working: a pod held for
-// background work is working as designed, and one held by an old image or an unsent report is
-// not. A streak is one row because a pod can be held for days and the tick runs every minute,
-// which would otherwise be 1,440 rows a day saying the same thing.
+// has made. A streak is one row because a pod can be held for days and the lifecycle pass runs
+// every minute, which would otherwise be 1,440 rows a day saying the same thing.
 //
 // A streak ends when the pod is released (RecordPodRelease), when the rule reads another reason
 // for that pod, and when a pass of the rule holds it for no reason worth a row
@@ -99,7 +97,7 @@ type PodHold struct {
 	ID      int64
 	Project string
 	Issue   string
-	// Reason is the idle rule's own name for what held the pod (workflow.IdleHold's String).
+	// Reason is the hold's recorded name for what held the pod (workflow.IdleHold's String).
 	// Detail is what that one word leaves out, empty for a reason that has nothing to add: a
 	// background-work hold carries the kinds the session reported, which is what separates a pod
 	// kept by a subagent from one kept by a background job. The reason itself stays the rule's
@@ -131,7 +129,7 @@ type PodReleaseRecords struct {
 // It also points at this release each wake taken while the release still stood: a resume of the
 // issue above the mark's wake_row, with no first turn and not closed, of a role in the mark's
 // suspended set or, where the mark is a release of a pod no claim of the issue can use
-// (issue_releases.kind 'unowned', workflow.UnownedPodRelease), of any role. A wake of a role in the
+// (issue_releases.kind 'unowned'), of any role. A wake of a role in the
 // suspended set came after a stop of this release recorded the role as `released`; a wake under an
 // unowned mark came after the mark, for a role that a pause's stop or another release had already
 // suspended, since that release suspends no role. Either wake ends this release, but the take read
@@ -583,8 +581,8 @@ func (s *Store) StuckPodResumes(ctx context.Context, project string, before time
 //
 // A release that suspended no role is no such later release, whichever rule wrote it, and the
 // subquery's filter on a roles column that is not empty is what keeps it out. Two releases
-// record their roles empty: every release of a pod no claim of the issue can use
-// (workflow.UnownedPodRelease), which changes no claim, and the rare idle release whose every
+// record their roles empty: every release of a pod no claim of the issue can use, which changes
+// no claim, and the rare idle release whose every
 // role stop found a claim that had failed or retired since the mark. After either one a role an
 // earlier release left `released` is still released, still woken and still without a first
 // turn, which is the stranded claim this read is for, and counting either as the pod's newest
@@ -644,7 +642,7 @@ func podResumesWithoutAFirstTurnQuery(unmarked bool) string {
 	return query + ` order by id`
 }
 
-// RecordPodHold records one pass of the idle rule that kept a pod past the idle period, as the
+// RecordPodHold records one pass of lifecycle cleanup or historical teardown that kept a pod, as the
 // first pass of a streak or as another pass of the one that is running: the row is keyed by the
 // pod and the rule's reason, so a reason read again only moves the streak's end on and counts
 // the pass. greatest keeps At the newest pass read, so a pass recorded out of order never moves
@@ -678,9 +676,9 @@ func RecordPodHoldTx(ctx context.Context, tx pgx.Tx, hold PodHold) error {
 	return err
 }
 
-// EndPodHoldStreaks ends every hold streak of a pod: the daemon's own call for a pass of the
-// idle rule that held the pod for no reason worth a row — it was released, it is not idle yet,
-// or it has no pod at all — after which the next pass that does read a reason opens a streak of
+// EndPodHoldStreaks ends every hold streak of a pod: the daemon's own call for a pass that held
+// the pod for no reason worth a row, or found no pod at all, after which the next pass that does
+// read a reason opens a streak of
 // its own. A pass that reads a reason records it instead (RecordPodHold), which ends the
 // streaks of every other reason in the same transaction.
 func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) error {
@@ -695,20 +693,6 @@ func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) er
 	return nil
 }
 
-// OpenPodHold is whether a hold streak of the pod is running. The release of a pod no claim owns
-// needs it before it opens its decision transaction, because an issue whose Sandbox the runtime
-// no longer holds still has a streak to end. The answer bounds a write and nothing else: a pod
-// with no streak is left alone, since an update that matches no row costs a write transaction all
-// the same.
-func (s *Store) OpenPodHold(ctx context.Context, project, issue string) (bool, error) {
-	return ReadOnly(ctx, s.pool, "read whether a hold streak of "+issue+" is running", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return openPodHold(ctx, tx, project, issue)
-	})
-}
-
-// openPodHold is the question that both OpenPodHold and readIdleView ask, through the transaction
-// they each own. One predicate for both keeps a view's Holding and this answer from reading two
-// different questions.
 func openPodHold(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
 	var holding bool
 	if err := tx.QueryRow(ctx, `select exists (

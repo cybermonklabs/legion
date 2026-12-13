@@ -142,7 +142,7 @@ func TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords(t *test
 		}
 		refused := &releaseRecordRefused{outboxTrees: rig.st, err: errors.New("the record of the stopped claim did not commit")}
 		rig.runner.trees = refused
-		rig.w.releaseIdlePod(ctx, rig.issue.Key)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		holdTeardownBack(t, rig)
 		rig.drain(t)
 		var suspended []string
@@ -198,9 +198,8 @@ func TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords(t *test
 	})
 	t.Run("a role the release did not stop", func(t *testing.T) {
 		rig := newIdleRig(t)
-		ctx := context.Background()
 		rig.releasedArchitect(t)
-		rig.w.releaseIdlePod(ctx, rig.issue.Key)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		holdTeardownBack(t, rig)
 		rig.drain(t)
 		if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {
@@ -236,7 +235,7 @@ func TestACancelResumesOnlyTheRolesItsOwnReleaseSuspended(t *testing.T) {
 	ctx := context.Background()
 	architect := rig.releasedArchitect(t)
 
-	queued := rig.queuedBy(t, func() { rig.w.releaseIdlePod(ctx, rig.issue.Key) })
+	queued := rig.queuedBy(t, func() { seedHistoricalIdleRelease(t, rig.w, rig.issue.Key) })
 	if want := []string{"issue_bundle", "supervise:release", "issue_release"}; !slices.Equal(queued, want) {
 		t.Fatalf("queued rows = %v, want the workspace check, the implementer's stop and the teardown: the architect is already released", queued)
 	}
@@ -271,7 +270,7 @@ func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {
@@ -336,7 +335,7 @@ func TestACancelWhileThePausedProjectTellsTheKeptWakeThatThePauseStoppedTheRole(
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {
@@ -401,7 +400,7 @@ func TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole(t *testing.T
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {
@@ -471,7 +470,7 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	logs := &syncBuffer{}
 	rig.runner.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	rig.runner.handlers = []intake.Handler{engine}
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 
 	// Under the teardown's pod lock, before the store is asked: a person parks the root, which
 	// lingers its tree and queues the close's own rows. The close's SuspendIssue runs through

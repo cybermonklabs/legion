@@ -1,18 +1,11 @@
 #!/usr/bin/env bash
-# The automatic-upgrade live proof on a throwaway kind cluster: the whole daemon,
-# booted as `legion start` boots it, runs
-# one task of a scratch project in a pod Agent Sandbox v1.0.3's controller runs under gVisor. The
-# task's implementer holds work it has not pushed, and a person's question on the task is open in
-# the daemon's record. No controller runs. Part 1 upgrades the daemon and its worker image (the
-# daemon stops and boots again on another image), which drains: the idle release refuses the pod
-# while the work is unpushed, releases it once the role pushed, and the implementer comes back in
-# its session in a pod of the new image whose workspace holds the work. Part 2 names a second
-# implementer in the task's plan, a slot the pod was built without: the daemon opens an update
-# round itself, whose read keeps the pod while new work is unpushed and ends with no replacement;
-# once the role pushed in a later turn, a second round replaces the pod and the implementer resumes
-# in its session with both works. The driver is
-# packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e); scripts/e2e/README.md
-# lists its steps and its controls.
+# This real-cluster upgrade proof uses Agent Sandbox and gVisor with no project controller.
+# Image-only drift retains the task's pod, session, work and open question across controlled
+# former quiet periods, both before and after a push. A missing plan slot then opens an update
+# round: unpushed work keeps the pod, and a later push permits another round to replace it on the
+# upgraded image with the same session and both commits recovered.
+# The driver is packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e).
+# scripts/e2e/docs/automatic-upgrade-kind.md describes its steps and controls.
 #
 # The run's git server is the driver's own: git's http-backend over TLS under a CA of the run's, on
 # the kind network, which the daemon's git_base_url and git_ca_file name, so every clone, fetch and
@@ -58,12 +51,10 @@ test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 # same table.
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
-  [replace-unsafe]=part1-the-unsafe-release-is-refused-and-the-pod-kept
-  [discard-task]=part1-the-task-resumes-in-its-session
-  [discard-work]=part1-the-work-is-recovered-after-the-release
+  [replace-unsafe]=part1-the-unpushed-task-stays-across-former-quiet-periods
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
-runs=(positive controller-minute replace-unsafe discard-task discard-work)
+runs=(positive controller-minute replace-unsafe)
 case "${1:-}" in
   "") ;;
   --positive) runs=(positive) ;;

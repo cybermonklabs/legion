@@ -154,28 +154,6 @@ func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at ti
 	return orZero(mark), nil
 }
 
-// ClaimMessageMark reads the message_mark_at column of token's claim row, or the zero time where
-// the claim holds none or does not exist.
-func (s *Store) ClaimMessageMark(ctx context.Context, token claim.Token) (time.Time, error) {
-	return ReadOnly(ctx, s.pool, "read the message mark of "+string(token), func(ctx context.Context, tx pgx.Tx) (time.Time, error) {
-		return ClaimMessageMarkTx(ctx, tx, token)
-	})
-}
-
-// ClaimMessageMarkTx reads the message_mark_at column of token's claim row inside tx, or the zero
-// time where the claim holds none or does not exist.
-func ClaimMessageMarkTx(ctx context.Context, tx pgx.Tx, token claim.Token) (time.Time, error) {
-	var mark *time.Time
-	err := tx.QueryRow(ctx, `select message_mark_at from claims where token = $1`, string(token)).Scan(&mark)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, nil
-	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read the message mark of %s: %w", token, err)
-	}
-	return orZero(mark), nil
-}
-
 // MarkClaimSignOff is markClaimSignOffTx in a transaction of its own: the write the outbox makes
 // before it runs a start row that carries the mark of the owner's sign-off
 // (record.SuperviseRequest.AfterSignOff).
@@ -262,24 +240,22 @@ func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, r
 
 // OwnsBackstop is whether token owns the one backstop of its role: it is the claim that works the
 // role's step (record.WorkerClaim, the worker). A role's one backstop belongs to that worker, and
-// every place that acts on a role's backstop acts on it alone: the daemon's release arms
-// (armBackstop, and a release without work's own transaction, releaseWithoutWorkTx), the pause
-// stop's arm (internal/daemon's projectPause.stopTx), the store's wakes (TakePodWake,
-// MayWakeReleasedMessage) and the store's take-over (CancelPodBackstopsOf). A second claim of the
-// role — the role's own claim beside a numbered agent on its step — owns no backstop of its own,
-// so a release, a wake, a take-over or a stop of that claim leaves the worker's backstop. This is
-// the one statement of that rule; every backstop comment points here.
+// the four places that act on a role's backstop each act on it alone — the daemon's release arm
+// (armBackstop), the pause stop's arm (internal/daemon's projectPause.stopTx), the store's wake
+// (TakePodWake) and the store's take-over (CancelPodBackstopsOf). A second claim of the role — the
+// role's own claim beside a numbered agent on its step — owns no backstop of its own, so a wake, a
+// take-over or a stop of that claim leaves the worker's backstop. This is the one statement of
+// that rule; every backstop comment points here.
 func OwnsBackstop(token, worker claim.Token) bool {
 	return token == worker
 }
 
 // WorkerClaimReader reads the claim that works role's step of issue now, in tx: the reader the
-// store's wakes (PodRecords.TakePodWake, Store.MayWakeReleasedMessage) and take-over
-// (CancelPodBackstopsOf) read the step's worker through, so each cancels a role's backstop for
-// that worker alone (OwnsBackstop). The daemon's release arms (armBackstop, releaseWithoutWorkTx),
-// the pause stop's arm (internal/daemon's projectPause.stopTx) and the workflow's fire
-// (podBackstopDue) hold a record handle of their own and read the worker through
-// record.ReadWorkerClaim or record.WorkerClaim directly, not through this reader.
+// store's wake (PodRecords.TakePodWake) and take-over (CancelPodBackstopsOf) read the step's
+// worker through, so each cancels a role's backstop for that worker alone (OwnsBackstop). The
+// daemon's release arm (armBackstop), the pause stop's arm (internal/daemon's projectPause.stopTx)
+// and the workflow's fire (podBackstopDue) hold a record handle of their own and read the worker
+// through record.ReadWorkerClaim or record.WorkerClaim directly, not through this reader.
 //
 // Which backstop a wake, a take-over or a stop acts on is OwnsBackstop's one rule; the close of an
 // issue or of its tree names no claim and drops every backstop of the pod.
@@ -292,7 +268,7 @@ type WorkerClaimReader func(ctx context.Context, tx pgx.Tx, project, issue strin
 
 // ReadWorkerClaimWith hands the backstop's cancel and arm the reader of a role's step worker
 // (WorkerClaimReader). The daemon calls it where it wires the backstop (internal/daemon's
-// attachIdleRelease). Until it is called a role's worker reads as its own claim, as on a store a
+// attachPodLifecycle). Until it is called a role's worker reads as its own claim, as on a store a
 // test builds by hand.
 func (s *Store) ReadWorkerClaimWith(read WorkerClaimReader) {
 	s.workerClaim.Store(&read)
@@ -657,7 +633,7 @@ func newestPodRelease(ctx context.Context, tx pgx.Tx, project, issue string) (in
 //
 // A release that suspended no role is passed over, whichever rule wrote it, and the filter on a
 // roles column that is not empty is what says so. Two releases record their roles empty: every
-// release of a pod no claim of the issue can use (workflow.UnownedPodRelease), which changes no
+// release of a pod no claim of the issue can use, which changes no
 // claim and saves no bundle, and the rare idle release whose every role stop found a claim that
 // had failed or retired since the mark, which suspends nobody and so records nobody
 // (pod_releases.roles, written from the set ReleaseSuspendedClaim accumulated). Neither comes
@@ -806,39 +782,6 @@ func SetProjectResumeClocksTx(ctx context.Context, tx pgx.Tx, project string, at
 		return 0, fmt.Errorf("set the stuck clocks of %s's open resumes: %w", project, err)
 	}
 	return tag.RowsAffected(), nil
-}
-
-// ListenerReadyAt is when the Envoy listener last reported itself ready for project, and whether
-// it ever has. A daemon that has read no report releases nothing.
-func (s *Store) ListenerReadyAt(ctx context.Context, project string) (time.Time, bool, error) {
-	var at time.Time
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select ready_at from listener_reports where project = $1`, project).Scan(&at)
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("read the listener's report for %s: %w", project, err)
-	}
-	return at.UTC(), true, nil
-}
-
-// ListenerLive is R7's verdict for the idle rule: whether the Envoy listener has reported itself
-// ready for project within window of now. It answers the report's time and whether there was one
-// too, so a caller can say in its log which of the three it is — never reported, reported too
-// long ago, or live.
-//
-// A daemon with no fresh report releases nothing. Without a positive signal "the listener sends
-// no reports" and "the listener has nothing to report" are the same silence, and a pod released
-// into that silence would not come back for a role message or an agent message, because only the
-// listener sees either.
-func (s *Store) ListenerLive(ctx context.Context, project string, now time.Time, window time.Duration) (bool, time.Time, bool, error) {
-	at, found, err := s.ListenerReadyAt(ctx, project)
-	if err != nil || !found {
-		return false, at, found, err
-	}
-	return now.UTC().Sub(at) <= window, at, true, nil
 }
 
 // PodResumeReadyAt is when resume id's replacement pod was observed ready, zero while nothing

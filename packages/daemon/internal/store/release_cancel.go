@@ -81,7 +81,7 @@ func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
 // one act because either alone is a wrong state of the pod: a mark deleted before the resumes are
 // durable leaves those roles `released` in a pod that still stands, with no backstop — a release
 // arms one only once its pod is gone — and nothing left to read that says they are owed a
-// process, since the next row of the release reads the release as over and the next idle tick
+// process, since the next row of the release reads the release as over and nothing else
 // sees a pod whose claims are suspended. Queueing the resumes rather than relaunching here is what
 // makes them durable: the row is the daemon's own record of what the pod is owed, and its lane
 // retries it until the role has it back.
@@ -407,8 +407,8 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // ReleaseCancelPause is what a cancel made while the project is paused needs beside the store
 // (decision 12 of dispatch://INFRA-3759): the moment the stops it records, the pod's hold and a
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
-// issue's open steps' workers arms (the idle release's backstop_minutes; zero arms none, as
-// where the deployment releases no pod), the claim of the worker of each of an issue's steps that
+// issue's open steps' workers arms (backstop_minutes), the claim of the worker of each of an
+// issue's steps that
 // take work, read in the cancel's transaction (OpenWorkers: the role of each such step, the
 // workflow's workflow.OpenWorkers, and the claim the record gives that role's step,
 // record.WorkerClaim), and whether such a worker gets a backstop (GetsBackstop), neither of which
@@ -496,7 +496,7 @@ type ReleaseCancelled struct {
 // dispatch://INFRA-3759): its stop, owing a launch where a wake taken since the release already
 // owes it one (openPodResume); on the first record of its stop, the pod's hold, whatever the
 // pod's other roles do, as the stop transaction holds it while its pause stands: an update round
-// past its bound or an idle rule would otherwise take a pod that holds the stopped roles'
+// past its bound or a left pod's close would otherwise take a pod that holds the stopped roles'
 // unpushed work; and, for the worker of each of the issue's steps that take work that gets one
 // (ReleaseCancelPause.GetsBackstop, of its whole claim, ClaimTx, since the run and the entry it
 // serves, supervise.Claim.ServingAt's, and the task it holds are read from what releasedClaimRow

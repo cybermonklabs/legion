@@ -92,7 +92,7 @@ const renameKeptVolume = "the runtime keeps its volume for the issue's next pod"
 // holds its Sandbox, keeps its volume for the issue's next pod (IssueKeepsVolume, as podEndKeep
 // does), holds its pod, or cannot say whether it holds a pod of it: the Kubernetes runtime answers
 // each from its informers' stores, which sandbox.New syncs before it returns. The volume is asked
-// on its own, because the Kubernetes runtime answers the Sandbox an idle release keeps under
+// on its own, because the Kubernetes runtime answers a Sandbox a historical release kept under
 // keep_volume absent (sandbox.Runtime.IssueSandbox), and that Sandbox holds no pod. Under tmux,
 // which runs no pod, it keeps an issue while a workspace directory of the issue is under the old
 // name (workspaceKeep, INFRA-4401 P2).

@@ -1094,11 +1094,11 @@ type Issue struct {
 	// holds an answer for, so the wire never carries an empty list, and absent from every issue of
 	// the body the route serves a caller below 141 (shapeIssue, withoutAssignments).
 	Assignments []AssignmentView `json:"assignments,omitempty"`
-	// PodHold is the standing hold of the issue's pod: why the idle rule keeps that pod running
-	// past the idle period, from when, until which pass, and what holds it (PodHoldView). It is
+	// PodHold is the standing hold of the issue's pod: why lifecycle cleanup or a historical
+	// teardown keeps that pod running, from when, until which pass, and what holds it (PodHoldView). It is
 	// the streak of store's pod_holds that no pass has ended, read in the response's snapshot
 	// (store.StandingPodHoldsTx for state, store.StandingPodHoldTx for a record). Absent for an
-	// issue whose pod no hold stands on: a pod the rule has not held, one it released, and one
+	// issue whose pod no hold stands on: a pod nothing held, one a historical release took, and one
 	// whose streak a later pass ended. Absent from every
 	// issue of the body the route serves a caller below podHoldContract (shapeIssue,
 	// withoutPodHold).

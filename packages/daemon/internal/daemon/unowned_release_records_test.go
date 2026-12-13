@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -31,13 +30,6 @@ const (
 // finish (outbox.cancelRelease): the pod stands with every claim of it as it was, since that
 // release never touched one.
 const idleRigUnownedCancel = "outbox: the release of an issue's pod that no role can use did not finish; the pod stands with every claim of it as it was"
-
-// idleRigUnownedPass is the line the second rule's pass writes once it has decided every pod of
-// the project no claim owns (workflowRuntime.releaseUnownedPods). It carries how many issues the
-// pass decided, how many it released and how many it held under each reason, which is what tells
-// a reader of the daemon's log that this rule ran at all on a day it released nothing — a thing
-// no release line can say.
-const idleRigUnownedPass = "unowned release: decided every pod of the project no claim owns"
 
 // comingBackWords are the words of the idle release's two lines that say the issue's roles are
 // coming back to the pod, read one by one rather than as whole sentences so that a reworded idle
@@ -77,13 +69,6 @@ func releaseLogLine(t *testing.T, logs *syncBuffer, message string) string {
 	return found[0]
 }
 
-// heldOnce is how the pass's line carries one pod held under hold. The counts of its holds are
-// one attribute, `reason=count` per reason, and slog quotes an attribute whose value holds an
-// `=`, so a pass that kept one pod reads `held="<reason>=1"`.
-func heldOnce(hold workflow.IdleHold) string {
-	return fmt.Sprintf("held=%q", hold.String()+"=1")
-}
-
 // saysNoRoleComesBack requires line to carry none of the words that say the issue's roles are
 // coming back to the pod (comingBackWords), and the whole log to hold neither line the idle
 // release writes: a release of a pod no role can use that borrowed either would tell an operator
@@ -100,28 +85,6 @@ func saysNoRoleComesBack(t *testing.T, logs *syncBuffer, line, why string) {
 			t.Errorf("the log holds the idle release's own line %q, which belongs to a release that suspended live claims:\n%s",
 				idle, logs)
 		}
-	}
-}
-
-// suspendedByOperator leaves the rig's one live claim as an operator's own suspension leaves it:
-// suspended by the operator, holding no process, and backdated with the rest of the pod. It is
-// the one suspension no daemon rule undoes (supervise.Claim.RuleMayResume), and the operator's
-// resume brings that role back into this very pod, so the rule keeps the pod for it
-// (workflow.IdleHoldUnownedSuspensionHolds).
-func (r *idleRig) suspendedByOperator(t *testing.T) {
-	t.Helper()
-	r.suspendedAs(t, supervise.SuspendedByOperator)
-}
-
-// suspendedAs leaves the rig's one live claim suspended by by, as suspendedByOperator does: the
-// operator and the project's controller each hold a suspension no daemon rule undoes
-// (supervise.SuspendSource.Holds).
-func (r *idleRig) suspendedAs(t *testing.T, by supervise.SuspendSource) {
-	t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update claims set state = $2, suspended_by = $3,
-		locator = null, updated_at = now() - interval '30 minutes' where token = $1`,
-		string(r.token), string(supervise.StateSuspended), string(by)); err != nil {
-		t.Fatalf("suspend the implementer as %s: %v", by, err)
 	}
 }
 
@@ -151,7 +114,6 @@ func (r *idleRig) startQueuedAt(t *testing.T, row int64, role claim.Role) {
 // pod that is gone.
 func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 
 	t.Run("the record, the mark and the line of the release that took the pod", func(t *testing.T) {
 		rig := newIdleRig(t)
@@ -164,7 +126,7 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 		rig.runner.log = log
 		began := time.Now().UTC()
 
-		rig.w.releaseUnownedPods(ctx)
+		seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 
 		// The mark stands while the teardown is queued, and it is what tells the teardown which
 		// release it belongs to: the kind the rule wrote, naming no role at all. The check
@@ -220,143 +182,13 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 		saysNoRoleComesBack(t, logs, line, "the line that ended the release")
 	})
 
-	t.Run("the line the pass writes on a pass that released nothing", func(t *testing.T) {
-		rig := newIdleRig(t)
-		// A stopped claim that still records the process it was last launched as: the pod stands
-		// past the quiet period with nobody able to take a turn in it, and the rule keeps it
-		// because the teardown's own fence would refuse its claim.
-		rig.stoppedImplementer(t, true)
-		logs, log := watchedLog()
-		rig.w.log = log
-
-		rig.w.releaseUnownedPods(ctx)
-
-		line := releaseLogLine(t, logs, idleRigUnownedPass)
-		for _, want := range []string{"decided=1", "released=0",
-			heldOnce(workflow.IdleHoldUnownedClaimProcess)} {
-			if !strings.Contains(line, want) {
-				t.Errorf("the pass's line does not carry %q, which is what a reader counts this rule's work by:\n%s",
-					want, line)
-			}
-		}
-	})
-
-	// One pass per hold this rule can reach on a pod that stands, and what each pass records.
-	// Three of them are a pod standing past the quiet period with its reservation (2 CPU and
-	// 8 GiB at the defaults) held by something that is not work, and each is recorded under its
-	// own name, so a deployment reading the records can tell which of the three it is paying for.
-	// The other three are no such pod — one whose Sandbox is already gone, one whose release is
-	// already running, and one that is simply not quiet yet — and a row for any of them would say
-	// a pod was kept where nothing was kept (recordableHold).
-	//
-	// Every row reads the pass's own line as well, because the counts are where a hold the
-	// records do not carry is still readable: a pass that keeps a pod and records nothing is
-	// told from a pass that decided nothing at all only there.
-	t.Run("one pass per hold the rule can reach", func(t *testing.T) {
-		for _, tc := range []struct {
-			name     string
-			hold     workflow.IdleHold
-			recorded bool
-			seed     func(t *testing.T, rig *idleRig)
-		}{
-			{
-				name: "a stopped claim still records a process in the pod",
-				hold: workflow.IdleHoldUnownedClaimProcess, recorded: true,
-				seed: func(t *testing.T, rig *idleRig) { rig.stoppedImplementer(t, true) },
-			},
-			{
-				name: "an operator's own suspension holds a claim of the pod",
-				hold: workflow.IdleHoldUnownedSuspensionHolds, recorded: true,
-				seed: func(t *testing.T, rig *idleRig) { rig.suspendedByOperator(t) },
-			},
-			{
-				name: "a start waits for delivery to a role of the pod",
-				hold: workflow.IdleHoldUnownedDelivery, recorded: true,
-				seed: func(t *testing.T, rig *idleRig) {
-					rig.stoppedImplementer(t, false)
-					// The one delivery such an issue carries: a start queued for a stopped
-					// claim, which is what brings a role back into this pod.
-					enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, rig.issue.Key,
-						record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-							Role: claim.RoleImplementer, Generation: 1}, time.Now().UTC()))
-				},
-			},
-			{
-				name: "the runtime holds no Sandbox for the issue",
-				hold: workflow.IdleHoldUnownedSandboxGone,
-				seed: func(t *testing.T, rig *idleRig) {
-					rig.stoppedImplementer(t, false)
-					rig.rt.sandboxGone = true
-				},
-			},
-			{
-				name: "a release of the pod is already under way",
-				hold: workflow.IdleHoldUnownedReleasing,
-				seed: func(t *testing.T, rig *idleRig) {
-					rig.stoppedImplementer(t, false)
-					// The mark of this rule's own release, left by the pass before: the
-					// teardown is on the lane and the pod is already going.
-					rig.w.releaseUnownedPods(ctx)
-					if !rig.marked(t) {
-						t.Fatal("the first pass left no release to be already under way")
-					}
-				},
-			},
-			{
-				name: "the pod recorded something inside the quiet period",
-				hold: workflow.IdleHoldUnownedNotIdle,
-				seed: func(t *testing.T, rig *idleRig) {
-					rig.stoppedImplementer(t, false)
-					rig.wrote(t, rig.token, 2)
-				},
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				rig := newIdleRig(t)
-				tc.seed(t, rig)
-				logs, log := watchedLog()
-				rig.w.log = log
-
-				rig.w.releaseUnownedPods(ctx)
-
-				// The line is read as an error rather than a fatal one, so that what the pass
-				// recorded is reported beside what it wrote.
-				lines := releaseLogLines(logs, idleRigUnownedPass)
-				if len(lines) != 1 || !strings.Contains(lines[0], "released=0") ||
-					!strings.Contains(lines[0], heldOnce(tc.hold)) {
-					t.Errorf("the pass wrote %v, want the one line holding the one pod under %s", lines, tc.hold)
-				}
-				holds := rig.records(t).Holds
-				if !tc.recorded {
-					if len(holds) != 0 {
-						t.Fatalf("holds recorded = %+v, want none: %s is no pod standing idle with nobody in it",
-							holds, tc.hold)
-					}
-					return
-				}
-				if len(holds) != 1 {
-					t.Fatalf("holds recorded = %+v, want the one pass that kept the pod under %s", holds, tc.hold)
-				}
-				hold := holds[0]
-				if hold.Project != "legion" || hold.Issue != rig.issue.Key || hold.Reason != tc.hold.String() {
-					t.Fatalf("the hold = %+v, want %s kept under %s", hold, rig.issue.Key, tc.hold)
-				}
-				// This rule names one reason per pass and no kinds beside it, so the detail a
-				// background-work hold carries is empty here.
-				if hold.Detail != "" || hold.Passes != 1 {
-					t.Fatalf("the hold = %+v, want the one pass and no detail beside the reason", hold)
-				}
-			})
-		}
-	})
-
 	t.Run("a start queued between the mark and the teardown cancels the release", func(t *testing.T) {
 		rig := newIdleRig(t)
 		rig.stoppedImplementer(t, false)
 		logs, log := watchedLog()
 		rig.runner.log = log
 
-		rig.w.releaseUnownedPods(ctx)
+		seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 		// A start queued above the release's own row once its mark stood: the pod is the one
 		// that must answer it, so the release goes rather than the pod. The teardown of this
 		// release is its one row and so its last, which is what the start is read against.
@@ -396,7 +228,7 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 		logs, log := watchedLog()
 		rig.runner.log = log
 
-		rig.w.releaseIdlePod(ctx, rig.issue.Key)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		// A start queued above the release's own rows once its mark stood: the boundary, the
 		// release's first role stop, reads it and cancels the release before that stop acts, so
 		// no role of the pod was suspended.

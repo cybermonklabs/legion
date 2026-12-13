@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -32,10 +31,10 @@ import (
 
 // noRoleRig is newLeftPodRig's child with no role process in its pod: its planner failed and
 // records no process, and its implementer is suspended by an earlier idle release, with no
-// process either. With parked false the child stands in the workflow at implementing, which is the
-// pod the release of a pod no claim owns decides (workflow.UnownedPodRelease); with parked true it
-// stands where a park leaves it under its running tree, which is the left pod's close
-// (workflow.LeftPodClose). The tree root's architect holds its role, so a notice of the child
+// process either. With parked false the child stands in the workflow at implementing and tests
+// seed a historical all-claims-stopped release; with parked true it stands where a park leaves it
+// under its running tree, which the left pod's close handles (workflow.LeftPodClose). The tree
+// root's architect holds its role, so a notice of the child
 // reaches that architect's role topic, which publisher records. No decline of the child's release
 // stands, so nothing on record says what the child's disk holds.
 func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
@@ -139,123 +138,51 @@ func keptOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, pass
 	return notices[0]
 }
 
-// The release of a pod no claim owns: the child stands in the workflow, every claim of it has
-// failed or has no process, and no decline says what its disk holds.
-//
-// one_unpushed_commit: the workspace holds one commit that origin does not hold. Over the passes
-// the pod is not deleted, the launcher reads the workspace once, the pod is held as
-// unowned_unpushed_work, and the architect gets one notice naming the commit.
-//
-// read_cannot_be_made: the launcher cannot read the workspace. The pod is kept the same way, held
-// as unowned_workspace_unread, and the architect gets one notice naming the failure.
-//
-// control:_a_clean_read_releases: the launcher reads nothing that origin does not hold, and the
-// pass's release takes the pod: the teardown is asked once, after that read.
-//
-// control:_a_kept_volume_needs_no_read: the issue's Sandbox keeps a volume the issue's next pod
-// mounts, so the release deletes no disk and reads nothing first.
-//
-// a_kept_volume_with_a_standing_unread_decline_is_released: the issue's Sandbox keeps a volume the
-// issue's next pod mounts, and a decline stands whose read failed, made through a role's shim
-// before the roles stopped (the Legion reviewer's point 1 on R6's review fixes). The release
-// deletes no disk, so no read is owed and the failed one holds nothing: the release takes the pod
-// at its first pass, with no read and no unowned_workspace_unread hold.
-func TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst(t *testing.T) {
+func TestAHistoricalUnownedReleaseReadsBeforeDeletingItsDisk(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	unownedPass := func(rig *idleRig) func() {
-		return func() { rig.w.releaseUnownedPods(ctx) }
+	for _, tc := range []struct {
+		name   string
+		work   runtime.WorkspaceWork
+		unread bool
+		turned bool
+		kept   bool
+		takes  int
+	}{
+		{name: "unpushed work", work: idleRigUnpushed},
+		{name: "workspace unread", unread: true},
+		{name: "clean workspace", takes: 1},
+		{name: "turn after the read", turned: true},
+		{name: "kept volume", work: idleRigUnpushed, kept: true, takes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, _ := noRoleRig(t, false)
+			rig.rt.ScriptWorkspaceWork(rig.issue.Key, tc.work)
+			if tc.unread {
+				rig.rt.FailWorkspaceWork(rig.issue.Key, errors.New("the launcher could not read the workspace"))
+			}
+			if tc.turned {
+				rig.rt.afterPodRead = func() { turnSinceTheRead(t, rig) }
+			}
+			reads := 1
+			if tc.kept {
+				rig.rt.ScriptKeptVolume(rig.issue.Key, time.Now().Add(-time.Hour))
+				seedHistoricalKeptVolumeRelease(t, rig.w, rig.issue.Key)
+				reads = 0
+			} else {
+				seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
+			}
+			rig.drain(t)
+			if got := launcherReads(rig); got != reads {
+				t.Fatalf("launcher reads = %d, want %d", got, reads)
+			}
+			if _, taken := rig.rt.reads(); taken != tc.takes {
+				t.Fatalf("pods taken = %d, want %d", taken, tc.takes)
+			}
+			if rig.marked(t) {
+				t.Fatal("the historical teardown left a release mark")
+			}
+		})
 	}
-
-	t.Run("one_unpushed_commit", func(t *testing.T) {
-		rig, publisher := noRoleRig(t, false)
-		rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
-		keptOverPasses(t, rig, publisher, unownedPass(rig), workflow.IdleHoldUnownedUnpushedWork.String(), idleRigUnpushed.Commits[0])
-		if rig.marked(t) {
-			t.Fatal("the declined release left its mark behind")
-		}
-	})
-
-	t.Run("read_cannot_be_made", func(t *testing.T) {
-		rig, publisher := noRoleRig(t, false)
-		rig.rt.FailWorkspaceWork(rig.issue.Key, errors.New("no launcher of the pod reads a workspace"))
-		keptOverPasses(t, rig, publisher, unownedPass(rig), workflow.IdleHoldUnownedWorkspaceUnread.String(), "no launcher of the pod reads a workspace")
-	})
-
-	t.Run("control:_a_clean_read_releases", func(t *testing.T) {
-		rig, publisher := noRoleRig(t, false)
-		rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
-		rig.w.releaseUnownedPods(ctx)
-		rig.drain(t)
-		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-			t.Fatalf("teardowns asked = %v, want the release of the pod no claim owns", asked)
-		}
-		if launcher, role := launcherReads(rig), roleReads(rig); launcher != 1 || role != 0 {
-			t.Fatalf("workspace reads = %d through the pod's launcher and %d through a role, want one through the launcher before the teardown", launcher, role)
-		}
-		if notices := keptNotices(t, rig, publisher); len(notices) != 0 {
-			t.Fatalf("notices to the architect = %+v, want none: the pod was not kept", notices)
-		}
-	})
-
-	t.Run("control:_a_kept_volume_needs_no_read", func(t *testing.T) {
-		rig, _ := noRoleRig(t, false)
-		rig.rt.ScriptKeptVolume(rig.issue.Key, time.Now().Add(-time.Hour))
-		rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
-		rig.w.releaseUnownedPods(ctx)
-		rig.drain(t)
-		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-			t.Fatalf("teardowns asked = %v, want the release, which keeps the Sandbox and its volume", asked)
-		}
-		if launcher := launcherReads(rig); launcher != 0 {
-			t.Fatalf("workspace reads through the launcher = %d, want none: a kept volume the next pod mounts is not deleted", launcher)
-		}
-	})
-
-	t.Run("a_kept_volume_with_a_standing_unread_decline_is_released", func(t *testing.T) {
-		rig, publisher := noRoleRig(t, false)
-		rig.rt.ScriptKeptVolume(rig.issue.Key, time.Now().Add(-time.Hour))
-		if _, err := rig.pool.Exec(ctx, `insert into idle_release_declines
-			(project, issue, declined_at, checked_at, role, reason, started_row, pod_uid)
-			values ('legion', $1, now() - interval '30 minutes', now() - interval '30 minutes', 'implementer', $2,
-				(select coalesce(max(last_start_row), 0) from claims where issue = $1), '')`,
-			rig.issue.Key, pods.DeclineWorkspaceUnread); err != nil {
-			t.Fatalf("record the decline of the implementer's read that failed: %v", err)
-		}
-		rig.w.releaseUnownedPods(ctx)
-		rig.drain(t)
-		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-			t.Fatalf("teardowns asked = %v, want the release, which keeps the Sandbox and its volume: a failed read holds no pod whose disk the release keeps", asked)
-		}
-		if launcher, role := launcherReads(rig), roleReads(rig); launcher != 0 || role != 0 {
-			t.Fatalf("workspace reads = %d through the pod's launcher and %d through a role, want none: a kept volume the next pod mounts is not deleted", launcher, role)
-		}
-		if held := holdsNamed(t, rig, workflow.IdleHoldUnownedWorkspaceUnread.String()); len(held) != 0 {
-			t.Fatalf("holds = %+v, want no %s hold: the release deletes no disk, so a failed read holds nothing", held, workflow.IdleHoldUnownedWorkspaceUnread)
-		}
-		if notices := keptNotices(t, rig, publisher); len(notices) != 0 {
-			t.Fatalf("notices to the architect = %+v, want none: the pod was not kept", notices)
-		}
-	})
-
-	// Sol's point 4 on R6: a clean read, then a turn of a claim of the issue that has already ended
-	// on the planner, which records no process. The turn can have made work the read did not see,
-	// so it voids the read, and the release's teardown takes nothing (store's releaseOvertaken).
-	t.Run("a_turn_after_the_clean_read_voids_it", func(t *testing.T) {
-		rig, _ := noRoleRig(t, false)
-		rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
-		rig.rt.mu.Lock()
-		rig.rt.afterPodRead = func() { turnSinceTheRead(t, rig) }
-		rig.rt.mu.Unlock()
-		rig.w.releaseUnownedPods(ctx)
-		rig.drain(t)
-		if launcherReads(rig) != 1 {
-			t.Fatalf("the launcher read %d times, want once", launcherReads(rig))
-		}
-		if _, suspended := rig.rt.reads(); suspended != 0 {
-			t.Fatalf("the teardown took %d pods, want none: a turn after the clean read voids it", suspended)
-		}
-	})
 }
 
 // The close of a left pod with no live claim while its tree runs on: the child was parked under
@@ -269,7 +196,7 @@ func TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst(t *testing.T) {
 // close goes on to the Sandbox suspension.
 func TestTheCloseOfALeftPodWithNoLiveClaimReadsItsDiskFirst(t *testing.T) {
 	t.Parallel()
-	leftPass := func(rig *idleRig) func() { return func() { idlePasses(rig) } }
+	leftPass := func(rig *idleRig) func() { return func() { lifecyclePass(rig) } }
 
 	t.Run("one_unpushed_commit", func(t *testing.T) {
 		rig, publisher := noRoleRig(t, true)
@@ -290,7 +217,7 @@ func TestTheCloseOfALeftPodWithNoLiveClaimReadsItsDiskFirst(t *testing.T) {
 
 	t.Run("control:_a_clean_read_closes", func(t *testing.T) {
 		rig, publisher := noRoleRig(t, true)
-		idlePasses(rig)
+		lifecyclePass(rig)
 		rig.drain(t)
 		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
 			t.Fatalf("teardowns asked = %v, want the close's Sandbox suspension", asked)
@@ -312,7 +239,7 @@ func TestTheCloseOfALeftPodWithNoLiveClaimReadsItsDiskFirst(t *testing.T) {
 		rig.rt.mu.Lock()
 		rig.rt.beforeAuthorize = func() { turnSinceTheRead(t, rig) }
 		rig.rt.mu.Unlock()
-		idlePasses(rig)
+		lifecyclePass(rig)
 		rig.drain(t)
 		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
 			t.Fatalf("teardowns asked = %v, want the close's Sandbox suspension asked once", asked)
@@ -389,7 +316,6 @@ func (s *commitWatch) CommitIssueRelease(ctx context.Context, project string, re
 // teardown.
 func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	replaced := func(rig *idleRig) func() {
 		return func() { rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b") }
 	}
@@ -401,7 +327,7 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 		rig.rt.mu.Lock()
 		rig.rt.afterPodRead = replaced(rig)
 		rig.rt.mu.Unlock()
-		rig.w.releaseUnownedPods(ctx)
+		seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 		rig.drain(t)
 		if pod, declined := declinedPod(t, rig); !declined || pod != "pod-a" {
 			t.Fatalf("the decline names pod %q (standing %t), want pod-a, the pod the launcher read", pod, declined)
@@ -422,7 +348,7 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 		rig.rt.mu.Lock()
 		rig.rt.afterPodRead = replaced(rig)
 		rig.rt.mu.Unlock()
-		rig.w.releaseUnownedPods(ctx)
+		seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 		if pod, _, queued := rig.teardownRow(t); !queued || pod != "pod-a" {
 			t.Fatalf("the teardown row takes pod %q (queued %t), want a queued teardown of pod-a, the pod the pass read", pod, queued)
 		}
@@ -460,7 +386,7 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 		rig.rt.mu.Lock()
 		rig.rt.afterPodRead = replaced(rig)
 		rig.rt.mu.Unlock()
-		idlePasses(rig)
+		lifecyclePass(rig)
 		rig.drain(t)
 		if launcherReads(rig) != 1 {
 			t.Fatalf("the launcher read %d times, want once", launcherReads(rig))
@@ -474,7 +400,7 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 		rig, publisher := noRoleRig(t, false)
 		rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
 		rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
-		rig.w.releaseUnownedPods(ctx)
+		seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 		rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b")
 		rig.drain(t)
 		if pod, declined := declinedPod(t, rig); declined {
@@ -512,10 +438,10 @@ func TestAKeptPodIsReadAgainAfterARoleOfItRanAgain(t *testing.T) {
 			from idle_release_declines d where d.issue = claims.issue) where token = $1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig, publisher := noRoleRig(t, false)
+			rig, publisher := noRoleRig(t, true)
 			rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
 			rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
-			pass := func() { rig.w.releaseUnownedPods(ctx) }
+			pass := func() { lifecyclePass(rig) }
 			keptOverPasses(t, rig, publisher, pass, workflow.IdleHoldUnownedUnpushedWork.String(), idleRigUnpushed.Commits[0])
 			if _, err := rig.pool.Exec(ctx, tc.ran, string(rig.token)); err != nil {
 				t.Fatalf("the planner runs again: %v", err)
@@ -527,8 +453,8 @@ func TestAKeptPodIsReadAgainAfterARoleOfItRanAgain(t *testing.T) {
 			if reads := launcherReads(rig); reads != 2 {
 				t.Fatalf("the launcher read the workspace %d times, want twice: once for the decline and once after the planner ran again", reads)
 			}
-			if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-				t.Fatalf("teardowns asked = %v, want the release after the clean read", asked)
+			if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
+				t.Fatalf("teardowns asked = %v, want the close after the clean read", asked)
 			}
 		})
 	}
@@ -560,7 +486,7 @@ func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 	t.Run("the_kept_notice_and_the_hold", func(t *testing.T) {
 		rig, publisher := noRoleRig(t, false)
 		rig.rt.FailWorkspaceWork(rig.issue.Key, failed)
-		rig.w.releaseUnownedPods(context.Background())
+		seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 		rig.drain(t)
 		notices := keptNotices(t, rig, publisher)
 		if len(notices) != 1 || !strings.Contains(notices[0].Reason, end) {
@@ -615,7 +541,7 @@ func TestAFailedReadsErrorIsQuotedAsData(t *testing.T) {
 	t.Run("the_kept_notice_and_the_hold", func(t *testing.T) {
 		rig, publisher := noRoleRig(t, false)
 		rig.rt.FailWorkspaceWork(rig.issue.Key, failed)
-		rig.w.releaseUnownedPods(context.Background())
+		seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 		rig.drain(t)
 		notices := keptNotices(t, rig, publisher)
 		if len(notices) != 1 {

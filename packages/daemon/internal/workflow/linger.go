@@ -1142,7 +1142,7 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 // the tree_close rows and the workspace removal of each member whose retro after its close is open:
 // that retro keeps its agent and its pod. Nor is the tree's cleanup reserved while it is open
 // (store's ReserveWorkflowTreeCleanup), so the tree's lifecycle stays open for the retro's agent,
-// which an idle release takes and a message to its role topic wakes, and for the root architect a
+// which a message to its role topic reaches, and for the root architect a
 // finding of it wakes (retroWake), which the close retired. The end of the tree's last open retro
 // writes the close of what is left once the hour Envoy keeps a finding's message has passed
 // (closeTreeAfterRetros): a fact naming RetrosEnded is that close coming due (closeAfterRetros). A

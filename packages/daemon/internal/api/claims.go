@@ -485,8 +485,8 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 }
 
 // activity is a live role's session reporting what it is doing, after each of its turns and
-// whenever the report's content changes (INFRA-945), so the idle rule can decide whether the
-// session's pod may be released. It decides nothing about the claim, so it posts no request to
+// whenever the report's content changes (INFRA-945), so left-pod cleanup and update rounds can
+// decide whether the session still has work. It decides nothing about the claim, so it posts no request to
 // the claim's machine: the report is written onto the claim's row alone
 // (store.Store.PutClaimActivity, reached through Options.ClaimActivity), where a machine's own
 // write never carries it and a launch's write clears it, and where a report older than the one
@@ -602,7 +602,7 @@ type ResumeRecord struct {
 	Pause       int64  `json:"pause,omitempty"`
 }
 
-// HoldRecord is one streak of the idle rule keeping a pod past the idle period, with the rule's
+// HoldRecord is one streak of lifecycle cleanup or historical teardown keeping a pod, with the rule's
 // own name for what held it (workflow.IdleHold's String) and the detail that word leaves out
 // (the kinds a background-work hold's session reported), absent where there is none. A streak
 // that the rule read again is one record, not one per pass: `firstAt` is its first pass, `at`
@@ -863,9 +863,8 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // of those claims for its contract: the stale-plugin lane posts them nothing and their stale
 // registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
 // supervise's staleRegistration), so this refusal's own sentence would be false of them and no
-// sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
-// issue gets after its idle release is what brings one: a pod on an older image opens no update
-// round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
+// sweep would ever make it true. Only a replacement pod on a new image moves such a worker's
+// plugin. Image drift alone opens no update round, so a refusal here would hold the worker's
 // grants, its handoff_complete and its ready for as long as its pod runs. The round term is
 // there for the same reason read the other way: the round's whole point is that the worker
 // pushes its work before its process is replaced, and it cannot push without the daemon it

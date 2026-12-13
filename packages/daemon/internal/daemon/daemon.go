@@ -229,6 +229,11 @@ type overrides struct {
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration
+	// outboxNow is the clock the outbox reads due rows and leases by (outbox.now); nil is the wall
+	// clock. A test whose daemon clock runs ahead of the wall clock sets it to that clock: the
+	// engine stamps the rows it queues with the daemon clock, and a row stamped ahead of the
+	// outbox's clock waits until the wall clock reaches it.
+	outboxNow func() time.Time
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
@@ -243,9 +248,7 @@ type overrides struct {
 	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
 	// nil, in production, is the timers.
 	controllerTicks <-chan time.Time
-	// idleTick is how often the daemon decides every pod of its project and fires the backstops
-	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
-	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
+	// idleTick is the backstop pass's interval; zero uses the production minute.
 	idleTick time.Duration
 	// mergeStateRetry is how long the merge-state ladder, the merge-queue read and the second read
 	// of a conflicting head wait between two reads of GitHub, and the unit the reads after a
@@ -762,7 +765,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterMint = bootBudget(ctx)
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
-		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		workflow.outboxSweep, workflow.outboxNow, workflow.owedRest = o.outboxSweep, o.outboxNow, o.owedRest
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
 		}
@@ -780,12 +783,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.identity, plan.identityAs = workflow.identity, workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
-		// The repository the record holds for an issue, which the update-round sweep reads a pod
-		// built from the repository the issue has left by (supervision.repositoryDrift) and the
-		// idle rule's repository hold reads through it (supervision.podRepositoryDrifted). It is
-		// on the plan, as every other answer the workflow lends supervision is, so a supervision
-		// built from this plan holds it however it was built: a relaunched one of a test's rig
-		// copies the plan and would otherwise read no drift at all.
+		// A relaunched supervision inherits this reader so its update-round sweep still detects a pod
+		// built from a repository the issue's record no longer holds.
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		// Supervision's outbox writes use the workflow's transaction and project scope.
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
@@ -1088,6 +1087,24 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		// Historical recovery runs on the outbox attach built and before supervision restores and
+		// relaunches claims, so a claim an old automatic release suspended has its durable start
+		// before any launch of this boot is decided. A failure stops the boot as the cutover repair's
+		// does; the claims stay released and the next boot recovers them.
+		recovering, cancelRecovering := context.WithTimeout(probing, historicalRecoveryBound)
+		err = workflow.outbox.recoverHistoricalReleases(recovering)
+		cancelRecovering()
+		if err != nil {
+			s.stop()
+			listener.Close()
+			workflow.stop()
+			st.Close()
+			if ctx.Err() != nil {
+				log.Info("legion daemon stopped before its historical releases were recovered", "project", cfg.Project)
+				return nil
+			}
+			return fmt.Errorf("recover the claims old idle releases suspended: %w", err)
+		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
@@ -1757,16 +1774,8 @@ type plan struct {
 	// beside the repository it works now (specs.repository); nil without a workflow, which
 	// records no repository and corrects none.
 	launchRepository func(ctx context.Context, issue string) (launchRepository, error)
-	// recordedRepository is the repository the daemon's record holds for an issue now, and ""
-	// for an issue no record holds (recordedRepositoryOf, over workflowRuntime.recordedIssue);
-	// nil without a workflow, which records no issue's repository and so has nothing a pod could
-	// disagree with. It is the whole of the record the update-round sweep needs to read a pod
-	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift) and
-	// the idle rule's repository hold reads it through that same comparison
-	// (supervision.podRepositoryDrifted). A function for the reason enqueue is one: threading
-	// the workflow's record store into supervision to read one column would tie every claim
-	// decision to the workflow. A nil field adds no reason, as an issue the record does not hold
-	// adds none.
+	// The update-round sweep needs only the recorded repository, not the workflow store itself.
+	// A nil reader, or an unrecorded issue, adds no repository-drift reason.
 	recordedRepository func(ctx context.Context, issue string) (string, error)
 	// ensureWorkspace provisions an issue's workspace on the daemon's host when a launch finds it
 	// missing, not checked out, or still carrying a checkout marker (workflowRuntime.ensureWorkspace);
@@ -2562,9 +2571,9 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 
 // launchMergedHeads is the one reader a launch's merged heads come from (specs.mergedHeads): the
 // merged heads the record of the launch's issue names, read from the daemon's own store for
-// project, the claim token's spelling (store.Store.MergedHeads), as the reads of the issue's
-// workspace that the idle release and the update round make read them. There is one only under a
-// runtime rt that sends them, one whose launch reads the issue's pod through its launcher before
+// project, the claim token's spelling (store.Store.MergedHeads), as the lifecycle cleanup and
+// update-round workspace reads do. There is one only under a runtime rt that sends them,
+// one whose launch reads the issue's pod through its launcher before
 // its own replacement of that pod (runtime.PodWorkspaceReader, the Sandbox runtime's
 // launchTaken); under any other, tmux's among them, it is nil, and a launch reads and carries
 // none.
@@ -3635,8 +3644,8 @@ type sessionStop struct {
 //
 // Nothing but its budget ends it: not the decision that sent it, and not the daemon's stop, which
 // waits for it or leaves it running (sessionStopsInFlight). The halt ends the machines' context,
-// but a decision can return just before the halt with its stop still in flight — an idle release
-// the workflow's outbox decided on serve's context, not the machines', or an operator's
+// but a decision can return just before the halt with its stop still in flight — a historical
+// release the workflow's outbox finishes on serve's context, not the machines', or an operator's
 // suspension a route decided — and a released claim is the one a message's wake acts on. Cut
 // short there, its stop would leave the registration standing, and a message to the role would
 // be stored for a session that reads nothing, with no wake raised, until the registration's
@@ -3808,24 +3817,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	if len(unfinished) > 0 || len(deaths) > 0 {
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
 	}
-	s.wakeMarkedReleasedClaims(s.claims)
 	return nil
-}
-
-// wakeMarkedReleasedClaims wakes any claim restored at boot as released with a standing Envoy
-// message mark (claims.message_mark_at > last_turn_start): a crash between a concurrent listener
-// report committing the mark and a no-work release waking the claim can leave both standing with
-// no outbox start row. MayWakeReleasedMessage suppresses any claim already owned by an outbox
-// start row, an idle release mark or a closed/lingering issue.
-func (s *supervision) wakeMarkedReleasedClaims(claims []supervise.Claim) {
-	if s.supervisor.deps.MayWakeReleasedMessage == nil {
-		return
-	}
-	for _, c := range claims {
-		if c.Released() && c.MessageMarked() {
-			s.supervisor.post(c.Token, supervise.MessageMarked{Claim: c.Token, At: c.MessageMarkAt})
-		}
-	}
 }
 
 // bootStalePlugins is the boot's stale-plugin pass (refreshStalePlugins, trigger "boot") over
@@ -3911,11 +3903,11 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // registration is the second relaunch in a row — which staleRegistration would charge, until the
 // launch budget fails the claim. The contract decides nothing: a claim at this release's own
 // contract is as unreachable by an install as one below it, and the next bump would walk exactly
-// that claim to failed. Nothing here can move such a worker's plugin; a new image can, which the
-// pod its issue gets after its idle release carries: a pod on an older image opens no update round
-// and keeps working. So it is left running, and where a round over its pod
-// does open, for drift that breaks the pod, it is asked that round like any other worker, on its
-// role's own Envoy topic (supervision.openPodUpdate). staleRegistration
+// that claim to failed. Nothing here can move such a worker's plugin; only a replacement pod on
+// the new image can. Image drift alone opens no update round, so the pod keeps working until a
+// round opened by other drift, the contract floor or replace_pod replaces it, or the issue closes.
+// A round that does open asks it like any other worker on its role's own Envoy topic
+// (supervision.openPodUpdate). staleRegistration
 // accepts such a registration and charges it nothing, for the same reason
 // (supervise.Deps.NoPluginInstall).
 //
@@ -4207,8 +4199,8 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 // the runtime is Kubernetes and the claim's role runs on Claude Code, whose plugin there is the
 // worker image's own claude-envoy. No install reaches it (specs.stalePluginInstall installs none
 // for that backend, and no npm install reaches the image's own) and no relaunch moves it, because
-// the launch keeps the pod the claim already runs in: only a new image carries another
-// claude-envoy, which the pod its issue gets after its idle release brings.
+// the launch keeps the pod the claim already runs in: only a replacement pod on a new image
+// carries another claude-envoy.
 //
 // Under tmux a Claude Code role is exempt from nothing. Its pane loads the claude-envoy held at
 // LEGION_CLAUDE_PLUGIN_DIR (resolveClaude; tmux's ClaudeLaunch, whose MCP configuration and
@@ -4471,8 +4463,8 @@ func drainOf(budget time.Duration) time.Duration {
 // in flight has returned and every send already out has its outcome handled, so nothing writes to
 // the store once it closes. It also waits for the clean stops of session registrations, which the
 // halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest):
-// an idle release decided on serve's context can return just before the halt with its stop in
-// flight, and a released claim is the one a wake acts on (sessionStop.send). A runtime that queues
+// a historical teardown decided on serve's context can return just before the halt with its stop
+// in flight, and a released claim is the one a wake acts on (sessionStop.send). A runtime that queues
 // memory kill reports is joined too, including each pending report's loss warning, whether or not
 // Observe began before boot failed. Last it waits for the writer's records of open fleet alert
 // lines, so the next boot reads them as open and writes none of them again. The panes and pods keep
@@ -5463,11 +5455,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			}
 		}
 	}
-	// The standing hold of each issue's pod, read from pod_holds in the same snapshot, one
-	// statement for the whole project. The idle rule writes it to that table alone, so this is the
-	// one surface that says why a quiet pod still runs. pod_holds is
-	// keyed on the claim token's spelling of the project, as the idle pass writes it
-	// (releaseUnownedPods says why the two spellings differ).
+	// Lifecycle cleanup and historical release teardown record holds under the claim-token project spelling.
 	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
@@ -5480,7 +5468,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	// The records of each issue's pods that no path could read, read from their two tables in the
 	// same snapshot, two statements for the whole project: each observation with the record of its
-	// notices and each person's confirmation, which the idle rule and the update round write and
+	// notices and each person's confirmation, which left-pod cleanup, historical teardown and the update round write and
 	// nothing deletes. They are keyed on the claim token's spelling of the project, as pod_holds is.
 	releases, err := store.WorkspaceReleaseRecordsOfProjectTx(ctx, tx, s.projectToken)
 	if err != nil {

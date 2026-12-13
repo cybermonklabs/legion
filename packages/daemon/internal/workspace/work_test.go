@@ -12,17 +12,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// The idle release takes an issue's pod only when the read of its work (ReadWork, which a role's
-// shim and the pod's launcher make in the issue's own working copy) finds none. A task's working
-// copy is another jj workspace of the same clone, beside the issue's (ProvisionTask), and what its
-// agent writes there is on no remote until the agent pushes it. WorkRevset counts the working copy
-// of every workspace of the clone (working_copies()), so the read made in the issue's own working
-// copy lists an edit jj recorded in the task's working copy, and the release keeps the pod for it.
+// The close of a left pod and a pod update round take an issue's pod only when the read of its
+// work (ReadWork, which a role's shim and the pod's launcher make in the issue's own working copy)
+// finds none. A task's working copy is another jj workspace of the same clone, beside the issue's
+// (ProvisionTask), and what its agent writes there is on no remote until the agent pushes it.
+// WorkRevset counts the working copy of every workspace of the clone (working_copies()), so the
+// read made in the issue's own working copy lists an edit jj recorded in the task's working copy,
+// and the pod is kept for it.
 //
 // The fault it catches is a read of the issue's own working copy alone (its control: @ in place of
-// working_copies() in WorkRevset), which answers that the pod holds no work and lets the release
-// delete it with the task's edit on its disk.
-func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
+// working_copies() in WorkRevset), which answers that the pod holds no work and lets the pod be
+// deleted with the task's edit on its disk.
+func TestAnUnpushedEditInATasksWorkingCopyKeepsThePod(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	run := newLocalRunner(t)

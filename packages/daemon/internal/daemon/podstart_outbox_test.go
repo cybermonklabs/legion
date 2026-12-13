@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // podStopBound is how much real time a stop of a claim waiting at its pod's gate may take, from
@@ -224,12 +223,12 @@ func testerSuspendRow(t *testing.T, _ *podStopRig) record.OutboxRow {
 		Generation: 1, Reason: "the tree was parked"}, time.Now())
 }
 
-// testerReleaseRow is the tester's role stop of the idle release of the pod, marked with its rows
-// as the idle tick marks it (idleReleaseRows): the tester's role stop is its boundary.
+// testerReleaseRow is the tester's role stop of a historical idle release of the pod, whose
+// boundary it is.
 func testerReleaseRow(t *testing.T, r *podStopRig) record.OutboxRow {
 	t.Helper()
 	marked, err := r.st.ReleaseIdleIssue(context.Background(), "legion", pauseIssue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{{Role: claim.RoleTester}}}, time.Now())
+		return historicalIdleReleaseRows(view, []store.ReleasedClaim{{Role: claim.RoleTester}}, time.Now())
 	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("mark the release of %s = %t, %v", pauseIssue, marked, err)

@@ -3,38 +3,26 @@ package daemon
 import (
 	"context"
 	"maps"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// An open issue's claims are stopped by nothing but the exceptions
-// TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates, and an issue whose pod is still
-// working takes none of them. This drives the durable workflow and outbox through phase changes,
-// an awaiting-person hand-back and answer, two child re-entries, boot/tick reconciliation, and a
-// pass of the idle tick with release on: no suspend, no issue-suspend, no step stop and no idle
-// release may appear at any layer. The release (INFRA-945) and the owner's stop of a task are the
-// two exceptions that act on an issue still in the workflow, so they are the ones this case has to
-// keep out, and each is told from every other stop by its own kind and op: an `issue_release` row
-// and `supervise` rows whose op is `release`, and a `supervise` row whose op is `step_stop`,
-// against the `issue_suspend` row and the `suspend` op of a stop that ends a claim's phase.
+// Ordinary workflow progress never stops an open issue's claims. Explicit task stops and lifecycle
+// close remain separate operations.
 func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -235,32 +223,6 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	}
 	assertOpen("boot, tick, and outbox drain")
 
-	// The idle release is the one exception that acts on an issue still in the workflow, so a
-	// pass of the tick with release on has to leave this tree as it found it: every pod here took
-	// a turn a moment ago, so none of them is idle. The inputs the rule reads outside the issue
-	// record are all given to it — the Envoy listener reporting itself ready, the pods on the
-	// configured image, and every claim on the daemon's plugin contract having reported what it
-	// is doing since its last turn — so what keeps these pods is the rule itself, not an input it
-	// could not read.
-	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
-		t.Fatalf("seed the listener's report: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `update claims set plugin_contract = $1, activity_at = now(),
-		activity_background = false, activity_kinds = '', activity_next_reminder_at = null`, api.DaemonAPIVersion()); err != nil {
-		t.Fatalf("report what the pods are doing: %v", err)
-	}
-	idle := &workflowRuntime{pool: pool, projectID: "legion", log: quietLogger(), idleStore: trees,
-		idleRuntime: &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}, idlePeriod: time.Minute}
-	if !idle.listenerLive(ctx) {
-		t.Fatal("the listener's report is not live, so the tick below would decide no pod at all")
-	}
-	pods, podsErr := trees.IdlePods(ctx, "legion")
-	if podsErr != nil || len(pods) == 0 {
-		t.Fatalf("the pods the tick decides = %v, %v; want this tree's live claims", pods, podsErr)
-	}
-	idle.releaseIdlePods(ctx)
-	assertOpen("a pass of the idle tick over working pods")
 }
 
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates every stop an open issue's claims
@@ -387,32 +349,4 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 		})
 	}
 
-	// The idle release, the other exception that acts on an issue still in the workflow: its pod has
-	// had no turn in progress and no turn due for the idle period, so every live claim of it is
-	// suspended with the source `released` and its session kept. It writes neither the `suspend`
-	// op of a stop that ends a phase nor the `issue_close` of an issue that left the workflow,
-	// but its own: one `release` supervise row per live role, then the `issue_release` teardown.
-	t.Run("idle release", func(t *testing.T) {
-		ctx := context.Background()
-		rig := newIdleRig(t)
-		if record.OutOfWorkflow(rig.issue.Status) {
-			t.Fatalf("the rig's issue is %q, want one still in the workflow", rig.issue.Status)
-		}
-
-		queued := rig.queuedBy(t, func() { rig.w.releaseIdlePods(ctx) })
-		if want := []string{"issue_bundle", "supervise:release", "issue_release"}; !slices.Equal(queued, want) {
-			t.Fatalf("queued rows = %v, want the workspace check, the role stop and the teardown and nothing else", queued)
-		}
-		rig.drain(t)
-		if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByReleased {
-			t.Fatalf("the released claim = %s by %s, want suspended by released", got.State, got.SuspendedBy)
-		}
-		var status string
-		if err := rig.pool.QueryRow(ctx, `select status from issues where key = $1`, rig.issue.Key).Scan(&status); err != nil {
-			t.Fatalf("read the released issue: %v", err)
-		}
-		if record.OutOfWorkflow(status) {
-			t.Fatalf("the released issue is %q, want the release to have left it in the workflow", status)
-		}
-	})
 }

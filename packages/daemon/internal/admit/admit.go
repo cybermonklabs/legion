@@ -4390,7 +4390,7 @@ func slottedIssues(slots []record.Slot) map[string]struct{} {
 // reads the records again.
 //
 // The mark is what says a member waits for its tree's first run: a suspended member is no sign of
-// it, since an idle release, a tester between production-check looks and an operator's suspension
+// it, since a release, a tester between production-check looks and an operator's suspension
 // leave the same state, and only the re-admission knows which trees it left mid-phase.
 //
 // heldKeys is the promotion's own hold (promoteHolds): a root the Dispatch consumer's pending
@@ -5128,7 +5128,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), held.issue.Phase, c.State) {
 			continue
 		}
-		// A claim whose pod the idle rule released has no skip of its own, and the entry rule
+		// A claim whose pod a release took has no skip of its own, and the entry rule
 		// above is why: while the entry it was given is the entry its row names, the rule
 		// answers false and the release stands — its turn ended and its process was stopped,
 		// which is the release working rather than a worker that lost its task, and the wake
@@ -5143,7 +5143,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		// suspended that worker, and each such suspension holds against
 		// every rule of the daemon's until a resume lifts it (supervise's RuleHolds, which no
 		// start the daemon queues gets past). A claim the daemon itself suspended is repaired,
-		// which is what the idle rule's release and the daemon's own suspend both leave behind.
+		// which is what a release and the daemon's own suspend both leave behind.
 		if c := run.Claim; c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
 			continue
 		}

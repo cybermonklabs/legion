@@ -193,17 +193,15 @@ first phase, so a child it files stops the child's phase in this way.
 
 ## Phase workers
 
-The daemon starts each phase's worker itself, one phase at a time, and runs only the phases of the
-steps the issue's [plan](#the-plan-of-an-issue) names, in the order the plan names them; the table
-below lists them in the order of the default steps. A role keeps
-its session between its assignments, and also after its issue leaves the workflow, so its next task reaches
-the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
-daemon releases an issue's pod once no role of it has a turn in progress or a turn due for ten
-minutes and no working copy or bookmark of its workspace holds a commit that origin does not hold,
-nor the working copy a change, and the next wake for one of its roles — a
-task, a notice, a message to the role or to its session, or a CI settlement on a pull request's
-head — brings the pod back and resumes the same sessions where they stopped. A commit that no
-working copy and no bookmark reaches, such as a side head, is not kept.
+The daemon starts each phase's worker itself, one phase at a time, and runs only the phases of the steps the issue's [plan](#the-plan-of-an-issue) names, in that order.
+The table below lists them in the default order.
+A role keeps its session between assignments and after its issue leaves the workflow, so its next task reaches the same session.
+Under Kubernetes an admitted issue retains its pod while it remains in the workflow.
+Quiet periods, waits for a person or external work, and periods when all its claims have stopped do not release the pod, Sandbox or disk.
+Project pause still stops processes and keeps the pod; close, withdrawal, replacement and genuine runtime failure keep their existing effects.
+A retained pod takes a new image or non-breaking configuration through an existing replacement route, such as the controller's `replace_pod` update round, not eventual idle deletion.
+Retention does not make its disk permanent: only pushed commits, the session database and work recorded outside an ephemeral pod survive its replacement.
+The daemon saves and restores no workspace.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |

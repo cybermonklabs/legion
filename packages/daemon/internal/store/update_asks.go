@@ -24,7 +24,7 @@ import (
 // A row is read by the claim it is for, resolved once, as the outbox delivers it
 // (record.ClaimOrOwn, which this package cannot import: record's own tests import it): the claim
 // it names (record.UpdateAsk.Claim), else the own claim of the role the row was queued for, built
-// as the idle rule builds a row's (heldMessageForNoClaimThisPodAnswers), under the project the
+// as lifecycle cleanup builds a row's (heldMessageForNoClaimThisPodAnswers), under the project the
 // issue's key names. The claim's role now is not read: a claim that took another role since its
 // ask was queued is still the claim that row is delivered to. Two claims of one issue can hold one
 // role (record.WorkerClaim: a numbered agent `<role>-<n>` of it beside the role's own claim) — and

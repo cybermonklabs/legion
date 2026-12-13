@@ -37,7 +37,7 @@ func TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	// Under the pod lock, before the store is asked: a re-admission moved the issue's run on,
 	// which is a close's business and not a release's.
 	rig.rt.beforeAuthorize = func() {
@@ -108,7 +108,7 @@ func TestATeardownThatFailsAfterItsPodIsGoneFinishesOnItsNextAttempt(t *testing.
 			ctx := context.Background()
 			refused := false
 			rig.runner.trees = clearRefusedOnce{outboxTrees: rig.st, refused: &refused}
-			rig.w.releaseIdlePod(ctx, rig.issue.Key)
+			seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 			holdTeardownBack(t, rig)
 			rig.drain(t)
 			if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {
@@ -258,7 +258,7 @@ var teardownInterleavings = []struct {
 func (r *idleRig) heldTeardown(t *testing.T) record.OutboxRow {
 	t.Helper()
 	ctx := context.Background()
-	r.w.releaseIdlePod(ctx, r.issue.Key)
+	seedHistoricalIdleRelease(t, r.w, r.issue.Key)
 	holdTeardownBack(t, r)
 	r.drain(t)
 	if got := r.machine.Claim(); !got.Released() || !r.marked(t) {
@@ -532,7 +532,7 @@ func TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords(t *tes
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	rig.runner.backstop = time.Hour
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	// The workspace check runs first, alone: the release's stop and its teardown wait.
 	if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now() + interval '1 hour' where issue = $1
 		and (kind = 'issue_release' or (kind = 'supervise' and payload->>'op' = 'release'))`, rig.issue.Key); err != nil {
@@ -596,12 +596,13 @@ func TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords(t *tes
 }
 
 // R3 of dispatch://INFRA-3589, through the daemon's teardown and the workflow's wake of a
-// listener's report. An earlier release took the pod and left the architect `released`, and a
-// wake of the architect came after it: its resume stands open, and the pod it waits for never came
-// back. The implementer has failed since, so no claim can use the pod, and the second release rule
-// takes it (workflow.UnownedPodRelease). That release suspends no role, so it closes no resume
-// (store.ReleaseIdleIssue); its launcher reads the disk first and finds it clean (R6 of
-// dispatch://INFRA-3271), and its teardown runs after. Every record of the release fails
+// listener's report. The architect is `released` with no release mark, record or give-up naming
+// it, so the give-up's own historical recovery does not select it (store's recoveryCandidates),
+// and a wake of the architect came after it: its resume stands open, and the pod it waits for
+// never came back. The implementer has failed since. The fixture seeds a historical all-claims-stopped
+// release, which suspends no role and closes no resume (store.ReleaseIdleIssue); its launcher
+// reads the disk first and finds it clean, and its teardown runs after. Every record of the
+// release fails
 // (refusePodReleaseRecords), an attempt a minute before the bound among them, and the attempt at
 // the bound gives up on the record (outbox.settleGivenUp): no pod release is recorded, and the
 // give-up is. Then a message is published to the architect's role topic, and the listener's report
@@ -618,11 +619,6 @@ func TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn(t *
 	ctx := context.Background()
 	rig.releasedArchitect(t)
 	architect := mustClaimToken(t, rig.issue.Key, claim.RoleArchitect)
-	earlier, _, err := rig.st.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: rig.issue.Key,
-		Generation: 1, Roles: []string{string(claim.RoleArchitect)}, At: time.Now().UTC().Add(-2 * time.Hour)})
-	if err != nil {
-		t.Fatalf("record the earlier release: %v", err)
-	}
 	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, architect, claim.RoleArchitect, pods.WakeRoleMessage,
 		time.Now().UTC().Add(-time.Hour), 0); err != nil || !taken {
 		t.Fatalf("take the architect's earlier wake = %t, %v; want it taken", taken, err)
@@ -633,7 +629,7 @@ func TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn(t *
 	}
 	rig.stoppedImplementer(t, false)
 
-	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
+	if got := rig.queuedBy(t, func() { seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
 		t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: no claim of the pod is live, and the release reads the disk it deletes (R6)", got)
 	}
 	if kind, role := rig.releaseMark(t); kind != "unowned" || role != "" {
@@ -647,9 +643,9 @@ func TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn(t *
 	if err := rig.pool.QueryRow(ctx, `select count(*) from pod_release_give_ups where issue = $1`, rig.issue.Key).Scan(&gaveUp); err != nil {
 		t.Fatalf("read the give-ups of the release: %v", err)
 	}
-	if releases := rig.records(t).Releases; rig.marked(t) || gaveUp != 1 || len(releases) != 1 || releases[0].ID != earlier {
-		t.Fatalf("after the attempt at the bound the mark stands = %t, the give-ups = %d and the releases = %+v; want the teardown given up once, with the earlier release %d alone recorded",
-			rig.marked(t), gaveUp, releases, earlier)
+	if releases := rig.records(t).Releases; rig.marked(t) || gaveUp != 1 || len(releases) != 0 {
+		t.Fatalf("after the attempt at the bound the mark stands = %t, the give-ups = %d and the releases = %+v; want the teardown given up once, with no release recorded",
+			rig.marked(t), gaveUp, releases)
 	}
 	if id, _, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, architect); err != nil || !open || id != stale {
 		t.Fatalf("the architect's open resume after the give-up = %d (open %t, %v); want the earlier wake's %d, which a release that suspends no role leaves open",
@@ -876,7 +872,7 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 	rig.rt.mu.Lock()
 	rig.rt.failsAfterAuthorize = 1
 	rig.rt.mu.Unlock()
-	rig.w.releaseUnownedPods(ctx)
+	seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 	// The launcher's check runs first, alone: the teardown waits, and the test runs its attempts.
 	holdTeardownBack(t, rig)
 	rig.drain(t)

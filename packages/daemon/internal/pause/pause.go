@@ -51,33 +51,19 @@ var ErrReasonRequired = errors.New("a pause needs a reason")
 // as well.
 const HeldRowReleasedMessage = "pause: a held row released"
 
-// Setting is a setting of legion.yaml under which a daemon cannot hold a pause, spelled as the
-// file spells it, with the path of its key as the config package's own errors name a key
-// (config's readIdleRelease).
+// Setting names a configuration prerequisite that prevents project pause.
 type Setting string
 
-// The three settings under which a daemon cannot hold a pause (decision 20).
 const (
-	// SettingTmux is the tmux runtime, which has no idle release.
-	SettingTmux Setting = "runtime: tmux"
-	// SettingIdleReleaseOff is the idle release turned off (config.IdleReleaseConfig.Releases).
-	SettingIdleReleaseOff Setting = "runtime.kubernetes.idle_release.idle_minutes: 0"
-	// SettingWakePacingOff is the wake pacing turned off (config.Config.WorkerWakesPerMinute).
+	SettingTmux          Setting = "runtime: tmux"
 	SettingWakePacingOff Setting = "worker_wakes_per_minute: 0"
 )
 
-// Unavailable is the setting under which cfg's daemon cannot hold a pause, and false when it can.
-// A pause stops a role as the idle release does and brings it back through the released role's
-// wake path and the release's backstop, which run only under runtime: kubernetes with
-// idle_minutes above 0, and the resume lets the held work out through the wake pacing, which
-// worker_wakes_per_minute: 0 turns off (dispatch://INFRA-3759/artifact/decisions-md). `legion
-// config check` names the same setting (decision 21).
+// A resumed project's held work needs Kubernetes launch gates and wake pacing.
 func Unavailable(cfg config.Config) (Setting, bool) {
 	switch {
 	case cfg.Runtime.Kubernetes == nil:
 		return SettingTmux, true
-	case !cfg.Runtime.Kubernetes.IdleRelease.Releases():
-		return SettingIdleReleaseOff, true
 	case cfg.WorkerWakesPerMinute == 0:
 		return SettingWakePacingOff, true
 	}
@@ -93,9 +79,7 @@ func (e *UnavailableError) Error() string {
 	why := "the resume lets the held work out through the wake pacing, which this setting turns off"
 	switch e.Setting {
 	case SettingTmux:
-		why = "a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes"
-	case SettingIdleReleaseOff:
-		why = "a pause stops and wakes roles through the idle release, which this setting turns off"
+		why = "a pause stops and wakes roles through the issue pods' suspension and backstop, which run only under runtime: kubernetes"
 	}
 	return fmt.Sprintf("this daemon cannot pause its project under %s: %s", e.Setting, why)
 }

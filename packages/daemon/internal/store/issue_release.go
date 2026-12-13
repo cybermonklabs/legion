@@ -304,8 +304,8 @@ func (m releaseMark) suspendsNoRole() bool { return m.kind == releaseKindUnowned
 //     (releaseMark.turn, claimWorkedSince): it started a turn since, a whole turn that began after
 //     the workspace check's read and ended before that role's stop being a turn the next state
 //     check would not see, which can have left work the read did not find; or it is live in a
-//     turn, starting, or of a launch not yet known — the states the idle rule refuses to release a
-//     pod in;
+//     turn, starting, or of a launch not yet known — the states in which a release never takes a
+//     pod;
 //   - a claim this release suspended that is no longer suspended as `released`: something
 //     resumed it or took its suspension over — an operator's resume, a close, a linger — which
 //     leaves no wake of its own to read. The claim is the one the mark names by its token: another
@@ -357,7 +357,7 @@ func claimWorkedSince(since string) string {
 }
 
 // claimInTurn is the one SQL condition, over a claims row, that its claim is live in a turn now,
-// starting, or of a launch not yet known: a state the idle rule releases no pod in (workflow's
+// starting, or of a launch not yet known: a state in which a release takes no pod (workflow's
 // idleStateReleasable over a live claim, IdleHoldInTurn). It reads the claim's state alone, so a
 // failed, retired or suspended claim whose last turn never recorded its end is in no turn. A
 // person's confirmation of a pod's release is refused while a claim of its issue that records a
@@ -416,8 +416,8 @@ func (s *Store) IssueReleaseStop(ctx context.Context, project, issue string, row
 		}
 		if !overtaken && row == mark.boundary {
 			// A start queued for news alone, and a start that waits because the pod was built
-			// before its role, are no work the pod was given (idleWaitingRow): the idle rule's
-			// Waiting leaves them out too.
+			// before its role, are no work the pod was given (idleWaitingRow): the lifecycle
+			// view's Waiting leaves them out too.
 			if err := tx.QueryRow(ctx, `select exists (
 				select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+` and (id < $3 or id > $4))`,
 				issue, idleWaitingKinds, mark.first, mark.last).Scan(&overtaken); err != nil {
@@ -628,8 +628,8 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		// One below them is a start that has come due since an earlier read: for an idle release,
 		// a worker start that waited for an admission slot its issue did not hold when the boundary
 		// read it, whose slot has come since, or one a transaction in flight at the mark committed
-		// after that read. The release of a pod no claim owns makes no boundary read (the daemon's
-		// releaseUnownedPods), so for it this is the one read of the starts on both sides of its
+		// after that read. The release of a pod no claim owned makes no boundary read, so for it
+		// this is the one read of the starts on both sides of its
 		// rows. The start rows read here are those that wait for a role of the pod, the one rule
 		// the idle hold and the boundary read too (idleWaitingRow), so neither a start queued for
 		// news alone nor a worker start that still waits for an admission slot its issue does not

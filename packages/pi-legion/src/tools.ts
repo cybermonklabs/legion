@@ -1226,8 +1226,8 @@ export function createLegionTool(deps: {
         "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
         "Where no reader can read the pod, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
         "The end of a later pause can also permit another round. " +
-        "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
-        "through the same read of it. " +
+        "The daemon releases no pod of an issue in the workflow because it is idle: an admitted issue keeps its pod " +
+        "until an update round replaces it, the issue leaves the workflow or its tree closes. " +
         "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
         "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
         "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +

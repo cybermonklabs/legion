@@ -147,7 +147,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   A child architect that fails `holdsRole` leaves those notices to the architect above it.
   Child status and close notices start at the parent (`record.NoticeStartsAtParent`).
   Catch-ups and owner-step notices stay with the issue's own architect (`noticeArchitect`).
-  Notices waiting for that architect across relaunch or idle release stay in order (`earlierNoticeFor`, `internal/daemon/notice_routing.go`).
+  Notices waiting for that architect across relaunch, project pause or recovery from an earlier automatic release stay in order (`earlierNoticeFor`, `internal/daemon/notice_routing.go`).
 
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names (`internal/workspace`, `internal/launcher`).
   The reviewer reads the commits recorded at its launch, `LEGION_REVIEW_HEAD` against `LEGION_REVIEW_BASE`, which the tmux daemon or the pod's role-init fetches into the shared clone's object store where it lacks them (`ensureReviewObjects`, `workspace.PreparePodReviewObjects`).
@@ -175,9 +175,12 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   The volume trimmer's `ms-playwright` exception keeps that install; `chromium --version` and the browser capability probe download nothing and do not prove the browser's libraries load.
   A final runtime-stage filesystem assertion rejects Chrome ELF payloads, archives, resources and downloaded caches after all setup and probes, before publication.
 
-- Idle release checks that no unpushed work remains, then ends every role process while keeping its session, phase and pending task (`internal/daemon/idle.go`).
-  It deletes the pod, disk and Sandbox unless the microVM configuration keeps the volume; durable work therefore belongs in pushed commits or Dispatch, not on an unkept pod's disk.
-  The next wake for a released role resumes its claim and brings its pod back (`internal/supervise`, `Claim.Released`).
+- An issue's lifecycle decides whether its pod exists: while the issue stays in the workflow, quiet time removes no pod, Sandbox or disk, even when every claim of the issue is failed, retired or suspended.
+  A project pause stops role processes and keeps their pods; a close, a withdrawal, a tree's cleanup, an update round's replacement and a failure outside the pod still end pods (`internal/runtime/sandbox/issue_suspend.go`, `internal/daemon/podupdate.go`).
+  The pause, the backstop, the workspace checks and the cleanup of a left issue's pod run on every Kubernetes issue-pod runtime, whatever `runtime.kubernetes.idle_release` says; `idle_minutes` loads with a warning and changes nothing (`internal/daemon/workflow.go`, `internal/config`).
+  The controller's `replace_pod` applies image and pod-template changes to a retained pod through an update round; breaking drift, a raised contract floor or a waiting start can open a round without that request (`internal/api/pod_update_request.go`, `internal/runtime/drift.go`).
+  A boot recovers claims that an earlier daemon's automatic release suspended, once that release's committed teardown has finished, through the ordinary durable start of each such claim; it starts no claim a pause or a hold keeps, and revives no closed or superseded generation.
+  A replacement keeps only what was pushed or recorded outside the pod, since an issue pod's disk goes with the pod unless the microVM configuration keeps the volume.
 
 - `OMP_SESSION_SQL_DSN_FILE` names the live Oh My Pi SQL sessions database shared by the pods, not a database for tests or migrations (`internal/ompsessions`).
 
@@ -214,7 +217,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - A parked tree has no architect to hear a person's decision, so the daemon sends each one to the controller as `parked-decision` (`internal/daemon/parked_decision.go`).
 
 - Role-lane delivery failures are liveness information for the daemon, not a worker's recovery task.
-  Its outbox keeps and retries a notice when the listener reports `no_holder`, `holder_lapsed` or `delivery_failed`; the supervisor resumes a released claim on its next wake (`internal/daemon/notice_exceptions.go`, `internal/supervise`).
+  Its outbox keeps and retries a notice when the listener reports `no_holder`, `holder_lapsed` or `delivery_failed`; the supervisor resumes an eligible released claim on its next wake, and historical recovery needs no incoming notice (`internal/daemon/notice_exceptions.go`, `internal/supervise`).
 
 ## Component notes
 

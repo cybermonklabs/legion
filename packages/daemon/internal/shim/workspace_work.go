@@ -11,7 +11,7 @@ import (
 // shares holds work that no branch or tag on origin holds (workspace.ReadWork, which counts
 // workspace.WorkRevset less the issue's merged heads the daemon names). A pod update round that
 // replaces the pod without waiting for every role reads it to name what goes with the pod, and the
-// idle release reads it to take the pod only when it holds no work. The shim runs the jj of the
+// left pod's close reads it to take the pod only when it holds no work. The shim runs the jj of the
 // workspace it already works in; where no role process runs, the pod's launcher makes the same read
 // (internal/launcher's readWorkspace).
 

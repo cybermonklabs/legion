@@ -51,17 +51,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rig's idle release (`runtime.kubernetes.idle_release`) and its pacing. The idle period is
-// the one the checks advance the clock past; the backstop is longer than any test advances its
-// clock, so the only backstop that comes due is one a test arms itself (k1's F). The tick is how
-// often the daemon's idle and wake passes run on the wall clock, each reading the test clock.
+// The rig's backstop (`runtime.kubernetes.idle_release.backstop_minutes`) and its pacing. The
+// quiet period is how long the checks leave the rig's pods quiet, longer than the left pod close's
+// grace (leftPodQuietGrace), so every rule the daemon has about quiet time has come due by then; the
+// backstop is longer than any test advances its clock, so the only backstop that comes due is one a
+// test arms itself (k1's F). The tick is how often the daemon's wake pass runs on the wall clock,
+// reading the test clock.
 //
 // The outbox sweep is how often the daemon's outbox sweeps its lanes on the wall clock
 // (overrides.outboxSweep): the checks let a lease they put on a row lapse, or make a held row due,
 // behind the daemon, and the row runs at the next sweep, which at the daemon's own outboxLease is
 // up to 30 s of each such check; a second keeps a check to its own work.
 const (
-	pauseRigIdleMinutes     = 10
+	pauseRigQuietPeriod     = leftPodQuietGrace + time.Minute
 	pauseRigBackstopMinutes = 120
 	pauseRigTick            = 100 * time.Millisecond
 	pauseRigPodUpdateGrace  = 15 * time.Minute
@@ -201,8 +203,6 @@ func (r *pauseRuntime) holdPod(issue string) {
 	defer r.mu.Unlock()
 	r.sandboxes[issue] = true
 }
-
-func (r *pauseRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	r.mu.Lock()
@@ -412,7 +412,7 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
+		IdleRelease:     config.IdleReleaseConfig{BackstopMinutes: pauseRigBackstopMinutes},
 	}}
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 8, 1
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -460,7 +460,7 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 	// reverse of their order) and the tail carries the shutdown's lines too.
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("the daemon's log, its last lines but the idle passes':\n%s", r.tail(80))
+			t.Logf("the daemon's log, its last lines:\n%s", r.tail(80))
 		}
 	})
 	return r
@@ -567,9 +567,7 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 	r.rt.holdPod(root.Key)
 }
 
-// reportListener stamps the Envoy listener's `listener_ready` report at the test clock's now, as
-// the listener publishes one every five minutes, so the idle release's gate (listenerLive) reads
-// a live listener however far a test moves the clock.
+// A moved test clock must not leave the fixture's listener report in the past.
 func (r *pauseDaemonRig) reportListener() {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
@@ -603,14 +601,10 @@ func (r *pauseDaemonRig) restart() {
 	r.boot()
 }
 
-// tail is the last n lines of the daemon's log but the idle and wake passes' own, which a tick
-// writes every pauseRigTick.
+// tail is the last n lines of the daemon's log.
 func (r *pauseDaemonRig) tail(n int) string {
 	var lines []string
 	for line := range strings.Lines(r.logs.String()) {
-		if strings.Contains(line, `"msg":"idle release:`) || strings.Contains(line, `"msg":"unowned release:`) {
-			continue
-		}
 		lines = append(lines, strings.TrimRight(line, "\n"))
 	}
 	if len(lines) > n {
@@ -731,39 +725,15 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 }
 
 // advance moves the test clock on by d, the listener reporting all the while, and waits until the
-// daemon's idle and wake passes have each run twice at the new moment.
+// daemon's wake pass has run twice at the new moment. The clock runs the lifecycle pass's timer as
+// it moves (waveClock.advanceTo). The wake pass runs on a wall ticker of pauseRigTick and writes
+// nothing when nothing is due, so three of its periods are slept for two of its passes to read the
+// clock's new moment.
 func (r *pauseDaemonRig) advance(d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
 	r.reportListener()
-	r.awaitPasses()
-}
-
-// awaitPasses waits until the daemon's idle pass has run twice wholly after the call, at the
-// clock's new moment. A pass writes one line for each pod it keeps (releaseIdlePod,
-// releaseUnownedPod) and one for the unowned pass as a whole (releaseUnownedPods), so each such
-// line comes once a pass: the first of one after the call may belong to a pass that read the
-// clock before it moved, and its second and third to passes that began after it. The wake tick
-// runs beside the idle tick on a ticker of its own and writes nothing when nothing is due, so two
-// more of the tick's periods are slept for it to have read the clock's new moment too.
-func (r *pauseDaemonRig) awaitPasses() {
-	r.t.Helper()
-	since := r.mark()
-	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
-		seen := map[string]int{}
-		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
-			"unowned release: decided every pod of the project no claim owns"} {
-			for _, line := range r.linesAfter(since, msg) {
-				key := msg + " " + fmt.Sprint(line["issue"])
-				seen[key]++
-				if seen[key] == 3 {
-					return true
-				}
-			}
-		}
-		return false
-	})
-	time.Sleep(2 * pauseRigTick)
+	time.Sleep(3 * pauseRigTick)
 }
 
 // awaitFullSweep waits until one whole pass of the daemon's sweep has run since the call

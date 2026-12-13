@@ -926,9 +926,9 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 
 // After a resume where no role of the pod is live, the hold stays standing even when the pause
 // owes a launch only to roles the pod may lack: EndLivePausePodHold ends a hold only for a live
-// role so a later release or round still reads every head of the disk. Instead, all three store
-// readers (PausePodHoldsSince, PausePodHoldOf and readIdleView) name the roles that still need the
-// pod from the latest pause's end (RolesOnly, RolesOnlySince, PauseRolesOnly) whenever nothing
+// role so a later round still reads every head of the disk. The two hold readers
+// (PausePodHoldsSince and PausePodHoldOf) name the roles that still need the pod from the latest
+// pause's end (RolesOnly, RolesOnlySince) whenever nothing
 // else needs it: no standing pause, no held outbox row and no claim that records a process.
 func TestTheResumeKeepsAPodHoldAndNamesTheRolesThatStillNeedIt(t *testing.T) {
 	t.Parallel()
@@ -978,15 +978,14 @@ func TestTheResumeKeepsAPodHoldAndNamesTheRolesThatStillNeedIt(t *testing.T) {
 		} else if len(roles) > 0 {
 			wantRolesSince = since
 		}
-		if !h.UnusedSince.Equal(wantUnusedSince) || !of.UnusedSince.Equal(wantUnusedSince) || view.PauseUnused != unused || !view.PauseHeld {
-			t.Errorf("%s: unused = (since=%s, of=%s, view=%t, held=%t), want unused=%t since=%s",
-				when, h.UnusedSince, of.UnusedSince, view.PauseUnused, view.PauseHeld, unused, wantUnusedSince)
+		if !h.UnusedSince.Equal(wantUnusedSince) || !of.UnusedSince.Equal(wantUnusedSince) || !view.PauseHeld {
+			t.Errorf("%s: unused = (since=%s, of=%s, held=%t), want unused=%t since=%s",
+				when, h.UnusedSince, of.UnusedSince, view.PauseHeld, unused, wantUnusedSince)
 		}
 		if !slices.Equal(h.RolesOnly, roles) || !h.RolesOnlySince.Equal(wantRolesSince) ||
-			!slices.Equal(of.RolesOnly, roles) || !of.RolesOnlySince.Equal(wantRolesSince) ||
-			!slices.Equal(view.PauseRolesOnly, roles) {
-			t.Errorf("%s: rolesOnly = (since=%v@%s, of=%v@%s, view=%v), want %v@%s",
-				when, h.RolesOnly, h.RolesOnlySince, of.RolesOnly, of.RolesOnlySince, view.PauseRolesOnly, roles, wantRolesSince)
+			!slices.Equal(of.RolesOnly, roles) || !of.RolesOnlySince.Equal(wantRolesSince) {
+			t.Errorf("%s: rolesOnly = (since=%v@%s, of=%v@%s), want %v@%s",
+				when, h.RolesOnly, h.RolesOnlySince, of.RolesOnly, of.RolesOnlySince, roles, wantRolesSince)
 		}
 	}
 

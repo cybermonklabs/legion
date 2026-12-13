@@ -31,6 +31,7 @@ go_library(
         "project_lock.go",
         "release_cancel.go",
         "release_records.go",
+        "release_recovery.go",
         "role_holders.go",
         "state_events.go",
         "store.go",

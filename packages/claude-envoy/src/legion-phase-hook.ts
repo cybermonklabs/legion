@@ -489,12 +489,12 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     readOwed: deps.readOwed,
     // A timer whose check decided not to remind has cleared the wake. This host otherwise reports
     // only at `Stop`, and no turn starts whose `Stop` would carry the change, so the report goes
-    // now: a reported wake that is due and past holds the pod from its idle release. It goes on a
-    // fresh launch too, before any `Stop`: the launch cleared the daemon's stored report, and a
-    // first turn that ended in `StopFailure` sent none, so without this one the idle release would
-    // hold the pod as unreported (`IdleHoldUnreported`) until a turn that may never come. Its
-    // background work is the launch's reading (`readingOf`). No handler waits for this report, so
-    // it goes under the bound for a report between turns.
+    // now. It goes on a fresh launch too, before any `Stop`: the launch cleared the daemon's stored
+    // report, and a first turn that ended in `StopFailure` sent none, so without this one the close
+    // of a left issue's pod would hold the pod as unreported (`IdleHoldUnreported`), and a pod
+    // update round would wait on it, until a turn that may never come. Its background work is the
+    // launch's reading (`readingOf`). No handler waits for this report, so it goes under the bound
+    // for a report between turns.
     wakeChanged: () => {
       const claim = deps.claim()
       if (claim === undefined) return
@@ -700,7 +700,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // idle.go`) until the next `Stop`, which a finishing task starts itself, and past
           // `worker_background_hours` the daemon tells the architect. A refused turn that ran no
           // tool started no task: its report repeats what the last turn end left running, and
-          // when that was nothing, as on a fresh launch, it lets the idle release take the pod.
+          // when that was nothing, as on a fresh launch, it holds no pod.
           retainBackgroundReading(claim)
           await reminder.settle({ kind: "refused", message: event.lastAssistantMessage ?? "" })
           return {}

@@ -450,9 +450,8 @@ Under the tmux runtime a running pane holds the new directory within a minute, a
 next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and a pod projects the directories
 of its creation, an issue pod only those that both role Apps' bundles hold.
-So once both role Apps are installed on the account, each live issue pod keeps running without
-that directory: an owner the pod lacks is drift that drains, which opens no update round, and the
-issue's next pod, made after the pod's idle release, projects the new directory.
+Once both role Apps are installed on the account, an existing issue pod keeps running without the new directory because a missing owner is drift that drains and opens no update round.
+Have the controller call `replace_pod` to project the new owner's directory in a replacement; quiet time will not replace the retained pod.
 The controller's pod runs the review App alone and no round covers it: after the review App's
 install it is replaced at its next launch.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
@@ -580,18 +579,17 @@ Dispatch read them, delete the files, then install every App from
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
-- **A namespace and a storage class.** Each issue pod's disk (`issue_volume`, 50Gi by default,
-  raised from 20Gi with the shared scratch) comes from `storage_class`, which is required. That
-  disk is the pod's own: Kubernetes creates its claim with the pod, names it `<pod>-issue`, and
-  deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
-  and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
-  conversation, which the session database holds. The daemon releases an idle pod only when a read
-  of its workspace finds no unpushed work, and saves and restores nothing. The daemon-launched
-  controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
-  A microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
-  exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
-  goes when the issue leaves the workflow or when the daemon resets it after a failed init
-  container (`docs/kubernetes.md` in the repository, "A kept volume on a microVM pod").
+- **A namespace and a storage class.**
+  Each issue pod's disk (`issue_volume`, 50Gi by default) comes from the required `storage_class`.
+  Kubernetes creates its claim with the pod as `<pod>-issue` and deletes it when that pod goes.
+  An admitted issue keeps that pod through quiet periods, waits for people or external work, and periods when all its claims are failed, retired or suspended.
+  Pause still stops role processes without deleting the pod, while close, withdrawal, explicit replacement and genuine runtime failure keep their own process and pod lifecycles.
+  Only pushed work, each agent's conversation in the session database and work recorded outside an ephemeral pod survive replacement.
+  The daemon saves and restores no workspace.
+  The daemon-launched controller's Sandbox owns its own volume, which outlives its pods.
+  A microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` also has a Sandbox-owned volume, but cleanup, reset or a disk-shape change can still delete it (`docs/kubernetes.md`, "A kept volume on a microVM pod").
+  The obsolete `runtime.kubernetes.idle_release.idle_minutes` remains loadable, warns and has no effect, including at `0`.
+  `backstop_minutes` still configures the retained backstop, independently of the ignored idle value.
 - **Pod Security.** Pods run under the `restricted` profile: user 1000, no privilege escalation, all
   capabilities dropped, the `RuntimeDefault` seccomp profile, and no automounted API token.
 - **A ServiceAccount for the agents' pods**, named in `runtime.kubernetes.pod.service_account`
@@ -831,14 +829,10 @@ What each part is for:
   names one, the mode in force and the instant; the launch then follows that record and not the
   mode, so moving a mode to `off`
   gives every new unit no arm and takes nothing from a unit already running.
-  Under `runtime: kubernetes` each overlay must be a file one of the operator's pod mounts
-  carries. A mount added for it opens no update round and replaces no issue pod: a role's
-  overlays are drift that drains.
-  Until each issue pod's idle release, a role started in a kept pod is told only the arm's files
-  that pod holds, and a unit whose pod lacks some of them runs outside the arm, which the launch's
-  one warning names in `notCarried`; the issue's next pod mounts the files
-  ([Running Legion on Kubernetes](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md),
-  "Operator configuration").
+  Under `runtime: kubernetes` each overlay must be a file one of the operator's pod mounts carries.
+  A new mount opens no update round because role overlays are drift that drains.
+  A role started in a retained pod receives only arm files the pod holds, and a unit missing any runs outside the arm, named by the launch warning's `notCarried`.
+  Have the controller call `replace_pod` to apply the configured files to an existing issue pod ([Running Legion on Kubernetes](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#pod-retention)).
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
 - **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
@@ -942,14 +936,11 @@ What each part is for:
       to: <new-owner>/<name>
   ```
 
-  Both names are compared without case, wherever the daemon compares a repository name. The
-  daemon also writes each pair's `to` over its `from` in its stored records, once: at boot, for
-  every issue that has no live pod then (under tmux, no workspace under the old name), and when an
-  issue's pod ends, for that issue. Under `runtime.kubernetes.sandbox.microvm.keep_volume: true`,
-  an idle release keeps the issue's Sandbox and its volume for the issue's next pod. That pod
-  mounts the volume, and the workspace on it is under the old name. So such an issue keeps its old
-  name until no kept volume is left. The pass at the issue's close, or a later boot, writes it then.
-  Until it does, the pass's `left` count can stay above 0.
+  The names are compared without case wherever the daemon compares repositories.
+  At boot the daemon writes each pair's `to` over its `from` for issues with no live pod, and it tries again when an issue's pod ends.
+  A kept microVM volume can still contain the workspace under the old name after a pod replacement.
+  Such an issue keeps its old name until no kept volume remains, when the close's pass or a later boot can write the rename.
+  Until then the pass's `left` count can remain above 0.
   The daemon writes a pair only once GitHub shows the transfer, both role Apps installed on the
   `to` and neither on the `from`, and writes the `to` as GitHub spells it;
   until then it leaves the pair's records as they are and logs one `rename pass: left …` line, so a
@@ -1362,17 +1353,14 @@ What each part is for:
   that role's start. Under tmux boot and `legion config check` refuse a file the host does not have,
   and boot refuses one Oh My Pi cannot parse. The capability report's `model-fallback` row reads
   only the overlays every role names, so a deployment that turns fallback on for some roles alone
-  records `capabilities.decided.model-fallback`. Only loading is per role: every role of a pod, and every pane
-  under tmux, can read every role's overlay file, so never put a secret in one. Adding the mount
-  to a running deployment replaces no issue pod: that drift drains, so no update round opens, and
-  until an issue pod's idle release its roles are told the entries the pod was made with that it
-  holds, and run without the new file; the issue's next pod mounts it. The controller's pod, which
-  no round covers, is still replaced for a moved mount of a file its own `role_config_files`
-  names: at the restart a running controller is reported stale at the boot's re-adoption and
-  relaunched at once, uncharged, so its running turn is lost and it resumes its session in a new
-  pod, and a controller pod with no role running is replaced at the first launch into it. So add a
-  file for the controller when it is not mid-turn; no issue role loses a turn to it. The
-  repository's `docs/kubernetes.md` ("Operator configuration") shows the overlay and its mount.
+  records `capabilities.decided.model-fallback`.
+  Only loading is per role: every role of a pod, and every pane under tmux, can read every role's overlay file, so never put a secret in one.
+  Adding an overlay mount is drift that drains and replaces no live issue pod.
+  Its roles keep the entries and files the retained pod was made with until replacement.
+  Have the controller call `replace_pod` to apply the new mount to an existing issue pod.
+  The controller's own pod retains its moved-address rule: a changed mount of one of its `role_config_files` causes an uncharged relaunch at restart if running, or replacement at its next launch otherwise.
+  That relaunch loses a running controller turn, so change its files when it is not mid-turn.
+  The repository's `docs/kubernetes.md`, "Operator configuration", shows the overlay and mount.
 - **`worker_stall_backstop_hours`** (optional) is the daemon's own backstop under a worker whose
   turn has stopped: how long after a role's last recorded step the daemon ends the turn that step
   belongs to, so the task that turn was serving goes back to waiting and the session comes back
@@ -1639,13 +1627,11 @@ Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's 
 `overlay.yml` moves one Legion role alone. To give one Legion role a model of its own (the reviewer
 on another model family than the implementer, say), name under that role in `role_config_files` an
 overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the
-operator's overlays, so its `default` outranks theirs for that role alone. Under Kubernetes the file
-must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays
-are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles
-keep running in it on the overlays it holds, and the role stays on its old model until the pod's
-idle release, when the issue's next pod mounts the file; the controller's pod alone is replaced for
-it, at the restart where the controller runs and otherwise at its next launch (the
-`role_config_files` item above, and `docs/kubernetes.md`, "Rolling it out").
+operator's overlays, so its `default` outranks theirs for that role alone.
+Under Kubernetes the file must be in an operator mount.
+A pod built before that mount keeps its old overlays because that drift drains; it opens no round and no launch replaces it for that drift.
+Have the controller call `replace_pod` to mount the new file in a replacement issue pod.
+The controller's own pod retains its moved-address replacement at restart if running, or its next launch otherwise (`role_config_files` above, and `docs/kubernetes.md`, "Rolling it out").
 A role whose settings name no model runs on the `default` line.
 A role whose `roles.<name>.model` or whose plan's role block names a `model` runs on that model, in
 place of the `default` line.
@@ -1854,19 +1840,17 @@ Closing the terminal leaves the project without one, and the daemon logs
    which raises `pass` and no pair, or where the issue was already in flight at the upgrade. A move
    at a head that only conflicts with its base raises its pair as any other. A hook of `hooks:`
    counts from the first move back after the upgrade.
-4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
-   pod keeps the image it started with until it is replaced. A new image opens no update round and
-   replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps
-   it. The issue's next pod, made after the pod's idle release or after an update round opened for
-   another reason replaced it, runs the new image, and each agent comes back on it in its own
-   session. A release whose daemon can no longer serve an older pod raises the floor, and the round
-   that the floor opens replaces each pod below it (`docs/kubernetes.md` in the repository,
-   "Pinning a release that drops what a running pod still uses"). At a release that moves the
-   daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
-   knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
-   and that relaunch replaces the controller's pod when the pod runs another image. `legion config
-   check` prints the gap that leaves it relaunching none. To install the release's plugins in a
-   long-running agent, suspend and resume its claim:
+4. **Running agents carry on.**
+   The restarted daemon re-adopts running pods and their sessions.
+   A new image alone opens no update round and replaces no issue pod, however long the retained pod stays quiet.
+   To apply the configured image or another non-breaking pod change now, have the controller call `replace_pod` for each issue.
+   Its update round asks roles to push, waits under the existing limits and holds, and replaces only over a clean workspace read.
+   A contract floor raised above an older pod still requires its update round without that request (`docs/kubernetes.md`, "Contract discipline").
+   Genuine failure and other retained replacement paths still recover eligible sessions.
+   Retention does not preserve an ephemeral disk across those replacements, so have agents push work first.
+   On a daemon API contract change, the daemon refreshes its own controller where it knows a plugin pair to install; that relaunch replaces a controller pod on another image.
+   `legion config check` reports when no plugin pair is known.
+   To install the release's plugins in a long-running Oh My Pi agent, suspend and resume its claim:
 
    ```sh
    legion claims list    --config legion.yaml --operator-token-file operator-token
@@ -1887,9 +1871,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    issue's pod where that pod is still there, with the workspace as the issue's roles left it. Let
    the agent push before you suspend it.
 
-   **An operator's suspension holds until the operator resumes the agent.** The daemon keeps every
-   role of an open issue live and idle between phases and while the root waits on a person, until
-   an idle release of the issue's pod suspends them.
+   **An operator's suspension holds until the operator resumes the agent.**
+   Quiet time no longer suspends an issue's roles or removes its pod, including while the root waits for a person.
    A child that left the workflow and is set back to `todo` gets its own architect and the agent
    of its first step back, on their kept sessions, at its next first phase start, and each other
    role at the start of its phase.
@@ -1900,23 +1883,16 @@ Closing the terminal leaves the project without one, and the daemon logs
    Project pauses, task stops, root agent exits, the controller's suspension, boot session-name
    conflicts and `fresh_session` also suspend claims.
    A phase start gives its task to that live claim.
-   The daemon also suspends each live claim of an issue pod it releases as idle, and the next wake
-   for that role resumes it.
-   At boot the daemon resumes by rule a suspended worker that still owns its issue's phase and
-   that the daemon suspended (`daemon` or `exit`), never one whose idle pod it released, which
-   its role's next wake resumes, and never an agent the operator or the project's controller
-   suspended: a start for an agent either of them holds waits instead, until a resume lifts the
-   hold.
+   At upgrade, eligible claims an earlier automatic release suspended recover without another wake or readmission.
+   Recovery includes root architects and non-phase claims, preserves their sessions and pending input, and respects current lifecycle, generation, pause and explicit holds.
+   Ordinary boot resume still brings back a suspended current-phase worker the daemon stopped (`daemon` or `exit`).
+   Neither path lifts an operator's or controller's hold; starts wait until an authorized resume lifts it.
    The operator's resume lifts either, and the controller's only its own.
    A notice for a root's architect that the operator or the controller suspended waits until a
    resume lifts that suspension.
-   A notice for a child whose own architect is suspended, whoever suspended it, goes to the
-   architect above that child, unless the daemon only released that architect's idle pod, which
-   the notice wakes.
-   A drain therefore ends with the operator resuming every agent they suspended, one
-   `legion claims resume` each; `legion claims list --json` names each one's `suspendedBy`
-   (`operator`, `controller`, `daemon`, `exit`, `released` for one whose idle pod the daemon
-   released, or `unknown` for one suspended before this release).
+   A notice for a child whose own architect is suspended, whoever suspended it, goes to the architect above that child, unless that architect is suspended `released`, by a project pause or an earlier automatic release, which the notice wakes.
+   A drain therefore ends with the operator resuming each agent they suspended, one `legion claims resume` per claim.
+   The operator's `legion claims list --json` identifies `suspendedBy` as `operator`, `controller`, `daemon`, `exit`, `released` for a pause or historical automatic release, or `unknown` for an older unrecorded source.
    A daemon suspension of a claim whose issue left the workflow waits for its current turn to
    finish, with no stop timeout: a child parked in Dispatch (`backlog` or `icebox`) stops its
    worker only once the worker's current turn ends, and a lingering tree's claims stay suspended

@@ -6,97 +6,61 @@ import (
 	"time"
 )
 
-// A Kubernetes deployment that says nothing about idle release gets it anyway, on the daemon's
-// own periods: every deployment on a cluster that charges for a pod's requests pays for an idle
-// pod, so release is the default rather than a key an operator must find.
-func TestIdleReleaseIsOnByDefaultForEveryKubernetesDeployment(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
+func TestLegacyIdleMinutesWarnAndLeaveBackstopUnchanged(t *testing.T) {
+	baseline, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
 	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
+		t.Fatalf("LoadForValidation without idle_minutes: %v", err)
 	}
-	got := cfg.Runtime.Kubernetes.IdleRelease
-	if got != (IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 60}) {
-		t.Fatalf("idle_release = %#v, want the 10 and 60 defaults", got)
+	if len(baseline.Warnings) != 0 {
+		t.Fatalf("Warnings without idle_minutes = %v, want none", baseline.Warnings)
 	}
-	if got != DefaultIdleRelease() {
-		t.Fatalf("idle_release = %#v, want DefaultIdleRelease() %#v", got, DefaultIdleRelease())
-	}
-	if !got.Releases() || got.Idle() != 10*time.Minute || got.Backstop() != time.Hour {
-		t.Fatalf("idle_release = %#v, want release on at 10m with an hour's backstop", got)
+	for _, value := range []string{"25", "0", "-1", "35792", "153722867280912930", "[10]", "null"} {
+		t.Run(value, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    idle_release: {idle_minutes: "+value+"}\n"), noEnv)
+			if err != nil {
+				t.Fatalf("LoadForValidation with obsolete idle_minutes: %v", err)
+			}
+			if len(cfg.Warnings) != 1 || !strings.HasPrefix(cfg.Warnings[0], "setting runtime.kubernetes.idle_release.idle_minutes changes nothing: ") {
+				t.Fatalf("Warnings = %v, want one warn-and-ignore line naming idle_minutes", cfg.Warnings)
+			}
+			if got := cfg.Runtime.Kubernetes.IdleRelease; got != baseline.Runtime.Kubernetes.IdleRelease {
+				t.Fatalf("obsolete idle_minutes changes the executable configuration: got %+v, want %+v", got, baseline.Runtime.Kubernetes.IdleRelease)
+			}
+		})
 	}
 }
 
-// Each member settles on its own: the file's where it sets one, the default for the other.
-func TestIdleReleaseSettlesEachMemberTheFileLeavesOut(t *testing.T) {
+func TestBackstopMinutesRemainIndependentOfLegacyIdleMinutes(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		block string
-		want  IdleReleaseConfig
+		name, block string
+		want        time.Duration
 	}{
-		{"idle alone", "    idle_release: {idle_minutes: 25}\n", IdleReleaseConfig{IdleMinutes: 25, BackstopMinutes: 60}},
-		{"backstop alone", "    idle_release: {backstop_minutes: 180}\n", IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 180}},
-		{"both", "    idle_release: {idle_minutes: 30, backstop_minutes: 30}\n", IdleReleaseConfig{IdleMinutes: 30, BackstopMinutes: 30}},
+		{"default", "", time.Hour},
+		{"configured", "    idle_release: {backstop_minutes: 180}\n", 3 * time.Hour},
+		{"below former idle default", "    idle_release: {backstop_minutes: 5}\n", 5 * time.Minute},
+		{"below ignored idle value", "    idle_release: {idle_minutes: 30, backstop_minutes: 5}\n", 5 * time.Minute},
+		{"positive ignored idle", "    idle_release: {idle_minutes: 25, backstop_minutes: 120}\n", 2 * time.Hour},
+		{"zero ignored idle", "    idle_release: {idle_minutes: 0, backstop_minutes: 120}\n", 2 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.block), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
-			if got := cfg.Runtime.Kubernetes.IdleRelease; got != tc.want {
-				t.Fatalf("idle_release = %#v, want %#v", got, tc.want)
+			if got := cfg.Runtime.Kubernetes.IdleRelease.Backstop(); got != tc.want {
+				t.Fatalf("Backstop() = %s, want %s", got, tc.want)
 			}
 		})
 	}
 }
 
-// `idle_minutes: 0` turns release off, and is the one zero the block accepts: the deployment's
-// pods then live from an issue's first role start to its close.
-func TestIdleMinutesZeroTurnsReleaseOff(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    idle_release: {idle_minutes: 0}\n"), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	got := cfg.Runtime.Kubernetes.IdleRelease
-	if got.Releases() || got.Idle() != 0 {
-		t.Fatalf("idle_release = %#v, want release off", got)
-	}
-	if got.BackstopMinutes != 60 {
-		t.Fatalf("backstop_minutes = %d, want the default kept", got.BackstopMinutes)
-	}
-}
-
-// What the loader refuses, each refusal naming the key an operator has to edit, so
-// `legion config check` exits 1 saying where to look.
 func TestIdleReleaseRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, block, want string
 	}{
 		{
-			"backstop below idle", "    idle_release: {idle_minutes: 30, backstop_minutes: 29}\n",
-			"runtime.kubernetes.idle_release.backstop_minutes (29) is below runtime.kubernetes.idle_release.idle_minutes (30)",
-		},
-		{
-			"backstop below the default idle", "    idle_release: {backstop_minutes: 5}\n",
-			"runtime.kubernetes.idle_release.backstop_minutes (5) is below runtime.kubernetes.idle_release.idle_minutes (10)",
-		},
-		{
-			"a negative idle period", "    idle_release: {idle_minutes: -1}\n",
-			"runtime.kubernetes.idle_release.idle_minutes must be a positive number of minutes, or 0 to release no pod",
-		},
-		{
 			"a zero backstop", "    idle_release: {backstop_minutes: 0}\n",
 			"runtime.kubernetes.idle_release.backstop_minutes must be a positive integer",
-		},
-		// Both minute counts carry the timer bound, as every duration key of the file does.
-		// Unbounded, 153722867280912930 minutes is a negative time.Duration
-		// (IdleReleaseConfig.Idle), which every pod has already been idle for.
-		{
-			"an idle period past the timer bound", "    idle_release: {idle_minutes: 35792}\n",
-			"runtime.kubernetes.idle_release.idle_minutes must be at most 35791",
-		},
-		{
-			"an idle period that would wrap a duration", "    idle_release: {idle_minutes: 153722867280912930}\n",
-			"runtime.kubernetes.idle_release.idle_minutes must be at most 35791",
 		},
 		{
 			"a backstop past the timer bound", "    idle_release: {backstop_minutes: 35792}\n",

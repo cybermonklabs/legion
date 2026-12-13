@@ -299,8 +299,8 @@ func pluginsLine(cfg config.Config) string {
 // such line. Then one line per deployment capability the file alone leaves open, in the words
 // boot logs it with
 // (capabilities.Deployment.OpenFromConfiguration): a report, so the exit stays 0.
-// Then, when the file sets what turns the project's pause off (pause.Unavailable: runtime: tmux,
-// an idle release of 0 minutes, or a wake pacing of 0), one line `pause unavailable: <setting>`,
+// Then, when the file sets what turns the project's pause off (pause.Unavailable: runtime: tmux
+// or a wake pacing of 0), one line `pause unavailable: <setting>`,
 // and the exit stays 0: such a daemon answers every pause PAUSE_UNAVAILABLE naming that setting,
 // and this is where an operator reads it before a pause is needed (decision 21 of
 // dispatch://INFRA-3759). It is a line rather than a capability row, which every controller tick

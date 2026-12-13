@@ -60,8 +60,6 @@ func ownerFamilies() []ownerFamily {
 		{name: "refresher backfill", match: "update issues set repo =", retried: true, open: backfillLaterOwner, unknown: backfillLaterUnknown},
 		{name: "rename write", match: renameDeleteMatch, retried: true, open: renameWriteOwner, unknown: renameWriteUnknown},
 		{name: "boot holds", match: "insert into claim_sessions", retried: true, open: bootHoldsOwner},
-		{name: "idle release", match: "insert into issue_releases", retried: true, open: idleReleaseOwner},
-		{name: "unowned release", match: "insert into issue_releases", retried: true, open: unownedReleaseOwner, unknown: unownedReleaseUnknown},
 		{name: "release cancel", match: "delete from issue_releases", open: releaseCancelOwner, unknown: releaseCancelUnknown},
 		{name: "left pod close", match: "insert into outbox", open: leftPodCloseOwner, unknown: leftPodCloseUnknown},
 		{name: "news settle", match: newsSettleMatch, retried: true, open: newsSettleOwner, unknown: newsSettleUnknown},
@@ -264,65 +262,6 @@ func bootHoldsOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// idleReleaseOwner is the idle pass's release of the rig's quiet pod.
-func idleReleaseOwner(t *testing.T) *ownerRig {
-	rig := newIdleRig(t)
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.w.idleStore = faulted
-	logs, log := watchedLog()
-	rig.w.log = log
-	wakes := recordLaneWakes(rig.w, rig.issue.Key)
-	return &ownerRig{
-		fault: fault,
-		run: func(*testing.T) error {
-			before := count(logs, "idle release: could not decide an issue's pod")
-			rig.w.releaseIdlePod(context.Background(), rig.issue.Key)
-			if count(logs, "idle release: could not decide an issue's pod") > before {
-				return errors.New("the idle pass could not decide the pod")
-			}
-			return nil
-		},
-		changed: func(t *testing.T) bool { return rig.marked(t) },
-		work: func(*testing.T) map[string]int {
-			return map[string]int{
-				"release journal lines": count(logs, "idle release: releasing an issue's pod,"),
-				"lifecycle lane wakes":  wakes(),
-			}
-		},
-	}
-}
-
-// unownedReleaseOwner is the pass over pods no claim owns, releasing the rig's pod, whose one
-// claim failed.
-func unownedReleaseOwner(t *testing.T) *ownerRig {
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.w.idleStore = faulted
-	logs, log := debugLog()
-	rig.w.log = log
-	wakes := recordLaneWakes(rig.w, rig.issue.Key)
-	return &ownerRig{
-		fault: fault,
-		run: func(*testing.T) error {
-			before := count(logs, "unowned release: could not decide an issue's pod")
-			rig.w.releaseUnownedPods(context.Background())
-			if count(logs, "unowned release: could not decide an issue's pod") > before {
-				return errors.New("the unowned pass could not decide the pod")
-			}
-			return nil
-		},
-		changed: func(t *testing.T) bool { return rig.marked(t) },
-		work: func(*testing.T) map[string]int {
-			return map[string]int{
-				"release journal lines":                    count(logs, "unowned release: releasing an issue's pod"),
-				"lifecycle lane wakes":                     wakes(),
-				"pass summaries with decided=1 released=1": count(logs, "decided=1 released=1"),
-			}
-		},
-	}
-}
-
 // cancelRig is an idle rig whose outbox has its store and pool swapped together to faulted, and its
 // log read by the test (faultedRig). newCancelRig builds it over a marked release whose pod is given
 // work after its mark, so the release's workspace check cancels it (outbox.cancelRelease,
@@ -336,7 +275,7 @@ type cancelRig struct {
 
 func newCancelRig(t *testing.T) *cancelRig {
 	rig := newIdleRig(t)
-	rig.w.releaseIdlePod(context.Background(), rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	if !rig.marked(t) {
 		t.Fatal("the idle pass marked no release")
 	}
@@ -396,42 +335,6 @@ func releaseCancelOwner(t *testing.T) *ownerRig {
 		work: func(t *testing.T) map[string]int {
 			return map[string]int{"cancel journal lines": count(rig.logs, cancelLine), "hold records": rig.holdRows(t)}
 		},
-	}
-}
-
-// An unowned pass whose release's outcome the store cannot say counts no release: its summary
-// says released=0 and no line or wake is made yet. Once the store answers, the release's line and
-// wake follow, and the pass's one summary stands as written.
-func unownedReleaseUnknown(t *testing.T) {
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.w.idleStore = faulted
-	logs, log := debugLog()
-	rig.w.log = log
-	wakes := recordLaneWakes(rig.w, rig.issue.Key)
-	fired := fault.Cut("insert into issue_releases", testdb.CutAfterCommitRefusing)
-	rig.w.releaseUnownedPods(context.Background())
-	testdb.Met(t, fired)
-	if !strings.Contains(logs.String(), store.ErrCommitOutcomeUnknown.Error()) {
-		t.Errorf("the pass's log names no unknown outcome: %q", logs.String())
-	}
-	if got := count(logs, "decided=1 released=0"); got != 1 {
-		t.Errorf("pass summaries with released=0 = %d, want 1: the pass counts only a release its transaction answered", got)
-	}
-	if got, woken := count(logs, "unowned release: releasing an issue's pod"), wakes(); got != 0 || woken != 0 {
-		t.Fatalf("before the store answers: release lines = %d, wakes = %d; want none", got, woken)
-	}
-	fault.Refuse(false)
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the release's line and wake once the store says it committed", func() bool {
-			return count(logs, "unowned release: releasing an issue's pod") == 1 && wakes() == 1
-		})
-	if got := count(logs, "unowned release: decided every pod of the project no claim owns"); got != 1 {
-		t.Errorf("pass summaries = %d, want the one the pass wrote", got)
-	}
-	if got := count(logs, "decided=1 released=1"); got != 0 {
-		t.Errorf("summaries with released=1 = %d, want none: no line changes what the pass counted", got)
 	}
 }
 
@@ -623,10 +526,8 @@ func TestALateCancelHookLeavesANewerHoldStreak(t *testing.T) {
 // answer.
 func TestAWakeWhoseTakeOutcomeIsUnknownIsResumedByItsRetry(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRig(t)
+	rig := newReleasedWithoutProvenanceRig(t)
 	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	rig.drain(t)
 	if got := rig.machine.Claim(); !got.Released() {
 		t.Fatalf("the claim after the release = %s by %s, want it released", got.State, got.SuspendedBy)
 	}
@@ -663,91 +564,6 @@ func TestAWakeWhoseTakeOutcomeIsUnknownIsResumedByItsRetry(t *testing.T) {
 	}
 	if resumed := len(rig.rt.CallsOf("Resume")) - before; resumed != 1 {
 		t.Errorf("resumes the retry handled = %d, want 1", resumed)
-	}
-}
-
-// seedStoppedIssue seeds a second issue beside the rig's, whose one claim, an implementer, failed
-// half an hour ago: a pod no claim owns, as the rig's own after stoppedImplementer.
-func seedStoppedIssue(t *testing.T, rig *idleRig, key string) {
-	t.Helper()
-	ctx := context.Background()
-	issue := rig.issue
-	issue.Key, issue.Tree = key, key
-	putOutboxIssue(t, rig.pool, rig.issues, issue)
-	token := mustClaimToken(t, key, claim.RoleImplementer)
-	if err := rig.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
-		Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl", PluginContract: rig.machine.Claim().PluginContract}); err != nil {
-		t.Fatalf("seed the failed implementer of %s: %v", key, err)
-	}
-	if _, err := rig.pool.Exec(ctx, `update claims set launch_failures = $2, updated_at = now() - interval '30 minutes' where token = $1`,
-		string(token), stoppedImplementerFailures); err != nil {
-		t.Fatalf("backdate the failed implementer of %s: %v", key, err)
-	}
-}
-
-// An unowned pass counts only the releases its own transactions answered: a release whose
-// outcome was unknown is not counted, even when the watcher runs its hook while the pass is still
-// running. The pass is held open before its second issue while the store answers the first.
-func TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
-	seedStoppedIssue(t, rig, "LEGION-209")
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.w.idleStore = faulted
-	logs, log := debugLog()
-	rig.w.log = log
-	gate := make(chan struct{})
-	reached := make(chan string, 4)
-	rig.rt.mu.Lock()
-	rig.rt.sandboxGate = map[string]chan struct{}{"LEGION-209": gate}
-	rig.rt.sandboxReached = reached
-	rig.rt.mu.Unlock()
-
-	fired := fault.Cut("insert into issue_releases", testdb.CutAfterCommitRefusing)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		rig.w.releaseUnownedPods(context.Background())
-	}()
-	testdb.Met(t, fired)
-	bound := time.After(testwait.Bounded(t, 30*time.Second, time.Second))
-	for waiting := true; waiting; {
-		select {
-		case issue := <-reached:
-			waiting = issue != "LEGION-209"
-		case <-bound:
-			close(gate)
-			t.Fatal("the pass never reached LEGION-209")
-		}
-	}
-	fault.Refuse(false)
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"LEGION-208's release line while the pass is live", func() bool {
-			return strings.Contains(logs.String(), `msg="unowned release: releasing an issue's pod, which no claim of it can use" issue=LEGION-208`)
-		})
-	close(gate)
-	select {
-	case <-done:
-	case <-time.After(testwait.Bounded(t, 30*time.Second, time.Second)):
-		t.Fatal("the pass did not return once its gate opened")
-	}
-	if got := count(logs, "unowned release: decided every pod of the project no claim owns"); got != 1 {
-		t.Errorf("pass summaries = %d, want 1", got)
-	}
-	if got := count(logs, "decided=2 released=1"); got != 1 {
-		t.Errorf("summaries with decided=2 released=1 = %d, want 1: the pass counts only the release its transaction answered; log=%q", got, logs.String())
-	}
-	if got := count(logs, "unowned release: releasing an issue's pod"); got != 2 {
-		t.Errorf("release lines = %d, want one per issue", got)
-	}
-	var marks int
-	if err := rig.pool.QueryRow(context.Background(), `select count(*) from issue_releases where kind = 'unowned'`).Scan(&marks); err != nil {
-		t.Fatalf("count the marks: %v", err)
-	}
-	if marks != 2 {
-		t.Errorf("unowned marks = %d, want 2", marks)
 	}
 }
 

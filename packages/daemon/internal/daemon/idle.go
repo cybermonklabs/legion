@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -21,25 +19,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// idleTickInterval is how often the daemon decides every pod of its project. The shortest idle
-// period an operator would set is minutes, and one read per issue is three small queries, so a
-// minute is often enough to release a pod within a tick of its period passing and rare enough to
-// cost nothing.
-const idleTickInterval = time.Minute
+// lifecycleTickInterval is how often the daemon's lifecycle pass decides the pods of children that
+// left the workflow under a running tree (tickLifecycle). A minute closes such a pod within a pass
+// of its grace passing and costs one candidate read a minute when nothing is left to close.
+const lifecycleTickInterval = time.Minute
 
-// issuePods is what the daemon asks a runtime that runs a pod per issue about an issue's pod,
-// which is everything about it the daemon's own Postgres does not hold: which image the pod runs,
-// or that the runtime could not read it (sandbox.Runtime.IssuePodImage), whether the runtime
-// still holds the issue's Sandbox and under what name (sandbox.Runtime.IssueSandbox), which pod
-// that Sandbox holds, or that the runtime cannot say (runtime.IssuePodReader), and whether the
-// runtime keeps the issue's volume for its next pod (runtime.IssueVolumeReader). It is the one
-// test of whether a runtime runs a pod per issue, so every rule that asks it gives one answer: the
-// idle pass and its release (attachIdleRelease, outbox.issueSandboxName), whether an issue holds
-// its workspace (workspaceHeldBy) and the rename pass's live-pod rules (bootKeep, podEndKeep).
-// The Kubernetes runtime implements it; a runtime that runs no pods implements none of it, and the
-// daemon then releases nothing, which is also what `runtime: tmux` wants.
+// leftPodQuietGrace is how long every claim of a left child's pod must have been quiet before the
+// lifecycle pass reads its workspace and closes it (workflow.LeftPodClose). It is the ten minutes
+// the close waited before, so a resumed child keeps the same time to push its work.
+const leftPodQuietGrace = 10 * time.Minute
+
+// issuePods is the one test of whether a runtime runs a pod per issue, so lifecycle cleanup,
+// historical teardown, workspace holds and rename rules agree. A runtime with no issue pods has no
+// lifecycle cleanup or Sandbox teardown to perform.
 type issuePods interface {
-	IssuePodImage(issue string) runtime.PodImage
 	IssueSandbox(issue string) (name string, present bool)
 	runtime.IssuePodReader
 	runtime.IssueVolumeReader
@@ -73,46 +66,9 @@ func podLacksAllRoles(rt any, issue string, roles []claim.Role) bool {
 	return true
 }
 
-// issuePodRepository is the repository the pod of issue was built from, read through the claims
-// of the issue the daemon supervises (podRepository), for the idle rule's repository hold
-// (podRepositoryDrifted).
-//
-// It is the pod's own fact and not the record's: a pod clones one repository into the issue's
-// workspace at its creation and holds the gh directories and the token of that repository's
-// owner for its whole life, so this is the repository every role in it works, and the
-// repository every byte of unpushed work on its disk is of, until the pod is replaced.
-//
-// The claims are read as their machines last published them (supervise.Machine.View), never
-// waiting on a decision in flight, exactly as the capability report reads them
-// (supervision.deployment).
-//
-// It answers "" with no error where nothing can say: a daemon with no supervisor or no runtime,
-// an issue no claim of which records a process, and the tmux runtime, whose panes share no pod
-// and which answers "" itself. Each of those is an unknown rather than a statement, which is
-// the rule every reader of a pod's repository already follows (repositoryDrift).
-func issuePodRepository(ctx context.Context, sup *supervisor, issue string) (string, error) {
-	if sup == nil || sup.deps.Runtime == nil {
-		return "", nil
-	}
-	return podRepository(ctx, sup.deps.Runtime, func(yield func(supervise.Claim) bool) {
-		for _, m := range sup.supervised() {
-			if c := m.View().Claim; c.Issue == issue && !yield(c) {
-				return
-			}
-		}
-	})
-}
-
-// podRepository is the repository the pod claims run in was built from, as that pod itself
-// names it (runtime.Runtime.PodRepository), asked through the claim of claims that records a
-// process and has the lowest token. One claim answers for the whole issue: every role of an
-// issue runs in that one pod and works the one workspace its fetch cloned. The claim is chosen
-// by its token and not by the order claims arrive in, so the readers that hand it every claim of
-// the issue ask the pod through the same claim whichever list they hold: the idle rule reads the
-// claims the daemon supervises (issuePodRepository), and the update-round sweep reads the claims
-// the store answered (supervision.groupDrift). That is what lets the release and the replacement
-// agree on which pods are on a repository the issue has left (podRepositoryDrifted). It answers
-// "" with no error where no claim records a process.
+// podRepository asks through the lowest-token claim with a process, so every reader of an issue's
+// claims asks the same pod regardless of claim order. It answers "" with no error where no claim
+// records a process.
 func podRepository(ctx context.Context, rt runtime.Runtime, claims iter.Seq[supervise.Claim]) (string, error) {
 	var pod supervise.Claim
 	found := false
@@ -131,444 +87,41 @@ func podRepository(ctx context.Context, rt runtime.Runtime, claims iter.Seq[supe
 	return repository, nil
 }
 
-// podRepositoryDrifted is whether the issue's pod was built from a repository the issue's
-// record no longer holds, which is the idle rule's repository hold (workflow.IdleHoldRepository)
-// and the one input of it the daemon's Postgres does not hold on its own. It is the update-round
-// sweep's reading of the same pair, through the same claim (podRepository) and the sweep's own
-// comparison (repositoryDrift), so the release and the replacement never disagree about which
-// pods are on a repository the issue has left: the sweep opens a round over exactly the pods
-// this holds.
-//
-// Anything that leaves either name unread answers false — a runtime that cannot be asked, a pod
-// that names no repository, a deployment with no workflow, a record that cannot be read — since
-// an unknown is never a statement that something drifted, and a hold on one would keep a pod
-// that nothing is going to replace.
-func (s *supervision) podRepositoryDrifted(ctx context.Context, issue string) bool {
-	pod, err := issuePodRepository(ctx, s.supervisor, issue)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("idle release: read the repository this issue's pod was built from", "issue", issue, "error", err)
-		}
-		return false
-	}
-	_, reason, _ := s.repositoryDrift(ctx, issue, pod)
-	return reason != ""
-}
-
-// tickIdle decides every pod of the project on the daemon's own period (idleTickInterval),
-// under both release rules: the release of a pod no claim owns, whose every claim is failed,
-// retired or suspended (releaseUnownedPods), and the idle release, which takes a pod whose live
-// roles have had no turn in progress and no turn due for the idle period (releaseIdlePods). The
-// pod of a child that left the workflow while its tree runs on is closed by the same two passes,
-// with no live claim by the first (closeLeftPods) and with one by the second
-// (workflow.LeftPodClose). It returns at once — running no ticker at all — when release is off:
-// `idle_minutes: 0`, or a runtime that is not Kubernetes, which has no pod to release and no image
-// to compare. Both rules are off with it, since one period and one tick carry the two.
-func (w *workflowRuntime) tickIdle(ctx context.Context) {
-	if w.idlePeriod <= 0 || w.idleStore == nil || w.idleRuntime == nil {
+// tickLifecycle runs the lifecycle pass (closeLeftPods) every lifecycleTickInterval until ctx
+// ends, on the runtime's lifecycle clock where one is set (workflowRuntime.lifecycleClock) and on
+// the wall clock otherwise, so a test crosses the interval without sleeping. A runtime with no
+// issue pods or no store has nothing to close.
+func (w *workflowRuntime) tickLifecycle(ctx context.Context) {
+	if w.idleStore == nil || w.idleRuntime == nil {
 		return
 	}
-	interval := w.idleTick
-	if interval <= 0 {
-		interval = idleTickInterval
+	clock := w.lifecycleClock
+	if clock == nil {
+		clock = supervise.RealClock{}
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	ticks := make(chan struct{}, 1)
 	for {
+		timer := clock.AfterFunc(lifecycleTickInterval, func() { ticks <- struct{}{} })
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			// The release of a pod no claim owns runs first, and outside the gate the idle
-			// release reads (workflowRuntime.listenerLive). That gate exists because an idle
-			// release suspends live claims, and such a claim comes back for a role or an agent
-			// message only while the Envoy listener reports those messages. This release
-			// suspends no claim and leaves none waiting for a message, and the two starts that
-			// build its pod again — an operator's retry and a start the daemon queues — read no
-			// listener, so nothing of that reasoning reaches it.
-			w.releaseUnownedPods(ctx)
-			w.releaseIdlePods(ctx)
+		case <-ticks:
+			w.closeLeftPods(ctx)
 		}
 	}
-}
-
-// releaseIdlePods decides each pod of the project in turn. One issue's failure is logged and the
-// rest are decided: a release is a saving and never a correctness step, and a start that waits on
-// it, a start whose pod was built before its role, is served by the update round too.
-func (w *workflowRuntime) releaseIdlePods(ctx context.Context) {
-	if !w.listenerLive(ctx) {
-		return
-	}
-	issues, err := w.idleStore.IdlePods(ctx, w.projectID)
-	if err != nil {
-		w.log.Warn("idle release: could not list the project's pods", "error", err)
-		return
-	}
-	for _, issue := range issues {
-		if ctx.Err() != nil {
-			return
-		}
-		w.releaseIdlePod(ctx, issue)
-	}
-}
-
-// releaseIdlePod decides one issue's pod and, when the rule releases it, writes the release's
-// rows and its mark in one transaction with the view they rest on (store.ReleaseIdleIssue). The
-// pod's image and the repository it was built from are read before that transaction, from the
-// runtime's own store of pods, because they are the inputs the daemon's Postgres does not hold.
-// The repository, and the record it is read against, are read only for a pod whose image the
-// runtime read: the rule holds a pod whose image it could not read before it reads the repository
-// (workflow.IdleRelease), so a read there would decide nothing. A pod on another image is read
-// like a pod on the configured one, since its image holds nothing. A deployment that wired no
-// repository reader — a test that builds the runtime by hand — reads no drift, as a pod whose
-// repository cannot be read does.
-//
-// A pod the rule kept that was quiet for the whole idle period is recorded as a hold
-// (recordIdleHold): that is a pod release would have taken and something else stopped, which is
-// what tells a deployment whether release is working. A pod whose last release the workspace
-// check declined is such a pod (workflow.IdleHoldUnpushedWork, IdleHoldWorkspaceUnread): the
-// rule reads the decline from the view, so this pass marks no release, writes no row and asks no
-// shim for it until a role of the issue starts a turn or a process again. The release itself is
-// recorded where it completes (outbox.releaseIssue, through recordPodRelease).
-// A pod whose issue the workflow has taken out may be closed here instead (workflow.LeftPodClose,
-// closedLeftPod).
-func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
-	now := w.clockNow().UTC()
-	image := w.idleRuntime.IssuePodImage(issue)
-	repositoryDrifted := image != runtime.PodImageUnread && w.idleRepositoryDrifted != nil && w.idleRepositoryDrifted(ctx, issue)
-	var decision workflow.IdleDecision
-	var quiet, holding bool
-	podUID := w.runningPod(issue)
-	// The release's line and the wake of its lane are hooks of the mark's commit, so a mark whose
-	// reply is lost and that the store says committed still says so and still wakes its lane, and
-	// so are a left pod's close's (closedLeftPod). The kept pod's record stays after the release:
-	// it is a write of its own. The release decides on a read-only snapshot first and takes the
-	// fact lock only where that decision writes rows (store.ReleaseIdleIssue), so decide can run
-	// twice: it sets every value it reports on each call, and the values after the call are those
-	// of the decision that counts.
-	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.PodUID = podUID
-		decision = workflow.IdleRelease(view, now, w.idlePeriod, image, repositoryDrifted)
-		since, found := view.QuietSince()
-		quiet = found && now.Sub(since) >= w.idlePeriod
-		holding = view.Holding
-		switch {
-		case decision.Close:
-			return leftPodCloseRows(view, decision, now)
-		case !decision.Release:
-			return store.IdleReleaseMark{}, nil
-		}
-		return idleReleaseRows(view, decision, now)
-	}, func(ctx context.Context) error {
-		if decision.Close {
-			return w.closedLeftPod(ctx, issue, decision, holding)
-		}
-		roles := len(decision.Claims)
-		store.OnCommit(ctx, func() {
-			w.log.Info("idle release: releasing an issue's pod, which has had no turn in progress and no turn due for the idle period",
-				"issue", issue, "idle", w.idlePeriod.String(), "roles", roles)
-			w.wakeOutbox(issue, record.OutboxKindSupervise)
-		})
-		return nil
-	})
-	if err != nil {
-		w.log.Warn("idle release: could not decide an issue's pod", "issue", issue, "error", err)
-		return
-	}
-	if !marked {
-		detail := strings.Join(decision.HoldKinds, ",")
-		w.log.Debug("idle release: the pod is kept", "issue", issue, "hold", decision.Hold.String(), "detail", detail)
-		w.recordKeptPod(ctx, issue, decision.Hold, detail, quiet, holding, now)
-	}
-}
-
-// releaseUnownedPods decides each pod of the project that no claim of its issue can use: an
-// issue whose every claim is failed, retired or suspended holds a pod no role can take a turn
-// in, and the pod's reservation with it (2 CPU and 8 GiB at the defaults), and this is the pass
-// that releases it. One issue's failure is logged and the rest are decided, as the idle pass has
-// it: a release is a saving and never a correctness step. A start whose pod was built before its
-// role waits on this release, and the next pass decides that pod again.
-//
-// It writes one line saying what the whole pass did — how many issues it decided, how many it
-// released and how many it held under each reason — whenever it decided at least one. That line
-// is what tells a reader of the daemon's log that this rule ran on a day it released nothing,
-// which a release line alone cannot say, and it is what a production check of this rule reads.
-// Nothing takes a released issue back out of the candidate answer, since this release changes
-// no claim: an issue whose pod it took stands there until a start makes a claim of it live or
-// the issue closes, and every later pass reads it again and holds it as unowned_sandbox_gone.
-// So a deployment holding released issues pays one line a minute, reading released=0 and those
-// holds, and that is what is wanted: the line is the one per-pass record that this rule ran on
-// a day it released nothing, which is what its production check reads. Only a pass with no
-// candidate at all writes nothing.
-func (w *workflowRuntime) releaseUnownedPods(ctx context.Context) {
-	// The pods of children that left the workflow under a running tree are pods no claim owns
-	// too, and none of them is in the candidate answer below, which holds only issues still in
-	// the workflow: closeLeftPods decides them, before this rule's own.
-	w.closeLeftPods(ctx)
-	// The project is spelled two ways here, and the two are not the same string. The issue
-	// records the candidate answer reads carry the Dispatch project key (w.dispatchProject,
-	// "LEGION"), while the claims it reads beside them, the release's transaction, the hold
-	// records and pod_holds are all keyed on the claim token's spelling (w.projectID,
-	// "legion"), which is what IdlePods and ReleaseIdleIssue read. Store.UnownedPods takes both
-	// and says in its own doc comment which is which: the two arguments are not interchangeable
-	// and either one in the other's place answers no issue at all.
-	issues, err := w.idleStore.UnownedPods(ctx, w.dispatchProject, w.projectID, record.OutOfWorkflowStatuses)
-	if err != nil {
-		w.log.Warn("unowned release: could not list the project's pods no claim owns", "error", err)
-		return
-	}
-	decided, released := 0, 0
-	held := map[string]int{}
-	for _, issue := range issues {
-		if ctx.Err() != nil {
-			return
-		}
-		decided++
-		hold, marked := w.releaseUnownedPod(ctx, issue)
-		switch {
-		case marked:
-			released++
-		case hold != workflow.IdleHoldNone:
-			// A pod whose decision could not be read at all answers IdleHoldNone and no mark,
-			// and is counted under neither: its own warning has already named it.
-			held[hold.String()]++
-		}
-	}
-	if decided == 0 {
-		return
-	}
-	holds := make([]string, 0, len(held))
-	for reason, count := range held {
-		holds = append(holds, fmt.Sprintf("%s=%d", reason, count))
-	}
-	slices.Sort(holds)
-	w.log.Info("unowned release: decided every pod of the project no claim owns",
-		"decided", decided, "released", released, "held", strings.Join(holds, ","))
-}
-
-// releaseUnownedPod decides one issue's pod under the rule for a pod no claim owns
-// (workflow.UnownedPodRelease) and, when the rule releases it, writes the release's one row and
-// its mark in one transaction with the view they rest on (store.ReleaseIdleIssue). It answers
-// the hold that kept the pod and whether a release was marked, which is what the pass counts.
-//
-// The issue's Sandbox is read before that transaction, from the runtime's own store of pods,
-// exactly as the idle pass reads the pod's image before its own, and a Sandbox the runtime no
-// longer holds ends the pass here. That order is this rule's own economy, not a nicety: this
-// release changes no claim, so an issue it has released keeps every claim stopped and stands in
-// the candidate answer for ever. Deciding it inside a transaction would cost one
-// store.ReleaseIdleIssue a minute for ever. On one deployment, 33 of the project's issues stood in
-// that state.
-//
-// Such a pass still ends an open hold streak of the pod, and reads whether there is one first
-// (store.OpenPodHold): a pod with no streak is left alone, since an update that matches no row
-// costs a write transaction all the same.
-//
-// The Sandbox is read again under the transaction's lock, beside the kept volume, and only of a
-// pod the rule would release or hold for a read that failed. A release of this pod that was still
-// running at the first read can have finished before the transaction read the view: its teardown
-// has deleted the Sandbox and cleared its mark, so the view no longer reads the pod as releasing
-// (pods.IdleView.Releasing), and this release changes no claim, so nothing in the view says the
-// pod is gone. The runtime answers a Sandbox it deleted absent at once
-// (sandbox.Runtime.IssueSandbox), so the read under the lock sees that teardown's delete, and the
-// rule holds the pod as unowned_sandbox_gone rather than marking a second release of it.
-//
-// A pod the rule kept that was quiet for the whole idle period is recorded as a hold
-// (recordIdleHold), as the idle pass records its own: that is a pod release would have taken and
-// something else stopped. Five of this rule's eleven holds are such a hold, and recordableHold is
-// what says which. The release itself is recorded where it completes (outbox.releaseIssue).
-func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (workflow.IdleHold, bool) {
-	now := w.clockNow().UTC()
-	if _, present := w.idleRuntime.IssueSandbox(issue); !present {
-		w.log.Debug("unowned release: the pod is kept", "issue", issue,
-			"hold", workflow.IdleHoldUnownedSandboxGone.String())
-		holding, err := w.idleStore.OpenPodHold(ctx, w.projectID, issue)
-		if err != nil {
-			w.log.Warn("unowned release: could not read whether a hold streak of the pod is running",
-				"issue", issue, "error", err)
-		}
-		// There is no view here and so no quiet period to read, and none is needed:
-		// IdleHoldUnownedSandboxGone is no hold a deployment reads, so this pass ends the pod's
-		// streak whatever the pod was doing.
-		w.recordKeptPod(ctx, issue, workflow.IdleHoldUnownedSandboxGone, "", false, holding, now)
-		return workflow.IdleHoldUnownedSandboxGone, false
-	}
-	var decision workflow.IdleDecision
-	var quiet, holding bool
-	var waiting []pods.PodWaitingStart
-	var heldFor string
-	var byOperator, byController []string
-	podUID := w.runningPod(issue)
-	// The mark's line and the wake of its lane are hooks of its commit, as the idle pass's are. The
-	// pass counts the release from what ReleaseIdleIssue answers, never from a hook, so a hook the
-	// watcher runs later changes no count of a pass. decide can run twice, on the snapshot and
-	// again under the lock (store.ReleaseIdleIssue): it sets every value it reports on each call.
-	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		// The read above, before the release, found the Sandbox, and the rule is asked first on
-		// that answer, as it is on the pod a decline on record is read against.
-		view.PodUID = podUID
-		if !view.PauseUnused && podLacksAllRoles(w.idleRuntime, issue, view.PauseRolesOnly) {
-			view.PauseUnused = true
-		}
-		decision = workflow.UnownedPodRelease(view, now, w.idlePeriod, true)
-		if decision.TurnsOnKeptVolume() {
-			// Two reads of the runtime are made in the decision, and only of a pod the rule would
-			// otherwise release with a read or hold for a read that failed, which is rare; the
-			// decision that counts makes them under the fact lock. The first asks for the Sandbox
-			// again, since a release of this pod can have finished since the read above, and only
-			// the runtime can say so (the doc comment above). The rule holds a Sandbox gone now as
-			// unowned_sandbox_gone before it reads the volume, so the second read is made only of a
-			// Sandbox still there: whether it keeps a volume the issue's next pod mounts, which the
-			// release keeps and so needs no read of and holds for no failed one
-			// (pods.IdleView.KeptVolume). That answer is a read of the runtime's informer's Sandbox
-			// that decodes the claim templates (internal/runtime/sandbox's IssueKeepsVolume), which
-			// no pass's tick pays.
-			_, present := w.idleRuntime.IssueSandbox(issue)
-			view.KeptVolume = present && w.idleRuntime.IssueKeepsVolume(issue, now)
-			decision = workflow.UnownedPodRelease(view, now, w.idlePeriod, present)
-		}
-		since, found := view.QuietSince()
-		quiet = found && now.Sub(since) >= w.idlePeriod
-		holding = view.Holding
-		waiting, heldFor = view.WaitingStarts, view.HeldFor
-		byOperator, byController = heldSuspensions(view)
-		if !decision.Release {
-			return store.IdleReleaseMark{}, nil
-		}
-		return unownedReleaseRows(view, decision, now)
-	}, func(ctx context.Context) error {
-		store.OnCommit(ctx, func() {
-			// The line that ends this release is the teardown's, and it is the release's one Info
-			// line, whoever waits on it; the mark is a Debug line here for that reason.
-			w.log.Debug("unowned release: releasing an issue's pod, which no claim of it can use",
-				"issue", issue, "idle", w.idlePeriod.String())
-			w.wakeOutbox(issue, record.OutboxKindSupervise)
-		})
-		return nil
-	})
-	if err != nil {
-		w.log.Warn("unowned release: could not decide an issue's pod", "issue", issue, "error", err)
-		return workflow.IdleHoldNone, false
-	}
-	if !marked {
-		w.log.Debug("unowned release: the pod is kept", "issue", issue, "hold", decision.Hold.String())
-		// A suspension the operator or the controller holds keeps a pod a role's start waits for,
-		// a wait nothing ends until the one who suspended the claim acts: the controller is told
-		// once for each streak of the hold, at the pass that opens it (HeldFor names no streak of
-		// it yet), in the transaction that records that pass's hold (recordHoldAndTell), so the
-		// notice and the streak it is told once for are written together or not at all. The hold
-		// is one a deployment reads and the pod is quiet, so that record is the one recordKeptPod
-		// would write.
-		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 &&
-			heldFor != workflow.IdleHoldUnownedSuspensionHolds.String() {
-			waiters := unownedPodWaiters(w.idleRuntime, issue, podUID, waiting)
-			notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiters[0].role,
-				Reason: podWaitHeldWords(issue, waiters, byOperator, byController, w.idlePeriod)}
-			if err := w.recordHoldAndTell(ctx, issue, decision.Hold, notice, now); err != nil {
-				w.log.Warn("unowned release: could not record a pod a held suspension keeps and tell the controller of it; the next pass tries both again",
-					"issue", issue, "hold", decision.Hold.String(), "error", err)
-			}
-			return decision.Hold, false
-		}
-		// This rule names one reason per pass and no kinds beside it, so its holds carry no
-		// detail, as the teardown's do not.
-		w.recordKeptPod(ctx, issue, decision.Hold, "", quiet, holding, now)
-		return decision.Hold, false
-	}
-	return workflow.IdleHoldNone, true
-}
-
-// recordHoldAndTell records hold, the hold a pass of the release of a pod no claim owns read on
-// issue's pod past the idle period, as recordIdleHold records it with no detail
-// (store.RecordPodHoldTx), and queues notice, which tells the controller of the streak that record
-// opens, in one transaction on the idle store's pool: both are written or neither. A notice queued
-// apart from its streak is told again at the next pass where the record failed, and never where
-// the notice failed and the record did not, since that pass reads the streak as told
-// (pods.IdleView.HeldFor). A notice of another project's issue is queued by no daemon of this one
-// (claim.KeyOfProject, as enqueueOutbox has it), and its hold is still recorded. Each row's lane is
-// woken once the transaction commits (projectRecords, store.OnCommit).
-func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, hold workflow.IdleHold, notice record.ControllerNotice, now time.Time) error {
-	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
-	if err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
-	}
-	return store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if claim.KeyOfProject(w.dispatchProject, issue) {
-			if err := w.records.Enqueue(ctx, tx, row); err != nil {
-				return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
-			}
-		}
-		return store.RecordPodHoldTx(ctx, tx, store.PodHold{Project: w.projectID, Issue: issue, Reason: hold.String(), At: now})
-	})
-}
-
-// heldSuspensions is each claim of view whose suspension holds (pods.IdleClaim.SuspensionHolds), as
-// `<role> (<state>)`: those the operator suspended, and those the project's controller suspended.
-func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
-	for _, c := range view.Claims {
-		if !c.SuspensionHolds() {
-			continue
-		}
-		held := fmt.Sprintf("%s (%s)", c.Role, c.State)
-		if c.SuspendedBy == supervise.SuspendedByController {
-			byController = append(byController, held)
-		} else {
-			byOperator = append(byOperator, held)
-		}
-	}
-	return byOperator, byController
-}
-
-// unownedPodWaiters is each start of waiting, the starts that wait for issue's pod
-// (pods.IdleView.WaitingStarts), with what the pod lacks of it, for the words of a notice
-// (podMadeList). The lack is the walk's one rule (startPodLack), read of pod, the pod the runtime
-// says the issue's Sandbox holds: its slot, its role or the task branch it runs on, as the runtime
-// reads them, each start judged by the role of its step (the zero podPlanRoles: the release reads
-// no plan), so a start in a slot of another name than its role is marked as judged without asking
-// the plan of its role (podWaiter.unasked), and the notice does not say the deployment defined that
-// role. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
-// holds (pod is "") or reads no lack of the start, the start's lack stays zero, and the notice
-// names no cause the runtime did not read (podMadeList).
-func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart) []podWaiter {
-	waiters := make([]podWaiter, 0, len(waiting))
-	for _, start := range waiting {
-		lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch, podPlanRoles{})
-		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack, unasked: runtime.OtherSlot(start.Slot, start.Role)})
-	}
-	return waiters
-}
-
-// podWaitHeldWords is what the controller is told of waiters, the waits whose start waits for
-// the pod of issue that a held suspension of its claims keeps, for the controller agent in plain
-// words: their roles, each once (waiterRoles), and what the pod was made without or before
-// (podMadeList). It names each claim by who suspended it: the operator (byOperator) or the
-// controller (byController).
-func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byController []string, idle time.Duration) string {
-	roles := runtime.JoinRoles(waiterRoles(waiters))
-	held := ""
-	if len(byOperator) > 0 {
-		held += fmt.Sprintf("The operator suspended %s. ", strings.Join(byOperator, ", "))
-	}
-	if len(byController) > 0 {
-		held += fmt.Sprintf("The controller suspended %s. ", strings.Join(byController, ", "))
-	}
-	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made %s, and no role runs in it. "+
-		"The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it. "+
-		"%sResume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
-		roles, issue, issue, podMadeList(waiters), int(idle.Minutes()), held, roles)
 }
 
 // closeLeftPods finishes the close of each pod whose issue left the workflow while its tree runs
-// on and whose claims have all stopped (store.LeftPods, workflow.LeftPodClose). Such a pod stands
-// where something built it again after the issue's own close — an operator's resume, task or
-// retry, or the controller's fresh session — and its roles have stopped since, or where that
-// close never took it. Nothing else takes it: the release of a pod no claim owns decides only
-// issues still in the workflow (store.UnownedPods), and the idle rule only pods with a live claim
-// (store.IdlePods), whose left pods it closes itself (releaseIdlePod).
+// on and that holds a claim, live or stopped (store.LeftPods, workflow.LeftPodClose). Such a pod
+// stands where something built it again after the issue's own close — an operator's resume, task
+// or retry, or the controller's fresh session — or where that close never took it, and nothing of
+// its running tree closes it again.
 //
-// Each candidate is read against the runtime before anything else, as releaseUnownedPod reads
-// it, and one whose Sandbox the runtime does not hold is passed over with no line and no write:
-// that is what the issue's close left of nearly every such issue, so it is no hold of anything,
-// and the read is the informer's store rather than an API call (sandbox.Runtime.IssueSandbox).
+// Each candidate is read against the runtime before anything else, and one whose Sandbox the
+// runtime does not hold is passed over with no line and no write: that is what the issue's close
+// left of nearly every such issue, so it is no hold of anything, and the read is the informer's
+// store rather than an API call (sandbox.Runtime.IssueSandbox).
 func (w *workflowRuntime) closeLeftPods(ctx context.Context) {
 	issues, err := w.idleStore.LeftPods(ctx, w.dispatchProject, w.projectID, record.OutOfWorkflowStatuses)
 	if err != nil {
@@ -588,19 +141,17 @@ func (w *workflowRuntime) closeLeftPods(ctx context.Context) {
 
 // closeLeftPod decides one such pod (workflow.LeftPodClose) and, when the rule closes it, writes
 // the close's rows in one transaction with the view they rest on (store.ReleaseIdleIssue), and
-// what follows the close in that transaction too (closedLeftPod), as the release passes write
-// theirs. A pod the rule kept that was quiet for the whole idle period is recorded as a hold, as
-// the two release passes record theirs (recordKeptPod).
+// what follows the close in that transaction too (closedLeftPod). A pod the rule kept that was
+// quiet for the whole grace is recorded as a hold (recordKeptPod).
 //
-// A pod the rule would close is read against the runtime again under the transaction's lock, as
-// releaseUnownedPod reads again a pod it would release: a close of this pod that was still running
-// at closeLeftPods' read can have finished before the transaction read the view. A close of a pod
-// with no live claim stops no role and changes no claim, and once its Sandbox suspension has run
-// no row of it is left, so nothing in the view says the pod is gone, and the rule would close it
-// again: a launcher read of a pod that is gone, which fails and declines a close already done. The
-// runtime answers a Sandbox it deleted absent at once (sandbox.Runtime.IssueSandbox), and a
-// Sandbox gone at this second read is passed over as closeLeftPods passes over one gone at its
-// first, with no line and no write.
+// A pod the rule would close is read against the runtime again under the transaction's lock: a
+// close of this pod that was still running at closeLeftPods' read can have finished before the
+// transaction read the view. A close of a pod with no live claim stops no role and changes no
+// claim, and once its Sandbox suspension has run no row of it is left, so nothing in the view says
+// the pod is gone, and the rule would close it again: a launcher read of a pod that is gone, which
+// fails and declines a close already done. The runtime answers a Sandbox it deleted absent at once
+// (sandbox.Runtime.IssueSandbox), and a Sandbox gone at this second read is passed over as
+// closeLeftPods passes over one gone at its first, with no line and no write.
 func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	now := w.clockNow().UTC()
 	var decision workflow.IdleDecision
@@ -612,9 +163,9 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	// read is what the pass reports.
 	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		view.PodUID = podUID
-		decision = workflow.LeftPodClose(view, now, w.idlePeriod)
+		decision = workflow.LeftPodClose(view, now, leftPodQuietGrace)
 		since, found := view.QuietSince()
-		quiet = found && now.Sub(since) >= w.idlePeriod
+		quiet = found && now.Sub(since) >= leftPodQuietGrace
 		holding = view.Holding
 		gone = false
 		if !decision.Close {
@@ -657,11 +208,11 @@ func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decis
 	roles := len(decision.Claims)
 	store.OnCommit(ctx, func() {
 		if roles > 0 {
-			w.log.Info("left pod close: reading the workspace of the pod of an issue that left the workflow while its tree runs on, before its close stops a live role",
-				"issue", issue, "idle", w.idlePeriod.String(), "roles", roles)
+			w.log.Info("left pod close: reading the workspace before stopping a live role",
+				"issue", issue, "quietGrace", leftPodQuietGrace.String(), "roles", roles)
 		} else {
-			w.log.Info("left pod close: reading the workspace of the pod of an issue that left the workflow while its tree runs on through the pod's launcher, before its close deletes the disk; no role process runs there",
-				"issue", issue, "idle", w.idlePeriod.String(), "roles", roles)
+			w.log.Info("left pod close: reading the workspace through the pod's launcher before deleting its disk",
+				"issue", issue, "quietGrace", leftPodQuietGrace.String(), "roles", roles)
 		}
 		w.wakeOutbox(issue, record.OutboxKindIssueSuspend)
 	})
@@ -669,7 +220,7 @@ func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decis
 }
 
 // runningPod is the uid of the pod the runtime holds for issue now, read before a pass's
-// transaction as the pod's image is, and "" where the runtime cannot say
+// transaction, and "" where the runtime cannot say
 // (runtime.IssuePodReader). The rules read it against a decline's own (pods.IdleView.PodUID): a
 // decline taken in another pod ends, since that pod's disk went with it.
 func (w *workflowRuntime) runningPod(issue string) string {
@@ -680,93 +231,38 @@ func (w *workflowRuntime) runningPod(issue string) string {
 	return pod
 }
 
-// recordableHold is whether a hold is one a deployment reads as "release would have taken this
-// pod and something stopped it". Eleven of workflow's values are not. Five belong to the idle
-// rule:
-//   - IdleHoldNone is a release, not a hold;
-//   - IdleHoldNotIdle is a pod that is simply not idle yet, which is every working pod on nearly
-//     every tick and says nothing about release;
+// recordableHold is whether a hold of the left pod's close is one a deployment reads as "the
+// close would have taken this pod and something kept it". Four are not:
+//   - IdleHoldNone is a close, not a hold;
+//   - IdleHoldNotIdle is a pod that is simply not quiet yet, which is every working pod on nearly
+//     every pass and says nothing about the close;
 //   - IdleHoldNoPod is an issue the record does not hold under this project, so there is no pod
 //     of the workflow's to have kept;
-//   - IdleHoldNoLiveClaim is an issue whose claims have all stopped. Such a view is quiet, since
-//     the quiet period is measured from the pod's own claims and those claims stopped writing
-//     when they stopped, so a pass over one would record a hold every tick for as long as the
-//     record stands. It is no hold of the idle rule's anyway: the pod it names is the second
-//     rule's to decide, and that rule records what it finds;
-//   - IdleHoldReleasing is this daemon's own release already running on the lane, so recording it
-//     would count every release again, once per tick of its teardown.
+//   - IdleHoldReleasing is this daemon's own act already running on the lane, so recording it
+//     would count it again, once per pass until it finishes.
 //
-// Six belong to the second rule, the release of a pod no claim owns: IdleHoldUnownedClaimLive,
-// IdleHoldUnownedNoClaim, IdleHoldUnownedSandboxGone, IdleHoldUnownedTreeNotLive,
-// IdleHoldUnownedReleasing and IdleHoldUnownedNotIdle. In five of them no pod stands idle with
-// nobody in it: the first names a pod a live claim still holds, which the idle rule decides and
-// records; the second and the third name an issue with no pod at all, one with no claim that
-// ever ran and one whose Sandbox is already gone; and the last two name this rule's own release
-// already running and a quiet period that has not passed. A row for any of those five would say
-// a pod was kept where nothing was kept.
-//
-// IdleHoldUnownedTreeNotLive, the fourth, is the one of the six whose pod can stand with nobody
-// in it: the issue or its tree root has left the workflow, or one of them lingers, and the close
-// that stops that pod has not finished. The rule meets it only where its candidate left the
-// workflow between the candidate answer, which holds only issues in the workflow (UnownedPods),
-// and the pass's own transaction. Of the pods of issues already out of the workflow with no live
-// claim, the close pass decides a child's under a running tree (closeLeftPods) and records its
-// own holds, and the idle rule decides only the issues that have a live claim (IdlePods), so no
-// pod this rule reads is ever reported as IdleHoldTreeNotLive. It needs no row: the pass's own
-// line counts the hold under unowned_tree_not_live.
-//
-// The pass that reads one of them ends the pod's streaks instead of recording, which is the one
-// place a streak ends outside a hold of another reason (releaseIdlePod).
-//
-// Every other value is a reason worth a row, the ones that are working as designed
-// (background_work, in_turn, delivery_waiting, reminder_due, awaiting_person, repository, which
-// is a pod the update round is about to replace) as much as the ones that are not (image,
-// unreported, unpushed_work, workspace_unread, overtaken, unauthorized): a deployment reads
-// release's health from which of them it sees, so leaving the healthy ones out would leave it
-// unable to tell a pod kept for good reason from one never decided at all.
-// IdleHoldTreeNotLive is recorded too: it holds a pod of an issue the workflow has taken out only
-// while a close of that pod is still to come or still running (workflow.LeftPodClose) — a tree
-// that lingers, a root out of the workflow, an open look of the issue's production check, a role
-// stop or a Sandbox suspension of the issue still queued — so a deployment that sees it every tick
-// past a linger's end or a look's bound is seeing a close that is stuck.
-//
-// The second rule's other three — IdleHoldUnownedClaimProcess, IdleHoldUnownedSuspensionHolds
-// and IdleHoldUnownedDelivery — are recorded for the same reason, and it is the sharpest one
-// here: each names a pod that stands, past the quiet period, with no live claim in it, and such
-// a pod holds its reservation (2 CPU and 8 GiB at the defaults) for as long as it stands. A
-// deployment that sees one of the three every tick is reading capacity held by something that is
-// not work. IdleHoldUnownedUnpushedWork is recorded too: its pod stands with no live claim
-// because its disk holds work origin does not hold, and the record is where an operator finds
-// the pod whose roles must come back to push it.
-//
-// A project's pause's three holds are recorded too (IdleHoldPaused, IdleHoldPauseHeld,
-// IdleHoldUnownedPauseHeld, decision 12 of dispatch://INFRA-3759): each is a pod release would
-// have taken that the pause kept on purpose, and a deployment that reads them can tell the
-// capacity a pause holds from capacity nothing holds.
+// Every other value is worth a row, the holds that work as designed (background_work, in_turn,
+// delivery_waiting) as much as the ones that do not (unreported, unpushed_work,
+// workspace_unread): a deployment reads the close's health from which of them it sees.
+// IdleHoldTreeNotLive holds a pod only while another close of it is still to come or still
+// running, so a deployment that sees it every pass is seeing a close that is stuck. The stopped
+// claim holds (unowned_claim_process, unowned_operator_suspended) each name a pod that stands with
+// no live claim in it and holds its reservation, and the pause's holds (paused, pause_held) let a
+// deployment tell the capacity a pause holds from capacity nothing holds.
 func recordableHold(hold workflow.IdleHold) bool {
 	switch hold {
-	case workflow.IdleHoldNone, workflow.IdleHoldNotIdle, workflow.IdleHoldNoPod,
-		workflow.IdleHoldNoLiveClaim, workflow.IdleHoldReleasing,
-		workflow.IdleHoldUnownedClaimLive, workflow.IdleHoldUnownedNoClaim,
-		workflow.IdleHoldUnownedSandboxGone, workflow.IdleHoldUnownedTreeNotLive,
-		workflow.IdleHoldUnownedReleasing, workflow.IdleHoldUnownedNotIdle:
+	case workflow.IdleHoldNone, workflow.IdleHoldNotIdle, workflow.IdleHoldNoPod, workflow.IdleHoldReleasing:
 		return false
 	}
 	return true
 }
 
-// recordKeptPod is the bookkeeping of a pod a pass kept, which is one policy and three passes:
-// the idle rule's (releaseIdlePod), the second rule's (releaseUnownedPod), and that rule's pass
-// over an issue whose Sandbox the runtime no longer holds, which reads no view at all. A pod
-// quiet for the whole period under a reason a deployment reads as a hold gets a row of its own
-// (recordIdleHold); anything else — a pod that did something inside the period, or a reason no
-// deployment reads — ends whatever streak the pod had, so a later pass that does hold it opens
-// a new one. A pod with no streak is left alone, since nearly every pass over a working pod is
-// that one and an update that matches no row costs a write transaction all the same.
-//
-// The caller logs its own line first and hands over what it read: the hold and the detail its
-// rule names ("" where it names none), whether the pod was quiet for the whole period, and
-// whether a streak of it is running.
+// recordKeptPod is the bookkeeping of a pod the close kept. A pod quiet for the whole grace under a
+// reason a deployment reads as a hold gets a row of its own (recordIdleHold); anything else — a pod
+// that did something inside the grace, or a reason no deployment reads — ends whatever streak the
+// pod had, so a later pass that does hold it opens a new one. A pod with no streak is left alone,
+// since nearly every pass over a working pod is that one and an update that matches no row costs a
+// write transaction all the same. holding is whether a streak of the pod is running.
 func (w *workflowRuntime) recordKeptPod(ctx context.Context, issue string, hold workflow.IdleHold,
 	detail string, quiet, holding bool, now time.Time) {
 	if !quiet || !recordableHold(hold) {
@@ -778,16 +274,11 @@ func (w *workflowRuntime) recordKeptPod(ctx context.Context, issue string, hold 
 	recordIdleHold(ctx, w.idleStore, w.projectID, issue, hold, detail, now, w.log)
 }
 
-// recordIdleHold records one pass of the idle rule that kept a pod past the idle period, under
-// the rule's own word for the reason and the detail that word leaves out ("" where there is
-// none), and ends every streak of that pod under another reason (store.RecordPodHold). It writes
-// every hold it is given: the passes read recordableHold before they call (recordKeptPod). Ending
-// a streak is recordKeptPod's, which knows whether the pod has one. A record that cannot be
-// written is logged and nothing else: the records are a deployment's measurement, and a release
-// is a saving, so nothing waits on either.
+// recordIdleHold writes a quiet lifecycle hold and ends streaks for other reasons. Hold records are
+// measurement, so a write failure is logged without blocking cleanup or teardown.
 func recordIdleHold(ctx context.Context, st *store.Store, project, issue string, hold workflow.IdleHold, detail string, at time.Time, log *slog.Logger) {
 	if err := st.RecordPodHold(ctx, store.PodHold{Project: project, Issue: issue, Reason: hold.String(), Detail: detail, At: at}); err != nil {
-		log.Warn("idle release: could not record a pod's hold", "issue", issue, "hold", hold.String(), "error", err)
+		log.Warn("left pod close: could not record a pod's hold", "issue", issue, "hold", hold.String(), "error", err)
 	}
 }
 
@@ -795,7 +286,7 @@ func recordIdleHold(ctx context.Context, st *store.Store, project, issue string,
 // row leaves behind.
 func endIdleHolds(ctx context.Context, st *store.Store, project, issue string, log *slog.Logger) {
 	if err := st.EndPodHoldStreaks(ctx, project, issue); err != nil {
-		log.Warn("idle release: could not end a pod's hold streaks", "issue", issue, "error", err)
+		log.Warn("left pod close: could not end a pod's hold streaks", "issue", issue, "error", err)
 	}
 }
 
@@ -926,61 +417,6 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 		return workflow.IdleHoldPaused, "the project was paused before the release checked its workspace"
 	}
 	return workflow.IdleHoldUnauthorized, "the store no longer authorizes it"
-}
-
-// idleReleaseRows is the release as outbox rows, in the order the issue's lifecycle lane runs
-// them — three acts, each one row a reader can name:
-//
-//  1. the workspace check (record.IssueWorkspaceCheck): the shim of a live role reads whether the
-//     workspace every role shares holds work that no branch or tag on origin holds. It runs first
-//     because only a shim can read it and a shim dies with its role's process, which act 2
-//     stops. It stops nothing itself, so a release it declines leaves the pod as it was;
-//  2. the role stops: one `release` supervise row per live role, each stopping that role's
-//     process and keeping its session. The first of them is the release's boundary — the stop of
-//     the first role process of the pod — which is what R4's cancel is read against, so a
-//     delivery queued while the check ran is still below it and cancels the whole release, save a
-//     start that waits for its pod, which the next pod serves;
-//  3. the teardown (record.IssueRelease): it deletes the pod, its disk and its Sandbox, and
-//     records the release. A Sandbox that owns the issue's kept volume stays, Suspended, with
-//     that volume: its pod and its Secrets go (runtime.IssueReleaser).
-//
-// The claim the check reads through, whose role the mark names, is the claim told when the check
-// declines (declineRelease): checkClaim's, which the check names where it is not its role's own
-// token (record.IssueWorkspaceCheck.Claim). Every claim of the issue shares the one workspace, so
-// any of them reads the same answer.
-//
-// The check and the teardown both name the pod the pass read the runtime holding (view.PodUID,
-// "" where the runtime could not name it): the check discards a read made in another pod, a
-// fallback read through the pod's launcher or a read that found no reader among them
-// (readOtherPod), and the teardown takes that pod or nothing (record.IssueRelease.PodUID), so
-// neither a clean read nor a person's confirmation of one pod lets the release take a pod that
-// took its place.
-func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
-	check, err := checkOf(view, decision.Roles())
-	if err != nil {
-		return store.IdleReleaseMark{}, err
-	}
-	mark := store.IdleReleaseMark{Generation: view.Generation, Role: check.Role}
-	rows := markRows{issue: view.Issue, act: "release", now: now, rows: make([]store.IdleReleaseRow, 0, len(decision.Claims)+2)}
-	if err := rows.add(check, false); err != nil {
-		return store.IdleReleaseMark{}, err
-	}
-	for i, c := range decision.Claims {
-		named, err := record.SuperviseClaimNamed(view.Project, view.Issue, c.Role, c.Token)
-		if err != nil {
-			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's release suspends for its %s: %w", view.Issue, c.Role, err)
-		}
-		if err := rows.add(record.SuperviseRequest{Op: "release", Tree: view.Tree, Role: c.Role, Claim: named,
-			Generation: view.Generation, Reason: "the issue's pod has been idle for the release period"}, i == 0); err != nil {
-			return store.IdleReleaseMark{}, err
-		}
-	}
-	if err := rows.add(record.IssueRelease{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, PodUID: view.PodUID}, false); err != nil {
-		return store.IdleReleaseMark{}, err
-	}
-	mark.Rows = rows.rows
-	return mark, nil
 }
 
 // checkClaim is the claim a workspace check reads through and tells of unpushed work: the live
@@ -1114,7 +550,7 @@ func leftPodStopsAfterCheck(now, turnStart time.Time, pod string) func(pods.Idle
 func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, turnStart time.Time, pod string) (store.IdleReleaseMark, error) {
 	rows := markRows{issue: view.Issue, act: "close", now: now}
 	fence := &turnStart
-	reason := fmt.Sprintf("%s left the workflow, and its pod has been idle for the release period", view.Issue)
+	reason := fmt.Sprintf("%s left the workflow and its pod passed the cleanup quiet grace", view.Issue)
 	for _, c := range decision.Claims {
 		named, err := record.SuperviseClaimNamed(view.Project, view.Issue, c.Role, c.Token)
 		if err != nil {
@@ -1130,49 +566,4 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 		return store.IdleReleaseMark{}, err
 	}
 	return store.IdleReleaseMark{Generation: view.Generation, Close: true, Rows: rows.rows}, nil
-}
-
-// unownedReleaseRows is the release of a pod no claim owns as outbox rows. Its last act is the
-// teardown (record.IssueRelease), which deletes the pod, its disk and its Sandbox, or, for a
-// Sandbox that owns the issue's kept volume, the pod and the Secrets alone
-// (runtime.IssueReleaser). There are no role stops, because every claim of the issue is already
-// failed, retired or suspended. A release that deletes the disk (decision.Read) runs the workspace
-// check first (record.IssueWorkspaceCheck, Launcher): no role process runs in the pod, so its
-// launcher reads the workspace, and a read that finds work that origin does not hold, or that
-// cannot be made, declines the release and keeps the pod (checkIssueWorkspace, R6 of
-// #5285, launcherCheck), and that decline tells the issue's architect. The
-// teardown waits for the check (store.IssueRelease), and a start or a turn of a claim of the issue
-// after the mark cancels it (store's releaseOvertaken), so a read a later turn could make stale
-// deletes nothing. A release of a pod whose Sandbox keeps a volume the next pod mounts deletes no
-// disk, and queues the teardown alone.
-//
-// The teardown carries the release's boundary flag. The store requires some row of a release to
-// be its boundary (store.ReleaseIdleIssue), and no reader of this release reads it: the
-// boundary's own reader is the cancel that a delivery below the stop of the first role process
-// cancels (store.IssueReleaseStop), which belongs to a release that stops roles. The flag on
-// the teardown is what satisfies the store, and a reader who goes looking for what it means
-// here finds this.
-//
-// The mark says two things about the release beside its rows: SuspendsNoRole, which is what
-// writes issue_releases.kind as `unowned` and leaves the role column empty, so the teardown and
-// the cancel can read what this release did rather than guess it from a missing role; and the
-// generation of the issue the view was read at, as every mark carries.
-func unownedReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
-	rows := markRows{issue: view.Issue, act: "release", now: now}
-	// pod is the pod the launcher's check reads, which binds the teardown (record.IssueRelease's
-	// PodUID): a release that reads nothing binds none.
-	pod := ""
-	if decision.Read {
-		check := launcherCheck(view)
-		check.AllHeads = view.PauseHeld
-		pod = check.PodUID
-		if err := rows.add(check, false); err != nil {
-			return store.IdleReleaseMark{}, err
-		}
-	}
-	if err := rows.add(record.IssueRelease{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, PodUID: pod}, true); err != nil {
-		return store.IdleReleaseMark{}, err
-	}
-	return store.IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: rows.rows}, nil
 }

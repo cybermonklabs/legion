@@ -164,8 +164,9 @@ export function sessionActivityRequest(input: {
  * failed report clears `lastActivity`, so the next 5 s reading (`SESSION_ACTIVITY_PERIOD_MS`)
  * sends it again, as a report between turns (`reportActivityBetweenTurns`). On Claude Code, which
  * reports only at `Stop` and when a timer clears the reminder wake, the claim stays unreported
- * until its next report, and for that time the idle release holds its pod (`IdleHoldUnreported`
- * in `packages/daemon/internal/workflow/idle.go`).
+ * until its next report, and for that time the close of a left issue's pod holds its pod
+ * (`IdleHoldUnreported` in `packages/daemon/internal/workflow/idle.go`) and a pod update round
+ * waits on it until its bound (`WorkUnreported` in `packages/daemon/internal/claim/sessionwork.go`).
  */
 export const ACTIVITY_REPORT_BOUND_MS = 3_000;
 

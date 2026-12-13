@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -333,8 +334,9 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	if !live || !made.Present || made.Recorded != strconv.Itoa(maker) || made.Pod != string(pod.UID) {
 		t.Fatalf("the resumer reads the pod of %s as %+v (live %t); want pod %s recording its maker at %d", issue, made, live, pod.UID, maker)
 	}
-	if got := resumer.IssuePodImage(issue); got != runtime.PodImageOther {
-		t.Fatalf("the resumer configured on %s reads the pod of %s on image state %v; want it on another image", other, issue, got)
+	drift, err := resumer.IssuePodDrift(l.ctx, issue, string(pod.UID), []claim.Role{claim.RoleReviewer})
+	if err != nil || !slices.Contains(drift.Kinds(), runtime.DriftImage) {
+		t.Fatalf("the resumer configured on %s reads the pod of %s with drift %v (error %v); want image drift", other, issue, drift, err)
 	}
 	fmt.Printf("   the resumer, at contract %d on %s, reads pod %s as made at contract %s, below the entry %d, on another image\n",
 		api.DaemonAPIVersion(), other, pod.UID, made.Recorded, entry)

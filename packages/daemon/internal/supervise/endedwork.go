@@ -239,7 +239,7 @@ type EndedWork struct {
 	// Reported is whether the store held an activity report of that launch (Deps.ClaimActivity)
 	// that speaks of what the process last did: for a process that ran a turn, a report read no
 	// earlier than the start of its last turn (Claim.LastTurnStart), since a report older than
-	// that turn has said nothing about it — the idle rule's own rule (claim.ReadSessionWork).
+	// that turn has said nothing about it — the rule lifecycle cleanup reads too (claim.ReadSessionWork).
 	// Such a report still gives the record its Background and Kinds, so a record that is not
 	// Reported can name background work. A record that is not Reported is one whose process ran a
 	// turn and left no report of it — a Claude Code worker reports only at its Stop hook, so a turn
@@ -453,7 +453,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // store (launchActivity), read here because the machine's claim holds only what it read at its
 // own boot and because the launch that follows clears it (store's putClaim). Of a process that
 // ran a turn, a report read before that turn began (Claim.LastTurnStart) is no report of that
-// turn, as the idle rule holds (claim.ReadSessionWork): the record is not Reported, rather than
+// turn, as lifecycle cleanup holds (claim.ReadSessionWork): the record is not Reported, rather than
 // reading the turn before's "nothing runs" as this one's. It still takes that report's background
 // work, which the report saw running in this process, so the sentence of a turn cut off names
 // that work and then says that the daemon has no report of what the turn started

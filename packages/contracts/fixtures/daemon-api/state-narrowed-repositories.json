@@ -1325,8 +1325,8 @@
           }
         },
         "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
+          "backstop_minutes": 60,
+          "idle_minutes": 0
         },
         "memory_guard": {
           "issue_pods": {

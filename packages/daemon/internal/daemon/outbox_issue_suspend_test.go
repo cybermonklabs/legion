@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -232,10 +231,10 @@ func (r *sandboxTeardowns) ReleaseIssue(ctx context.Context, issue, tree string,
 // release and logs no release line, since it took nothing, and logs that it found no Sandbox to
 // release. The idle release records its release and logs its line all the same, since its stops
 // suspended the roles a wake pairs with that record. Both still do what is owed whoever took the
-// pod: the end of the pod runs, the claims the idle release's stops suspended get their backstop,
-// and the mark is cleared. A kept Sandbox the release of a pod no claim owns has just released is
-// not released again by the pass after it, though the runtime's store has not yet shown the
-// release's record (INFRA-3149).
+// pod: the end of the pod runs, the claims the idle release's stops suspended get their durable
+// recovery start rather than a backstop, and the mark is cleared. A kept Sandbox the release of a
+// pod no claim owns has just released is not released again by the pass after it, though the
+// runtime's store has not yet shown the release's record (INFRA-3149).
 func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -267,20 +266,20 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	for _, release := range []struct {
 		name  string
 		queue func(t *testing.T, rig *idleRig)
-		// backstops is how many backstops the release arms: one for the implementer the idle
-		// release's stop suspended, none for the release that suspends no claim.
-		backstops int
+		// recovers is whether the teardown resumes the implementer: the idle release's stop
+		// suspended it, and the release that suspends no claim leaves the failed implementer alone.
+		recovers bool
 		// line is the release's own line, and recordsGone whether its teardown records the release
 		// when the runtime found no Sandbox to release: the idle release does, the release that
 		// suspends no claim does not.
 		line        string
 		recordsGone bool
 	}{
-		{"the idle release", func(_ *testing.T, rig *idleRig) { rig.w.releaseIdlePod(ctx, rig.issue.Key) }, 1, idleRigIdleTeardown, true},
+		{"the historical idle release", func(t *testing.T, rig *idleRig) { seedHistoricalIdleRelease(t, rig.w, rig.issue.Key) }, true, idleRigIdleTeardown, true},
 		{"the release of a pod no claim owns", func(t *testing.T, rig *idleRig) {
 			rig.stoppedImplementer(t, false)
-			rig.w.releaseUnownedPods(ctx)
-		}, 0, idleRigUnownedTeardown, false},
+			seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
+		}, false, idleRigUnownedTeardown, false},
 	} {
 		t.Run(release.name+" keeps a kept volume's Sandbox", func(t *testing.T) {
 			rig, api, name := overSandbox(t, true)
@@ -335,6 +334,7 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 			api.deleteLocked("sandboxes", name)
 			api.mu.Unlock()
 
+			resumes := len(rig.rt.CallsOf("Resume"))
 			rig.drain(t)
 
 			if rig.marked(t) {
@@ -365,52 +365,19 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 				rig.issue.Key).Scan(&backstops); err != nil {
 				t.Fatal(err)
 			}
-			if backstops != release.backstops {
-				t.Fatalf("backstops armed = %d, want %d", backstops, release.backstops)
+			if backstops != 0 {
+				t.Fatalf("backstops armed = %d, want none: a suspended claim's durable start owns its recovery", backstops)
+			}
+			wantResumes := 0
+			if release.recovers {
+				wantResumes = 1
+			}
+			if resumed := len(rig.rt.CallsOf("Resume")) - resumes; resumed != wantResumes {
+				t.Fatalf("the teardown resumed %d claims, want %d", resumed, wantResumes)
 			}
 			served(t, api)
 		})
 	}
-	t.Run("the release of a pod no claim owns releases a kept volume's Sandbox once", func(t *testing.T) {
-		rig, api, name := overSandbox(t, true)
-		// The daemon's passes read the real runtime's store, as they read the Kubernetes
-		// runtime's in a deployment.
-		pods := rig.sup.deps.Runtime.(*sandboxTeardowns).sandboxes
-		rig.w.idleRuntime = pods
-		idleRigEventually(t, "the runtime's store to hold the running kept Sandbox", func() bool {
-			got, present := pods.IssueSandbox(rig.issue.Key)
-			return present && got == name
-		})
-		// The watch holds the release's record until the daemon's next pass has run: the API
-		// answers the teardown's patch, and the runtime's store still holds the kept Sandbox as
-		// the suspension left it, Suspended with no record.
-		release := make(chan struct{})
-		let := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(let)
-		api.holdWatches(release, heldReleaseRecord)
-		rig.stoppedImplementer(t, false)
-		if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Contains(queued, "issue_release") {
-			t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-		}
-		rig.drain(t)
-		if got := api.mode(name); got != "Suspended" {
-			t.Fatalf("the kept volume's Sandbox after the release is %s, want it kept, Suspended", got)
-		}
-
-		// The daemon's next pass, while the store does not show the release's record yet.
-		if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); slices.Contains(queued, "issue_release") {
-			t.Fatalf("the pass after the release queued %v, want no second release of the kept Sandbox it released", queued)
-		}
-		let()
-		rig.drain(t)
-		if releases := rig.records(t).Releases; len(releases) != 1 {
-			t.Fatalf("releases recorded = %+v, want the one release of the kept Sandbox", releases)
-		}
-		if rig.marked(t) {
-			t.Fatal("a release's mark is left behind")
-		}
-		served(t, api)
-	})
 	t.Run("a close deletes a kept volume's Sandbox", func(t *testing.T) {
 		rig, api, name := overSandbox(t, true)
 		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),

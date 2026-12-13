@@ -640,8 +640,8 @@ func TestACanaryIssueOfAMicroVMProjectDriftsToGVisor(t *testing.T) {
 
 // The microvm block's storage class is in a microVM pod's shape, as its disk's class, so a change
 // of it drifts every microVM issue pod: the sandbox is drift that drains, so each such pod keeps
-// working until its idle release and the issue's next pod is on the new class; the gVisor pods of
-// the same project are on runtime.kubernetes.storage_class, which the block's does not touch, and
+// working until replacement or its issue's close. Its next pod takes the new class; the gVisor pods
+// of the same project use runtime.kubernetes.storage_class, which the block does not touch, and
 // read nothing. The block's metadata endpoint, its runtime class and its guest memory are the
 // other settings a microVM pod alone is built from (the launcher's flags and its projected token,
 // the pod's RuntimeClass, and its Kata annotation), and each drifts the same pods, which drain the
@@ -688,7 +688,7 @@ func TestAMicroVMStorageClassChangeDriftsMicroVMPodsAlone(t *testing.T) {
 }
 
 // keep_volume is in a microVM issue pod's shape, as where its disk comes from, so turning it on or
-// off drifts every microVM issue pod, which drains, and the pod after its idle release is on the
+// off drifts every microVM issue pod, which drains, and its next replacement pod uses the
 // disk the setting now gives it. The gVisor pods of the same project read nothing: the setting
 // keeps none of their volumes. The setting off is written nowhere, so a microVM pod's shape with it
 // off carries no keep_volume key, as the release before the setting recorded, and the setting's

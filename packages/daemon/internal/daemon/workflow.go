@@ -211,27 +211,17 @@ type workflowRuntime struct {
 	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
 	// the timers.
 	controllerTicks <-chan time.Time
-	// idlePeriod is how long an issue pod must have had no turn in progress and no turn due
-	// before the daemon releases it (runtime.kubernetes.idle_release.idle_minutes); zero turns
-	// release off, as `idle_minutes: 0` and every runtime but Kubernetes do. idleStore is the
-	// daemon's store, which holds the idle view and the release's mark, and idleRuntime the
-	// runtime the pass asks about the pod itself — its image, its Sandbox (issuePods); both nil
-	// when release is off. idleTick is the tick's period, zero being idleTickInterval; a test
-	// shortens it.
-	idlePeriod  time.Duration
-	idleStore   *store.Store
-	idleRuntime issuePods
-	idleTick    time.Duration
-	// idleRepositoryDrifted is whether the issue's pod was built from a repository its record no
-	// longer holds (supervision.podRepositoryDrifted), the idle rule's repository hold. It is a
-	// function and not the runtime for the reason plan.recordedRepository is one: the
-	// answer is a reading of the runtime against the workflow's own record, and the pass wants
-	// the reading. Nil where release is off and in a test that builds the runtime by hand, which
-	// reads as no drift.
-	idleRepositoryDrifted func(ctx context.Context, issue string) bool
+	// idleStore and idleRuntime serve lifecycle cleanup, historical release teardown and pause for
+	// Kubernetes issue pods. idleTick is the backstop pass's interval; zero uses the production minute.
+	// lifecycleClock times the lifecycle pass (tickLifecycle): the machines' clock, so a test
+	// that drives that clock drives the pass too; nil is the wall clock.
+	idleStore      *store.Store
+	idleRuntime    issuePods
+	idleTick       time.Duration
+	lifecycleClock supervise.Clock
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
-	// idle, wake and stuck passes read their now from, so a test clock moves all of them
+	// lifecycle, wake and stuck passes read their now from, so a test clock moves all of them
 	// together; nil, in a runtime a test builds by hand, is the wall clock (clockNow).
 	now func() time.Time
 	// entrySweep is tickEntrySweep's period, zero being entrySweepInterval; a test shortens it
@@ -252,6 +242,9 @@ type workflowRuntime struct {
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
+	// outboxNow is overrides.outboxNow, which attach hands the outbox (outbox.now); nil keeps the
+	// outbox on the wall clock.
+	outboxNow func() time.Time
 	// holdWarnAfter and holdWarnEvery bound the watchdog log a hold that never releases gets: zero
 	// means the production defaults. A test shortens both to bound how long the warning takes to
 	// observe.
@@ -956,7 +949,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
 	w.pool = st.Pool()
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
-	// The engine reads and writes the pod tables of the idle release through the store's own
+	// The engine reads and writes the pod tables of lifecycle cleanup and historical releases through the store's own
 	// view of this project (store.Store.PodRecordsOf), which derives the claim token's spelling
 	// of the project the tables are keyed by.
 	if engineCfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {
@@ -2983,6 +2976,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep
+	if w.outboxNow != nil {
+		w.outbox.now = w.outboxNow
+	}
 	w.outbox.engine = w.engine
 	if w.engine != nil {
 		w.outbox.deployment = w.engine.Deployment()
@@ -2999,8 +2995,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		// daemon's machines within one sweep.
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
-	supervision.supervisor.deps.MayWakeReleasedMessage = w.mayWakeReleasedMessage(supervision.supervisor.store)
-	w.attachIdleRelease(supervision)
+	w.attachPodLifecycle(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 
@@ -3074,42 +3069,22 @@ func workspaceDir(stateDir string, repo ghrepo.Repository, issue string) (string
 	return location.Dir, err
 }
 
-// idleRelease is the deployment's idle release, and whether the deployment releases pods at all:
-// `runtime: kubernetes` with a non-zero idle_minutes. The idle tick (attachIdleRelease) and the
-// backstop a pause's stop arms (releaseBackstop) both read it.
-func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
-	k := cfg.Runtime.Kubernetes
-	if cfg.Runtime.Name != "kubernetes" || k == nil || !k.IdleRelease.Releases() {
-		return config.IdleReleaseConfig{}, false
-	}
-	return k.IdleRelease, true
-}
-
-// attachIdleRelease wires the idle tick, and leaves it off unless the deployment releases pods
-// (idleRelease), over a runtime that can say whether an issue's pod runs the image the
-// configuration names and whether it still holds the issue's Sandbox (issuePods).
-//
-// The repository reading the rule's repository hold rests on is supervision's
-// (podRepositoryDrifted), which reads the pod through the runtime and the record through the
-// plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
-// never left reading an issue whose record nothing can answer for.
-//
-// The idle view's record half — what the record holds of each claim's role, which the reminder
-// hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
-// read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
-// store cannot import record (store.IdleRecords). The issue it reads is the one the view read,
-// with its running steps (record.IssueStanding of its pods.StepStanding), so no read is added.
-func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
-	release, ok := idleRelease(supervision.cfg)
-	if !ok {
+// attachPodLifecycle wires what every Kubernetes issue-pod runtime needs whatever its idle
+// setting: the stores the lifecycle pass, historical release teardown, pause and recovery read,
+// the record's half of the idle view (record.FillIdleClaims), the worker-claim reader the
+// backstop's arm and cancel use, the lifecycle pass's clock and the backstop
+// (releaseBackstop). A runtime that reads no issue pod has none of them to wire.
+func (w *workflowRuntime) attachPodLifecycle(supervision *supervision) {
+	if supervision.cfg.Runtime.Name != "kubernetes" || supervision.cfg.Runtime.Kubernetes == nil {
 		return
 	}
 	podRuntime, ok := supervision.supervisor.deps.Runtime.(issuePods)
 	if !ok {
-		w.log.Warn("idle release: the runtime reads no issue pod, so no pod is released")
+		w.log.Warn("pod lifecycle: the runtime reads no issue pod")
 		return
 	}
-	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
+	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
+	w.lifecycleClock = supervision.supervisor.deps.Clock
 	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
 		return record.FillIdleClaims(ctx, w.records, tx, record.IssueStanding(issue, standing), claims)
 	})
@@ -3120,14 +3095,7 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	w.idleStore.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
 		return record.ReadWorkerClaim(ctx, w.records, tx, project, issue, role)
 	})
-	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
-	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
-	// before the start's role (outbox.idleReleases).
-	w.outbox.idleReleases = true
-	supervision.supervisor.deps.ReleaseWithoutWorkReady = w.listenerLiveness
-	supervision.supervisor.deps.ClaimMessageMark = supervision.supervisor.store.ClaimMessageMark
-	supervision.supervisor.deps.ReleaseWithoutWorkTx = w.releaseWithoutWorkTx
 }
 
 // replayTerminal applies the ready or failure fact of every stored claim in either state that no
@@ -3596,7 +3564,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.tickIdle(store.ForConcurrentWorker(running))
+		w.tickLifecycle(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {

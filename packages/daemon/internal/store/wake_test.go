@@ -276,49 +276,6 @@ func TestTakingAReleasedPodOverCancelsItsBackstops(t *testing.T) {
 	}
 }
 
-// R7: the daemon releases nothing unless it has read a `listener_ready` report within the window.
-// A daemon that has read none, and one whose newest report is older than the window, both answer
-// no; one inside the window answers yes.
-func TestTheListenerIsLiveOnlyWithAReportInsideTheWindow(t *testing.T) {
-	t.Parallel()
-	store := migratedStore(t)
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	const window = 15 * time.Minute
-	records := podRecords(t, store)
-
-	live, _, found, err := store.ListenerLive(ctx, "legion", now, window)
-	if err != nil || live || found {
-		t.Fatalf("with no report at all: live = %t, found = %t, %v; want neither", live, found, err)
-	}
-	inTx(t, store, func(tx pgx.Tx) error {
-		return records.RecordListenerReady(ctx, tx, now.Add(-16*time.Minute))
-	})
-	live, at, found, err := store.ListenerLive(ctx, "legion", now, window)
-	if err != nil || live || !found {
-		t.Fatalf("with a sixteen-minute-old report: live = %t, found = %t, %v; want found but not live", live, found, err)
-	}
-	if !at.Equal(now.Add(-16 * time.Minute)) {
-		t.Fatalf("the report is stamped %s, want %s", at, now.Add(-16*time.Minute))
-	}
-	inTx(t, store, func(tx pgx.Tx) error {
-		return records.RecordListenerReady(ctx, tx, now.Add(-5*time.Minute))
-	})
-	live, _, _, err = store.ListenerLive(ctx, "legion", now, window)
-	if err != nil || !live {
-		t.Fatalf("with a five-minute-old report: live = %t, %v; want live", live, err)
-	}
-	// A report that arrives out of order never moves the stamp backwards: the reports are the
-	// listener's own clock, and one delivered late must not make a live listener look dead.
-	inTx(t, store, func(tx pgx.Tx) error {
-		return records.RecordListenerReady(ctx, tx, now.Add(-20*time.Minute))
-	})
-	live, _, _, err = store.ListenerLive(ctx, "legion", now, window)
-	if err != nil || !live {
-		t.Fatalf("after an out-of-order older report: live = %t, %v; want it still live", live, err)
-	}
-}
-
 // TakePodWake is the outbox's wake: it records the resume against the pod's newest release and
 // cancels the open backstops, once, and the resume is what makes it once.
 func TestTakingAWakeRecordsItAgainstTheNewestReleaseOnce(t *testing.T) {

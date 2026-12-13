@@ -297,9 +297,8 @@ const legionWakeSubject = "notifications.legion.wake"
 // The report's clock is bounded to the daemon's own: a payload naming a time in the future is
 // read as now. The subject is a stream subject, and a publisher that reaches it chooses every
 // field of the envelope and the payload, this `at` and the envelope's source among them; a
-// `listener_ready` dated in the year 9999 would otherwise hold R7's gate open for good
-// (store.PodRecords.RecordListenerReady keeps the greatest it is given), so a session that can
-// publish could have pods released into a silence nothing wakes them out of. The listener
+// `listener_ready` dated in the year 9999 would otherwise stand as the listener's newest report
+// for good (store.PodRecords.RecordListenerReady keeps the greatest it is given). The listener
 // refuses a client publish on its own subject as well (packages/envoy/cmd/listener/api.go), so
 // a forged report has to reach the bus directly; this is the half that holds whatever does.
 //

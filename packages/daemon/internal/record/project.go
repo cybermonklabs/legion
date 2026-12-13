@@ -52,8 +52,8 @@ const BasisNotYetAccepted = "a basis is an ancestor not yet accepted, so request
 // deliberately one statement of "still the workflow's to run" (pods.InWorkflowNotLingering),
 // and it takes the status rule as a parameter rather than restating it; a `select` cannot call
 // a Go predicate, so the store answer that must read that same rule over every issue of a
-// project at once — the candidate list of the release of a pod no claim owns
-// (store.Store.UnownedPods) — is handed this list and writes it into its filter. Handing the
+// project at once — the candidate list of the close of a left pod (store.Store.LeftPods) — is
+// handed this list and writes it into its filter. Handing the
 // list rather than spelling the four statuses into the SQL is what keeps the rule in one place.
 var OutOfWorkflowStatuses = []string{"triage", "icebox", "backlog", "done"}
 

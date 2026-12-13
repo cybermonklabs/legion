@@ -243,10 +243,10 @@ type TurnOutcomeResponse struct {
 }
 
 // ActivityRequest is a live role's session reporting what it is doing, after each of its turns
-// and whenever the report's content changes, so the idle rule can decide whether the session's
-// pod may be released (INFRA-945). It carries no generation: it decides nothing about the claim,
+// and whenever the report's content changes, so left-pod cleanup and update rounds can decide
+// whether the session still has work (INFRA-945). It carries no generation: it decides nothing about the claim,
 // and a relaunch mints a secret of its own, so the secret the registration issued is the whole
-// fence. A claim with no report after its last turn is never released, which is what makes a host
+// fence. A claim with no report after its last turn holds its pod, which is what makes a host
 // that cannot report safe.
 type ActivityRequest struct {
 	ClaimToken Token           `json:"claimToken"`
@@ -287,10 +287,8 @@ func (w BackgroundWork) KnownKinds() []string {
 }
 
 // PhaseActivity is when the reminder armed in the session is due; NextReminderAt is null when no
-// armed reminder is still live. The session keeps no model of the phase: whether a past-due wake
-// holds the pod is the daemon's own reading of the record, whose idle release holds a pod for it
-// only of a claim whose phase is open (workflow's idlePhaseOpen) and that owes that phase by the
-// owed answer's rule (record.PhaseOwed, read in workflow's IdleRelease), and the reminder asks the
+// armed reminder is still live. The session keeps no model of the phase: whether the claim owes
+// it is the daemon's own reading of the record (record.PhaseOwed), and the reminder asks the
 // daemon what the claim owes when its timer is due.
 type PhaseActivity struct {
 	NextReminderAt *time.Time `json:"nextReminderAt"`

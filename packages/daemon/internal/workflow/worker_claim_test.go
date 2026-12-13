@@ -285,12 +285,7 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 	}
 }
 
-// The stored idle view gives each claim the run it serves by its own row, joined by token: here two
-// claims of the reviewer's role, the old `…-reviewer`, which served an earlier run, and `…-tester`,
-// which the reviewer's phases row names on its step and which serves the issue's run. Sorted by
-// token the old claim comes first, and a join by role would give the step's worker the earlier run,
-// so its phase reminder would hold no pod (idlePhaseOpen). Read through the store, the worker
-// serves its own run and its reminder holds, and the old claim's holds nothing.
+// Two claims of one role can serve different runs; the view must join their serving state by token.
 func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -330,9 +325,6 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 		want := c.Token == worker
 		if serves := c.ServingGeneration == wakeIssueGeneration; serves != want {
 			t.Errorf("the claim %s serves run %d, want the issue's run %t", c.Token, c.ServingGeneration, want)
-		}
-		if holds := idlePhaseOpen(view, IdleOpenSteps(view), c); holds != want {
-			t.Errorf("the claim %s holds the pod on its phase reminder %t, want %t", c.Token, holds, want)
 		}
 	}
 	if read != 2 {

@@ -424,12 +424,8 @@ const (
 	// timers are not so bounded; the bound is kept so a file one daemon accepts, the other
 	// accepts too.
 	maxTimerSeconds = 2_147_483
-	// maxTimerMinutes is that same bound for a key written in minutes
-	// (runtime.kubernetes.idle_release, worker_silence_minutes, pod_update_grace_minutes),
-	// computed from it so the two cannot drift. A key in minutes needs a bound of its own for a
-	// second reason: the daemon turns it into a time.Duration (IdleReleaseConfig.Idle, Backstop),
-	// and an unbounded number of minutes multiplied by time.Minute wraps negative, which is an
-	// idle period every pod has already passed.
+	// Keep minute-based waits within the same bound as second-based waits and prevent
+	// overflowing a time.Duration when converting an untrusted configuration value.
 	maxTimerMinutes = maxTimerSeconds / 60
 
 	// defaultWorkerSilence is `worker_silence_minutes`'s default (Config.WorkerSilence): half an
@@ -485,7 +481,7 @@ const (
 // would.
 var tossedKeys = map[string]string{
 	"worker_cap":                 "the running-worker cap no longer exists (LEGION-208 Requirement 8)",
-	"worker_idle_retire_seconds": `an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)`,
+	"worker_idle_retire_seconds": "an idle window retires no worker and releases no pod: an issue that remains in the workflow keeps its pod and its roles",
 	"resync_interval_seconds":    `the mirror of Dispatch and GitHub as truth, and resync's drift healing, no longer exist (LEGION-208 Design, "Ported, and tossed")`,
 	"max_recursion_depth":        "no agent starts a worker or an architect: the daemon starts every phase worker and every child's architect, one per issue, and the admission cap bounds how many issues run, so there is no spawn recursion to bound",
 }
@@ -880,7 +876,7 @@ func memberField(key, name, place string) string {
 // readRuntime reads `runtime`: the `tmux` scalar (no block), or a one-key mapping, `{kubernetes:
 // {...}}` or `{tmux: {...}}`, whose block it reads. A bare `kubernetes` scalar is refused: it
 // carries no block, and the block is the only source of what a pod needs.
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, error) {
+func readRuntime(value *yaml.Node, warnings *[]string) (*Kubernetes, *Tmux, error) {
 	if value.Tag == "!!null" {
 		return nil, nil, nil
 	}
@@ -899,7 +895,7 @@ func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, error) {
 	}
 	switch value.Content[0].Value {
 	case "kubernetes":
-		k, err := readKubernetes(value.Content[1])
+		k, err := readKubernetes(value.Content[1], warnings)
 		return k, nil, err
 	case "tmux":
 		t, err := readTmux(value.Content[1])

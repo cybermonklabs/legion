@@ -379,22 +379,22 @@ func (r *podUpdateRig) startRow(role claim.Role) record.OutboxRow {
 }
 
 // fenceTry is a try of row, a start of role on the rig's issue, at the fence of a start that waits
-// on its pod (the outbox's roleWaitsForItsPod) under a deployment whose idle release runs or does
-// not, and the retry the outbox records of it (startTried, which sets awaits_pod_since when the try
-// ended in runtime.ErrAwaitsPodUpdate). It answers the try's error, and the row as the try leaves
-// it. The start runs in role's own slot, as a start that names no claim does (fenceTryIn).
-func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
+// on its pod (the outbox's roleWaitsForItsPod), and the retry the outbox records of it (startTried,
+// which sets awaits_pod_since when the try ended in runtime.ErrAwaitsPodUpdate). It answers the
+// try's error, and the row as the try leaves it. The start runs in role's own slot, as a start that
+// names no claim does (fenceTryIn).
+func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role) (record.OutboxRow, error) {
 	r.t.Helper()
-	return r.fenceTryIn(row, claim.Agent(role), role, idleReleases)
+	return r.fenceTryIn(row, claim.Agent(role), role)
 }
 
 // fenceTryIn is fenceTry for a start that runs in slot, the slot of the claim it names
 // (claim.ResolveSlot), which the fence judges with the start's role (runtime.OtherSlot,
 // runtime.JudgedRole): a keyed agent's start of one role in another role's slot reads the plan.
-func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
+func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role claim.Role) (record.OutboxRow, error) {
 	r.t.Helper()
 	lane := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
-		project: podUpdateProject, idleReleases: idleReleases, now: r.clock.Now}
+		project: podUpdateProject, now: r.clock.Now}
 	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, slot, role)
 	if err != nil {
 		row = retriedAfter(row, err, time.Now().UTC())
@@ -403,36 +403,18 @@ func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role c
 	return row, err
 }
 
-// A project's pause stops the checker's claim while its launch waits on the pod, a pod built
-// before the deployment defined the checker: the stop transaction lets the wait go, holds the pod,
-// owes the checker a launch and queues it as the pause's wake start, since the issue has a record.
-// The project resumes. The resume ends no hold of a pod in which no role is live
-// (store.Store.EndLivePausePodHold), so the hold stands. Where the checker is the one launch the
-// pause owes in the pod, the store names it as the one role that still needs the pod
-// (store.PausePodHold.RolesOnly), and the pod lacks it, so the walk and the start's fence read the
-// hold as unused (podHolds.lacked): it holds nothing, the round and the idle release each read
-// every head of the disk before they take the pod, and over the two sweeps after the resume, with
-// the start waiting at its fence, nobody is told of a hold. Where the pause also owes a launch to
-// the implementer, a role the pod has, the hold holds the pod until that role is ready in it, and
-// the walk tells the controller once, over the two sweeps, that the checker waits on the pod the
-// hold keeps, though no claim records the pod: it reads the pod by the issue (IssuePod). So it
-// does where the start's fence would tell of the wait too, under no idle release or with a decline
-// of the pod standing: the hold makes the pod the walk's (walkOwnsPod), so the fence tells nothing,
-// and the one notice is the walk's. The controls are the walk as it stood, which told nothing of a
-// pod no claim records, and the fence as it stood, which read the walk's ownership from groupPod
-// alone and told the wait as one nothing but an operator ends, or as the decline's, beside the
-// walk's notice.
+// An ended pause cannot reserve a pod solely for roles it lacks. With no live role or effective
+// pause hold, the start's fence must tell the controller why it still waits: no automatic release
+// ends that wait. A launch owed to a role the pod has instead keeps the walk responsible for it.
 func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTheResume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		implementerOwed bool
-		noIdleRelease   bool
 		declined        bool
 	}{
 		{name: "the checker is the one launch owed"},
 		{name: "the implementer is owed a launch too", implementerOwed: true},
-		{name: "the implementer is owed a launch too, under no idle release", implementerOwed: true, noIdleRelease: true},
 		{name: "the implementer is owed a launch too, with a decline of the pod standing", implementerOwed: true, declined: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -479,21 +461,38 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 			if tc.declined {
 				declineWriters[0].write(rig, rig.clock.Now())
 			}
-			if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole, !tc.noIdleRelease); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-				t.Fatalf("the try of the checker's pause-wake start answered %v, want a wait for the pod", err)
+			row := rig.startRow(checkerRole)
+			for _, attempt := range []string{"first", "second"} {
+				var err error
+				row, err = rig.fenceTry(row, checkerRole)
+				if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+					t.Fatalf("the %s try of the checker's pause-wake start answered %v, want a wait for the pod", attempt, err)
+				}
+				if told := strings.HasPrefix(err.Error(), startWaitToldPrefix); told != !tc.implementerOwed {
+					t.Fatalf("the %s try marked the controller told = %t, want %t", attempt, told, !tc.implementerOwed)
+				}
+			}
+			made := podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)
+			if tc.implementerOwed {
+				rig.wantPodWaitToldNothing("the start's fence while the implementer still needs the held pod")
+			} else {
+				told := rig.wantPodWaitToldOnce("two tries while only the checker, a role the pod lacks, is owed a launch", checkerRole)
+				if want := podWaitWords(podUpdateIssue, podUpdatePod, checkerRole, made); told != want {
+					t.Errorf("the one notice reads %q, want the fence's, %q", told, want)
+				}
 			}
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.sweepsSettled(2)
 			end := podHoldEnd(t, rig.pool, podUpdateIssue)
 			if !tc.implementerOwed {
-				rig.wantPodWaitToldNothing("two sweeps after the resume, while the hold that only the checker, a role the pod lacks, needs holds nothing")
+				rig.wantPodWaitToldOnce("two sweeps after the fence told of the checker's wait on an unused held pod", checkerRole)
 				return
 			}
 			if end != "" {
 				t.Fatalf("after the resume the pod's hold ended as %q, want it standing until the implementer is ready", end)
 			}
 			told := rig.wantPodWaitToldOnce("two sweeps while the hold of the ended pause stands", checkerRole)
-			if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)); told != want {
+			if want := podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, []claim.Role{checkerRole}, made); told != want {
 				t.Errorf("the one notice reads %q, want the walk's notice of the pause's hold, %q", told, want)
 			}
 		})
@@ -528,7 +527,7 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	if hold, stands, err := rig.st.PausePodHoldOf(rig.ctx, "LEGION", podUpdateIssue); err != nil || !stands || !hold.UnusedSince.IsZero() {
 		t.Fatalf("the pod's hold = %+v, %t, %v; want it standing over a pod the held start still needs", hold, stands, err)
 	}
-	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
+	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
 		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
 		t.Fatalf("the try of the checker's start answered %v, want a wait for the pod that tells nobody", err)
 	}
@@ -542,30 +541,16 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	}
 }
 
-// A start of the checker waits on a pod whose hold an ended pause left standing, on an issue whose
-// claims are all retired, and nothing needs the pod any more: no pause stands, no claim may run, no
-// row a pause held is queued and no pause owes a launch (the store's unusedPausePod). The hold
-// holds nothing (podHolds.held), for the walk and for the start's fence alike, so the walk owns no
-// pod (walkOwnsNoPod): it does not visit the issue and tells nothing, and the fence's own rules
-// tell the wait, once over two tries and two sweeps. Under no idle release the fence tells that
-// the start waits until an operator acts (podWaitWithNoReleaseWords); with the release on and a
-// decline of the pod standing it tells what the decline found (podWaitDeclinedWords); with the
-// release on and no decline it tells nothing, since the release of a pod no claim holds ends the
-// wait. This rig runs no idle release: the release is the fence's setting at each try
-// (outbox.idleReleases, fenceTry), so each case sets it, and the walk reads none of it. The control
-// is the fence reading every standing hold as held (podlessWaitNotice passing stands to
-// walkOwnsPod, the code before this fix), which tells nobody under no idle release or behind the
-// decline.
+// An unused pause hold grants no update walk ownership. The start's fence must tell its wait even
+// when a workspace decline stands, since no automatic release ends that wait.
 func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		idleReleases bool
-		declined     bool
+		name     string
+		declined bool
 	}{
-		{name: "under no idle release"},
-		{name: "with the idle release on and a decline of the pod standing", idleReleases: true, declined: true},
-		{name: "with the idle release on", idleReleases: true},
+		{name: "with no workspace decline"},
+		{name: "with a workspace decline", declined: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -586,30 +571,19 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 			row := rig.startRow(checkerRole)
 			for _, attempt := range []string{"first", "second"} {
 				var err error
-				row, err = rig.fenceTry(row, checkerRole, tc.idleReleases)
+				row, err = rig.fenceTry(row, checkerRole)
 				if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 					t.Fatalf("the %s try of the checker's start answered %v, want a wait for the pod", attempt, err)
 				}
-				if told := strings.HasPrefix(err.Error(), startWaitToldPrefix); told == (tc.idleReleases && !tc.declined) {
+				if told := strings.HasPrefix(err.Error(), startWaitToldPrefix); !told {
 					t.Fatalf("the %s try answered %v, a wait whose text marks the controller told = %t, want %t", attempt, err, told, !told)
 				}
 			}
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.sweepsSettled(2)
 
-			if tc.idleReleases && !tc.declined {
-				rig.wantPodWaitToldNothing("two tries and two sweeps where the idle release of the pod ends the wait")
-				return
-			}
 			made := podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)
-			want := podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, checkerRole, made)
-			if tc.declined {
-				declined, err := rig.st.IdleDeclineOf(rig.ctx, podUpdateProject, podUpdateIssue)
-				if err != nil {
-					t.Fatalf("read the decline of the pod: %v", err)
-				}
-				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, checkerRole, made, declinedHold(declined))
-			}
+			want := podWaitWords(podUpdateIssue, podUpdatePod, checkerRole, made)
 			if told := rig.wantPodWaitToldOnce("two tries and two sweeps over a pod nothing needs", checkerRole); told != want {
 				t.Errorf("the one notice reads %q, want the fence's, %q", told, want)
 			}
@@ -662,7 +636,7 @@ func TestAStartsFenceLeavesAWaitOnAPodAClaimAwaitsToTheWalk(t *testing.T) {
 	row := rig.startRow(checkerRole)
 	for _, attempt := range []string{"first", "second"} {
 		var err error
-		row, err = rig.fenceTry(row, checkerRole, false)
+		row, err = rig.fenceTry(row, checkerRole)
 		if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || strings.HasPrefix(err.Error(), startWaitToldPrefix) {
 			t.Fatalf("the %s try answered %v, want a wait for the pod that tells nobody", attempt, err)
 		}
@@ -1045,7 +1019,7 @@ func TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry(t *testing.T) {
 	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
 	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.noRoundOver("while the claims record two pods", claim.RoleImplementer, checkerRole)
-	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
+	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
 		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
 		t.Fatalf("the try of the checker's start answered %v, want a wait for the pod that tells nobody", err)
 	}
@@ -1099,16 +1073,9 @@ func TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep(t *testing.T) {
 	}
 }
 
-// A wait in a slot of another name than its role that a reading of the plan judged without asking
-// about that role (the zero podPlanRoles: awaitingPodClaims for a claim, unownedPodWaiters for a
-// start the idle release names) is judged by the role of its step, so a role of the plan, prober,
-// whose keyed agent runs in the implementer's slot, is a role the pod was built without. Its notice
-// says the pod was made without a slot, a role or a task branch the start needs, never that it was
-// made before the deployment defined prober, which the deployment never defines; the wait is still
-// taken, with the lack that took it. The controls keep their words: the checker's claim and the
-// checker's start in the checker's own slot, which every reading judges by its role, and a start
-// of the checker in the implementer's slot that the walk's reading asked the plan about and found
-// no role of it, each say the pod was made before the deployment defined the checker.
+// A claim in a slot of another name than its role is judged without asking the plan, so its
+// notice cannot say the deployment defined that role. Starts the walk reads against the plan
+// keep their more specific deployment-role wording.
 func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testing.T) {
 	t.Parallel()
 	const prober claim.Role = "prober"
@@ -1122,11 +1089,6 @@ func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testin
 		awaited := awaitedLocator(token, podUpdatePod, waitingGeneration)
 		return supervise.Claim{Token: token, Issue: podUpdateIssue, Role: role, State: supervise.StateLaunching, AwaitsPod: &awaited}
 	}
-	unowned := func(role claim.Role, slot claim.Agent) func(*testing.T) []podWaiter {
-		return func(*testing.T) []podWaiter {
-			return unownedPodWaiters(rt, podUpdateIssue, podUpdatePod, []pods.PodWaitingStart{{Role: role, Slot: slot}})
-		}
-	}
 	for _, tc := range []struct {
 		name    string
 		waiters func(*testing.T) []podWaiter
@@ -1138,14 +1100,10 @@ func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testin
 			waiters: func(t *testing.T) []podWaiter {
 				return s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{keyedClaim(t, prober)}, nil, podPlanRoles{})
 			}},
-		{name: "the idle release's start of prober in the implementer's slot", role: prober, slot: implementer, want: unasked,
-			waiters: unowned(prober, implementer)},
 		{name: "the control: a claim of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: deployment,
 			waiters: func(t *testing.T) []podWaiter {
 				return s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{waitingOn(t, checkerRole, podUpdatePod, "", true)}, nil, podPlanRoles{})
 			}},
-		{name: "the control: the idle release's start of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: deployment,
-			waiters: unowned(checkerRole, claim.Agent(checkerRole))},
 		{name: "the control: the walk's start of the checker in the implementer's slot, asked of the plan", role: checkerRole, slot: implementer, want: deployment,
 			waiters: func(t *testing.T) []podWaiter {
 				waiting := []record.WaitingStart{{Role: checkerRole, Slot: implementer}}

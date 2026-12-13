@@ -122,10 +122,15 @@ type idleRigAdoption struct {
 // this way, whatever its plan says, while newIdleWakeRig starts the listener again
 // (idleRigAgents.holdEnvoy).
 //
-// A process reads Topics and ExitsAsReleasedInProduction once, as it starts
+// RedialsStream is a process that dials the worker stream again with its boot token when the
+// daemon drops it, as the worker shim does (internal/shim's run), so a daemon restart finds the
+// process running and adopts it. Without it the process ends with its stream, which a test of a
+// relaunch after an end relies on.
+//
+// A process reads Topics, ExitsAsReleasedInProduction and RedialsStream once, as it starts
 // (idleRigRoleProcess.run), after the plan no longer holds it, TakeTurn and Background at each
 // task and each activity report, and StopDelaySeconds at its SIGTERM, so a test can hold one stop
-// of a role and no later one. So a plan that sets either of the first two, or HoldsBeforeEnvoy,
+// of a role and no later one. So a plan that sets any of the first three, or HoldsBeforeEnvoy,
 // reaches only a process that starts after it is set. The daemon's boot starts the role process
 // of every pod of the rig, so a plan for that process is given to newIdleWakeRig, which sets it
 // before the boot; a plan for a woken process is set before its wake.
@@ -136,6 +141,7 @@ type idleRigPlan struct {
 	StopDelaySeconds            int      `json:"stopDelaySeconds"`
 	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
 	HoldsBeforeEnvoy            bool     `json:"holdsBeforeEnvoy"`
+	RedialsStream               bool     `json:"redialsStream"`
 }
 
 // idleRigAgents is the rig's own service: it hands each role process the boot token its pod's
@@ -377,7 +383,7 @@ func writeIdleRigJSON(w http.ResponseWriter, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// TestIdleRigRoleProcess is the role process of a pod of TestIdleReleaseAndWake: the whole of
+// TestIdleRigRoleProcess is the role process of a pod of the idle rig (idleWakeRig): the whole of
 // `legion worker-shim … -- <omp argv>` as a pod runs it, with Oh My Pi's own part scripted. The
 // pod's real launcher starts it, through the `legion` the runtime was configured with
 // (idleRigLegionTool), with the argv and environment a role is given.
@@ -480,6 +486,7 @@ type idleRigRoleProcess struct {
 	// zero when the rig set none.
 	daemonDeadline time.Time
 
+	connMu sync.Mutex
 	conn   net.Conn
 	lines  *bufio.Reader
 	writer *shimwire.Writer
@@ -512,6 +519,8 @@ type idleRigRoleProcess struct {
 	reportMu sync.Mutex
 	reported []string
 	taken    bool
+	// redials is the plan's RedialsStream, read once as the process starts.
+	redials bool
 
 	// refreshMu is held across each registration refresh (refreshRegistration), and stopped
 	// says the process is ending, after which no refresh starts: the process ends with no
@@ -591,7 +600,7 @@ func (p *idleRigRoleProcess) run() error {
 	if err := p.dial(bootToken); err != nil {
 		return err
 	}
-	defer p.conn.Close()
+	defer p.closeStream()
 	if err := p.openDelivery(); err != nil {
 		return err
 	}
@@ -603,6 +612,7 @@ func (p *idleRigRoleProcess) run() error {
 	if err != nil {
 		return err
 	}
+	p.redials = plan.RedialsStream
 	for plan.HoldsBeforeEnvoy {
 		time.Sleep(idleRigPoll)
 		if plan, err = p.plan(); err != nil {
@@ -619,7 +629,10 @@ func (p *idleRigRoleProcess) run() error {
 		return err
 	}
 	if err := p.reportActivity(); err != nil {
-		return err
+		if !p.redials {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "idle rig role process: report the activity of %s: %v\n", p.session, err)
 	}
 	go p.watchActivity()
 	// Once the process ends, the listener holds what the daemon's clean stop of a role's session
@@ -646,7 +659,7 @@ func (p *idleRigRoleProcess) run() error {
 	stopping := make(chan os.Signal, 1)
 	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
 	served := make(chan error, 1)
-	go func() { served <- p.serve() }()
+	go func() { served <- p.serve(bootToken) }()
 	select {
 	case err := <-served:
 		return err
@@ -743,7 +756,9 @@ func (p *idleRigRoleProcess) dial(bootToken string) error {
 	if err != nil {
 		return fmt.Errorf("dial the worker stream %s: %w", p.connect, err)
 	}
+	p.connMu.Lock()
 	p.conn, p.lines, p.writer = conn, bufio.NewReader(conn), shimwire.NewWriter(conn)
+	p.connMu.Unlock()
 	if err := p.writer.WriteFrame(shimwire.Hello2{BootToken: bootToken}); err != nil {
 		return err
 	}
@@ -755,6 +770,32 @@ func (p *idleRigRoleProcess) dial(bootToken string) error {
 		return fmt.Errorf("the daemon answered the hello with %s", frame.FrameType())
 	}
 	return nil
+}
+
+// closeStream closes the worker stream the process holds now. The serving goroutine replaces the
+// stream when it redials, so the close reads it under connMu.
+func (p *idleRigRoleProcess) closeStream() {
+	p.connMu.Lock()
+	defer p.connMu.Unlock()
+	if p.conn != nil {
+		_ = p.conn.Close()
+	}
+}
+
+// redial dials the worker stream again until the daemon acks the boot token, backing off as the
+// shim does after a failed dial (internal/shim's reconnectBase and reconnectCap).
+func (p *idleRigRoleProcess) redial(bootToken string) {
+	delay := 200 * time.Millisecond
+	for {
+		p.closeStream()
+		err := p.dial(bootToken)
+		if err == nil {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "idle rig role process: redial the worker stream of %s: %v\n", p.session, err)
+		time.Sleep(delay)
+		delay = min(2*delay, 5*time.Second)
+	}
 }
 
 // openDelivery opens the session's own NATS connection and takes the one subject a session is
@@ -929,17 +970,27 @@ func (p *idleRigRoleProcess) claimRole() error {
 	}, nil)
 }
 
+// ready says the session is ready. A process that redials asks again on an unanswered call, as the
+// extension does (pi-shared's callReadyWithRetry: three attempts, a second apart), so a daemon
+// that restarts as the process starts does not end it.
 func (p *idleRigRoleProcess) ready() error {
-	return p.postDaemon(p.daemon+"/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret, Generation: p.generation,
-	}, nil)
+	for attempt := 1; ; attempt++ {
+		err := p.postDaemon(p.daemon+"/legion/v1/claims/ready", claim.ReadyRequest{
+			ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret, Generation: p.generation,
+		}, nil)
+		if err == nil || !p.redials || attempt == 3 || !errors.As(err, new(idleRigUnanswered)) {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "idle rig role process: ready %s again: %v\n", p.session, err)
+		time.Sleep(time.Second)
+	}
 }
 
 // reportActivity is the session's report of what it is doing, sent whatever it says, as the
 // extension's turn-end report is (its `session_stop` handler): once the process is ready, and
 // after every task it is given (prompted). It names the background work the rig's plan says is
-// running (idleRigPlan.Background) and no reminder due. The idle rule reads it before it releases
-// the pod (R1), and holds the pod while it names background work running.
+// running (idleRigPlan.Background) and no reminder due. An update round reads it before it
+// replaces the pod, and waits while it names background work running.
 func (p *idleRigRoleProcess) reportActivity() error {
 	p.reportMu.Lock()
 	defer p.reportMu.Unlock()
@@ -987,44 +1038,67 @@ func (p *idleRigRoleProcess) report(kinds []string) error {
 	return err
 }
 
-// serve answers the daemon's frames until the connection ends or a shutdown arrives.
-func (p *idleRigRoleProcess) serve() error {
+// serve answers the daemon's frames until a shutdown arrives, or until the connection ends where
+// the process does not redial it (idleRigPlan.RedialsStream). A process that redials takes a
+// frame it could not write as a dropped stream, as the shim does, and dials again.
+func (p *idleRigRoleProcess) serve(bootToken string) error {
 	for {
 		frame, err := p.next()
 		if err != nil {
-			return nil
+			if !p.redials {
+				return nil
+			}
+			p.redial(bootToken)
+			continue
 		}
-		switch f := frame.(type) {
-		case shimwire.NegotiateProtocol:
-			if err := p.writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true}); err != nil {
-				return err
-			}
-		case shimwire.GetState:
-			streaming := false
-			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-			if err := p.writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}); err != nil {
-				return err
-			}
-		case shimwire.Prompt:
-			if err := p.prompted(f); err != nil {
-				return err
-			}
-		case shimwire.WorkspaceWork:
-			// The release's check of the workspace for work origin does not hold. This workspace
-			// holds none: its working copy is empty and every commit under it is on origin.
-			if err := p.writer.WriteFrame(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000",
-			}); err != nil {
-				return err
-			}
-		case shimwire.AdoptWorkingCopy:
-			if err := p.adopted(f); err != nil {
-				return err
-			}
-		case shimwire.Shutdown:
-			return nil
+		done, err := p.answer(frame)
+		if p.redials && errors.As(err, new(idleRigStreamDropped)) {
+			p.redial(bootToken)
+			continue
+		}
+		if done || err != nil {
+			return err
 		}
 	}
+}
+
+// answer answers one of the daemon's frames; done is the daemon's shutdown.
+func (p *idleRigRoleProcess) answer(frame shimwire.Frame) (done bool, err error) {
+	switch f := frame.(type) {
+	case shimwire.NegotiateProtocol:
+		return false, p.writeFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+	case shimwire.GetState:
+		streaming := false
+		data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+		return false, p.writeFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+	case shimwire.Prompt:
+		return false, p.prompted(f)
+	case shimwire.WorkspaceWork:
+		// The release's check of the workspace for work origin does not hold. This workspace
+		// holds none: its working copy is empty and every commit under it is on origin.
+		return false, p.writeFrame(shimwire.WorkspaceWorkResult{ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000"})
+	case shimwire.AdoptWorkingCopy:
+		return false, p.adopted(f)
+	case shimwire.Shutdown:
+		return true, nil
+	}
+	return false, nil
+}
+
+// idleRigStreamDropped is a frame the worker stream did not take: the daemon dropped the stream.
+type idleRigStreamDropped struct{ err error }
+
+func (e idleRigStreamDropped) Error() string {
+	return "write a frame to the worker stream: " + e.err.Error()
+}
+
+func (e idleRigStreamDropped) Unwrap() error { return e.err }
+
+func (p *idleRigRoleProcess) writeFrame(frame shimwire.Frame) error {
+	if err := p.writer.WriteFrame(frame); err != nil {
+		return idleRigStreamDropped{err: err}
+	}
+	return nil
 }
 
 // adopted records the adopt-working-copy frame and only then answers it, as a shim answers once
@@ -1038,7 +1112,7 @@ func (p *idleRigRoleProcess) adopted(adopt shimwire.AdoptWorkingCopy) error {
 	}, nil); err != nil {
 		return err
 	}
-	return p.writer.WriteFrame(shimwire.AdoptWorkingCopyResult{ID: adopt.ID, OK: true})
+	return p.writeFrame(shimwire.AdoptWorkingCopyResult{ID: adopt.ID, OK: true})
 }
 
 // prompted records the task and, when the rig's plan says so, takes a turn on it. A plan that
@@ -1050,7 +1124,7 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 	}, nil); err != nil {
 		return err
 	}
-	if err := p.writer.WriteFrame(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true}); err != nil {
+	if err := p.writeFrame(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true}); err != nil {
 		return err
 	}
 	plan, err := p.plan()
@@ -1058,20 +1132,28 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		return err
 	}
 	if plan.TakeTurn {
-		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
+		if err := p.writeFrame(shimwire.AgentStart{}); err != nil {
 			return err
 		}
-		if err := p.writer.WriteFrame(shimwire.AgentEnd{}); err != nil {
+		if err := p.writeFrame(shimwire.AgentEnd{}); err != nil {
 			return err
 		}
-		if err := p.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true}); err != nil {
+		if err := p.writeFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true}); err != nil {
 			return err
 		}
 	}
-	// The report that follows every turn, and every task acknowledged without one: the idle rule
-	// releases no pod whose session has said nothing since its last turn, and a task
-	// acknowledged is a turn as far as that rule reads it (claim.ReadSessionWork).
-	return p.reportActivity()
+	// The report that follows every turn, and every task acknowledged without one: an update
+	// round waits on a session that has said nothing since its last turn, and a task acknowledged
+	// is a turn as far as the daemon reads it (claim.ReadSessionWork). A process that redials
+	// outlives a daemon that is down, as the extension does: its report waits for watchActivity,
+	// which sends it again while the daemon has taken none.
+	if err := p.reportActivity(); err != nil {
+		if !p.redials {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "idle rig role process: report the activity of %s: %v\n", p.session, err)
+	}
+	return nil
 }
 
 // next is the daemon's next frame on the worker stream, read with no deadline, as the shim reads

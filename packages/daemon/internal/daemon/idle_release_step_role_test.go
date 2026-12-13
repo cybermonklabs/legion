@@ -13,25 +13,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An idle release, and the close of a pod whose issue left the workflow, read the workspace through
-// the live claim that works the issue's open step, and a decline tells that claim (checkClaim, which
-// idleReleaseRows and leftPodCloseRows both read through checkOf). At step that claim is the one of
-// the role of the running step (the running steps the view reads with the issue,
-// workflow.IdleOpenSteps), which the phase alone does not name: phase.RoleFor answers none for
-// step. So an issue at step whose checker runs it has its workspace
-// read through the checker, and the checker is the role told that the release waits for its push,
-// not the first live role. The control is an issue at implementing, whose implementer the phase
-// names.
+// A historical release's workspace check, and a lifecycle close's, read through the live claim of
+// the open step, which the phase alone does not name at step.
 func TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	const checker = claim.Role("checker")
 	writers := []struct {
-		name     string
-		decision workflow.IdleDecision
-		write    func(pods.IdleView, workflow.IdleDecision, time.Time) (store.IdleReleaseMark, error)
+		name  string
+		write func(pods.IdleView, []store.ReleasedClaim, time.Time) (store.IdleReleaseMark, error)
 	}{
-		{name: "the idle release", decision: workflow.IdleDecision{Release: true}, write: idleReleaseRows},
-		{name: "the close of a left pod", decision: workflow.IdleDecision{Close: true}, write: leftPodCloseRows},
+		{name: "the historical idle release", write: historicalIdleReleaseRows},
+		{name: "the close of a left pod", write: func(view pods.IdleView, claims []store.ReleasedClaim, now time.Time) (store.IdleReleaseMark, error) {
+			return leftPodCloseRows(view, workflow.IdleDecision{Close: true, Claims: claims}, now)
+		}},
 	}
 	for _, w := range writers {
 		for _, c := range []struct {
@@ -49,16 +43,16 @@ func TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep(t *testing.T) {
 			t.Run(w.name+"/"+c.name, func(t *testing.T) {
 				c.view.Issue, c.view.Tree, c.view.Generation, c.view.Root.Generation = "LEGION-1", "LEGION-1", 2, 1
 				c.view.Project = "legion"
-				decision := w.decision
+				var claims []store.ReleasedClaim
 				for _, role := range c.live {
 					token, err := claim.NewToken(c.view.Project, c.view.Issue, role)
 					if err != nil {
 						t.Fatal(err)
 					}
 					c.view.Claims = append(c.view.Claims, pods.IdleClaim{Token: token, Role: role, State: supervise.StateIdle})
-					decision.Claims = append(decision.Claims, store.ReleasedClaim{Token: token, Role: role})
+					claims = append(claims, store.ReleasedClaim{Token: token, Role: role})
 				}
-				mark, err := w.write(c.view, decision, time.Now())
+				mark, err := w.write(c.view, claims, time.Now())
 				if err != nil {
 					t.Fatalf("%s: %v", w.name, err)
 				}

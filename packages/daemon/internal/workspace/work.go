@@ -16,8 +16,8 @@ import (
 // branch or tag on origin holds. A role's shim makes it in the workspace it works in, and the
 // issue pod's launcher makes it where no role process runs (R6 of #5285). A pod
 // update round that replaces the pod without waiting for every role reads it to name what goes
-// with the pod, and the idle release, the release of a pod no claim owns and the close of a left
-// pod read it to take the pod only when it holds no work. Each reader records the working copy
+// with the pod, and an old release of an issue's pod and the close of a left pod read it to take
+// the pod only when it holds no work. Each reader records the working copy
 // of each task of the issue first (SnapshotTaskWorkingCopies) and then runs ReadWork, except that
 // a disk a project's pause holds unused takes ReadAllWork, which reads more of jj's and Git's
 // commits.
@@ -63,8 +63,8 @@ const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() 
 // writes a new commit on the base rather than taking the pull request's own: once GitHub deletes the
 // pull request's branch, its final head is on no branch of origin, while Legion's clones keep it
 // visible (git.abandon-unreachable-commits = false, ensureFetchConfiguration), and a working copy a
-// role left on it, or on an empty commit over it, reaches it. Without the heads, the idle release
-// and the update round would read that commit as work origin does not hold and keep the pod for
+// role left on it, or on an empty commit over it, reaches it. Without the heads, the close of a
+// left pod and the update round would read that commit as work origin does not hold and keep the pod for
 // ever. A commit over a merged head is still work, as is a change in a working copy over one.
 func lessMerged(revset string, mergedHeads []string) string {
 	if len(mergedHeads) == 0 {

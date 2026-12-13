@@ -193,17 +193,11 @@ func TestTheReleaseRecordsPlaceACallerThatStatesNoContractByItsPod(t *testing.T)
 	}
 }
 
-// A pause refused for the daemon's configuration (here the idle release turned off, on the
-// kubernetes runtime whose callers are pods) names the setting in `setting`, a key
-// pauseContract added to a refusal. placedByPod places the caller of a PauseFailure by its pod,
-// so the controller's plugin in a pod below that contract is served the plain Failure, its `code`
-// and `error` alone, while a pod at the contract and a caller stating this daemon's contract are
-// served the setting. Were placedByPod to answer false for it, the writer would serve every
-// caller that states no contract the setting.
+// Pod placement still controls whether a pause refusal includes its setting.
 func TestAPauseUnavailableRefusalPlacesACallerThatStatesNoContractByItsPod(t *testing.T) {
-	offIdle := pauseCapable()
-	offIdle.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
-	h := newPauseHarness(t, offIdle)
+	offPacing := pauseCapable()
+	offPacing.WorkerWakesPerMinute = 0
+	h := newPauseHarness(t, offPacing)
 	h.placePodCallers()
 	grant := h.controllerSession()
 
@@ -217,8 +211,8 @@ func TestAPauseUnavailableRefusalPlacesACallerThatStatesNoContractByItsPod(t *te
 			}
 			assertKeys(t, "the refusal served at pauseContract", body, []string{"code", "error", "setting"})
 			var setting string
-			if err := json.Unmarshal(body["setting"], &setting); err != nil || setting != string(pause.SettingIdleReleaseOff) {
-				t.Fatalf("the refusal's setting = %s (%v), want %q", body["setting"], err, pause.SettingIdleReleaseOff)
+			if err := json.Unmarshal(body["setting"], &setting); err != nil || setting != string(pause.SettingWakePacingOff) {
+				t.Fatalf("the refusal's setting = %s (%v), want %q", body["setting"], err, pause.SettingWakePacingOff)
 			}
 		})
 	}

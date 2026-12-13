@@ -592,7 +592,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.runner.trees = &releaseRecordRefused{outboxTrees: r.st, err: errors.New("the stop's record did not commit")}
-		r.w.releaseIdlePod(ctx, r.issue.Key)
+		seedHistoricalIdleRelease(t, r.w, r.issue.Key)
 		holdTeardownBack(t, r)
 		r.drain(t)
 		if !m.Claim().Released() {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -58,11 +57,12 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // row of one of those kinds, but four kinds of row that a release under them takes nothing from.
 //
 // Two kinds of start that can wait a long time. Each reaches its role only when it runs, and the
-// claim an idle release suspended comes back when it does: the start resumes it as any start does.
+// claim a historical release suspended comes back when it does: the start resumes it as any start
+// does.
 //
 //   - A start queued for news of the approved design alone (record.SuperviseRequest.News, which
 //     its payload writes as `"news": true`). Such a start reaches only a claim already given its
-//     phase's entry, and the claim an idle release suspended is one, so the role comes back with
+//     phase's entry, and the claim a historical release suspended is one, so the role comes back with
 //     its news. A merger's waits for its tree's design gate for the whole time the gate stays
 //     closed (the daemon's mergerWaitsForTheDesignGate), and any one waits behind a task its claim
 //     has not finished (supervise's queue).
@@ -74,21 +74,19 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // A pod held for either would stand idle for all that time.
 //
 // A start that waits for the pod, built before its role or, for a start on a task's own branch, by
-// a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
-// tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
-// waits for, and only its update round or its release lets it start; the view's
-// WaitingStarts lists the roles, slots and task branches of such starts (readIdleView). The pod
-// cannot run it, and the release is one of the two things that let it start, so it neither holds
-// the pod nor cancels the release.
+// a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which tests the row's
+// awaits_pod_since and never its last error). Such a start is no delivery the pod waits for, and
+// only its update round lets it start. The pod cannot run it, so it neither holds the pod nor
+// cancels a release.
 //
 // A kept role message, a row the daemon publishes with keep and no source session, whose claim
-// the issue does not have, or whose claim failed, was retired or was suspended for any cause but an
-// idle release (heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for).
+// the issue does not have, or whose claim failed, was retired or was suspended for any cause but a
+// release (heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for).
 // Such a claim comes back only by a start or a resume, the operator's or the controller's, and
 // either brings a pod of its own, so a release under the row loses it nothing: the row waits on and
 // ends undelivered once its hour has passed, as its executor ends it (the daemon's
 // keptRoleMessageEnded). A claim that runs or is starting holds the pod, since its session is in
-// this pod or coming to it, and so does a claim an idle release suspended, since the row's own
+// this pod or coming to it, and so does a claim a historical release suspended, since the row's own
 // first attempt wakes it (the daemon's wakeForDelivery). The row's attempts go on either way,
 // about one a minute on its backoff, and the Envoy listener answers each `404` with a WARN request
 // line, a refusal exception and a role wake report. A pod held for such a row would stand idle for
@@ -107,14 +105,14 @@ var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and co
 // its payload writes as `"needsSlot": true`) while no slot of that issue stands. It is record's
 // outboxInOrder rule for such a row, which holds it back until the slot comes, written out here as
 // the store writes every statement of its own; TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot
-// holds the two together. The idle rule leaves such a start out (idleWaitingRow); which such start
+// holds the two together. The left pod's close leaves such a start out (idleWaitingRow); which such start
 // silences a backstop is the workflow's to judge (its podBackstopDue, over PodRecords.SlotWaitingStarts).
 const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
 // `outbox`, of a kept role message with no claim on the issue that runs, is starting, or was
-// suspended by an idle release, of the one claim the row is for. For the review round cap's prompt
+// suspended by a historical release, of the one claim the row is for. For the review round cap's prompt
 // that is the claim the row carries and its executor publishes to
 // (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on its
 // agent's step when the cap was reached, which can be another role's claim, as the planner's can
@@ -132,8 +130,8 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
 // the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
 // Another project's operator spawn can make a claim of the issue under that project's token,
-// which this pod does not answer, so such a claim holds no pod. The idle rule leaves such a row out
-// (idleWaitingRow).
+// which this pod does not answer, so such a claim holds no pod. Lifecycle cleanup leaves such a row
+// out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce(outbox.payload->>'claim',
@@ -147,12 +145,10 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 // a retro after the close of any issue of its tree is open, or the last one ended within the hour
 // Envoy keeps the finding's message (pods.RetroWakeWindow), whose wake brings the root's architect
 // back in the root's pod. Such a pod is the workflow's to run although its issue or its root has
-// left the workflow or lingers: an idle release takes it as it takes the pod of an issue in the
-// workflow, so a message to the released role brings it back, and a left pod's close passes over
-// it, since the retro's end, or for the architect its idle release, stops it. Every read here that
-// weighs a pod's standing (readIdleView, resumeStanding, LeftPods, IssueRelease, UnownedPods) asks
-// it, so the store's answer and the pod gate every other path reads (pods.InWorkflowNotLingering)
-// agree.
+// left the workflow or lingers, so a left pod's close passes over it: the retro's end stops it.
+// Every read here that weighs a pod's standing (readIdleView, resumeStanding, LeftPods,
+// IssueRelease) asks it, so the store's answer and the pod gate every other path reads
+// (pods.InWorkflowNotLingering) agree.
 var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
@@ -207,17 +203,18 @@ type IdleReleaseRow struct {
 	Boundary bool
 }
 
-// IdleReleaseMark is what a decision to release writes: the rows above and the role whose shim
-// the workspace is read through, which is also the role told when the read finds unpushed work.
-// Rows empty means the pod is not released, and nothing is written.
+// IdleReleaseMark is what a decision writes: the rows above and, for a release, the role whose
+// shim the workspace is read through, which is also the role told when the read finds unpushed
+// work. Rows empty means nothing is written. A lifecycle close writes its Rows with no release
+// mark (Close); the release branch writes a historical release's mark and rows, whose teardown and
+// cancel read what that release did.
 //
-// SuspendsNoRole is the release of a pod no role can use (workflow.UnownedPodRelease), whose
-// every claim is already failed, retired or suspended: it suspends no role, so it names no role,
-// and queues the teardown, behind the workspace check its pod's launcher reads where the release
-// deletes the disk (record.IssueWorkspaceCheck.Launcher). The mark records which of the two rules
-// wrote it (issue_releases.kind), because what a release did is what its teardown and its
-// cancel must read: a release that suspended nothing has nothing to resume and no roles to
-// record. A mark that suspends a role names it, and one that suspends none leaves Role empty.
+// SuspendsNoRole is a historical release of a pod no role could use, whose every claim was
+// already failed, retired or suspended: it suspends no role, so it names no role, and queues the
+// teardown behind the workspace check its pod's launcher reads where the release deletes the disk
+// (record.IssueWorkspaceCheck.Launcher). The mark records which kind of release wrote it
+// (issue_releases.kind), because a release that suspended nothing has nothing to resume and no
+// roles to record.
 type IdleReleaseMark struct {
 	Generation     uint64
 	Role           claim.Role
@@ -236,41 +233,18 @@ type IdleReleaseMark struct {
 // that names it and one that spells the func type out name one type.
 type IdleReleaseDecide = func(pods.IdleView) (IdleReleaseMark, error)
 
-// releaseKindIdle and releaseKindUnowned are the two release rules as issue_releases.kind spells
-// them: the release of a pod whose roles are all quiet, and the release of a pod no role can use
-// any more. Every reader of a mark reads the kind rather than guessing the rule from the role,
-// which is empty for the second and for nothing else.
+// releaseKindIdle and releaseKindUnowned are the two historical release kinds as
+// issue_releases.kind spells them: the release of a pod whose roles were all quiet, and the
+// release of a pod no role could use any more. Every reader of a mark reads the kind rather than
+// guessing it from the role, which is empty for the second and for nothing else.
 const (
 	releaseKindIdle    = "idle"
 	releaseKindUnowned = "unowned"
 )
 
-// IdlePods is every issue of project whose pod has a live claim — one neither failed, retired nor
-// already suspended — in key order: the issues the idle tick decides. An issue whose claims are
-// all stopped has no role to read the workspace through and no claim to suspend, so there is nothing for a
-// release to do with it.
-func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
-	what := "list the pods of " + project
-	var issues []string
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select distinct issue from claims
-			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`, project)
-		if err != nil {
-			return err
-		}
-		issues, err = issueKeys(rows)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	return issues, nil
-}
-
-// issueKeys reads a one-column answer of issue keys into a slice: the candidate lists of the two
-// release rules are two statements and one loop (IdlePods, UnownedPods), and each caller names
-// whatever goes wrong once. An answer of no rows is a nil slice, which is what a caller reads as
-// no candidate, and the rows are closed whichever way the read ends.
+// issueKeys reads a one-column answer of issue keys into a slice, which LeftPods answers. An
+// answer of no rows is a nil slice, which the caller reads as no candidate, and the rows are
+// closed whichever way the read ends.
 func issueKeys(rows pgx.Rows) ([]string, error) {
 	defer rows.Close()
 	var issues []string
@@ -287,101 +261,21 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 	return issues, nil
 }
 
-// UnownedPods is every issue of project whose pod no role can use, in key order: one that holds
-// at least one claim, holds no claim whose state is outside ('failed', 'retired', 'suspended')
-// — no live claim, that is — and whose own row and whose tree root's row both still stand in
-// the workflow, or whose pod a retro after a close holds (retroHoldsPod), which the pod gate
-// reads as the workflow's to run too. It is the candidate list of the second release rule
-// (workflow.UnownedPodRelease), beside IdlePods, which answers the other half: the pods a live
-// claim still holds. Such a pod holds its reservation (2 CPU and 8 GiB at the defaults) with no
-// role that can take a turn in it, which is what the rule releases.
-//
-// The project is spelled two ways, and the two are not the same string, so this read takes
-// both. project is the issue record's own project (issues.project, the Dispatch project key
-// the records carry, "LEGION"), and claimProject is the claim token's spelling the claims
-// table holds (claims.project, "legion"), which is what IdlePods and ReleaseIdleIssue read.
-// The caller has both already (daemon.releaseUnownedPods: w.dispatchProject and w.projectID).
-// The claims this read asks about are this project's, as they are in every other claim read of
-// this file and of the cancel's (IdlePods, readIdleView, release_cancel.go's stillReleasedClaims),
-// and the predicate costs nothing: the subqueries scan the same rows either way.
-//
-// outOfWorkflow is the workflow's list of statuses that take an issue out of it
-// (record.OutOfWorkflowStatuses), which the store does not restate: the gate every other path
-// reads is a Go predicate (pods.InWorkflowNotLingering) and a select cannot call one, so the
-// rule arrives as a list and the filter is this statement's three conditions per row — the
-// status outside that list, the phase short of done, and no linger — or the gate's one exception,
-// a pod a retro after a close holds (retroHoldsPod): an issue whose key is an open retro's issue,
-// or a tree root whose tree takes the wake of a retro's finding.
-//
-// Those three conditions are what the filter is for, since the claim states alone would answer
-// every issue of the deployment whose roles ever stopped. Every candidate costs one read-only
-// snapshot of ReleaseIdleIssue, and a candidate whose decision writes rows also one transaction
-// under the daemon's global fact serializer (treelifecycle.Serialize,
-// pg_advisory_xact_lock(hashtext('legion.apply_fact'))) — the same lock the intake takes for
-// every fact. The reading behind the filter: on one deployment, 1,136 issues held claims while 5
-// stood in the workflow under a live tree.
-//
-// It adds no index of its own, and the answer is read once a minute. The statement is the union
-// of two parts, so that each keeps the index that serves it. The partial index issues_live
-// (migrations/0062_live_issue_reads.up.sql) serves the issue rows of the live part: its
-// i.phase <> 'done' implies that index's predicate, which an `or` of the retro predicate in the
-// same filter would no longer imply. The retro part is driven by the rows of run_retros that hold
-// a retro after a close, each reaching its issue, and its tree's root, by key, and each candidate
-// is held to retroHoldsPod, the gate's own predicate. An ended retro's row stays, so the part reads
-// every retro after a close the table holds, one for each closed run that owed one, where an open
-// one stands a day at most; the predicate's read of a tree's retros has no index for the ended
-// ones and reads that table. Each of the two subqueries over claims (unownedClaims) probes
-// claims_issue, on (issue, project), for its candidate issue, and IdlePods reads the live claims
-// through claims_live.
-func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
-	what := "list the pods of " + project + " no claim owns"
-	var issues []string
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
-			where i.project = $1
-			and i.status <> all($2) and i.phase <> 'done' and i.linger_until is null
-			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
-			and `+unownedClaims+`
-			union
-			select i.key from run_retros rr
-			join issues i on i.key = rr.issue or (i.key = rr.tree and i.tree = rr.tree)
-			join issues root on root.key = i.tree
-			where rr.opened_at is not null and i.project = $1
-			and `+string(retroHoldsPod)+`
-			and `+unownedClaims+`
-			order by key`, project, outOfWorkflow, claimProject)
-		if err != nil {
-			return err
-		}
-		issues, err = issueKeys(rows)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	return issues, nil
-}
-
-// unownedClaims is the predicate, over an issue row aliased i and the claim project $3, of an
-// issue that holds at least one claim and no live one (UnownedPods).
-const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and c.project = $3)
-	and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
-		and c.state not in ('failed', 'retired', 'suspended'))`
-
 // LeftPods is every child issue of project that has left the workflow while its tree runs on —
 // its phase done and its status one outOfWorkflow names, under a tree root that is in the
-// workflow and does not linger — and whose claims have all stopped, in key order: the candidates
-// of the close of such a pod (workflow.LeftPodClose), beside IdlePods and UnownedPods, which
-// answer the pods with a live claim and the pods of issues still in the workflow. Its arguments
-// are UnownedPods's, spelled as that method says.
+// workflow and does not linger — and that holds a claim under claimProject, live or stopped, in
+// key order: the candidates of the close of such a pod (workflow.LeftPodClose). project is the
+// Dispatch key issues.project holds and claimProject the claim token's spelling claims.project
+// holds.
 //
 // Such an issue's own departure was its one close, and nothing of its running tree closes it
 // again, so a pod of it that still stands — one an operator's resume, task or retry, or the
-// controller's fresh session, built again after that close and whose roles have stopped since —
-// is a pod no other rule takes. Nearly every issue this answers has no pod at all, because its
-// close deleted it; the caller asks the runtime before it opens a transaction for one. A pod a
-// retro after the close holds (retroHoldsPod) is none of these: its retro's agent works in it, the
-// idle release takes it as an issue's in the workflow, and the retro's end stops it.
+// controller's fresh session, built again after that close — is a pod no other path takes.
+// LeftPodClose applies the quiet, activity and workspace guards before it stops a live role or
+// deletes a disk. Nearly every issue this answers has no pod at all, because its close deleted it;
+// the caller asks the runtime before it opens a transaction for one. A pod a retro after the close
+// holds (retroHoldsPod) is none of these: its retro's agent works in it, and the retro's end stops
+// it.
 func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
 	var issues []string
@@ -391,8 +285,6 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 			and i.phase = 'done' and i.status = any($2) and i.linger_until is null
 			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
-			and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
-				and c.state not in ('failed', 'retired', 'suspended'))
 			and not `+string(retroHoldsPod)+`
 			order by i.key`, project, outOfWorkflow, claimProject)
 		if err != nil {
@@ -407,19 +299,19 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 	return issues, nil
 }
 
-// errReleaseInOpenTransaction refuses an idle release asked for inside an open transaction: the
-// release opens its own read-only snapshot and, only where its decision writes rows, its own write
+// errReleaseInOpenTransaction refuses a release read asked for inside an open transaction: the
+// read opens its own read-only snapshot and, only where its decision writes rows, its own write
 // transaction, so a caller that wrapped it would hold a write transaction for every candidate. The
 // workspace check, which takes the lock itself, calls ReleaseIdleIssueTx instead.
-var errReleaseInOpenTransaction = errors.New("an idle release opens its own transactions, and is refused inside an open one")
+var errReleaseInOpenTransaction = errors.New("a release read opens its own transactions, and is refused inside an open one")
 
-// ReleaseIdleIssue is the release of an idle pod, the idle tick's one entry for the idle release,
-// the unowned release and the left-pod close: it reads issue's idle view in one read-only,
+// ReleaseIdleIssue is the lifecycle close's entry for a pod whose issue left the workflow, and the
+// one writer of the historical release format: it reads issue's idle view in one read-only,
 // repeatable-read snapshot that takes no advisory lock, and hands it to decide. Where that
 // decision writes no rows by the rules below, it answers false and takes neither a write
-// transaction nor the global fact lock (treelifecycle.Serialize): nearly every tick finds a pod
-// that is working, or one whose idle period has not passed, and such a candidate writes nothing.
-// A snapshot that says "keep" is not read again: a change after it is acted on at the next tick.
+// transaction nor the global fact lock (treelifecycle.Serialize): nearly every pass finds a pod
+// that is working, or one whose quiet grace has not passed, and such a candidate writes nothing.
+// A snapshot that says "keep" is not read again: a change after it is acted on at the next pass.
 //
 // Where the first decision writes rows, it opens one write transaction, takes
 // treelifecycle.Serialize, reads the view again, so it sees each commit before the lock (a pause
@@ -696,7 +588,7 @@ type IdleReleaseDecline struct {
 func (d IdleReleaseDecline) check(issue string) error {
 	if d.At.IsZero() || d.Role == "" || (d.Reason != pods.DeclineUnpushedWork && d.Reason != pods.DeclineWorkspaceUnread &&
 		d.Reason != pods.DeclineWorkspaceNoReader) || d.Commits < 0 {
-		return fmt.Errorf("the decline of %s's release needs its moment, its role and a reason the idle rule reads (%q)", issue, d.Reason)
+		return fmt.Errorf("the decline of %s's release needs its moment, its role and a reason the pod rules read (%q)", issue, d.Reason)
 	}
 	if noReader := d.Reason == pods.DeclineWorkspaceNoReader; noReader != (d.NoReader != nil) {
 		return fmt.Errorf("the decline of %s's release carries the record of a pod no path can read exactly where its reason is %s (%q)",
@@ -787,10 +679,10 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.Step
 	return keep, nil
 }
 
-// IdleDeclineOf is the decline of issue's pod the store holds (idle_release_declines): the idle
-// release's own, or an update round's keep of the pod (DeclinePodReplacement), which is the same
-// row, and the zero pods.IdleDecline where none stands. It is the read of an update round that
-// only a start waiting on the pod would open, which a decline that stands by the idle rule
+// IdleDeclineOf is the decline of issue's pod the store holds (idle_release_declines): a historical
+// release's, a left pod's close's, or an update round's keep of the pod (DeclinePodReplacement),
+// which is the same row, and the zero pods.IdleDecline where none stands. It is the read of an
+// update round that only a start waiting on the pod would open, which a decline that stands
 // (pods.IdleDecline.Stands) and was checked since the wait began (pods.IdleDecline.CheckedSince)
 // holds back.
 func (s *Store) IdleDeclineOf(ctx context.Context, project, issue string) (pods.IdleDecline, error) {
@@ -1097,7 +989,7 @@ func declinedWorkTx(ctx context.Context, tx pgx.Tx, project, issue, pod string) 
 }
 
 // ForgetIdleDecline deletes the decline of issue's release, if one stands: the issue is done or
-// its tree is closing, so no idle release of its pod is coming, or a workspace check has just read
+// its tree is closing, so no workspace read of its pod needs that decline, or a workspace check has just read
 // the workspace and found nothing that origin does not hold, so the work the decline named is gone
 // and no rule may keep the pod for it. A decline the table does not hold is success, so a retried
 // delete finishes.
@@ -1163,17 +1055,15 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 // (record.PhaseRow.Completed, record.MergeForwardHolds, record.MergedInMerging), as are the reads
 // of the phases rows and the pull request they are read from, and this package cannot import
 // record: record's own tests import this package. So the daemon hands the reader in
-// (ReadIdleRecordsWith), as it hands UnownedPods and CancelIssueRelease the workflow's rule for a
-// status out of the workflow (record.OutOfWorkflow).
+// (ReadIdleRecordsWith).
 type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error
 
 // ReadIdleRecordsWith hands the idle view the record's half of it (IdleRecords): from this call
 // on, each view ReleaseIdleIssue reads gives its claims what the record holds of their roles,
-// which is what the reminder hold asks of a claim that works the open phase (record.PhaseOwed,
-// workflow.IdleRelease). The daemon calls it where it wires the idle release (internal/daemon's
-// attachIdleRelease). Until it is called the view reads none of it, as on a store a test builds
-// by hand: every claim reads its role as having no phases row, no merge forward and no merged
-// pull request.
+// which getsBackstop's facts and the left-pod close read. The daemon calls it where it wires the
+// pod lifecycle (internal/daemon's attachPodLifecycle). Until it is called the view reads none of
+// it, as on a store a test builds by hand: every claim reads its role as having no phases row, no
+// merge forward and no merged pull request.
 func (s *Store) ReadIdleRecordsWith(read IdleRecords) {
 	s.idleRecords.Store(&read)
 }
@@ -1194,21 +1084,20 @@ var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), 
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
-// readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
-// the project token, as the claims hold it, and records the record's half of the view
+// readIdleView is issue's pod as the lifecycle close reads it (pods.IdleView), through tx; project
+// is the project token, as the claims hold it, and records the record's half of the view
 // (IdleRecords), nil to read none of it.
 //
 // The issue's record counts only where its project is project's (issues.project holds the
 // Dispatch key, which the token lowercases), and any other record is read as none: the view
-// answers Found false, as for an issue no record holds, and both rules then keep the pod
-// (workflow.IdleHoldNoPod, IdleHoldUnownedNoClaim). The issues table holds the issues of every
-// project on the database, and the operator's spawn makes a claim of another project's issue
-// under this project's token, so its pod can find the record that project's daemon keeps of the
-// issue. A release decided on that record would queue rows keyed by the other project's issue,
-// which this project's outbox never runs (record's DueRows), under a mark that would never
-// clear. The root is read through the issue's own tree and needs no check of its own: a record
-// takes its root's project when the workflow writes it, so the root of a record of this project
-// is this project's too. The root's generation the view carries is the tree's run (its
+// answers Found false, as for an issue no record holds, and the close keeps the pod
+// (workflow.IdleHoldNoPod). The issues table holds the issues of every project on the database,
+// and the operator's spawn makes a claim of another project's issue under this project's token,
+// so its pod can find the record that project's daemon keeps of the issue. A close decided on that
+// record would queue rows keyed by the other project's issue, which this project's outbox never
+// runs (record's DueRows). The root is read through the issue's own tree and needs no check of its
+// own: a record takes its root's project when the workflow writes it, so the root of a record of
+// this project is this project's too. The root's generation the view carries is the tree's run (its
 // tree_generation), which fences the release and the close it decides: a root's next change raises
 // the root's own generation and ends no member's pod. Whether a retro after a close holds the pod
 // (pods.IdleView.RetroHolds) is read in the same statement (retroHoldsPod, idleIssueSQL), and so are
@@ -1278,8 +1167,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	// (pods.IdleClaim.ReadServing), so the claims are read again as the supervisor reads them
 	// (claimSelect) and that rule is applied rather than written a second time: it reads the
 	// pending delivery, the run and the entry the claim last served and its update round
-	// together. So the reminder hold reads a fresh claim whose first task of the run is not yet
-	// delivered as serving that task's run and entry, as the owed answer does. The two reads are
+	// together. So a fresh claim whose first task of the run is not yet delivered reads as serving
+	// that task's run and entry, as the owed answer does. The two reads are
 	// joined by token, the one name of a claim: two claims of one issue can hold one role (the
 	// claim of an agent working a step of another role, beside that role's own claim), so each
 	// claim serves what its own row says.
@@ -1302,8 +1191,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 
 	// The rows of a close are read with the rows that wait for a role, in the one statement:
-	// a role stop of the issue (each supervise op a close, a linger's close or an idle release
-	// stops a role with), the issue's Sandbox suspension, the bound row of an open look of its
+	// a role stop of the issue (each supervise op a close, a linger's close or a historical
+	// release stops a role with), the issue's Sandbox suspension, the bound row of an open look of its
 	// production check, whose end is a close of its own, and a workspace check, which a left
 	// pod's close queues before any stop (the outbox kind keeps the name of the release's save,
 	// record.OutboxKindIssueBundle).
@@ -1318,37 +1207,6 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check;
-	// its branch is the task branch its row names, "" for the issue's own.
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
-		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
-	}
-	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
-		var role, claimed, branch string
-		if err := row.Scan(&role, &claimed, &branch); err != nil {
-			return pods.PodWaitingStart{}, err
-		}
-		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
-		if err != nil {
-			return pods.PodWaitingStart{}, err
-		}
-		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch}, nil
-	})
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
-	}
-	for _, start := range starts {
-		if !slices.Contains(view.WaitingStarts, start) {
-			view.WaitingStarts = append(view.WaitingStarts, start)
-		}
-	}
-	if err := tx.QueryRow(ctx, `select coalesce((select reason from pod_holds
-		where project = $1 and issue = $2 and not ended order by id desc limit 1), '')`,
-		project, issue).Scan(&view.HeldFor); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the running hold streak of %s: %w", issue, err)
-	}
 	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_releases where project = $1 and issue = $2)`,
 		project, issue).Scan(&view.Releasing); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read whether %s is being released: %w", issue, err)
@@ -1360,25 +1218,15 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the declined release of %s: %w", issue, err)
 	}
-	// The pause's facts, read by the view's project token as readOpenPauseByToken reads a
-	// pause (which says why): whether the project is paused, whether a hold stands on the pod,
-	// whether the pod is unused (unusedPausePod), and, where a standing hold is needed only by
-	// roles without a recorded process (pausePodNeededOnlyByRoles), which roles those are
-	// (pausePodRolesNeeded). project_pauses and the pod holds carry the pause's Dispatch key,
-	// which project, the token (claim.ProjectToken), lowercases for every key project_pauses
-	// admits.
-	var pauseRolesOnly []string
+	// Whether the project is paused and whether a pause's hold stands on the pod, read by the
+	// view's project token as readOpenPauseByToken reads a pause (which says why): project_pauses
+	// and the pod holds carry the pause's Dispatch key, which project, the token
+	// (claim.ProjectToken), lowercases for every key project_pauses admits.
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from project_pauses where project = upper($1) and lower(project) = $1 and ended_at is null),
-		exists (select 1 from project_pause_pod_holds where project = upper($1) and lower(project) = $1 and issue = $2 and ended_at is null),
-		`+unusedPausePod("$1", "$2")+`,
-		case when `+pausePodNeededOnlyByRoles("$1", "$2")+`
-			then `+pausePodRolesNeeded("$1", "$2")+` else '{}'::text[] end`,
-		project, issue).Scan(&view.Paused, &view.PauseHeld, &view.PauseUnused, &pauseRolesOnly); err != nil {
+		exists (select 1 from project_pause_pod_holds where project = upper($1) and lower(project) = $1 and issue = $2 and ended_at is null)`,
+		project, issue).Scan(&view.Paused, &view.PauseHeld); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read whether a pause holds %s: %w", issue, err)
-	}
-	if view.PauseHeld && !view.PauseUnused && len(pauseRolesOnly) > 0 {
-		view.PauseRolesOnly = claimRoles(pauseRolesOnly)
 	}
 	holding, err := openPodHold(ctx, tx, project, issue)
 	if err != nil {

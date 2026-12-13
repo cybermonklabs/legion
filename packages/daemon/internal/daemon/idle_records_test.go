@@ -25,9 +25,8 @@ func (r *idleRig) records(t *testing.T) store.PodReleaseRecords {
 func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
-	ctx := context.Background()
 
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	// Nothing is recorded until the release completes: the record is the teardown's to write.
 	if records := rig.records(t); len(records.Releases) != 0 {
 		t.Fatalf("releases recorded before the teardown = %+v, want none", records.Releases)
@@ -65,10 +64,9 @@ func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
 func TestAReleaseRecordsNoRoleAnEarlierReleaseSuspended(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
-	ctx := context.Background()
 	rig.releasedArchitect(t)
 
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 
 	records := rig.records(t)
@@ -80,78 +78,14 @@ func TestAReleaseRecordsNoRoleAnEarlierReleaseSuspended(t *testing.T) {
 	}
 }
 
-// A pod the rule read as idle and still did not release is a hold, recorded with the rule's own
-// name for the reason and the detail that word leaves out. A pod that is simply not idle yet is
-// not: the idle rule reports a hold for every working pod on every tick, and recording those
-// would drown the ones that mean something.
-func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	t.Run("quiet and held", func(t *testing.T) {
-		rig := newIdleRig(t)
-		// The session reported background work of its own: the pod is quiet, and the rule keeps it.
-		if _, err := rig.pool.Exec(ctx, `update claims set activity_background = true, activity_kinds = 'async-job'
-			where issue = $1`, rig.issue.Key); err != nil {
-			t.Fatalf("report background work: %v", err)
-		}
-
-		if got := rig.queuedBy(t, func() { rig.w.releaseIdlePod(ctx, rig.issue.Key) }); len(got) != 0 {
-			t.Fatalf("queued rows = %v, want none: the pod is held", got)
-		}
-		records := rig.records(t)
-		if len(records.Holds) != 1 {
-			t.Fatalf("holds = %+v, want the one pass that kept the pod", records.Holds)
-		}
-		hold := records.Holds[0]
-		if hold.Project != "legion" || hold.Issue != rig.issue.Key ||
-			hold.Reason != workflow.IdleHoldBackgroundWork.String() || hold.Detail != "async-job" {
-			t.Fatalf("hold = %+v, want %s held for %s by an async-job", hold, rig.issue.Key, workflow.IdleHoldBackgroundWork)
-		}
-		if hold.Passes != 1 || hold.FirstAt.IsZero() || !hold.At.Equal(hold.FirstAt) {
-			t.Fatalf("hold = %+v, want one pass whose first and newest moment are the same", hold)
-		}
-		if len(records.Releases) != 0 {
-			t.Errorf("releases = %+v, want none", records.Releases)
-		}
-
-		// A pod held again for the same reason is the same streak with another pass counted, not
-		// another row: a pod can be held for days, and the tick runs every minute.
-		rig.w.releaseIdlePod(ctx, rig.issue.Key)
-		records = rig.records(t)
-		if len(records.Holds) != 1 || records.Holds[0].Passes != 2 {
-			t.Fatalf("holds after a second pass = %+v, want the one streak counting two passes", records.Holds)
-		}
-		if records.Holds[0].At.Before(hold.At) || !records.Holds[0].FirstAt.Equal(hold.FirstAt) {
-			t.Fatalf("holds after a second pass = %+v, want the first pass kept and the newest moved on", records.Holds)
-		}
-	})
-
-	t.Run("not idle yet", func(t *testing.T) {
-		rig := newIdleRig(t)
-		if _, err := rig.pool.Exec(ctx, `update claims set updated_at = now(), activity_at = now()
-			where issue = $1`, rig.issue.Key); err != nil {
-			t.Fatalf("bring the pod back to now: %v", err)
-		}
-
-		rig.w.releaseIdlePod(ctx, rig.issue.Key)
-
-		records := rig.records(t)
-		if len(records.Holds) != 0 || len(records.Releases) != 0 {
-			t.Fatalf("records = %+v, want none: the pod is working, not held", records)
-		}
-	})
-}
-
 // A release the check could not finish keeps the pod, and the reason it read is recorded as a hold
 // in the same vocabulary the tick uses.
 func TestAReleaseThatCouldNotFinishRecordsItsHold(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
-	ctx := context.Background()
 	rig.rt.FailWorkspaceWork(rig.issue.Key, errors.New("the launcher is gone"))
 
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 
 	records := rig.records(t)

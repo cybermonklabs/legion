@@ -267,7 +267,7 @@ type PodReleaseConfirmation struct {
 	UsedAct     PodReleaseAct
 }
 
-// Fence is the confirmation as the idle rules read it (pods.IdleDecline.Confirmation), whose Holds
+// Fence is the confirmation as the pod rules read it (pods.IdleDecline.Confirmation), whose Holds
 // is the one predicate of its authority.
 func (c PodReleaseConfirmation) Fence() pods.ReleaseConfirmation {
 	return pods.ReleaseConfirmation{ID: c.ID, PodUID: c.PodUID, StartedRow: c.StartedRow, TurnStart: c.TurnStart}

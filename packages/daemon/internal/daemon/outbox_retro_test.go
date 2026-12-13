@@ -1458,7 +1458,7 @@ func newRetroIdleRig(t *testing.T) (*idleRig, record.Issue, uint64) {
 	t.Helper()
 	ctx := context.Background()
 	rig := newIdleRigOf(t, retroIdleChild(), retroRunningTree())
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {

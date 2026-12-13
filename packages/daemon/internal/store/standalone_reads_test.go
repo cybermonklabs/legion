@@ -111,10 +111,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.StuckPodResumes(ctx, "legion", time.Now())
 			return err
 		}},
-		{name: "OpenPodHold", run: func(ctx context.Context, s *Store) error {
-			_, err := s.OpenPodHold(ctx, "legion", "LEGION-208")
-			return err
-		}},
 		{name: "PodReleaseRecords", run: func(ctx context.Context, s *Store) error {
 			_, err := s.PodReleaseRecords(ctx, "legion", time.Time{})
 			return err

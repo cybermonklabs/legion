@@ -329,10 +329,6 @@ func fixtureRows(t *testing.T) []planRow {
 	const pod = "pod-plan"
 	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
 	return []planRow{
-		one("internal/store ClaimMessageMarkTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := ClaimMessageMarkTx(ctx, tx, planToken)
-			return err
-		})),
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
 			return err
@@ -428,10 +424,6 @@ func fixtureRows(t *testing.T) []planRow {
 				_, err := f.st.HasLegacySandboxClaims(ctx, "legion")
 				return err
 			}),
-		one("internal/store Store.IdlePods 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.IdlePods(ctx, "legion")
-			return err
-		}),
 		one("internal/store Store.IssueClaimsTx 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.IssueClaims(ctx, "legion", planIssue)
 			return err
@@ -475,12 +467,12 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.LeftPodTurned(ctx, "legion", planIssue, at)
 			return err
 		}),
-		one("internal/store Store.LeftPods 1", byIssue(planProbed), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.LeftPods(ctx, "legion", "legion", []string{"done"})
+		one("internal/store Store.IssuesWithReleasedClaims 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.IssuesWithReleasedClaims(ctx, "legion")
 			return err
 		}),
-		one("internal/store Store.UnownedPods 1", byIssue(planProbed), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.UnownedPods(ctx, "legion", "legion", []string{"done"})
+		one("internal/store Store.LeftPods 1", byIssue(planProbed), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.LeftPods(ctx, "legion", "legion", []string{"done"})
 			return err
 		}),
 		one("internal/store Store.LiveClaimsTx 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
@@ -587,14 +579,17 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			})),
 		{
-			keys: []string{"internal/store readIdleView 1", "internal/store readIdleView 2", "internal/store readIdleView 3",
-				"internal/store readIdleView 4"},
-			bounds: []pgplan.Bound{byIssue(5), byIssue(5), scans(byTokenScan(), byIssueScan(5)), scans(byIssueScan(5), byTokenScan())},
+			keys:   []string{"internal/store readIdleView 1", "internal/store readIdleView 2", "internal/store readIdleView 3"},
+			bounds: []pgplan.Bound{byIssue(5), byIssue(5), scans(byTokenScan(), byIssueScan(5))},
 			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 				_, err := readIdleView(ctx, tx, "legion", planIssue, nil)
 				return err
 			}),
 		},
+		one("internal/store recoveryCandidates 1", byIssue(2), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := recoveryCandidates(ctx, tx, "legion", "LEGION-45", []string{"legion-legion-legion-45-implementer"})
+			return err
+		})),
 		// The decline of planIssue's pod that no path can read writes the observation that a person's
 		// confirmation of that pod needs, so the confirmation's rows follow it, before the failed read
 		// of recordDecline 2 replaces the decline's reason.

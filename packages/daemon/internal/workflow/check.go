@@ -854,7 +854,7 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // (closeCheckOfARunThatLeft), or at its bound (checkBound). An issue that is still waiting
 // suspends the checking role only when no other look needs it and it does not serve
 // a retro. A closed issue also releases its pod after the last active look. In verifying,
-// the architect and the merger can still need the pod, so idle release frees it instead.
+// the architect and the merger can still need the pod, so the pod stays until the issue closes.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)

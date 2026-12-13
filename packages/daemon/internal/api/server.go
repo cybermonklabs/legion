@@ -306,7 +306,7 @@ type Options struct {
 	// with 503: the machine has not taken it, no task goes, and the plugin tries the ready again.
 	// Nil queues nothing.
 	RoleHoldersChanged func(ctx context.Context, c supervise.Claim) error
-	// ReleaseRecords is the store's record of what the idle release has done (store.Store), which
+	// ReleaseRecords is the store's record of what historical automatic releases did (store.Store), which
 	// the claim route `POST /legion/v1/claims/release-records` serves a pod. Nil answers that route
 	// 500 and changes nothing else.
 	ReleaseRecords ReleaseRecordStore

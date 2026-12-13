@@ -58,7 +58,7 @@ type IssueClose struct {
 // may have made work the close's read did not see. The claim may stop later by another route, an
 // operator's suspension or its relaunches running out, and a suspension still waiting would then
 // delete the disk with no read; finished now, nothing of the close outlives the hold, and the next
-// idle pass decides the close again (workflow.LeftPodClose).
+// lifecycle pass decides the close again (workflow.LeftPodClose).
 func (s *Store) IssueSuspension(ctx context.Context, project string, close IssueClose, outOfWorkflow func(status string) bool) (bool, error) {
 	if close.Issue == "" || close.Tree == "" || close.IssueGeneration == 0 || close.TreeGeneration == 0 || close.Row <= 0 {
 		return false, errors.New("issue suspension requires issue, tree, both generations and its outbox row")

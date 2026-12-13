@@ -16,43 +16,6 @@ var (
 	_ runtime.IssueVolumeReader = (*Runtime)(nil)
 )
 
-// IssuePodImage says which image the pod of issue's Sandbox runs, read from the pod the runtime's
-// store holds. The pod must be the Sandbox's own and must not have ended. It answers
-// runtime.PodImageConfigured where every container of that pod, a role's or an init container,
-// runs the image the daemon's configuration names (r.image), and runtime.PodImageOther where one
-// runs another image. That reading is imageDrift's, the one the drift read gives as the image
-// kind, so the idle release and the drift read agree about which pods run another image.
-//
-// The idle release reads this before it releases a pod. A pod on another image keeps working on
-// it until its idle release: no relaunch replaces it for its image, and no update round opens
-// over it for its image alone. The release takes it as it takes a pod on the configured image,
-// and the issue's next pod is made on the configured image. Anything that leaves the image unread
-// answers runtime.PodImageUnread: no Sandbox, no pod, a pod the Sandbox does not own, an ended
-// pod, an issue key no Sandbox name can be built from, or a store read that fails (storedSandbox,
-// which fails where the store cannot answer or the Sandbox it holds cannot be decoded). The
-// release holds such a pod rather than guess which pod it would take.
-//
-// It is the informer's store and never an API call, as IssueSandbox is: the idle pass asks this
-// of every pod of the project on every tick.
-func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
-	name, err := issueSandboxName(r.project, issue)
-	if err != nil {
-		return runtime.PodImageUnread
-	}
-	s, err := r.storedSandbox(name)
-	if err != nil || s == nil {
-		return runtime.PodImageUnread
-	}
-	pod := r.storedPod(name)
-	if !ownedBy(pod, s.UID) || terminal(pod) {
-		return runtime.PodImageUnread
-	}
-	if _, drifted := imageDrift(pod, r.image); drifted {
-		return runtime.PodImageOther
-	}
-	return runtime.PodImageConfigured
-}
-
 // PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod
 // (IssuePodContract) whose record of its maker is below
 // the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's
@@ -172,9 +135,9 @@ func (r *Runtime) podLiveness(pod *corev1.Pod, uid types.UID, suspended, keptVol
 // holds while it drops what the store has caught up with, so no read pairs a store that has moved
 // on with an entry about to go.
 //
-// It is the informer's store and never an API call: the idle pass asks this of every pod of the
-// project on every tick, and a read per pod against the API server would cost the apiserver a
-// request a pod a minute to answer what the runtime already watches. Anything that leaves the
+// It is the informer's store and never an API call: lifecycle cleanup asks it each pass, and a
+// read per pod against the API server would ask for what the runtime already watches.
+// Anything that leaves the
 // Sandbox unread — an issue key no name can be built from, a store that cannot answer, a
 // Sandbox the store does not hold — answers present false with no name, which holds the pod
 // rather than releasing it: a pod whose Sandbox cannot be read is one this daemon knows nothing
@@ -221,14 +184,9 @@ func releasedKept(u *unstructured.Unstructured) bool {
 // keep_volume, the issue's sandbox, the microVM block's storage class or issue_volume moves the
 // shape, and each of them is also a reason for the round itself. It reads the object as the
 // informer holds it, without a decode, as IssueSandbox does, and it decodes only the claim
-// templates, at the end, for the shape. The daemon asks it only at those three moments, at the
-// release of a pod no claim owns only for a pod that release would otherwise take with a read of its
-// disk (internal/daemon's unowned pass, R6 of #5285), and at the fence of a start that waits for a
-// pod no claim records only where the decline on record holds that pod because its read failed
-// (internal/daemon's podlessDeclineHold), never at every tick of the
-// idle pass, so that decode is rare. Anything that leaves the Sandbox unread answers
-// false, and the issue of a round is then told what the issue of a pod on an ephemeral disk is
-// told: the work its roles did not push is lost.
+// templates, at the end, for the shape. Anything that leaves the Sandbox unread answers false,
+// and the issue of a round is then told what the issue of a pod on an ephemeral disk is told:
+// the work its roles did not push is lost.
 //
 // The API server records a creation time to the second, and since has a finer resolution. So the
 // comparison cuts since to the second too, and a Sandbox made in the second the round opened

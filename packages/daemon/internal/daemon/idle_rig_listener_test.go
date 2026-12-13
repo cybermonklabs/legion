@@ -52,9 +52,7 @@ type idleRigListener struct {
 // (cmd/listener's noRecordAgentDelivery). The listener's default is 60 seconds. At ten seconds,
 // the wake report of a pod woken only by that report, as a message routed straight onto the
 // stream wakes one, comes ten seconds after the message rather than a minute after it, and the
-// pod comes back after its launch on top of that. The held-stop pod's stop lasts longer than this
-// wait (idleRigStopDelay), so the listener's report of its stored copy comes during the release,
-// as the send route's report does.
+// pod comes back after its launch on top of that.
 const idleRigAgentWait = 10 * time.Second
 
 // idleRigRequestSpare is how long before the test binary's deadline the rig's requests to the
@@ -209,7 +207,7 @@ func (l *idleRigListener) publishesTo(topics ...string) []string {
 }
 
 // log is the listener's own output so far, which a test reads its request lines from
-// (idleRigNoSessionRefusals, publishesTo).
+// (publishesTo).
 func (l *idleRigListener) log() string {
 	read, err := os.ReadFile(l.logs)
 	if err != nil {

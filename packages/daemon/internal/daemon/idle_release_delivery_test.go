@@ -37,10 +37,8 @@ import (
 // process behind it (logRefusedByOpenResume).
 func TestAWakeResumesAClaimLeftReleasedUnderAnOpenResume(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRig(t)
+	rig := newReleasedWithoutProvenanceRig(t)
 	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	rig.drain(t)
 	if got := rig.machine.Claim(); !got.Released() {
 		t.Fatalf("the claim after the release = %s by %s, want it released", got.State, got.SuspendedBy)
 	}
@@ -91,27 +89,34 @@ func TestAWakeResumesAClaimLeftReleasedUnderAnOpenResume(t *testing.T) {
 
 // A workflow wake taken while a release stood (R3 of dispatch://INFRA-3589), after the release
 // recorded the role, holds the role's one open resume, and its start waits for the release's
-// teardown row (record's outboxInOrder). The teardown clears the release's mark before its row
-// leaves the outbox, so a delivery's wake can meet that open resume before the start
-// runs. That is a normal order of the release (store.Store.TakeDeliveryWake), so the delivery's
-// wake says so at Debug and writes no Warn that the resume stands open with no process behind it.
-// It resumes the role, as it does for every open resume over a released claim.
+// teardown row (record's outboxInOrder). The teardown's historical recovery reads that queued
+// start as the role's return and queues none of its own (store.Store.RecoverIssueRelease). The
+// teardown clears the release's mark before its row leaves the outbox, so a delivery's wake can
+// meet that open resume before the start runs. That is a normal order of the release
+// (store.Store.TakeDeliveryWake), so the delivery's wake says so at Debug and writes no Warn that
+// the resume stands open with no process behind it. It resumes the role, as it does for every
+// open resume over a released claim.
 func TestADeliveryWakeMeetingAWakeWhoseStartIsQueuedLogsAtDebug(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	rig.drain(t)
-	if got := rig.machine.Claim(); !got.Released() || rig.marked(t) {
-		t.Fatalf("the claim after the release = %s by %s and the mark stands = %t, want it released and the release finished",
-			got.State, got.SuspendedBy, rig.marked(t))
-	}
+	teardown := rig.heldTeardown(t)
 	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
 		t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 	}
 	enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
 		Role: claim.RoleImplementer, Generation: 1, Task: workflow.WakeTask(pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease),
 		WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build"}, time.Now().UTC().Add(time.Hour)))
+	if err := rig.runner.execute(ctx, teardown); err != nil {
+		t.Fatalf("finish the historical teardown before the wake's queued start: %v", err)
+	}
+	if got := rig.machine.Claim(); !got.Released() || rig.marked(t) {
+		t.Fatalf("after teardown the claim = %s by %s, mark = %t; want it released until the queued start",
+			got.State, got.SuspendedBy, rig.marked(t))
+	}
+	if starts := startRequestsOf(t, rig.pool, rig.issue.Key); len(starts) != 1 || starts[0].ReleaseResume {
+		t.Fatalf("queued starts = %+v, want the workflow wake's start alone", starts)
+	}
 	logs := &testlog.Buffer{}
 	rig.runner.log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
@@ -134,18 +139,15 @@ func TestADeliveryWakeMeetingAWakeWhoseStartIsQueuedLogsAtDebug(t *testing.T) {
 // A delivery for a role whose claim a release still running has recorded as `released` takes no
 // wake. That release runs to its end whatever wakes the role, and the delivery's wake resumes the
 // claim in process, so a resume now would launch the role in the pod the teardown is about to
-// take. The row waits 30 seconds instead, as a routine wait, and reads the role again. Once the
-// teardown has recorded the release and cleared its mark, the next attempt takes the wake against
-// that release and resumes the role, in the new pod.
+// take. The row waits 30 seconds instead, as a routine wait, and reads the role again. The
+// teardown records the release, clears its mark and queues the role's historical recovery start
+// in one transaction (outbox.finishHistoricalRelease), so the next attempt waits for that start
+// too, and the start resumes the role once, in the new pod, with no wake's resume recorded.
 func TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	// The teardown is not due yet, so the lane runs the workspace check and the implementer's stop,
-	// and the release stands with the claim recorded.
-	holdTeardownBack(t, rig)
-	rig.drain(t)
+	teardown := rig.heldTeardown(t)
 	if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {
 		t.Fatalf("the claim = %s by %s and the mark stands = %t, want it released under a release still running",
 			got.State, got.SuspendedBy, rig.marked(t))
@@ -169,27 +171,42 @@ func TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole(t *testin
 			got.State, got.SuspendedBy, len(rig.rt.CallsOf("Resume"))-resumes)
 	}
 
-	// The teardown runs: it records the release and clears the mark.
-	if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now() where issue = $1 and kind = 'issue_release'`,
-		rig.issue.Key); err != nil {
-		t.Fatalf("let the teardown run: %v", err)
+	if err := rig.runner.execute(ctx, teardown); err != nil {
+		t.Fatalf("finish the historical teardown: %v", err)
 	}
-	rig.drain(t)
+	if _, err := rig.pool.Exec(ctx, `delete from outbox where id = $1`, teardown.ID); err != nil {
+		t.Fatalf("finish the teardown row: %v", err)
+	}
 	records := rig.records(t)
 	if rig.marked(t) || len(records.Releases) != 1 {
 		t.Fatalf("the mark stands = %t and the releases = %+v, want the release finished and recorded once", rig.marked(t), records.Releases)
 	}
 
+	starts := startRequestsOf(t, rig.pool, rig.issue.Key)
+	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || !starts[0].ReleaseResume {
+		t.Fatalf("queued starts = %+v, want the implementer's durable historical recovery", starts)
+	}
 	woken, turn, err = rig.runner.wakeForDelivery(ctx, rig.token, "a notice of "+rig.issue.Key, 0)
-	if err != nil || !woken || !turn.IsZero() {
-		t.Fatalf("the wake once the teardown finished = %t, %s, %v; want the claim woken", woken, turn, err)
+	if _, until := wait.UntilAt(err); woken || !turn.IsZero() || !until ||
+		!strings.Contains(err.Error(), "waits for the start queued for "+rig.issue.Key+"'s implementer") {
+		t.Fatalf("the wake before recovery runs = %t, %s, %v; want it to wait for the durable start", woken, turn, err)
+	}
+	if got := rig.machine.Claim(); !got.Released() || len(rig.rt.CallsOf("Resume")) != resumes {
+		t.Fatalf("before recovery the claim = %s and resumes = %d, want it released with no additional launch",
+			got.State, len(rig.rt.CallsOf("Resume"))-resumes)
+	}
+	rig.drain(t)
+	woken, turn, err = rig.runner.wakeForDelivery(ctx, rig.token, "a notice of "+rig.issue.Key, 0)
+	if err != nil || woken || !turn.IsZero() {
+		t.Fatalf("the delivery after recovery = %t, %s, %v; want no additional wake or wait", woken, turn, err)
 	}
 	records = rig.records(t)
-	if len(records.Resumes) != 1 || records.Resumes[0].Release != records.Releases[0].ID || records.Resumes[0].Kind != pods.WakeDelivery {
-		t.Fatalf("resumes = %+v, want the one delivery wake of release %d", records.Resumes, records.Releases[0].ID)
+	if len(records.Resumes) != 0 {
+		t.Fatalf("resumes = %+v, want none: historical recovery did not wait for a delivery", records.Resumes)
 	}
-	if got := rig.machine.Claim(); got.Released() {
-		t.Fatalf("the claim after the wake = %s by %s, want it resumed in the new pod", got.State, got.SuspendedBy)
+	if got := rig.machine.Claim(); got.Released() || len(rig.rt.CallsOf("Resume")) != resumes+1 {
+		t.Fatalf("after recovery the claim = %s by %s and resumes = %d, want it resumed once in the new pod",
+			got.State, got.SuspendedBy, len(rig.rt.CallsOf("Resume"))-resumes)
 	}
 }
 
@@ -204,7 +221,7 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {

@@ -55,7 +55,7 @@ const (
 	OutboxKindPhaseEnded OutboxKind = "phase_ended"
 	OutboxKindHookPrompt OutboxKind = "hook_prompt"
 	OutboxKindUpdateAsk  OutboxKind = "update_ask"
-	// OutboxKindIssueBundle is the kind of the idle release's workspace check
+	// OutboxKindIssueBundle is the stored kind of a pod's workspace check
 	// (IssueWorkspaceCheck). The check replaced the release's save of a bundle, and its kind keeps
 	// the save's stored name, which this identifier spells: a row either release queued reads as
 	// the first act of a release, so a row an earlier daemon queued before an upgrade runs as this
@@ -1297,12 +1297,10 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
-// refused for the pod's update round — where something holds back what would end that wait: the
-// idle rule keeps the pod because a suspension the operator or the controller holds keeps a claim
-// of it (the daemon's releaseUnownedPod, told once per streak of that hold); no claim records the
-// pod, no update round is open over it and no pause's hold keeps it, so no round can open, and the
-// deployment's idle release is off or a decline of the pod stands (told once per wait by the
-// start's fence); the hold of a pause that has ended keeps the pod; or a claim records the pod and
+// refused for the pod's update round — where something holds back what would end that wait: no
+// claim records the pod, no update round is open over it and no pause's hold keeps it, so no round
+// can open (told once per wait by the start's fence); the hold of a pause that has ended keeps the
+// pod; or a claim records the pod and
 // a decline of it or a limit of the project on its update rounds holds that round back (the last
 // two told by the daemon's walk, once per holder). Its Role is the first waiting role, and its
 // Reason what the controller is told, in words built from structured fields alone. It tells nobody
@@ -1653,9 +1651,9 @@ type SuperviseRequest struct {
 	// The row carries the worker's task whether or not it is marked, since a start is one row
 	// either way; what the mark decides is when the worker comes back with it. While the hold
 	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
-	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
-	// the issue's pod for the start (idleWaitingRow). What such a start means for a backstop is
-	// the workflow's podBackstopDue's to say, by Issue.HoldsQueued.
+	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): lifecycle cleanup and historical
+	// teardown do not keep the issue's pod for the start (idleWaitingRow). What such a start means
+	// for a backstop is the workflow's podBackstopDue's to say, by Issue.HoldsQueued.
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task
@@ -1732,7 +1730,7 @@ type SuperviseRequest struct {
 	// outbox's suspend), since that turn may have made work the check's read did not see, as a
 	// release's role stop is cancelled by a turn after its mark (issue_releases.turn_start). The
 	// claim stays live, the close's Sandbox suspension carries the same fence and finishes without
-	// acting too (IssueSuspend.TurnStart), and the next idle pass decides the close again. Every
+	// acting too (IssueSuspend.TurnStart), and the next lifecycle pass decides the close again. Every
 	// other request carries none: nil is no
 	// fence, and the zero moment is a fence that any turn passes. A release before this field
 	// refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such rows to
@@ -2104,7 +2102,7 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // workspace check read, as each of that close's `suspend` rows carries it
 // (SuperviseRequest.TurnStart): the suspension finishes without acting where a claim of the issue
 // started a turn after it (store.IssueSuspension), as the stop of that claim's role did, so
-// nothing of the close outlives a stop its fence held and the next idle pass decides the close
+// nothing of the close outlives a stop its fence held and the next lifecycle pass decides the close
 // again with a read of its own. Every other suspension carries none: nil is no fence, and the
 // zero moment is a fence that any turn passes. A release before this field refuses a row that
 // carries it (DisallowUnknownFields), so a rollback waits for such rows to run
@@ -2159,8 +2157,8 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 //
 // Launcher makes the pod's launcher read the workspace rather than Role's shim (R6 of
 // #5285, runtime.PodWorkspaceReader): no role process runs in the pod, so no shim
-// is there to read through. It is the check of the release of a pod no claim owns
-// (workflow.UnownedPodRelease), inside that release's mark, and, with Close, of the close of a left
+// is there to read through. It is the check of an old release of a pod no claim owned, inside
+// that release's mark, and, with Close, of the close of a left
 // pod with no live claim, which marks no release and stops no role: its clean read queues the
 // Sandbox suspension alone, fenced on TurnStart. Such a row names no Role, since no role's shim
 // reads it; a decline it records tells the issue's architect (workspace-kept, WorkspaceKeptNotice).
@@ -4916,7 +4914,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // replacement that still took a disk that may hold work.
 //
 // `workspace-no-reader` (WorkspaceNoReaderNotice) reports a read of an issue pod that found no
-// reader, before an idle release, a left pod's close or a nonbreaking update round. Its Reason
+// reader, before a historical release, a left pod's close or a nonbreaking update round. Its Reason
 // names the issue, pod, act, each reader's quoted evidence and whether a role shim refused or
 // none was asked. It includes work an earlier read found and an update round's reason and waiting
 // launches, where present. Then it gives the steps of its reader for what the read shows, so the

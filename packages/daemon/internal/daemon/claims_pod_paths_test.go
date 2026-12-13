@@ -174,7 +174,6 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-		runner.idleReleases = true
 		implementer, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 		if err != nil {
 			t.Fatal(err)
@@ -203,39 +202,15 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 	})
 }
 
-// idleCandidateReads are the candidate lists of the idle tick's three rules, each read once a
-// tick: the pods of children that left the workflow under a running tree (store.LeftPods), the
-// pods of issues in the workflow no claim owns (store.UnownedPods) and the pods with a live claim
-// (store.IdlePods).
-var idleCandidateReads = []string{"internal/store Store.LeftPods 1", "internal/store Store.UnownedPods 1", "internal/store Store.IdlePods 1"}
+var lifecycleCandidateReads = []string{"internal/store Store.LeftPods 1"}
 
-// The idle tick's three rules — the close of a left pod (closeLeftPods), the release of a pod no
-// claim owns (releaseUnownedPods) and the idle release (releaseIdlePods) — each read their
-// candidate list and then the claims of the pod they decide alone. Over a store that traces each
-// statement, on the fixture's history of other issues and trees, poisoned, one tick (idlePasses)
-// runs over each kind of quiet pod whose Sandbox the runtime holds: a live implementer's, which
-// the idle release releases; one whose one claim failed, which the release of a pod no claim owns
-// releases; and a parked child's, whose close queues its workspace check. Each tick queues what
-// main queues, reads each candidate list once, and reads no other claims than the pod's issue's
-// (requireOneIssueReads): no read of every claim of the project, of its live claims or of a page of
-// its claims. store.IdlePods reads the live claims, and the idle release may read them for its
-// candidate list alone. The controls: a read of every claim of the project
-// (store.EveryClaimOfProject), of its live claims (store.LiveClaims) or of a page of its claims
-// (store.ClaimsPage) where each rule reads the pod the runtime holds (runningPod) fails each case.
-func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
+func TestLifecycleCleanupReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		rig    func(t *testing.T) *idleRig
 		queued []string
 	}{
-		{name: "the idle release of a live implementer's pod", rig: newIdleRig,
-			queued: []string{"issue_bundle", "supervise:release", "issue_release"}},
-		{name: "the release of a pod no claim owns whose Sandbox stands", rig: func(t *testing.T) *idleRig {
-			rig := newIdleRig(t)
-			rig.stoppedImplementer(t, false)
-			return rig
-		}, queued: []string{"issue_bundle", "issue_release"}},
 		{name: "the close of a parked child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
 			queued: []string{"issue_bundle"}},
 	} {
@@ -246,20 +221,20 @@ func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 			trace := &claimsTrace{}
 			rig.w.idleStore = tracedStore(t, rig.pool.Config().ConnString(), trace)
 
-			if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, tc.queued) {
+			if queued := rig.queuedBy(t, func() { lifecyclePass(rig) }); !slices.Equal(queued, tc.queued) {
 				t.Errorf("the tick queued %v, want %v", queued, tc.queued)
 			}
 
 			listed := map[string]int{}
 			var own []claimsRead
 			for _, read := range claimsReads(t, trace.since(0)) {
-				if i := slices.IndexFunc(idleCandidateReads, read.is); i >= 0 {
-					listed[idleCandidateReads[i]]++
+				if i := slices.IndexFunc(lifecycleCandidateReads, read.is); i >= 0 {
+					listed[lifecycleCandidateReads[i]]++
 					continue
 				}
 				own = append(own, read)
 			}
-			for _, key := range idleCandidateReads {
+			for _, key := range lifecycleCandidateReads {
 				if listed[key] != 1 {
 					t.Errorf("the tick read its candidate list %s %d times, want once", key, listed[key])
 				}

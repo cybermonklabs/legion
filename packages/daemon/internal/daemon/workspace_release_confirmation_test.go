@@ -83,7 +83,7 @@ func TestNoReaderConfirmationAllowsIdleRelease(t *testing.T) {
 	wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
 	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 
-	rig.w.releaseIdlePods(context.Background())
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 	if suspended := suspendedPods(rig); suspended != 1 {
 		t.Fatalf("Sandbox teardowns = %d after the confirmation, want one", suspended)
@@ -106,7 +106,7 @@ func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
 	parked := suspendedPods(rig)
 	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 
-	idlePasses(rig)
+	lifecyclePass(rig)
 	rig.drain(t)
 	if suspended := suspendedPods(rig); suspended != parked+1 {
 		t.Fatalf("Sandbox suspensions = %d after the confirmation, want the park's and the close's (%d)", suspended, parked+1)
@@ -196,7 +196,7 @@ func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T
 			wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
 			confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 			tc.after(t, rig)
-			rig.w.releaseIdlePods(context.Background())
+			seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 			rig.drain(t)
 			if reads := roleReads(rig); reads != 2 {
 				t.Fatalf("the workspace was read %d times, want twice: the pass after the change reads the pod again", reads)
@@ -237,15 +237,15 @@ func TestNoReaderConfirmationPreservesPauseAndAllHeadsFences(t *testing.T) {
 		t.Parallel()
 		rig, _ := idleReleaseOverRead(t, readsNoReader)
 		confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		pause := openLegionPause(t, rig.pool, time.Now().UTC())
-		rig.w.releaseIdlePods(context.Background())
 		rig.drain(t)
 		if suspended := suspendedPods(rig); suspended != 0 {
 			t.Fatalf("Sandbox teardowns while the project is paused = %d, want none", suspended)
 		}
 		wantUnused(t, rig.st, rig.issue.Key, confirmed.ID)
 		endLegionPause(t, rig.pool, pause, time.Now().UTC())
-		rig.w.releaseIdlePods(context.Background())
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		rig.drain(t)
 		if suspended := suspendedPods(rig); suspended != 1 {
 			t.Fatalf("Sandbox teardowns once the pause ended = %d, want one", suspended)
@@ -353,7 +353,7 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 		rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 		readsClean(rig.rt.Runtime, rig.issue.Key, readerPod)
 		holdPodSwap(rig)
-		rig.w.releaseIdlePods(context.Background())
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		rig.drain(t)
 		wantPodSwapSpared(t, rig, 0)
 		if rig.marked(t) {
@@ -365,7 +365,7 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 		rig, _ := idleReleaseOverRead(t, readsNoReader)
 		confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 		holdPodSwap(rig)
-		rig.w.releaseIdlePods(context.Background())
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		rig.drain(t)
 		wantPodSwapSpared(t, rig, 0)
 	})
@@ -375,7 +375,7 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 		parked := suspendedPods(rig)
 		readsClean(rig.rt.Runtime, rig.issue.Key, readerPod)
 		holdPodSwap(rig)
-		idlePasses(rig)
+		lifecyclePass(rig)
 		rig.drain(t)
 		wantPodSwapSpared(t, rig, parked)
 	})
@@ -385,7 +385,7 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 		parked := suspendedPods(rig)
 		confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 		holdPodSwap(rig)
-		idlePasses(rig)
+		lifecyclePass(rig)
 		rig.drain(t)
 		wantPodSwapSpared(t, rig, parked)
 	})
@@ -485,7 +485,7 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		rig.drain(t)
 		stale := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 		turnSinceTheDecline(t, rig)
-		rig.w.releaseIdlePods(ctx)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		rig.drain(t)
 		out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 		if out.acted || out.reason != pods.DeclineWorkspaceNoReader || len(out.records.Observations) != 1 ||
@@ -499,7 +499,7 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		wantUnused(t, rig.st, rig.issue.Key, stale.ID)
 
 		fresh := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
-		rig.w.releaseIdlePods(ctx)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		rig.drain(t)
 		if suspended := suspendedPods(rig); suspended != 1 {
 			t.Fatalf("Sandbox teardowns = %d after the fresh confirmation, want one", suspended)

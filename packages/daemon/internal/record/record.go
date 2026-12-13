@@ -5413,8 +5413,7 @@ type RoleClaim struct {
 	// that reading found background work of the session's own running; and when the phase
 	// reminder armed in that session is due, zero when none was live. The kinds that report
 	// named (activity_kinds) are no part of this read: a rule over a run asks whether such work
-	// is running, never what it is, where the idle release names the kinds in the hold it
-	// records.
+	// is running, never what it is. Lifecycle cleanup records the kinds separately in its hold.
 	//
 	// A report an earlier process of this claim made is no report, and these three read as the
 	// zero values that say nothing has been reported: the launch that replaced that process
@@ -5425,9 +5424,8 @@ type RoleClaim struct {
 	//
 	// What they are for: a worker that waits on its own async job or subagent, and one whose own
 	// phase reminder is still ahead of it, take no step and are no workers nothing will prompt
-	// (workflow.SilentPhaseWorker). The idle release holds a pod on these same two readings
-	// (workflow's IdleRelease, IdleHoldBackgroundWork and IdleHoldReminder), the reminder only of
-	// the worker of the open phase that owes it, so not of the agent of a retro after a close.
+	// (workflow.SilentPhaseWorker). The close of a left pod holds it on the background reading too
+	// (workflow.LeftPodClose, IdleHoldBackgroundWork).
 	ActivityAt             time.Time
 	ActivityBackground     bool
 	ActivityNextReminderAt time.Time
@@ -5732,11 +5730,10 @@ func EntriesDiffer(entry, rowEntry int64) bool {
 //
 // It is the one rule the daemon holds a phase worker to wherever it asks whether that worker owes
 // its phase (dispatch://INFRA-2746 R1): the owed answer (api's owedBy), which tells the claim's
-// session whether it owes its phase; the idle release's reminder hold (workflow's IdleRelease,
-// IdleHoldReminder), which keeps a pod for a reminder only of a claim that owes its phase; and
-// the backstop of a released or pause-stopped worker (internal/daemon's getsBackstop, read by
-// armBackstops, projectPause.stopTx, and the paused cancel and the paused decline of a release),
-// which arms no wake for a claim that owes nothing but for two kinds of claim. The other two read
+// session whether it owes its phase; and the backstop of a released or pause-stopped worker
+// (internal/daemon's getsBackstop, read by armBackstops, projectPause.stopTx, and the paused cancel
+// and the paused decline of a release), which arms no wake for a claim that owes nothing but for
+// two kinds of claim. The backstop reads
 // the owed answer's rule because a claim that owes nothing is reminded of nothing and mostly waits
 // on nothing a backstop stands in for: the silence sweep does not nudge a role whose completion
 // stands, so a hold on such a claim's reported wake would never end, and a backstop would wake it
@@ -5769,9 +5766,8 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // holds the role (MergeForwardHolds, whose worker at step is the role of the running step there),
 // and whether that pull request is merged while issue stands in merging (MergedInMerging): the
 // merge of an issue is the work of the task that merges, and a merged pull request of another of
-// its tasks finishes no merging. Those are the facts the idle release's reminder hold reads beside
-// each claim (workflow's IdleRelease, through PhaseOwed), and the ones a backstop's writer reads of
-// the one claim it would arm a backstop for (internal/daemon's getsBackstop). It reads them through
+// its tasks finishes no merging. Those are the facts a backstop's writer reads of the one claim it
+// would arm a backstop for (internal/daemon's getsBackstop). It reads them through
 // tx, the caller's own transaction, in two statements whatever the number of claims: the issue's
 // phases rows, and the row of the pull request of its task that merges alone, read with the tasks
 // of its plan (Store.MergePullRequestRow), since it writes nothing back and reads none of what that

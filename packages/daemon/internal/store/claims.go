@@ -147,7 +147,7 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 // the claim's machine state — it arrives between a machine's writes, and the machine's in-memory
 // claim does not carry it — so one write of the whole row would erase every report sent since
 // that machine read its claim; the claim's own writes carry no report and leave these columns
-// alone but for a launch's, which clears them (putClaim), and the idle rule reads them through
+// alone but for a launch's, which clears them (putClaim), and lifecycle cleanup reads them through
 // its own view (IdleClaim).
 //
 // It writes only onto the launch the report belongs to, generation: a report of the claim's

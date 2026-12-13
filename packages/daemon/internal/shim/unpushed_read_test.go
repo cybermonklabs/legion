@@ -6,16 +6,17 @@ import (
 	"testing"
 )
 
-// The idle release takes no pod whose workspace read finds work that is not on the remote, so the
-// read must count only that. The release before measured the workspace with the
-// save's revset, which kept every visible head no remote bookmark reached; a clone that keeps
-// unreachable commits (git.abandon-unreachable-commits = false) keeps every commit of a branch the
-// remote deleted after its merge as such a head, and the quiet workspaces of issues whose roles
-// push their work read tens of megabytes of "unpushed" work that way. Each subtest starts from that
-// shape: another issue's branch the pod's clone fetched and the remote then deleted, and the
-// remote's main moved past the issue's branch and fetched, both of them on the remote's side. The
-// first holds that the shape alone reads as nothing unpushed; the other two add one commit, and one
-// change in the working copy, that the remote does not hold, and hold that the read counts each.
+// The close of a left pod and a pod update round take no pod whose workspace read finds work that
+// is not on the remote, so the read must count only that. An earlier release measured the
+// workspace with the save's revset, which kept every visible head no remote bookmark reached; a
+// clone that keeps unreachable commits (git.abandon-unreachable-commits = false) keeps every
+// commit of a branch the remote deleted after its merge as such a head, and the quiet workspaces
+// of issues whose roles push their work read tens of megabytes of "unpushed" work that way. Each
+// subtest starts from that shape: another issue's branch the pod's clone fetched and the remote
+// then deleted, and the remote's main moved past the issue's branch and fetched, both of them on
+// the remote's side. The first holds that the shape alone reads as nothing unpushed; the other two
+// add one commit, and one change in the working copy, that the remote does not hold, and hold that
+// the read counts each.
 // The last adds a side head that no working copy and no bookmark reaches, and holds that the read
 // does not count it.
 func TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote(t *testing.T) {

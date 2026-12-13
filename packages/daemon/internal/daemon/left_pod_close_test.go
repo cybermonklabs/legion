@@ -57,7 +57,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	putOutboxIssue(t, pool, records, child)
 	st := outboxTreeStore(t, pool, root.Key)
 
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime()}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	// The planner's machine reads its clock from here, so a test can stamp a turn at a moment of its
@@ -92,20 +92,13 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	// The idle rule decides no pod unless the Envoy listener has reported itself ready inside its
-	// freshness window (workflowRuntime.listenerLive); a rig stands for a deployment whose
-	// listener reports.
-	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
-		t.Fatalf("seed the listener's report: %v", err)
-	}
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
 		now: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 	w := &workflowRuntime{pool: pool, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
-		idleStore: st, idleRuntime: rt, idlePeriod: 10 * time.Minute}
+		idleStore: st, idleRuntime: rt}
 	rig := &idleRig{pool: pool, st: st, issues: records, runner: runner, sup: sup, rt: rt, w: w,
 		issue: child, token: token, machine: machine}
 	quietPod(t, rig)
@@ -204,12 +197,8 @@ func leftPodGone(rig *idleRig) {
 	rig.rt.sandboxGone = true
 }
 
-// idlePasses runs the tick's two passes once, in the tick's order (tickIdle): the pass over the
-// pods no claim owns, then the idle release.
-func idlePasses(rig *idleRig) {
-	ctx := context.Background()
-	rig.w.releaseUnownedPods(ctx)
-	rig.w.releaseIdlePods(ctx)
+func lifecyclePass(rig *idleRig) {
+	rig.w.closeLeftPods(context.Background())
 }
 
 // holdsOf is every hold record of the rig's project under reason.
@@ -234,7 +223,7 @@ func queuedLeftPodCheck(t *testing.T, rig *idleRig) (record.OutboxRow, record.Is
 	rig.drain(t)
 	leftPodGone(rig)
 	resumeAsOperator(t, rig)
-	if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+	if queued := rig.queuedBy(t, func() { lifecyclePass(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
 		t.Fatalf("the passes queued %v, want the close's workspace check alone", queued)
 	}
 	var row record.OutboxRow
@@ -297,7 +286,7 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 		t.Fatalf("the child = %s at %s, want it parked: phase done, status backlog", rig.issue.Phase, rig.issue.Status)
 	}
 
-	idlePasses(rig)
+	lifecyclePass(rig)
 	rig.drain(t)
 	if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
 		t.Fatalf("the parked child's planner after the idle passes = %s by %s, want it suspended by the daemon; tree_not_live holds recorded: %+v",
@@ -322,7 +311,7 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 
 	leftPodGone(rig)
 	for range 3 {
-		idlePasses(rig)
+		lifecyclePass(rig)
 		rig.drain(t)
 	}
 	if held := holdsOf(t, rig, workflow.IdleHoldTreeNotLive); len(held) != 0 {
@@ -336,10 +325,8 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 // A pod can stand after its issue left the workflow with no claim left to stop: the issue's
 // close stopped every claim and its Sandbox suspension never took the pod, or an operator's
 // start built the pod again after that close and the role it started has stopped since, by its
-// own exit or a failure. The release of a pod no claim owns decides only issues still in the
-// workflow (store.UnownedPods), and its rule would hold this one as unowned_tree_not_live; the idle
-// rule decides only pods with a live claim (store.IdlePods). So such a pod stood, with nobody in
-// it, for as long as its issue did.
+// own exit or a failure. Lifecycle cleanup must reach it independently of admitted issues'
+// activity, and must apply the same workspace guards whether a claim is live or stopped.
 //
 // The test stages that pod — a parked child of a running tree, its one claim suspended by the
 // daemon and recording no process, the runtime still holding its Sandbox, quiet for half an hour
@@ -356,7 +343,7 @@ func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T
 		t.Fatal("the runtime holds no Sandbox of the staged child, want its pod standing")
 	}
 
-	queued := rig.queuedBy(t, func() { idlePasses(rig) })
+	queued := rig.queuedBy(t, func() { lifecyclePass(rig) })
 	if !slices.Equal(queued, []string{"issue_bundle"}) {
 		t.Fatalf("the passes queued %v, want the close's workspace check alone: no claim is left to stop, and nothing else takes the pod", queued)
 	}
@@ -383,7 +370,7 @@ func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T
 
 	// The pod is gone, and the passes after it decide nothing more of the issue.
 	leftPodGone(rig)
-	if queued := rig.queuedBy(t, func() { idlePasses(rig) }); len(queued) != 0 {
+	if queued := rig.queuedBy(t, func() { lifecyclePass(rig) }); len(queued) != 0 {
 		t.Fatalf("the passes after the close queued %v, want nothing: the runtime holds no pod of the issue", queued)
 	}
 }
@@ -448,7 +435,7 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	parkTeardowns := rig.rt.teardownsAsked()
 
-	if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+	if queued := rig.queuedBy(t, func() { lifecyclePass(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
 		t.Fatalf("the passes queued %v, want the close's workspace check alone: a live role's disk is read before anything stops it", queued)
 	}
 	rig.drain(t)
@@ -487,7 +474,7 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 
 	rows := rig.sequenceValue(t, "outbox")
 	for range idleRigPasses {
-		idlePasses(rig)
+		lifecyclePass(rig)
 		rig.drain(t)
 	}
 	if read, _ := rig.rt.reads(); len(read) != 1 {
@@ -736,7 +723,7 @@ func leftPodCloseChecked(t *testing.T, reading func(rig *idleRig, readAt time.Ti
 	leftPodGone(rig)
 	resumeAsOperator(t, rig)
 	turnAt := turnedBeforeQuiet(t, rig)
-	if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+	if queued := rig.queuedBy(t, func() { lifecyclePass(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
 		t.Fatalf("the passes queued %v, want the close's workspace check alone", queued)
 	}
 	if carried, ok := rowTurnStart(t, rig, "issue_bundle", ""); !ok || !carried.Equal(turnAt) {
@@ -978,7 +965,7 @@ func TestALeftPodWithNoLiveClaimKeepsADiskADeclineSaysHoldsWork(t *testing.T) {
 		// The outbox's sequence counts a row the drain ran and deleted as much as one left queued.
 		rows := rig.sequenceValue(t, "outbox")
 		for range idleRigPasses {
-			idlePasses(rig)
+			lifecyclePass(rig)
 			rig.drain(t)
 		}
 		if after := rig.sequenceValue(t, "outbox"); after != rows {
@@ -997,7 +984,7 @@ func TestALeftPodWithNoLiveClaimKeepsADiskADeclineSaysHoldsWork(t *testing.T) {
 
 	t.Run("control: no decline", func(t *testing.T) {
 		rig := failedLeftPod(t)
-		if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+		if queued := rig.queuedBy(t, func() { lifecyclePass(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
 			t.Fatalf("the passes queued %v, want the close's workspace check alone, read by the pod's launcher", queued)
 		}
 	})

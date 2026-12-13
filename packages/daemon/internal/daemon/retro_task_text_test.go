@@ -43,18 +43,10 @@ func retroTaskOfTheMerge(t *testing.T, who, task string) {
 	}
 }
 
-// releaseIdlePod is the release of the idle pod of the walk's issue while c, its implementer, has
-// ended its turn and holds no task: the store holds c's claim as the release's role stop leaves it,
-// suspended by `released` (supervise.SuspendedByReleased), with no process and its session kept,
-// as liveProof.admitReleased seeds one. Nothing but a start or a wake brings such a claim back:
-// the boot's resume by rule resumes none. The fake runtime keeps no pod, so the release is
-// written while no daemon runs (restartWith), and the next boot restores the claim released. The
-// walk forgets c's pane, which the release stopped, until the claim's next launch (reattach).
-//
-// The stop waits for the implementer's claim to be idle in memory and in the store, for no start
-// of the issue to be queued, and for the architect's pane to be out of every turn of its own, so
-// the stop cuts off nothing in flight.
-func (r *ownerStepsRig) releaseIdlePod(c *stepClaimant) {
+// seedReleasedClaim records c as a historical release left it, with its session and no process.
+// It waits until no turn or start is in flight, then changes the stored claim while no daemon
+// runs. The rig forgets the old pane until the claim's next launch.
+func (r *ownerStepsRig) seedReleasedClaim(c *stepClaimant) {
 	t := r.t
 	t.Helper()
 	c.waitState(supervise.StateIdle)
@@ -91,8 +83,8 @@ func (r *ownerStepsRig) heldRetroTask(c *stepClaimant) api.DeliveryView {
 }
 
 // Check s1-text. Issue A runs its owner's task a, `implementer acceptance:owner`, with the text
-// "Text one". The implementer completes and ends its turn, and the idle release takes the pod
-// (releaseIdlePod). The owner's sign-off then moves A into merging, which starts the merger and
+// "Text one". The implementer completes and ends its turn, and the fixture records a historical
+// released suspension (seedReleasedClaim). The owner's sign-off then moves A into merging, which starts the merger and
 // gives the implementer the retro beside the merge, a task of no phase: its start resumes the
 // released claim, and the task, composed with "Text one", waits for the ready of the process that
 // resume launched. While it waits, the owner gives version 2, whose one change is the text "Text
@@ -118,7 +110,7 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 		r.github.open("legion/"+r.key, r.number)
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Accepting)
-	r.releaseIdlePod(implementer)
+	r.seedReleasedClaim(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)

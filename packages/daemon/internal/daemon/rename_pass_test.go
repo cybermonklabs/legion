@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -399,7 +398,7 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 		t.Fatalf("kept lines = %+v, want one naming %s and its Sandbox %s", kept, rig.issue.Key, rig.rt.sandboxName)
 	}
 
-	rig.w.releaseIdlePods(ctx)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 	if _, suspended := rig.rt.reads(); suspended != 1 {
 		t.Fatalf("Sandbox teardowns = %d, want the release's one", suspended)
@@ -448,7 +447,7 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 		atTeardown.err = rig.pool.QueryRow(ctx, "select repo from issues where key = $1", key).Scan(&atTeardown.repo)
 	}
 
-	rig.w.releaseIdlePods(ctx)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 	if read, suspended := rig.rt.reads(); suspended != 1 || len(read) != 1 {
 		t.Fatalf("Sandbox teardowns = %d after %d workspace reads, want the release's one after its one read", suspended, len(read))
@@ -533,7 +532,7 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 				rig.rt.ScriptKeptVolume(key, time.Now().Add(-time.Hour))
 			}
 
-			rig.w.releaseIdlePods(ctx)
+			seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 			rig.drain(t)
 			if _, suspended := rig.rt.reads(); suspended != 1 {
 				t.Fatalf("Sandbox teardowns = %d, want the release's one", suspended)
@@ -568,15 +567,13 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 }
 
 // presenceRuntime answers, by issue, the pod a Kubernetes runtime holds, with no Sandbox of any,
-// each on the configured image, and, through the embedded fake, whether the runtime keeps an
-// issue's volume for its next pod (fake.Runtime.ScriptKeptVolume).
+// and, through the embedded fake, whether the runtime keeps an issue's volume for its next pod
+// (fake.Runtime.ScriptKeptVolume).
 type presenceRuntime struct {
 	*fake.Runtime
 	pods   map[string]string
 	unread map[string]bool
 }
-
-func (r presenceRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r presenceRuntime) IssueSandbox(string) (string, bool) { return "", false }
 
@@ -702,7 +699,7 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 
 // closingRuntime is a Kubernetes runtime's issue close: it asks the store under its pod lock and
 // stops the pod when the store authorizes it. Its informer still holds the issue's Sandbox, as a
-// Kubernetes runtime's may for a moment after the close, its pod on the configured image.
+// Kubernetes runtime's may for a moment after the close.
 type closingRuntime struct {
 	*fake.Runtime
 	stopped int
@@ -715,8 +712,6 @@ func (r *closingRuntime) SuspendIssue(ctx context.Context, _, _ string, authoriz
 	}
 	return err
 }
-
-func (r *closingRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r *closingRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-of-" + issue, true
@@ -1116,4 +1111,9 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	if names := storedRepositoryNames(t, pool, "LEGION-3"); !namedAll(names, renameTo) {
 		t.Errorf("LEGION-3's stored names after the next boot = %v, want each on %s", names, renameTo)
 	}
+}
+
+// podBuiltFrom scripts the repository the rig's pod was built from, as a Sandbox pod records it.
+func (r *idleRig) podBuiltFrom(repo string) {
+	r.rt.ScriptPodRepository(r.token, repo)
 }

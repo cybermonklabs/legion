@@ -182,19 +182,6 @@ func noReaderToldOnceOverPasses(t *testing.T, rig *idleRig, publisher *outboxPub
 	}
 }
 
-// The idle release of a pod its live planner runs in, whose read finds no reader of the pod.
-func TestNoReaderIdleReleaseNotifiesBothOnce(t *testing.T) {
-	t.Parallel()
-	rig := newLeftPodRig(t, false)
-	publisher := noticeRecipients(t, rig)
-	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
-	readsNoReader(rig.rt.Runtime, rig.issue.Key, readerPod)
-	noReaderToldOnceOverPasses(t, rig, publisher, store.PodReleaseIdleRelease, workflow.IdleHoldWorkspaceNoReader, func() {
-		rig.w.releaseIdlePods(context.Background())
-		rig.drain(t)
-	})
-}
-
 // The close of a left pod through its live planner, whose read finds no reader of the pod.
 func TestNoReaderLeftPodCloseNotifiesBothOnce(t *testing.T) {
 	t.Parallel()
@@ -202,7 +189,7 @@ func TestNoReaderLeftPodCloseNotifiesBothOnce(t *testing.T) {
 	publisher := noticeRecipients(t, rig)
 	readsNoReader(rig.rt.Runtime, rig.issue.Key, readerPod)
 	noReaderToldOnceOverPasses(t, rig, publisher, store.PodReleaseLeftPodClose, workflow.IdleHoldWorkspaceNoReader, func() {
-		idlePasses(rig)
+		lifecyclePass(rig)
 		rig.drain(t)
 	})
 }
@@ -317,7 +304,7 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	readsNoReader(rig.rt.Runtime, rig.issue.Key, readerPod)
 
-	rig.w.releaseUnownedPods(context.Background())
+	seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 	out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 	wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
@@ -361,14 +348,15 @@ func TestAnOrdinaryFailedReadIsStillRetriedHourly(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newIdleRig(t)
+			rig := leftPodCloseRig(t)
+			baseline := suspendedPods(rig)
 			rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 			rig.rt.FailWorkspaceWork(rig.issue.Key, tc.err)
-			pass := func() { rig.w.releaseIdlePods(context.Background()); rig.drain(t) }
+			pass := func() { lifecyclePass(rig); rig.drain(t) }
 			pass()
 			wantUnread := func(when string, reads int) {
 				t.Helper()
-				out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
+				out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > baseline)
 				if out.acted || out.reason != pods.DeclineWorkspaceUnread || len(out.records.Observations) != 0 {
 					t.Fatalf("%s: the release deleted the pod %t, the decline reads %q and the records are %+v; want the pod kept under %s and no record of a pod no path can read",
 						when, out.acted, out.reason, out.records.Observations, pods.DeclineWorkspaceUnread)
@@ -461,7 +449,7 @@ func noReaderNoticesTold(t *testing.T, rig *idleRig, publisher *outboxPublisher)
 func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig, _ := noRoleRig(t, false)
+	rig, _ := noRoleRig(t, true)
 	publisher := noticeRecipients(t, rig)
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	if _, err := rig.st.DeclineLeftPodClose(ctx, "legion", rig.issue.Key, store.IdleReleaseDecline{At: time.Now().UTC().Add(-time.Hour),
@@ -471,7 +459,7 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	turnSinceTheDecline(t, rig)
 	rig.rt.FailWorkspaceWork(rig.issue.Key, launcherNoReaderRead(rig.issue.Key, readerPod))
 	for range idleRigPasses {
-		rig.w.releaseUnownedPods(ctx)
+		lifecyclePass(rig)
 		rig.drain(t)
 	}
 
@@ -526,7 +514,7 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 		name    string
 		rig     func(t *testing.T) *idleRig
 		read    func(issue, pod string) *runtime.NoWorkspaceReaderError
-		release func(rig *idleRig)
+		release func(t *testing.T, rig *idleRig)
 		hold    workflow.IdleHold
 		detail  string
 		says    []string
@@ -534,7 +522,7 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 	}{
 		{
 			name: "a_shim_refused", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, false) }, read: noReaderRead,
-			release: func(rig *idleRig) { rig.w.releaseIdlePods(context.Background()) }, hold: workflow.IdleHoldWorkspaceNoReader,
+			release: func(t *testing.T, rig *idleRig) { seedHistoricalIdleRelease(t, rig.w, rig.issue.Key) }, hold: workflow.IdleHoldWorkspaceNoReader,
 			detail: "the role shims of pod " + readerPod + " cannot read the workspace: ",
 			says: []string{readerPod, "The role shims of this pod cannot read the workspace", "older than the read",
 				"Unknown command: workspace-work"},
@@ -542,7 +530,7 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 		},
 		{
 			name: "no_shim_was_asked", rig: func(t *testing.T) *idleRig { rig, _ := noRoleRig(t, false); return rig }, read: launcherNoReaderRead,
-			release: func(rig *idleRig) { rig.w.releaseUnownedPods(context.Background()) }, hold: workflow.IdleHoldUnownedWorkspaceNoReader,
+			release: func(t *testing.T, rig *idleRig) { seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key) }, hold: workflow.IdleHoldUnownedWorkspaceNoReader,
 			detail: "no role shim of pod " + readerPod + " was asked to read the workspace: ",
 			says: []string{readerPod, "No role shim of this pod was asked to read the workspace", "no role process runs in the pod",
 				"did not say in its hello that it reads a workspace"},
@@ -555,7 +543,7 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 			publisher := noticeRecipients(t, rig)
 			rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 			rig.rt.FailWorkspaceWork(rig.issue.Key, tc.read(rig.issue.Key, readerPod))
-			tc.release(rig)
+			tc.release(t, rig)
 			rig.drain(t)
 			held := holdsOf(t, rig, tc.hold)
 			if len(held) != 1 {

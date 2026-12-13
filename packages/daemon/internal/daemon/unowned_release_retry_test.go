@@ -115,7 +115,7 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 				rig.rt.mu.Unlock()
 			}
 			rig.stoppedImplementer(t, false)
-			if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Contains(queued, "issue_release") {
+			if queued := rig.queuedBy(t, func() { seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key) }); !slices.Contains(queued, "issue_release") {
 				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
 			}
 			if tc.foundNothing {
@@ -205,7 +205,7 @@ func TestATeardownRetriedAfterItsRecordRecordsTheReleaseOnce(t *testing.T) {
 	ctx := context.Background()
 	queueUnowned := func(t *testing.T, rig *idleRig) {
 		rig.stoppedImplementer(t, false)
-		rig.w.releaseUnownedPods(ctx)
+		seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 	}
 	for _, release := range []struct {
 		name  string
@@ -216,7 +216,7 @@ func TestATeardownRetriedAfterItsRecordRecordsTheReleaseOnce(t *testing.T) {
 	}{
 		{
 			name:  "the idle release",
-			queue: func(_ *testing.T, rig *idleRig) { rig.w.releaseIdlePod(ctx, rig.issue.Key) },
+			queue: func(t *testing.T, rig *idleRig) { seedHistoricalIdleRelease(t, rig.w, rig.issue.Key) },
 			line:  idleRigIdleTeardown,
 		},
 		{

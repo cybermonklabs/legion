@@ -213,9 +213,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //
 // A claim that owes neither a look nor that retro owes its phase while the five terms of R1 all
 // hold, and nothing otherwise. The second term is this function's own but for its last clause;
-// that clause and the other four are record.PhaseOwed, the one rule the idle release's reminder
-// hold and the idle backstop read too (workflow's IdleRelease, internal/daemon's getsBackstop), so
-// a pod is held for a reminder only of a claim this route tells it owes its phase:
+// that clause and the other four are record.PhaseOwed, the one rule the backstop of a released or
+// pause-stopped worker reads too (internal/daemon's getsBackstop), so a backstop wakes only a claim
+// this route tells it owes its phase:
 //
 //   - The claim serves a run, and that run is the issue's current generation. The run and the
 //     entry are claimServes's, the one function the completion route (answerCompletion) reads for

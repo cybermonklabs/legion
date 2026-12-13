@@ -133,7 +133,7 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 		rig.runner.trees = faults
 		rig.rt.ScriptWorkspaceWork(rig.issue.Key, unpushed)
 
-		rig.w.releaseIdlePods(ctx)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		runOnce(t, rig)
 
 		if !faults.declineTried {
@@ -173,7 +173,7 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 		faults := &releaseCheckFaults{outboxTrees: rig.st, checkErr: errors.New("the check authorization transaction is unavailable")}
 		rig.runner.trees = faults
 
-		rig.w.releaseIdlePods(ctx)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		runOnce(t, rig)
 
 		if !faults.checkRefused {
@@ -199,7 +199,7 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 	t.Run("control: a clean workspace's check still tears down", func(t *testing.T) {
 		rig := newIdleRig(t)
 
-		rig.w.releaseIdlePods(ctx)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		runOnce(t, rig)
 
 		if _, teardowns := rig.rt.reads(); teardowns != 1 {
@@ -211,7 +211,7 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 		rig := newIdleRig(t)
 		rig.rt.ScriptWorkspaceWork(rig.issue.Key, unpushed)
 
-		rig.w.releaseIdlePods(ctx)
+		seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 		runOnce(t, rig)
 
 		if _, teardowns := rig.rt.reads(); teardowns != 0 {
@@ -226,7 +226,7 @@ func TestATeardownWaitsForTheReleasesWorkspaceCheck(t *testing.T) {
 		rig := newIdleRig(t)
 		rig.stoppedImplementer(t, false)
 
-		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
+		if got := rig.queuedBy(t, func() { seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
 			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: an unowned release reads the disk it deletes (R6)", got)
 		}
 		runOnce(t, rig)

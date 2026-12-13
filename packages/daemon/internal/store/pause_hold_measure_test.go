@@ -174,8 +174,8 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, `update outbox set held_by_pause = null where issue = 'LEGION-301'`); err != nil {
 		t.Fatal(err)
 	}
-	if control := idleViewOf(t, st, "LEGION-301"); !control.PauseUnused {
-		t.Fatalf("the pod without held outbox work must be unused: %+v", control)
+	if control, held, err := st.PausePodHoldOf(ctx, "LEGION", "LEGION-301"); err != nil || !held || control.UnusedSince.IsZero() {
+		t.Fatalf("the pod without held outbox work must be unused: %+v, held=%t, error=%v", control, held, err)
 	}
 	if _, err := st.Pool().Exec(ctx, `update outbox set held_by_pause = $1 where issue = 'LEGION-301'`, p.ID); err != nil {
 		t.Fatal(err)
@@ -304,7 +304,11 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, plan.Plan)) {
 				relations[node.Relation] = true
 			}
-			for _, required := range []string{"claims", "project_pauses", "project_pause_pod_holds", "pod_resumes", "outbox"} {
+			requiredRelations := []string{"claims", "project_pauses", "project_pause_pod_holds", "pod_resumes", "outbox"}
+			if strings.HasPrefix(name, "idle-") {
+				requiredRelations = []string{"project_pauses", "project_pause_pod_holds"}
+			}
+			for _, required := range requiredRelations {
 				if !relations[required] {
 					t.Fatalf("captured %s is not the whole pause read: plan has no %s", name, required)
 				}
@@ -395,11 +399,19 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	if !foundHistorical {
 		t.Fatal("the completed historical launch's hold was not returned")
 	}
-	if beforeView.Paused || !beforeView.PauseHeld || beforeView.PauseUnused || len(beforeView.PauseRolesOnly) != 1 || string(beforeView.PauseRolesOnly[0]) != "architect" {
-		t.Fatalf("baseline idle pause answers: paused=%t held=%t unused=%t roles=%v", beforeView.Paused, beforeView.PauseHeld, beforeView.PauseUnused, beforeView.PauseRolesOnly)
+	if beforeView.Paused || !beforeView.PauseHeld {
+		t.Fatalf("baseline lifecycle pause answers: paused=%t held=%t", beforeView.Paused, beforeView.PauseHeld)
 	}
-	if beforeHeld.Paused || !beforeHeld.PauseHeld || beforeHeld.PauseUnused || len(beforeHeld.PauseRolesOnly) != 0 {
-		t.Fatalf("held outbox work must be the only reason the pod is used: paused=%t held=%t unused=%t roles=%v", beforeHeld.Paused, beforeHeld.PauseHeld, beforeHeld.PauseUnused, beforeHeld.PauseRolesOnly)
+	if beforeHeld.Paused || !beforeHeld.PauseHeld {
+		t.Fatalf("held outbox lifecycle pause answers: paused=%t held=%t", beforeHeld.Paused, beforeHeld.PauseHeld)
+	}
+	owed, owedHeld, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue)
+	if err != nil || !owedHeld || !owed.UnusedSince.IsZero() || len(owed.RolesOnly) != 1 || owed.RolesOnly[0] != claim.RoleArchitect {
+		t.Fatalf("baseline pause hold answers: %+v, held=%t, error=%v", owed, owedHeld, err)
+	}
+	outboxHeld, held, err := st.PausePodHoldOf(ctx, "LEGION", "LEGION-301")
+	if err != nil || !held || !outboxHeld.UnusedSince.IsZero() || len(outboxHeld.RolesOnly) != 0 {
+		t.Fatalf("held outbox work must be the only reason the pod is used: %+v, held=%t, error=%v", outboxHeld, held, err)
 	}
 	seed(1000+base, 999+10*base)
 	checkFixtureProjects()
@@ -408,8 +420,7 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	afterCounts := counts()
 	sameAnswers := func(aSweep, aFiltered, bSweep, bFiltered []PausePodHold, aView, aHeld, bView, bHeld pods.IdleView) bool {
 		sameIdle := func(a, b pods.IdleView) bool {
-			return a.Paused == b.Paused && a.PauseHeld == b.PauseHeld && a.PauseUnused == b.PauseUnused &&
-				reflect.DeepEqual(a.PauseRolesOnly, b.PauseRolesOnly)
+			return a.Paused == b.Paused && a.PauseHeld == b.PauseHeld
 		}
 		return reflect.DeepEqual(aSweep, bSweep) && reflect.DeepEqual(aFiltered, bFiltered) &&
 			sameIdle(aView, bView) && sameIdle(aHeld, bHeld)

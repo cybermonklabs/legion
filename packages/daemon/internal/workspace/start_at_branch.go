@@ -52,8 +52,8 @@ const refusedCommitsShown = 3
 //  4. Where the working copy's one parent is already the bookmark's commit, it changes nothing. That
 //     is a fresh workspace, which provisioning starts at the bookmark, and a second call.
 //  5. Where step 1 read any work, it is refused with those commits and its ways out. After a move
-//     the old working copy is no working copy, and the idle release and the pod update round count
-//     only work a working copy or a bookmark reaches (WorkRevset): they would no longer count that
+//     the old working copy is no working copy. Pod replacement and lifecycle cleanup count only
+//     work a working copy or a bookmark reaches (WorkRevset): they would no longer count that
 //     work, and would take the pod with it.
 //  6. Else it runs `jj new` on that commit. An old working copy that holds work a local bookmark
 //     holds stays as it was. jj itself abandons one that holds no change and no description, which

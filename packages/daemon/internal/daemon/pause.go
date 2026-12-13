@@ -67,10 +67,7 @@ type projectPause struct {
 	// its claim token ("legion", claim.ProjectToken), the spelling of the claim-keyed tables.
 	project string
 	token   string
-	// backstop is the idle release's backstop (`backstop_minutes`), which the stop of an open
-	// phase's worker owed no launch arms while that worker gets one (decision 6, getsBackstop);
-	// zero where the deployment releases no pod, and then the stop arms none, as a release then
-	// arms none.
+	// backstop_minutes also bounds the wait of a pause-stopped open phase worker owed no launch.
 	backstop time.Duration
 	now      func() time.Time
 	log      *slog.Logger
@@ -111,15 +108,11 @@ func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, to
 	return p, nil
 }
 
-// releaseBackstop is the idle release's backstop where the deployment releases pods
-// (idleRelease), and zero where it releases none: what the stop of an open phase's worker arms
-// (projectPause.backstop) and what a release arms (outbox.backstop, set by attachIdleRelease).
 func releaseBackstop(cfg config.Config) time.Duration {
-	release, ok := idleRelease(cfg)
-	if !ok {
+	if cfg.Runtime.Name != "kubernetes" || cfg.Runtime.Kubernetes == nil {
 		return 0
 	}
-	return release.Backstop()
+	return cfg.Runtime.Kubernetes.IdleRelease.Backstop()
 }
 
 // stopped is the stop transaction (supervise.Deps.PauseStopped, decision 6): the claim write a
@@ -150,7 +143,7 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // putStops) — stops there: its stop is recorded, and a claim that runs now needs no pod hold, no
 // owed launch and no backstop. A suspended claim then gets, on the first record of its stop:
 // the pod's hold — always while its pause is still open, whatever the pod's other roles do, since
-// an update round past its bound or an idle rule would otherwise take a pod that holds the stopped
+// an update round past its bound or a left pod's close would otherwise take a pod that holds the stopped
 // role's unpushed work; and, for a stop that ends after its pause ended, only where no role of the
 // pod is live then (store.IssueHasLiveRoleTx, decision 6) — and its role's open resume closed
 // (store.CloseRoleOpenResumeTx); and either the launch it is owed — a held wake of the pause
@@ -596,19 +589,9 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 	}
 }
 
-// endLiveHolds ends the hold of each pod of the project in which a role is live (decision 13): that
-// pod is already in the state a released pod's wake leaves it in. Each hold is ended in a short
-// transaction of its own under its issue's lock, and the live role is read under that lock, so a
-// stop transaction of a role of the same pod commits first and the read sees it
-// (store.Store.EndLivePausePodHold). A hold whose pod has no live role — including one whose
-// pauses owe a launch only to roles the pod was built without — stays standing, and so does the
-// pod with its disk. That hold ends when a role of the pod becomes ready, or when something takes
-// the pod: an update round that replaces it, or, once nothing the pod can run needs it (store's
-// unusedPausePod, or only roles the pod lacks via store.PausePodHold.RolesOnly and
-// pods.IdleView.PauseRolesOnly), the release of an unused held pod (workflow.UnownedPodRelease),
-// which, for a pod-owned disk, takes the pod only after the launcher's all-heads read of its disk
-// (workspace.ReadAllWork) finds nothing that origin lacks. Where a start waits on such a pod, the
-// walk tells the controller (tellPauseHeldWait). A failed end is logged and the hold stays.
+// The resume ends each live pod's hold under its issue lock, after any concurrent pause-stop write.
+// A pod with no live role keeps its disk and hold until a role becomes ready or an explicit action
+// takes the pod. A start waiting on such a pod is reported by the update walk or its outbox fence.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {

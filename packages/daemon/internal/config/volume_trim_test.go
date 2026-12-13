@@ -10,7 +10,7 @@ import (
 
 // A Kubernetes deployment that says nothing about the cache trimmer gets it anyway, on the
 // daemon's own marks: every issue volume is a fixed size whose caches grow with the issue's work,
-// so the trimmer is the default rather than a key an operator must find, as idle release is.
+// so the trimmer is the default rather than a key an operator must find.
 func TestVolumeTrimIsOnByDefaultForEveryKubernetesDeployment(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
 	if err != nil {

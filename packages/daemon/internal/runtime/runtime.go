@@ -758,10 +758,10 @@ type IssueSuspender interface {
 	SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error
 }
 
-// IssueReleaser stops an issue's pod for a release, which leaves the issue in the workflow: the
-// idle release, and the release of a pod no claim of the issue can use. It is named apart from
-// Runtime.Release, which ends one claim's process. It stops the pod once authorize, called under
-// the runtime's issue launch lock, says the release still stands (false finishes the release
+// IssueReleaser finishes a historical automatic release of an issue's pod, leaving the issue in
+// the workflow. It is named apart from Runtime.Release, which ends one claim's process.
+// It stops the pod once authorize, called under the runtime's issue launch lock, says the release
+// still stands (false finishes the release
 // without acting). Then it keeps what the issue's next pod can use: a Sandbox that owns the
 // issue's kept volume stays, Suspended, with that volume, and the Secrets that the next launch
 // writes again are deleted. Every other Sandbox is deleted, as IssueSuspender deletes it. A Sandbox
@@ -789,10 +789,8 @@ type IssueReleaser interface {
 // which holds nothing of a pod before it. The next launch deletes a Sandbox that carries the reset
 // mark or that has another disk shape, with its volume. The daemon asks it of an update round's
 // pod, with the time the round opened, once the pod is replaced or went before its round was over,
-// to tell the issue whether the work its roles did not push is still on the volume. It asks it
-// with the present time of the release of a pod no claim owns, where the release's decision turns
-// on it (workflow.IdleDecision.TurnsOnKeptVolume), since that release keeps such a volume, reads
-// nothing and is held by no failed read; and in the rename pass's live-pod rules, at each boot
+// to tell the issue whether the work its roles did not push is still on the volume. It asks it in
+// the rename pass's live-pod rules too, at each boot
 // and each pod end, to keep the issue on the name its workspace on the volume is under. Every
 // runtime that runs a pod per issue implements it, since the daemon's test of such a runtime
 // (issuePods) needs it; one whose pods keep no volume answers false.
@@ -804,9 +802,9 @@ type IssueVolumeReader interface {
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
 // nothing, unless the round is over a drift that breaks the pod (R7 of #5285; a kept volume is no
-// exception). The idle release and
-// the close of a left pod with a live claim make it before they take the pod, and take it only
-// when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The claim
+// exception). Historical release teardown and a left pod's close with a live claim also make
+// this read before taking the pod, and take it only when the read finds no work: nothing keeps
+// a copy of work a taken pod's workspace held. The claim
 // is named by its token, since two claims of one issue can hold one role (record.WorkerClaim),
 // and its process must run in the issue's pod:
 // its shim reads the workspace with the jj it already works with. This includes a current reviewer,

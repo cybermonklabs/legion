@@ -149,7 +149,7 @@ func TestTheIdleReleaseCheckSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 			rig := newIdleRig(t)
 			tc.seed(t, rig)
 
-			rig.w.releaseIdlePods(context.Background())
+			seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 			rig.drain(t)
 
 			sent := mergedHeadsSent(rig.rt, "WorkspaceWork")
@@ -189,7 +189,7 @@ func TestALaunchersReadOfAPodSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 				}
 				read.leave(t, rig)
 
-				rig.w.releaseUnownedPods(context.Background())
+				seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 				rig.drain(t)
 
 				calls := rig.rt.CallsOf("PodWorkspaceWork")
@@ -220,7 +220,7 @@ func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
 	rig := newIdleRig(t)
 	rig.runner.trees = mergedHeadsRefused{outboxTrees: rig.st}
 
-	rig.w.releaseIdlePods(ctx)
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 
 	if read, suspended := rig.rt.reads(); len(read) != 0 || suspended != 0 {
@@ -263,7 +263,7 @@ func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testi
 			}
 			rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: head, Commits: []string{first, second}, Count: 25})
 
-			rig.w.releaseIdlePods(context.Background())
+			seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 			rig.drain(t)
 
 			want := fmt.Sprintf("25 commit(s) not on origin, working-copy change false, head %s, commits [%s %s], merged heads sent %s",

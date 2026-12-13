@@ -72,8 +72,8 @@ type RetroRun uint64
 // the id is the one record of what it is, as the relaunch's prefix is (relaunchTaskPrefix), and
 // every take-back keeps it (rotateTaskID). Two readers ask it: the send, which drops the task once
 // its tree takes such a wake no more (sendPending, Deps.RetroWakeHolds), and the workflow's end of
-// a tree's last retro after a close, which leaves an architect holding one to its idle release
-// rather than suspend it (Delivery.RetroWake).
+// a tree's last retro after a close, which leaves an architect holding one rather than suspend it
+// (Delivery.RetroWake).
 const retroWakeTaskPrefix = "retro-wake:"
 
 // RetroWakeTaskID is the delivery id of the task of a retro's wake whose start row minted id: the

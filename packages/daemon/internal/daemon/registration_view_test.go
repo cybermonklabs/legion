@@ -388,7 +388,6 @@ func registrationRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig {
 		cfg.ControllerLaunch = config.ControllerLaunchOperator
 		cfg.WorkerWakesPerMinute = 0
 		cfg.WorkerBootTimeout, cfg.ProbeInterval = 2*time.Minute, 24*time.Hour
-		cfg.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
 		if tune != nil {
 			tune(cfg)
 		}

@@ -15,10 +15,11 @@ import (
 )
 
 // unusedHoldOf is the one hold PausePodHoldsSince reads for the root issue's pod, read at an hour
-// past pausedAt, with the idle view of the same pod (idleViewOf): the round clock's and the
-// unowned release's reading of unusedPausePod. It holds the third reading, the standing hold as
-// PausePodHoldOf reads it, to the round clock's UnusedSince, so every test that reads the rule
-// through it reads all three readings. The control is PausePodHoldOf leaving UnusedSince zero.
+// past pausedAt: the round clock's reading of unusedPausePod. It holds the second reading, the
+// standing hold as PausePodHoldOf reads it, to the round clock's UnusedSince, so every test that
+// reads the rule through it reads both. It answers the idle view of the same pod (idleViewOf) too,
+// whose waiting rows a test reads beside the hold. The control is PausePodHoldOf leaving
+// UnusedSince zero.
 func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	t.Helper()
 	ctx := context.Background()
@@ -29,9 +30,9 @@ func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	view := idleViewOf(t, st, rootIssue)
 	if of, stands, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue); err != nil || !stands || of.ID != holds[0].ID ||
 		!of.UnusedSince.Equal(holds[0].UnusedSince) || !of.RolesOnlySince.Equal(holds[0].RolesOnlySince) ||
-		!slices.Equal(of.RolesOnly, holds[0].RolesOnly) || !slices.Equal(view.PauseRolesOnly, holds[0].RolesOnly) {
-		t.Fatalf("PausePodHoldOf = %+v, %t, %v (view.PauseRolesOnly=%v); want hold %d standing, unused since %s, rolesOnly %v since %s as PausePodHoldsSince reads it",
-			of, stands, err, view.PauseRolesOnly, holds[0].ID, holds[0].UnusedSince, holds[0].RolesOnly, holds[0].RolesOnlySince)
+		!slices.Equal(of.RolesOnly, holds[0].RolesOnly) {
+		t.Fatalf("PausePodHoldOf = %+v, %t, %v; want hold %d standing, unused since %s, rolesOnly %v since %s as PausePodHoldsSince reads it",
+			of, stands, err, holds[0].ID, holds[0].UnusedSince, holds[0].RolesOnly, holds[0].RolesOnlySince)
 	}
 	return holds[0], view
 }
@@ -62,9 +63,9 @@ func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
 	ctx := context.Background()
 	ended := heldAndResumedPod(t, st)
 	servingReleasedClaim(t, st, claim.RoleArchitect)
-	if hold, view := unusedHoldOf(t, st); !view.PauseUnused || !hold.UnusedSince.Equal(ended) {
-		t.Fatalf("control: with no held row, unused = %t since %s, want unused since the pause's end %s",
-			view.PauseUnused, hold.UnusedSince, ended)
+	if hold, _ := unusedHoldOf(t, st); !hold.UnusedSince.Equal(ended) {
+		t.Fatalf("control: with no held row, unused since %s, want unused since the pause's end %s",
+			hold.UnusedSince, ended)
 	}
 	var pause int64
 	if err := st.Pool().QueryRow(ctx, `select id from project_pauses where project = 'LEGION'`).Scan(&pause); err != nil {
@@ -85,9 +86,9 @@ func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
 		if view.Waiting {
 			t.Errorf("held %s %s waits for a role; the waiting rows must leave held rows to unusedPausePod", tc.kind, tc.payload)
 		}
-		if view.PauseUnused || !hold.UnusedSince.IsZero() {
-			t.Errorf("held %s %s: unused = %t since %s, want the held row to keep its pod used", tc.kind, tc.payload,
-				view.PauseUnused, hold.UnusedSince)
+		if !hold.UnusedSince.IsZero() {
+			t.Errorf("held %s %s: unused since %s, want the held row to keep its pod used", tc.kind, tc.payload,
+				hold.UnusedSince)
 		}
 		if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, id); err != nil {
 			t.Fatal(err)
@@ -123,10 +124,10 @@ func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 				t.Fatal(err)
 			}
 			seen[may]++
-			hold, view := unusedHoldOf(t, st)
-			if view.PauseUnused == may || hold.UnusedSince.IsZero() != may || (!may && !hold.UnusedSince.Equal(ended)) {
-				t.Errorf("a %s claim with locator %t: claimMayRun = %t, but unused = %t since %s", state, at != nil, may,
-					view.PauseUnused, hold.UnusedSince)
+			hold, _ := unusedHoldOf(t, st)
+			if hold.UnusedSince.IsZero() != may || (!may && !hold.UnusedSince.Equal(ended)) {
+				t.Errorf("a %s claim with locator %t: claimMayRun = %t, but unused since %s", state, at != nil, may,
+					hold.UnusedSince)
 			}
 		}
 	}
@@ -328,8 +329,8 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 			t.Errorf("the hold owes %v and only claims %v since %s, want owed %v and claims only %v since %s",
 				h.Owed, h.ClaimsOnly, h.ClaimsOnlySince, wantOwed, wantOnly, laterEnded)
 		}
-		if view := idleViewOf(t, st, rootIssue); view.PauseUnused != wantUnused || !view.PauseHeld {
-			t.Fatalf("idle view unused=%t held=%t, want unused=%t held=true", view.PauseUnused, view.PauseHeld, wantUnused)
+		if view := idleViewOf(t, st, rootIssue); !view.PauseHeld {
+			t.Fatalf("idle view held=%t, want held=true", view.PauseHeld)
 		}
 	}
 	check(false)

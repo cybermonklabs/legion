@@ -315,14 +315,12 @@ func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
 }
 
 // The sweep reads the claims from the store once, at its tick, and walks the issues after it. A
-// machine can let its pod's process go between the two, as the release of a claim with no work
-// does when it clears the claim's locator, and the group the walk reads then still records the
-// pod the claim has left. Where that pod is gone and no round is open over it, the sweep says the
-// issue's claims record a pod that is not there only while a claim still records it, as its
+// machine can let its pod's process go between the two, clearing the claim's locator, while the
+// group the walk reads still records the pod the claim has left. Where that pod is gone and no
+// round is open over it, the sweep says the issue's claims record a pod that is not there only
+// while a claim still records it, as its
 // machine publishes it now with no decision in flight (roundGroup). A claim whose machine is
-// deciding is left to the next sweep, which reads it settled. Read from the tick's group alone,
-// the line named a pod no claim recorded any more, once for each issue a booted daemon had just
-// released (TestABootedDaemonReleasesAClaimWithNoWorkWhosePodWent).
+// deciding is left to the next sweep, which reads it settled.
 func TestAGonePodWithNoRoundIsReportedOnlyWhileASettledClaimRecordsIt(t *testing.T) {
 	t.Parallel()
 

@@ -11,36 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A role_message a pause held, whose post-resume publish failed, still owes the paused role its
-// message. The held row keeps the pod by the pause's rule (store's unusedPausePod), and the unowned
-// release reads the pause's hold before the rows that wait for a role (workflow.UnownedPodRelease),
-// so it keeps the pod under unowned_pause_held whatever idleWaitingRow counts, and marks no release
-// that would take the pod and make the retry look unowed. That such a row keeps the pod used though
-// no waiting rule counts it is store's TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt.
-func TestAPauseHeldRoleMessageKeepsItsPodAfterAPublishFails(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	pausedUnusedPod(t, rig)
-	ctx := context.Background()
-	if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, held_by_pause)
-		values ('role_message', $1, $2, 1, now() + interval '1 minute', 'holder_lapsed: gone',
-			(select max(id) from project_pauses where project = 'LEGION'))`, rig.issue.Key,
-		`{"role":"`+string(rig.token)+`","body":"the checks settled"}`); err != nil {
-		t.Fatal(err)
-	}
-	rig.w.releaseUnownedPods(ctx)
-	if rig.marked(t) {
-		t.Fatal("marked a release over the pause-held message's failed publish; its retry would lose the pause's debt")
-	}
-	var reason string
-	if err := rig.pool.QueryRow(ctx, `select reason from pod_holds where issue = $1 and not ended`, rig.issue.Key).Scan(&reason); err != nil {
-		t.Fatalf("read the pod's standing hold: %v", err)
-	}
-	if want := workflow.IdleHoldUnownedPauseHeld.String(); reason != want {
-		t.Fatalf("the pod is kept under %q, want %q: a held row keeps its pod by the pause's rule", reason, want)
-	}
-}
-
 // A teardown can take the pod before its record succeeds. A wake taken in that
 // gap reads the pause's stop, but its task must name the release once it records.
 func TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord(t *testing.T) {
@@ -57,7 +27,7 @@ func TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord(t *
 		pause, string(rig.token), rig.issue.Key); err != nil {
 		t.Fatal(err)
 	}
-	rig.w.releaseUnownedPods(ctx)
+	seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	var teardown record.OutboxRow

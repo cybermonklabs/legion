@@ -1377,26 +1377,17 @@ So read the two together: a `claimsToRefresh` that does not fall while every cla
 idle, and, in the log, either the boot's one line per claim for the degraded daemon above or
 `supervise: an event failed` naming the claim whose relaunch keeps being refused.
 
-A restart re-adopts every process still running, but a claim with no process runs again only when
-something starts it. A worker is started by the workflow when its phase begins, a tree's architect
-by its admission, and a child's own architect by the child's first phase start, and again after a
-failure by the child's next phase start. A notice starts no architect, except one whose idle pod
-the daemon released, which it wakes: a notice for a root's architect waits for it, or ends
-undelivered once that claim has failed or retired, and a notice for a child whose own architect
-does not hold its role goes to the architect above. A suspended worker of its issue's current
-phase that the daemon suspended is resumed by the daemon at boot. One the operator or the
-project's controller suspended (the operator's `legion claims suspend`, one agent at a time or a
-whole fleet before a restart, or the controller's suspension through its `legion` tool), or whose
-suspension predates the release that records who suspended it (`suspendedBy: unknown`), is not;
-neither is a tree architect that the operator or the controller suspended or that failed, nor a
-claim whose launches ran out, nor an agent a close or a stop retired while its tree runs,
-whatever its role. Each of those but a
-child's own architect stops its tree: nothing wakes it, the daemon looks healthy and the state
-shows the tree active, but the tree stops for good at the worker's phase, or at the first decision
-that needs its architect. A child's own architect stops no tree, since its child's notices go to
-the architect above, and the list below never names it: the paragraph under the list says what
-brings one back. Once a boot has re-adopted its claims, the daemon names every such claim in one
-error line, under the move that brings it back:
+A restart re-adopts every process still running, but a claim with no process needs an authorized start.
+The workflow starts a worker when its phase begins, a root architect at admission and a child architect at the child's first phase start or a later phase start after failure.
+A notice starts no architect except an eligible claim suspended `released`, by a project pause or an earlier automatic release.
+A root architect's notice waits, or ends undelivered if the claim failed or retired; a child architect that no longer holds its role leaves ordinary notices to the architect above.
+Upgrade recovery also starts eligible claims an earlier automatic release suspended, without another notice or readmission.
+The daemon's ordinary boot resume brings back a current-phase worker it suspended.
+It does not lift operator or controller holds, an older suspension with `suspendedBy: unknown`, a failed architect, an exhausted launch budget or a claim a close or stop retired.
+The operator's `legion claims suspend` and the controller's suspension remain explicit holds.
+Except for a child's own architect, such a stopped claim can leave its tree waiting at that worker's phase or the next architect decision while the daemon otherwise looks healthy.
+A child architect stops no tree because its ordinary notices can go to the architect above; the paragraph after the list explains its recovery.
+After boot re-adopts claims, the daemon logs the claims needing action under the move that brings them back:
 
 ```text
 {"level":"ERROR","msg":"legion daemon started with claims nothing will wake","project":"WIDGETS","count":4,"resume":["WIDGETS-12 architect"],"suspendedWorkers":["WIDGETS-12 implementer"],"retry":["WIDGETS-14 architect"],"needsWorkflowStart":["WIDGETS-15 reviewer"]}
@@ -1519,6 +1510,13 @@ re-admission resumes it as before.
 
 ## A worker that stopped taking turns
 
+An admitted issue's quiet pod is not itself a fault.
+It is retained while the issue remains in the workflow, even with every claim stopped.
+The obsolete `runtime.kubernetes.idle_release.idle_minutes` only warns; `backstop_minutes` still configures the backstop.
+Pause still stops processes and keeps pods, while replacement, close, withdrawal and genuine failure keep their existing effects.
+To apply a new image or non-breaking configuration to a retained pod, have the controller use `replace_pod` rather than waiting for idle deletion.
+Have its roles push work first: retention does not preserve an ephemeral disk across replacement.
+
 The issue stands in its phase, its worker does nothing, and the daemon's record of it reads like a healthy one.
 The claim is up and the state shows the tree at work.
 The daemon finds such a worker by itself and writes one `worker-silent` notice to the architect that owns the issue.
@@ -1531,7 +1529,7 @@ An issue the daemon records as waiting on another issue — one that gave its ad
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
 Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
 At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
-The idle backstop of that issue's released pod waits the same 24 hours from the release that armed it, in place of `backstop_minutes`.
+The backstop of that issue's stopped worker, armed by a project pause or by an earlier automatic release, waits the same 24 hours from the moment that armed it, in place of `backstop_minutes`.
 
 The daemon sends the worker its work again, chosen by the phase entry the issue's phase row names for the role: the work of that entry where the worker's claim was never given it, and the phase's task again where the claim is on that entry already.
 The notice says what the daemon wrote, which is that start row, so the worker is coming back and there is nothing to do.
@@ -1562,13 +1560,16 @@ The issue stands in `accepting`, and its architect writes nothing on it.
 The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
 The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
 
-One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
+One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died.
 So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:
 
 - after each catch-up the architect gets, where the last `owner-step` of the run did not reach the session the architect runs in: the catch-up after a launch, the launch after the operator's retry and the daemon's own restart of a failed architect among them, and the catch-up of a hand-over of a person's decision kept for the tree;
 - at the periodic pass, where the architect is up and silent past `worker_silence_minutes` since the latest of its last step, the start of the run and the end of the run's last `owner-step` (the moment its row left the queue, told or not);
-- when the backstop of the architect's released pod fires: the release of the pod while the acceptance waits arms that backstop, as it arms a phase worker's, and the fire tells the step and wakes the architect where it is silent by the same rule;
-- at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed. The daemon runs that repair at every boot, where it releases pods and where it does not (tmux, or `idle_minutes: 0`), and tries it again until it lands; a later boot finds nothing more to repair. Where the daemon releases pods, the first wake tick after the boot also arms the backstop of an owner that a release before released with none.
+- when the backstop of the architect fires: a pause's stop, or a release an earlier daemon made, while the acceptance waits arms that backstop, as it arms a phase worker's, and the fire tells the step and wakes the architect where it is silent by the same rule;
+- at each boot, after the boot's fact, for an acceptance an earlier release left without an owner at work: a run begun under the architect above, or an owner left failed.
+  This repair runs under every runtime and every value of the obsolete `idle_minutes`, and retries until it succeeds.
+  A later boot finds nothing more to repair.
+  Under Kubernetes the first wake tick also arms a missing backstop for an owner an earlier release left `released`.
 
 So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
 An architect whose last report says it waits until a later moment — a `WAITING` answer that armed its reminder — is told nothing before that moment; a backstop that fires earlier is armed again for it.
@@ -2148,22 +2149,17 @@ These arrive as messages on the Dispatch issue:
   open and not withdrawn is a conflict round, which the cap leaves out and the message's second
   number names.
   A round counted at a head that only conflicts with its base counts.
-  The daemon posts it,
-  tells the architect and sends each agent of the task's planning, implementation, testing and
-  review steps a prompt on its role topic: the architect gives its choice of remedy to the planner
-  and the tester, who agree on Envoy a revised plan that answers every finding, and the
-  implementer, the tester and the reviewer finish it together on Envoy in place of another review
-  round. On a task with no planner step, the architect, who writes its plan, revises it with the
-  tester. The prompt is kept for its agent as a hook's words are: it
-  wakes a role whose pod an idle release took and waits for the woken session, and it is dropped
-  once an hour has passed since the round or that role's last ready, whichever is later, with no
-  session holding its topic. The daemon posts the message and sends the prompts once for each value the cap holds, so the rounds after it post
-  and prompt nothing again until you change `review_round_cap` or the issue runs again as a new generation; the architect's `pr-blocked`
-  notice comes again at each counted round after it. The work goes
-  on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
-  let rounds that are converging run, and posts that decision on the issue; it asks you only for a
-  decision that needs your authority. For an issue with a plan, the rounds are one task's: the
-  line names that task among the agents it prompted and ends with it:
+  The daemon posts the record, tells the architect and prompts each agent of the task's planning, implementation, testing and review steps on its role topic.
+  The architect gives its remedy to the planner and tester, who agree on Envoy a revised plan answering every finding.
+  The implementer, tester and reviewer finish it together on Envoy instead of another review round.
+  With no planner step, the architect revises the plan with the tester.
+  The prompt retains the hook-prompt delivery rules: it can wake an eligible `released` claim and waits for that session, including a pause-stopped role whose launch waits for project resume.
+  It expires after one hour from the later of the counted round and the role's last ready if no session holds the topic.
+  The daemon posts and prompts once for each value of `review_round_cap`, not again until that value changes or a new issue generation begins.
+  The architect's `pr-blocked` notice still comes at each later counted round.
+  Work goes on, and the architect decides in the same turn whether to narrow later rounds, split off work or continue rounds that converge, then records that decision on the issue.
+  A split is a sibling child, or on a root an ask whether the remainder needs an issue; the architect asks you only for a decision needing your authority.
+  For an issue with a plan, the rounds are one task's, and the line names the task:
   `… the reviewer of task a to revise the plan … in place of another review round. Task: a.`
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that
@@ -2600,17 +2596,14 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)), whose entry
   says the limit this deployment runs with and where the daemon prints it. A consumer that
   stops is not a stall: it stops the daemon (`workflow intake stopped: …`).
-- **A wake held for a release.** An Envoy listener's wake report that comes while an idle release
-  of its pod runs waits on the wake consumer (`legion-go-<project>-wake`) until the release ends,
-  for at most 15 minutes after the report. It counts in that consumer's `waiting`. Every 30 s the
-  daemon applies it again and logs `an intake fact waits and is applied again after its delay` at
-  INFO, with `retry_in` and an `error` that names the issue, the role, when the release was marked
-  and the deadline. A report sent back to wait is not handled, so the consumer shows `stalled` after
-  60 s when no other wake report is handled in that time. Past 5 minutes it also shows in the
-  warning `intake: a durable consumer is behind its stream; …` with `delivered` above 1. Nothing
-  to do: it ends when the release ends. A report the release does not end for within 15 minutes is
-  dropped with the warning `wake: a wake that came during a release was dropped: the release did not
-  end within 15 minutes of the report`.
+- **A wake held for a historical release.**
+  An Envoy wake report waiting for a release marked by an earlier daemon counts in the wake consumer's `waiting` (`legion-go-<project>-wake`).
+  This daemon starts no new automatic release and cancels uncommitted ones at boot.
+  The retained intake wait retries every 30 seconds, for at most 15 minutes from the report, with `an intake fact waits and is applied again after its delay`.
+  Its `retry_in` and `error` name the issue, role, release mark and deadline.
+  A retried report is not handled, so with no other progress the consumer can read `stalled` after 60 seconds and appear in `intake: a durable consumer is behind its stream; …` after five minutes.
+  A wait exceeding 15 minutes ends with `wake: a wake that came during a release was dropped: the release did not end within 15 minutes of the report`.
+  Historical recovery remains owed independently of another wake report.
 - **`unavailable`** names what NATS did not answer in time, or refused; the rest of the state is
   served all the same. Every consumer is read at the same time, each within two seconds,
   so one consumer's read that does not answer leaves the others' as they are. `read the consumer's

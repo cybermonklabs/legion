@@ -4292,6 +4292,10 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     rank: _rank,
     ...admission
   } = z.record(z.string(), z.unknown()).parse(rest.admission);
+  const settings = z.record(z.string(), z.unknown()).parse(rest.settings);
+  const runtime = z.record(z.string(), z.unknown()).parse(settings.runtime);
+  const kubernetes = z.record(z.string(), z.unknown()).parse(runtime.kubernetes);
+  const idleRelease = z.record(z.string(), z.unknown()).parse(kubernetes.idle_release);
   expect(narrowedRest).toEqual(
     belowDeploymentRoles({
       ...rest,
@@ -4299,6 +4303,16 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       issues: narrowedIssues,
       capabilities: withoutCachesSource,
       admission,
+      settings: {
+        ...settings,
+        runtime: {
+          ...runtime,
+          kubernetes: {
+            ...kubernetes,
+            idle_release: { ...idleRelease, idle_minutes: 0 },
+          },
+        },
+      },
     })
   );
 

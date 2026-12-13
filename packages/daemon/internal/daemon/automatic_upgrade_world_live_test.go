@@ -6,8 +6,8 @@
 // every request whole; the run's own https git server, the origin every clone, fetch and push of
 // the run reaches through the daemon's git_base_url and git_ca_file; and GitHub's REST stand-in,
 // which answers the repository and its branches from that server. The stand-in reads no word of
-// a role prompt or a daemon message: which act a turn takes is the driver's queue, and an act
-// that waits for the daemon's refusal waits on the store's record of it.
+// a role prompt or a daemon message: the driver's queue chooses the act, and a push after an
+// update round's keep waits on the store's record of it.
 package daemon
 
 import (
@@ -53,13 +53,7 @@ type upgradeAction struct {
 	// gate, where set, is what a turn must meet to take the act: a turn that opens while gate
 	// answers false is answered with no tool, and the act stays queued.
 	gate func() bool
-	// holdTurn holds the turn that takes the act open, before the call, until the driver lets it
-	// go (let), so the act is the answer to the message that opened that turn and lands only
-	// once the driver has read what stood before it.
-	holdTurn bool
-	// holdEnd holds the turn open after the call's result, before the turn ends, until the driver
-	// lets it go: the role is in a turn, so no release or round read of the pod passes over it as
-	// quiet, until the driver has set up what the turn's end must meet.
+	// Keep the role working while the driver changes the daemon or observes a round's keep.
 	holdEnd bool
 }
 
@@ -168,10 +162,6 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// answerImplementer answers one turn request of the implementer: a tool result's follow-up keeps
-// the result and ends the turn, held first where its act holds the end; a turn a message opened
-// takes the queued act it meets, held first where the act holds the turn, and ends with no tool
-// where none is due.
 func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeRequest, model string) {
 	if !r.opensTurn() {
 		holdEnd := false
@@ -203,17 +193,7 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 	m.issued[id] = act
 	r.toolUse = id
 	m.mu.Unlock()
-	call := anthropicToolUse(id, "bash", map[string]any{"command": m.command(act)})
-	if !act.holdTurn {
-		streamAnthropicBlocks(w, model, "tool_use", call)
-		return
-	}
-	event, _ := anthropicHead(w, model)
-	if !pingUntil(event, m.hold(r.seq)) {
-		anthropicTail(event, "end_turn", anthropicText("Automatic upgrade proof: the driver let this turn go past its bound, so it takes no act."))
-		return
-	}
-	anthropicTail(event, "tool_use", call)
+	streamAnthropicBlocks(w, model, "tool_use", anthropicToolUse(id, "bash", map[string]any{"command": m.command(act)}))
 }
 
 // next takes the first queued act, where it has no gate or its gate answers true now; the gate's
@@ -271,18 +251,17 @@ func (m *upgradeModel) let() {
 	}
 }
 
-// pingUntil writes a ping every fifteen seconds until held is closed, and answers whether it was,
-// or false once upgradeHoldBound has passed.
-func pingUntil(event func(name, data string), held <-chan struct{}) bool {
+// pingUntil writes a ping every fifteen seconds until held is closed or upgradeHoldBound passes.
+func pingUntil(event func(name, data string), held <-chan struct{}) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	bound := time.After(upgradeHoldBound)
 	for {
 		select {
 		case <-held:
-			return true
+			return
 		case <-bound:
-			return false
+			return
 		case <-ticker.C:
 			event("ping", `{"type":"ping"}`)
 		}

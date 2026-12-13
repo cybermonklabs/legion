@@ -5,7 +5,7 @@ package daemon
 // before the record existed carries none, and no reading of a pod's drift reads the record: no
 // round opens over a pod because it carries no record, and none opens only for a change of an
 // overlay's mount, volume or list. Such an issue pod keeps working on the overlays it can be shown
-// to hold until its idle release.
+// to hold until replacement or its issue's close.
 //
 // The test runs the real Sandbox runtime's PodDrift over the fake Kubernetes API of
 // sandbox_api_test.go, as round_exchange_drift_test.go's exchangeDriftOf does: a runtime of the

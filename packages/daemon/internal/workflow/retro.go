@@ -873,7 +873,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 // of one (retroWakeOwed), is not suspended: the retro's agent publishes its finding and then
 // reports, so that wake can stand behind the very report that ends the tree's last open retro, and
 // a suspension written now would stand above its start and stop the architect before it took the
-// task. While the tree takes a retro's wake, its idle release stops it once its turn on the finding
+// task. While the tree takes a retro's wake, the architect stays once its turn on the finding
 // ends (pods.IdleView.RetroHolds); the root's IssueSuspend still goes, and waits while the
 // architect's process runs (store.IssueSuspension). That hold ends an hour after this end, and a
 // wake within that hour can bring an architect suspended here back too, so in a tree inside its
@@ -928,8 +928,8 @@ func (e *Engine) suspendRootPod(ctx context.Context, tx pgx.Tx, root record.Issu
 // suspendArchitectAfterRetros leaves the stop of root's architect, in a tree inside its linger, to
 // the hour after the end of its last open retro after a close, at ended, as the record holds it.
 // For that hour the tree takes a retro's wake (RetroWakeStands), and the root's pod is the
-// architect's (pods.IdleView.RetroHolds): a wake can bring the architect back, and its idle release
-// stops it once its turn ends. After that hour the idle rule keeps the root's pod for the linger's
+// architect's (pods.IdleView.RetroHolds): a wake can bring the architect back, and it stays once
+// its turn ends. After that hour the close of a left pod keeps the root's pod for the linger's
 // close (LeftPodClose), and an architect whose turn ended after the hour would keep its pod until
 // the linger's end. So the end queues a linger_close row that names it (record.LingerClose with
 // RetrosEnded), due once the hour has passed, which suspends the architect then (suspendAfterRetros).

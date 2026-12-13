@@ -36,10 +36,12 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 	view.Root.Generation = 1
 	for _, writer := range []struct {
 		name  string
-		write func(pods.IdleView, workflow.IdleDecision, time.Time) (store.IdleReleaseMark, error)
+		write func(pods.IdleView, []store.ReleasedClaim, time.Time) (store.IdleReleaseMark, error)
 	}{
-		{"release", idleReleaseRows},
-		{"close", leftPodCloseRows},
+		{"release", historicalIdleReleaseRows},
+		{"close", func(view pods.IdleView, claims []store.ReleasedClaim, now time.Time) (store.IdleReleaseMark, error) {
+			return leftPodCloseRows(view, workflow.IdleDecision{Close: true, Claims: claims}, now)
+		}},
 	} {
 		for _, test := range []struct {
 			name string
@@ -69,7 +71,7 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 				for _, c := range view.Claims {
 					live = append(live, store.ReleasedClaim{Token: c.Token, Role: c.Role})
 				}
-				mark, err := writer.write(view, workflow.IdleDecision{Claims: live}, time.Now().UTC())
+				mark, err := writer.write(view, live, time.Now().UTC())
 				if err != nil || len(mark.Rows) == 0 {
 					t.Fatalf("workspace rows = %+v, %v", mark, err)
 				}
@@ -121,8 +123,7 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		view.Phases = map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: worker, StepTask: "keyed-task"}}
-		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
-			{Role: claim.RoleImplementer}, {Role: claim.RoleImplementer}}}, time.Now().UTC())
+		return historicalIdleReleaseRows(view, []store.ReleasedClaim{{Role: claim.RoleImplementer}, {Role: claim.RoleImplementer}}, time.Now().UTC())
 	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("mark the two-claim release = %t, %v", marked, err)

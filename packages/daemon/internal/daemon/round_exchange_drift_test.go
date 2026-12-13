@@ -270,7 +270,7 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 				return
 			}
 			// Drift its roles keep working under opens no round, at any sweep: the pod keeps
-			// working on the identity it was made with until its idle release.
+			// working on the identity it was made with until replacement or its issue's close.
 			rig.driftsBy(reasons...)
 			for range 3 {
 				rig.tick()

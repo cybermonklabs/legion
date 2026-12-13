@@ -487,7 +487,6 @@
           }
         },
         "idle_release": {
-          "idle_minutes": 10,
           "backstop_minutes": 60
         },
         "memory_guard": {

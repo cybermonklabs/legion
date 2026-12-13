@@ -1089,10 +1089,15 @@ A dated model id, such as `claude-sonnet-4-5-20250929`, holds such a run (its ei
 A step of such a role runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
 Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion's.
-An issue pod built before such a role was defined runs it once the pod's update round or its release replaces the pod.
+An issue pod built before such a role was defined runs it once the pod's update round replaces the pod.
 Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and the project's controller is told once when the idle release is off, when the decline of the pod on record holds it against the idle release, or when a suspension the operator or the controller holds keeps the pod ([Kubernetes](kubernetes.md)).
+Where no claim records the pod and no update-round walk owns it, the start's fence tells the project's controller once (`pod-wait-held`); no automatic idle release will end that wait ([Kubernetes](kubernetes.md#pod-retention)).
+An issue that remains in the workflow keeps its pod across quiet and all-claims-stopped periods.
+The obsolete `runtime.kubernetes.idle_release.idle_minutes` loads with a warning and has no effect, while `backstop_minutes` still configures the retained backstop.
+Pause still stops processes without deleting the pod, and close, withdrawal and replacement keep their existing lifecycle behavior.
+For an image or non-breaking configuration change, have the controller call `replace_pod` after the new configuration is loaded; its update round asks roles to push and checks the workspace before replacement.
+Only pushed commits and externally recorded work survive an ephemeral pod's replacement; retention is no backup.
 
 ## Phase workers on Claude Code
 

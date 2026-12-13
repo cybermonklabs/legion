@@ -1404,13 +1404,21 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // launchProfileContract is served each claim view without `launchProfile` (withoutLaunchProfile),
 // which is every row of those tables but the ones served this daemon's own body. A caller below the
 // production-checks entry is served no `productionChecks` on an issue and none in its close wait
-// (withoutProductionChecks). Every other key of the settings block is
+// (withoutProductionChecks). A caller below the idle-release-setting-removal entry is served
+// `idle_minutes` of 0 in the Kubernetes settings' `idle_release` (withLegacyIdleReleaseSetting).
+// Every other key of the settings block is
 // served as this contract writes it, since no reader types it (answers.go's typedSettings). One
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
 // Below deliveryRankContract the caller sees no admission.rank and sees the root's board place as rootRank.
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
+	if contract < entryNumber(idleReleaseSettingRemovalContract) {
+		runtimeSettings := settings["runtime"].(map[string]any)
+		if kubernetes, carries := runtimeSettings["kubernetes"].(map[string]any); carries {
+			kubernetes["idle_release"].(map[string]any)["idle_minutes"] = float64(0)
+		}
+	}
 	if contract < entryNumber(p0BoundContract) {
 		if admission, carries := want["admission"].(map[string]any); carries {
 			delete(admission, "p0Holders")

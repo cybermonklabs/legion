@@ -95,9 +95,7 @@ const (
 	cutoverPoll = 100 * time.Millisecond
 )
 
-// cutoverIdleTick is how often this test's daemon decides every pod (overrides.idleTick, the
-// production minute): the idle release of the second half is read from the claim rows the test
-// back-dates (releaseAgain), so the tick buys nothing but the wait for it.
+// cutoverIdleTick shortens the backstop pass without changing any backstop's due time.
 const cutoverIdleTick = 250 * time.Millisecond
 
 // cutoverEntrySweep is how often this test's daemon runs its entry sweep (overrides.entrySweep,
@@ -189,10 +187,9 @@ const cutoverEntrySweep = time.Second
 //     delivered (supervise's queue), so the merger is given its task once. A start already
 //     covers S's merger (StartFor answers false), so the repair passes over it.
 //
-// The daemon runs `runtime: kubernetes` over releaseRuntime (idle_release_test.go), the fake
-// runtime that also answers what the idle release asks of a pod, since the boot turns the idle
-// release on only for such a runtime (attachIdleRelease) and the second half needs it. Its
-// Dispatch is liveDispatch, which records every message the daemon posts and lists every issue
+// The daemon runs `runtime: kubernetes` over releaseRuntime (idle_release_test.go), which supplies
+// the shared pod lifecycle and historical teardown wiring. Its Dispatch is liveDispatch, which
+// records every message the daemon posts and lists every issue
 // at a sequence below the one the record stores (cutoverStoredSeq). A claim's process is
 // cutoverAgent, which says hello on the worker stream with the launch's boot token, registers and
 // says ready over the claim routes as the plugin does, records every task it is given, and ends
@@ -383,10 +380,7 @@ func cutoverBootsTwice(t *testing.T) {
 	// completion records a READY head on its phase row again, which the repair had cleared.
 	applyFact(t, rig.pool, "api", "handoff:"+rig.g.key+":cutover", intake.HandoffComplete{Issue: rig.g.key, Role: claim.RoleMerger,
 		Claim: rig.g.merger, Generation: 1, Commit: rig.g.head, Summary: "The pull request waits in the merge queue."}, startedAgainEngine(rig.cfg))
-	rig.releaseAgain(t, rig.g)
-	rig.matchesTheSelection(t, rig.g)
-	// The whole first boot gave each merger one task: the release that stopped G's merger, and
-	// everything this daemon did after the counts above, gave none. E's merger was told the news
+	// The whole first boot gave each merger one task. E's merger was told the news
 	// of the version its opening approved besides, once.
 	rig.toldOnce(t, rig.a)
 	rig.toldOnce(t, rig.g)
@@ -394,6 +388,8 @@ func cutoverBootsTwice(t *testing.T) {
 	rig.toldTheQueuedTask(t, rig.s)
 	rig.keptItsReady(t, rig.s, "S's merger: the start the old record queued for it already covers it (StartFor)")
 	rig.daemon.stop()
+	rig.seedReleasedMerger(t, rig.g)
+	rig.matchesTheSelection(t, rig.g)
 
 	// The second boot: the repair ran at the first, so it starts G's merger no more, and says so.
 	calls := len(rig.rt.Calls())
@@ -579,9 +575,8 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.PostgresDSN = dsn
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
-	// A pod quiet for ten minutes is released, and no backstop of one comes due while the test
-	// runs: the test deletes the one the release of G arms.
-	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
+	// No backstop comes due while the test runs: the test deletes the one the release of G arms.
+	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{BackstopMinutes: 24 * 60}
 	// Room for every issue, so the cap holds no start back.
 	cfg.AdmissionCap = 16
 	listener := httptest.NewServer(newNoticeListener())
@@ -649,7 +644,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 			rig.te.key, entry, given, served)
 	}
 
-	rig.rt = &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured, sandboxName: "legion-" + project + "-cutover"}
+	rig.rt = &releaseRuntime{Runtime: fake.NewRuntime(), sandboxName: "legion-" + project + "-cutover"}
 	rig.rt.InPod = true
 	rig.o = fakeRuntime(rig.rt, rig.built)
 	// These stand-ins do not report turn-end activity. Use a clock that fires the daemon's
@@ -1148,44 +1143,15 @@ func (r *cutoverRig) bootsApplied(t *testing.T) int {
 	return applied
 }
 
-// releaseAgain has the idle release take issue's pod again, and holds that the release armed no
-// backstop for the merger. The merger's completion stands on its phase row (its READY head)
-// while the issue stays in merging on an open pull request, so it owes its phase nothing, and a
-// release arms no backstop for a released claim that owes nothing and holds no task that no turn
-// has confirmed (dispatch://INFRA-2746 R1, armBackstops): any work it gets later comes as a
-// task or a message of the daemon's, which wakes the pod once it is sent.
-// The release arms its backstops before it forgets its mark (ClearIssueRelease), so once the
-// merger stands suspended by `released` and the mark is gone, every backstop that release arms is
-// in the table. The pass takes a pod whose live claims are idle, have reported since their last
-// turn that they run no background work, and have been quiet for the idle period
-// (workflow.IdleRelease). cutoverAgent makes no activity report of its own, so the test writes
-// that report on the issue's claim rows and back-dates the rows past the period, as
-// idle_release_test.go's rig does, and refreshes the listener's ready report, without which the
-// pass releases nothing. It does both at every poll, since a write of the claim's own in between
-// moves the rows forward again.
-func (r *cutoverRig) releaseAgain(t *testing.T, issue cutoverIssue) {
+// The one-time cutover repair must not run again even if the next boot finds its old input shape.
+// Seed that historical suspension while no daemon runs; current daemons produce no idle release.
+func (r *cutoverRig) seedReleasedMerger(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	ctx := context.Background()
-	r.await(t, "the idle release to suspend "+issue.key+"'s merger and forget its mark", func() bool {
-		if _, err := r.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',
-			activity_at = now() - interval '25 minutes', activity_background = false, activity_kinds = '',
-			activity_next_reminder_at = null where issue = $1`, issue.key); err != nil {
-			t.Fatalf("back-date the claims of %s: %v", issue.key, err)
-		}
-		if _, err := r.pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, now())
-			on conflict (project) do update set ready_at = excluded.ready_at`, r.project); err != nil {
-			t.Fatalf("refresh the listener's ready report: %v", err)
-		}
-		held := r.daemon.claim(issue.merger)
-		if held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByReleased) {
-			return false
-		}
-		var releasing bool
-		if err := r.pool.QueryRow(ctx, `select exists (select 1 from issue_releases where issue = $1)`, issue.key).Scan(&releasing); err != nil {
-			t.Fatalf("read the release of %s: %v", issue.key, err)
-		}
-		return !releasing
-	})
+	if _, err := r.pool.Exec(ctx, `update claims set state = 'suspended', suspended_by = 'released',
+		locator = null where token = $1`, string(issue.merger)); err != nil {
+		t.Fatalf("seed %s's historical released merger: %v", issue.key, err)
+	}
 	var armed int
 	if err := r.pool.QueryRow(ctx, `select count(*) from pod_wake_backstops where issue = $1 and role = $2 and not fired`,
 		issue.key, string(claim.RoleMerger)).Scan(&armed); err != nil {

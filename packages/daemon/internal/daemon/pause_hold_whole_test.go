@@ -119,7 +119,7 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		if n := r.count(`select count(*) from claims where token = $1 and state = 'suspended' and update_round <> ''`, string(owner)); n != 1 {
 			t.Fatalf("suspended round owner = %d, want 1", n)
 		}
-		r.clock.advance(2 * pauseRigIdleMinutes * time.Minute)
+		r.clock.advance(2 * pauseRigQuietPeriod)
 		rebindHeldPorts(t, &r.cfg)
 		r.boot()
 		r.awaitFullSweep()

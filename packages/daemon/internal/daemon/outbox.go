@@ -144,12 +144,6 @@ type outbox struct {
 	// mergeReads is the pass every merge read of this daemon spends its GET attempts from
 	// (mergeRead): eight a pass, across every issue whose read is pending.
 	mergeReads mergeReadPassCount
-	// idleReleases is whether the deployment's idle release runs (attachIdleRelease sets it), so
-	// the idle rule for a pod with no live claim ends a start's wait for a pod built before its
-	// role. False is off (idle_minutes: 0, or a runtime with no issue pods), and then such a wait
-	// where no claim records a pod, a process in it or a launch that waits on it, is told to the
-	// controller (podlessWaitNotice).
-	idleReleases bool
 	// readPullRequest reads one pull request from GitHub (one GET /pulls/{number}) and answers the
 	// implement App's client of its repository with it. The merge-queue read uses applyMergeability,
 	// its head-bound prepare-and-apply callback. The conflict confirm follows an open head with
@@ -331,7 +325,7 @@ type outboxNotices interface {
 }
 
 // outboxTrees is the store's tree barrier (store.Store) as the outbox runs it: an issue close's
-// suspension, an idle release's own two decisions, the check of its workspace, the merged heads
+// suspension, a historical release's remaining decisions, the check of its workspace, the merged heads
 // that check's read is sent (readIssueWorkspace) and the decline that check can record, the read
 // and the use of a person's confirmation that the workspace of a pod no path can read may go, a
 // finished issue's drop of the record of its pods' disks, a stop's wait for a stored claim's
@@ -2240,8 +2234,8 @@ func (r *outbox) publishDesignGates(ctx context.Context, payload record.DesignGa
 }
 
 // publishRoleHolders writes the session of each Legion role of the issue whose claim holds it
-// (supervise.HoldsRole, record.Postgres.RoleHolders) onto the issue's Dispatch row: a claim the
-// idle release suspended keeps its role, so neither the release of an idle pod nor the wake that
+// (supervise.HoldsRole, record.Postgres.RoleHolders) onto the issue's Dispatch row: a claim a
+// historical release suspended keeps its role, so neither that suspension nor the wake that
 // brings it back changes the set. The set is read from the claims now, in a transaction of its
 // own, not when the row was queued: a claim that ended after the queue is gone from it, and two
 // claim changes of one issue never publish a stale set. It is sent whole, empty included, since it
@@ -4724,8 +4718,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A step stop is a suspend of the process of the step a stopped task ran (workflow's
 		// stopTask): the same fence, the same source (the daemon), so the session stays, the
 		// step's pending task retires with it (supervise's RetiresPhaseTask), the stranded report
-		// passes over it and an idle release cannot take it over. It is an op of its own only so
-		// the open-issue invariant can tell it from the stop of an issue the workflow takes out.
+		// passes over it. It is an op of its own only so the open-issue invariant can tell it from
+		// the stop of an issue the workflow takes out.
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}
@@ -4770,8 +4764,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// source and this drops the backstop the release left for that claim, where it works the
 		// role's step (store.OwnsBackstop, the one rule of which backstop a cancel drops), so no
 		// later backstop acts on a claim this suspension now owns. A second claim of the role keeps
-		// the backstop, which is the step's worker's. The decline of an idle release stays: the
-		// issue comes back.
+		// the backstop, which is the step's worker's. A historical workspace decline stays because
+		// the issue can come back.
 		r.takeOverRelease(ctx, row.Issue, token)
 		return nil
 	case "release":
@@ -4833,8 +4827,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := machine.Handle(ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
 		}
-		// The issue is done, so no idle release of its pod is coming: the decline of one goes
-		// with the backstop.
+		// A finished issue no longer needs its historical decline or backstop.
 		r.forgetIdleRelease(ctx, row.Issue)
 		return nil
 	case "tree_close":
@@ -4859,7 +4852,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
-		// The tree is closing, so no idle release of this member's pod is coming.
+		// The closing tree no longer needs this member's historical decline or backstop.
 		r.forgetIdleRelease(ctx, row.Issue)
 		return nil
 	default:
@@ -5432,16 +5425,7 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 // other Sandbox with the role Secrets it owns, and nothing of such a pod's disk survives that.
 // That is why the check runs first and the teardown waits for it (store.IssueRelease).
 //
-// It is the last act of the other release rule too: the release of a pod no role can use
-// (workflow.UnownedPodRelease), whose every claim is already failed, retired or suspended. No role
-// stop runs before it there, since no role is running; where the release deletes the disk, the
-// check before it is the pod's launcher's read (checkIssueWorkspace, record.IssueWorkspaceCheck's
-// Launcher), and this teardown runs only once that read found nothing that origin does not hold.
-// Its teardown is told from an idle one by the kind its mark carries
-// (store.ReleaseDecision.SuspendsNoRole). Such a release
-// records no roles, arms no backstop, and logs a line of its own
-// naming the Sandbox it released and the state every claim of the issue stood in; each of those
-// is explained where it is done.
+// Historical unowned releases stopped no role. Their teardown records no roles and arms no backstop.
 //
 // A release the store no longer authorizes — one whose issue has left the workflow since, or one
 // whose pod has been given work again — is cancelled: the pod stays and the claims the release
@@ -5596,7 +5580,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	records := first.PodTaken
 	if !first.PodTaken {
 		// recordsAnyway is whether this teardown records its release whatever the runtime answers:
-		// the idle release always does, and the release of a pod no role can use does where its
+		// A historical live-idle release always does; an all-claims-stopped release does where its
 		// mark says an earlier attempt came to the runtime's first write (store.ReleaseTeardown).
 		// Where it does not, the runtime's callback notes that on the mark, just before the
 		// runtime's first write, and once; where it does, there is nothing to note and the runtime
@@ -5678,18 +5662,14 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// release's mark is cleared below, so a start queued behind the release waits for it.
 	r.endPods(ctx, row.Issue)
 	if decision.SuspendsNoRole {
-		// No role was suspended, so the record carries none. No
-		// backstop is armed either, which is the one act of the idle release this one must not
-		// make: armBackstops cancels the issue's open backstops before arming at most one of
-		// its own, and this release owes no wake. It
-		// suspended no claim, and a claim an earlier idle release left `released` must keep the
-		// backstop that release armed for it — the pod this teardown took down is not the pod
-		// that claim is waiting to come back to.
+		// This release suspended no claim and owes no wake. armBackstops cancels the issue's open
+		// backstops, so calling it here would discard a backstop an earlier release left for a
+		// claim still waiting to return.
 		if !records {
 			r.log.Info("outbox: the release found no Sandbox of the issue to release and released nothing",
 				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation, "claims", claims)
 		}
-		return r.clearOrSettleRelease(ctx, row.Issue, decision.Release, unrecorded)
+		return r.finishHistoricalRelease(ctx, row.Issue, decision.Release, unrecorded)
 	}
 	// The pod is gone, so the backstop is armed now and not before: a release that stopped short
 	// left the pod standing and needs none. Arming cancels the previous release's backstops too,
@@ -5701,16 +5681,10 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	if err := r.armBackstops(ctx, issue); err != nil {
 		return err
 	}
-	return r.clearOrSettleRelease(ctx, row.Issue, decision.Release, unrecorded)
+	return r.finishHistoricalRelease(ctx, row.Issue, decision.Release, unrecorded)
 }
 
-// issueSandboxName is the name the runtime holds issue's Sandbox under, and "" where there is
-// none to be had: a runtime that runs no issue pods, which is the same type assertion the boot
-// makes before it attaches the idle pass (issuePods, workflowRuntime.attachIdleRelease), or one
-// that no longer holds a Sandbox for this issue. It is read for the line the release of a pod
-// no role can use logs, and a name that cannot be read leaves that line's Sandbox empty rather
-// than failing the row: the pod is released either way, and a teardown failed for want of a
-// name is one its lane would run again.
+// An unread Sandbox name leaves only the diagnostic line empty; it must not retry a completed teardown.
 func (r *outbox) issueSandboxName(issue string) string {
 	podRuntime, ok := r.supervisor.deps.Runtime.(issuePods)
 	if !ok {
@@ -5736,7 +5710,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 // A cancel while the project is paused queues no resume: the store records each role the release
 // had stopped as stopped by the pause, holds the pod, and arms the backstop of the worker of each
 // open step as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop
-// is the idle release's own (outbox.backstop), the workers of the open steps are claims, each the
+// uses outbox.backstop; the workers of the open steps are claims, each the
 // claim the record gives the step of a role the workflow's rule names (workflow.OpenWorkers,
 // record.WorkerClaim, pausedCancel), read in the cancel's transaction, and whether such a
 // worker gets a backstop is the rule a release's
@@ -5795,7 +5769,7 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
-// by the outbox's clock, the idle release's backstop, the claims of the workers of the workflow's
+// by the outbox's clock, the configured backstop, the claims of the workers of the workflow's
 // open steps (the role of each, workflow.OpenWorkers, and the claim the record gives its step,
 // record.WorkerClaim over the issue's phases rows), the rule of who gets a backstop, and the
 // workflow's words for the task of a wake the cancel keeps. Both build it here alone, so neither
@@ -6831,22 +6805,8 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // can say what the walk does not do. A later try that finds the walk no longer owns the pod tells
 // what holds the wait then.
 //
-// Where the walk does not own the pod, no update round can open over it (podlessWaitNotice).
-// Under a deployment with no idle release (idleReleases false) the idle release of a pod no claim
-// holds (releaseUnownedPod) never ends the wait either: nothing ends it until an operator acts.
-// With the release on, the decline on record can hold the pod against that release too, by that
-// release's own rule (workflow.NoRoleDiskHold). Each such wait is told to the controller once, as
-// one pod-wait-held notice in a transaction of its own, and the wait's text then begins with
-// startWaitToldPrefix. That text is the record that the notice was written, and it is read only
-// while the row's own wait stands (record.OutboxRow.AwaitsPodSince): a try that ends another way
-// clears the wait, and so does a start written over the row (record.Store.EnqueueStart), which
-// carries the row's last error but not its wait, whichever role it starts, so the next wait is
-// told again. A read the telling makes, or the write of its notice, that fails is logged and
-// leaves the wait untold: the try still answers the wait, in the untold form, so the row stays a
-// start that waits for its pod, its wait keeps the date of its first try (awaits_pod_since), and
-// its next try asks again. Where the release is on and no decline holds the pod, the idle release
-// of a pod no claim holds ends the wait, and its pass tells a suspension that holds the pod
-// (releaseUnownedPod).
+// Where the walk does not own the pod, each wait is told to the controller once.
+// The mark is read only while the row's own pod wait stands, so a replacement start is told again.
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
@@ -6912,22 +6872,7 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 	return "before the deployment defined " + string(role)
 }
 
-// podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
-// pod, and nil where nothing is told. The issue's claims are read as the walk groups them
-// (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
-// and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
-// podHolds.lacked): a hold that stands over a pod that nothing needs any more (the store's
-// unusedPausePod), or that only roles the pod was built without still need (store's
-// PausePodHold.RolesOnly), holds nothing, for the walk, the unowned release and here alike. Where
-// the walk owns the pod (walkOwnsPod answers other than walkOwnsNoPod) nothing
-// is told, since the walk decides the wait. Where the walk does not own the pod, no round can
-// open: under no idle release the wait is told as one nothing ends until an operator acts
-// (podWaitWithNoReleaseWords); with the release on, the decline on record is read by the rule the
-// idle release of a pod no claim holds reads it by, over the facts that release reads
-// (podlessDeclineHold), and where it holds the pod against that release the wait is told with what
-// the decline found and what ends it (podWaitDeclinedWords); otherwise that release
-// (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and nothing is
-// told.
+// A walk-owned pod already has its own notices; a pod no walk owns needs a controller notice.
 func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*record.ControllerNotice, error) {
 	claims, err := r.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
@@ -6946,48 +6891,7 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	if ownership, _ := walkOwnsPod(group, holds.held()); ownership != walkOwnsNoPod {
 		return nil, nil
 	}
-	if !r.idleReleases {
-		return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role, made)}, nil
-	}
-	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
-	}
-	held := r.podlessDeclineHold(issue, pod, claims, declined)
-	if held == workflow.IdleHoldNone {
-		return nil, nil
-	}
-	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, role, made, held)}, nil
-}
-
-// podlessDeclineHold is the hold that declined, the decline on record of issue's pod, puts on pod
-// against the idle release of a pod no claim holds, decided by that release's own rule
-// (workflow.NoRoleDiskHold) over the facts that release reads: the pod; every claim of the issue in
-// claims, the retired among them, as the release's view holds them (store's readIdleView), where
-// podUpdateGroups leaves the retired out; and, only where the hold turns on it
-// (workflow.IdleDecision.TurnsOnKeptVolume), whether the issue's Sandbox keeps a volume the
-// issue's next pod mounts (runtime.IssueVolumeReader), which the release keeps, so a read that
-// failed holds nothing there. So the fence names a hold only where the release holds the pod: a read
-// that found work holds it until a claim of the issue starts or runs a turn after the read, a
-// stopped claim's turn included, whatever read failed after it; a read that failed holds it for
-// pods.DeclineUnreadRetry, and only over a disk the release would delete.
-func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim, declined pods.IdleDecline) workflow.IdleHold {
-	var ofIssue []supervise.Claim
-	for _, c := range claims {
-		if c.Issue == issue {
-			ofIssue = append(ofIssue, c)
-		}
-	}
-	now := r.now().UTC()
-	view := declineView(issue, pod, ofIssue)
-	view.Declined = declined
-	hold := workflow.NoRoleDiskHold(view, now)
-	if (workflow.IdleDecision{Hold: hold}).TurnsOnKeptVolume() {
-		volumes, ok := r.supervisor.deps.Runtime.(runtime.IssueVolumeReader)
-		view.KeptVolume = ok && volumes.IssueKeepsVolume(issue, now)
-		hold = workflow.NoRoleDiskHold(view, now)
-	}
-	return hold
+	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWords(issue, pod, role, made)}, nil
 }
 
 // startWaitToldPrefix begins the last error of a start that waits for its pod once the controller
@@ -6995,47 +6899,10 @@ func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim,
 // pods.StartWaitsForPodPrefix, so an operator reads the row as every other such wait.
 const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
 
-// podWaitWithNoReleaseWords is what the controller is told of a start of role that waits for the
-// pod of issue under a deployment with no idle release: the pod, the waiting role, what it was
-// built without (made, runtime.PodLacks' answer, naming the slot of the claim's agent where that
-// is what it lacks), what is true now, and that the pod's disk can hold work a role did not push.
-// It tells nobody to take the pod away.
-func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) string {
+func podWaitWords(issue, pod string, role claim.Role, made string) string {
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+
-		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. The start of %s waits until an operator acts. "+
+		"The daemon keeps that pod. The start of %s waits until an operator acts. "+
 		"The disk of that pod can hold work that a role did not push.", role, issue, pod, issue, made, role)
-}
-
-// podWaitDeclinedWords is what the controller is told of role of issue that waits on pod, the
-// issue's pod made as made says (podMade), while the decline on record holds the pod (hold,
-// workflow.NoRoleDiskHold's answer). For a read that found work, or for a last read that failed
-// (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found and what ends the wait.
-// For a pod no path can read (workflow.IdleHoldUnownedWorkspaceNoReader), it gives the read's
-// facts and points to the steps that the controller's copy of the notice of that pod gives
-// (record.WorkspaceNoReaderNotice, noReaderControllerSteps) and to the full rules
-// (noReaderRules). The words are for a wait of an issue whose claims record no process in the pod
-// and none waits on it, so no update round opens, and the idle release, which reads the same
-// decline by the same rule, holds the pod. The controller agent reads it in its session and people
-// read it in its history, so it follows ASD-STE100.
-func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
-	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
-		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
-			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
-			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
-			role, issue, pod, issue, made, noReaderRules)
-	}
-	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
-	then := "Then the idle release reads the workspace again before it releases the pod. " +
-		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
-	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
-		found = "The last read of its workspace failed."
-		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
-	}
-	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. %s "+
-		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. %s %s You are told this once.",
-		role, issue, pod, issue, made, found, ends, then)
 }
 
 // enqueueNotice writes one controller notice of issue in a transaction of its own on the pool,

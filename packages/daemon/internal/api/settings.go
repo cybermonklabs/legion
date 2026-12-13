@@ -253,11 +253,7 @@ type KubernetesSettings struct {
 	// read it.
 	TestPostgresDisk string                  `json:"test_postgres_disk,omitempty"`
 	RepositoryCache  RepositoryCacheSettings `json:"repository_cache"`
-	// IdleRelease is the settled `runtime.kubernetes.idle_release`: how long an issue pod must
-	// have had no turn in progress and no turn due before the daemon releases it, and how long
-	// after a release the backstop wakes a phase worker whose phase is still open. Neither is a
-	// credential, and a role reads both to know whether its own pod may go away under it, so
-	// every pod may read them.
+	// IdleRelease keeps backstop_minutes readable; a pod may need its wake bound.
 	IdleRelease IdleReleaseSettings `json:"idle_release"`
 	// MemoryGuard is the settled `runtime.kubernetes.memory_guard`: whether each issue pod's
 	// launcher, and the launcher of the controller's pod, runs a memory guard, and the shares, wait
@@ -308,11 +304,22 @@ type MetadataSettings struct {
 	IdentityProvider string `json:"identity_provider"`
 }
 
-// IdleReleaseSettings is the settled `runtime.kubernetes.idle_release`. Zero `idle_minutes` is
-// release switched off.
+// IdleReleaseSettings keeps the backstop setting under its deployed key.
 type IdleReleaseSettings struct {
-	IdleMinutes     int `json:"idle_minutes"`
 	BackstopMinutes int `json:"backstop_minutes"`
+	// Older state readers still receive their own idle_minutes shape.
+	idleMinutesShown bool
+}
+
+func (s IdleReleaseSettings) MarshalJSON() ([]byte, error) {
+	type wire IdleReleaseSettings
+	if !s.idleMinutesShown {
+		return json.Marshal(wire(s))
+	}
+	return json.Marshal(struct {
+		wire
+		IdleMinutes int `json:"idle_minutes"`
+	}{wire: wire(s)})
 }
 
 // MemoryGuardSettings is the settled `runtime.kubernetes.memory_guard`, by the kind of pod a
@@ -794,7 +801,6 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			Resources:      reservationSettingsOf(block.RepositoryCache.Resources),
 		},
 		IdleRelease: IdleReleaseSettings{
-			IdleMinutes:     block.IdleRelease.IdleMinutes,
 			BackstopMinutes: block.IdleRelease.BackstopMinutes,
 		},
 		Sandbox: SandboxSettings{

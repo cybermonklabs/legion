@@ -608,8 +608,8 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 }
 
 // A confirmation is refused while a claim of the issue that records a process is in a turn, by the
-// idle rule's own test of a claim (claimInTurn: a live claim in no state the idle rule releases a
-// pod in), since that turn can write to the disk after the person's word and a turn that started
+// pod-removal guard's own test of a claim (claimInTurn), since that turn can write to the disk after
+// the person's word and a turn that started
 // before the confirmation does not end it. A working architect with a process in pod-a and one
 // whose launch is not yet known are each refused ErrPodReleaseInTurn, and nothing is recorded. A
 // claim that records no process blocks nothing, since it cannot write to the disk now: here an

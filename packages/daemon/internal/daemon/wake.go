@@ -25,26 +25,14 @@ const (
 	// act within a tick of a due time and rare enough to cost two small queries a minute, and a
 	// third, by primary key, in a minute that has a due backstop (fireDueBackstops).
 	wakeTickInterval = time.Minute
-	// listenerReadyWindow is how fresh the Envoy listener's own `listener_ready` report must be
-	// for the daemon to release anything. The listener publishes one at its start and every five
-	// minutes after it, so fifteen minutes is three reports' worth of grace and still short
-	// enough that a listener that stopped reporting holds release off within one idle period.
-	//
-	// The gate is R7's and it is one-sided on purpose: a released pod comes back for a role
-	// message or an agent message only because the listener reports them, and without a positive
-	// signal "the listener sends no reports" and "the listener has nothing to report" are the
-	// same silence. A pod released into that silence could sit released with a message waiting
-	// for it, so the daemon releases nothing until it has heard the listener.
-	listenerReadyWindow = 15 * time.Minute
 	// parkedWakeBound is the longest a delivery row waits for a launch the wake pacing parked
 	// before it reads the claim again (parkedWait). The turn the pacing gave that launch lives in
 	// the machine's memory alone, and the park can end before it: an operator's resume, retry,
 	// spawn or task drops the wake and launches at once (supervise's dropWakeFor), a daemon
 	// restart loses the wake, and a suspension takes it. The row hears none of these, so a park
-	// that ends early costs it up to this long before it publishes, and for as long its queued
-	// row holds the pod from idle release (pods.IdleView): five minutes is half the default idle
-	// period. Against that, a park that lasts the hour a wave can take costs the row about twelve
-	// attempts, each logged at debug, where its backoff's 64 s would make about 57 of them.
+	// that ends early costs it up to this long before it publishes. A park that lasts the hour a
+	// wave can take costs the row about twelve attempts, each logged at debug, where its backoff's
+	// 64 s would make about 57 of them.
 	parkedWakeBound = 5 * time.Minute
 	// deliveryWakeInRelease is how long a delivery row waits before it reads its role again while
 	// a release of its issue's pod still stands or a start of its role is queued (wakeForDelivery).
@@ -68,178 +56,12 @@ func (w *workflowRuntime) clockNow() time.Time {
 	return w.now()
 }
 
-// listenerLive is whether the Envoy listener has said it is alive and reporting within
-// listenerReadyWindow (store.Store.ListenerLive): the one gate the idle rule reads before it
-// releases anything. A daemon that has read no report at all, and one whose newest report is
-// older than the window, releases nothing and says which of the two it is.
-func (w *workflowRuntime) listenerLive(ctx context.Context) bool {
-	live, _ := w.listenerLiveness(ctx)
-	return live
-}
-
-// listenerLiveness is listenerLive with the prerequisite reason for the uncharged-end decision
-// log line: "ok" when live, else the specific failure ("idle_release_off",
-// "listener_wake_capability_absent", "listener_freshness_expired", "listener_unread").
-func (w *workflowRuntime) listenerLiveness(ctx context.Context) (bool, string) {
-	if w.idleStore == nil {
-		return false, "idle_release_off"
-	}
-	now := w.clockNow()
-	live, at, found, err := w.idleStore.ListenerLive(ctx, w.projectID, now, listenerReadyWindow)
-	switch {
-	case err != nil:
-		w.log.Warn("idle release: could not read the listener's liveness report; releasing nothing", "error", err)
-		return false, "listener_unread"
-	case !found:
-		w.log.Info("idle release: the Envoy listener has not once reported itself ready to this daemon; releasing nothing")
-		return false, "listener_wake_capability_absent"
-	case !live:
-		w.log.Warn("idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message",
-			"reported", at.Format(time.RFC3339), "age", now.Sub(at).Truncate(time.Second).String(), "window", listenerReadyWindow.String())
-		return false, "listener_freshness_expired"
-	}
-	return true, "ok"
-}
-
-// releaseWithoutWorkTx is supervise.Deps.ReleaseWithoutWorkTx: writes a claim released without
-// work atomically with closing any stale open resume of its role and arming an open phase
-// worker's or accepting owner's backstop. The role's one backstop is armed only where c is the
-// claim that works the role's step (store.OwnsBackstop), so a second claim of the role neither
-// takes the worker's row nor sets its deadline. Reading message_mark_at under the same row lock
-// after PutClaimTx catches any concurrent listener report that committed just before the release
-// write.
-func (w *workflowRuntime) releaseWithoutWorkTx(ctx context.Context, c supervise.Claim) (time.Time, error) {
-	at := w.clockNow().UTC()
-	var markedAt time.Time
-	if err := store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if c.Pending != nil {
-			err = w.idleStore.PutClaimAndDeliveryTx(ctx, tx, supervise.StoredClaim(c), *c.Pending)
-		} else {
-			err = w.idleStore.PutClaimTx(ctx, tx, c)
-		}
-		if err != nil {
-			return err
-		}
-		if c.Issue != "" && !claim.IsController(c.Role, c.Issue, c.Tree) {
-			if _, err := store.CloseRoleOpenResumeTx(ctx, tx, w.projectID, c.Issue, c.Token, at); err != nil {
-				return err
-			}
-		}
-		mark, err := store.ClaimMessageMarkTx(ctx, tx, c.Token)
-		if err != nil {
-			return err
-		}
-		if !mark.IsZero() && mark.After(c.LastTurnStart) {
-			markedAt = mark
-			return nil
-		}
-		if w.outbox == nil || w.outbox.backstop <= 0 || c.Issue == "" || claim.IsController(c.Role, c.Issue, c.Tree) {
-			return nil
-		}
-		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		if err != nil || issue == nil {
-			return err
-		}
-		if issue.Phase == phase.Accepting {
-			if owner, err := record.OwnerClaim(*issue); err == nil && c.Token == owner {
-				due := at.Add(w.outbox.backstop)
-				if err := store.ArmPodBackstopTx(ctx, tx, store.PodWakeBackstop{
-					Project: w.projectID, Issue: issue.Key, Role: claim.RoleArchitect, ArmedAt: at, DueAt: due,
-				}); err != nil {
-					return err
-				}
-				store.OnCommit(ctx, func() {
-					w.log.Info("wake: the release of a claim without work arms the backstop of the owner of its acceptance",
-						"issue", issue.Key, "role", claim.RoleArchitect, "due", due.Format(time.RFC3339))
-				})
-			}
-			return nil
-		}
-		if !slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			return nil
-		}
-		worker, err := record.ReadWorkerClaim(ctx, w.records, tx, w.projectID, issue.Key, c.Role)
-		if err != nil {
-			return err
-		}
-		if !store.OwnsBackstop(c.Token, worker) {
-			return nil
-		}
-		facts, gets, err := getsBackstop(ctx, w.records, tx, *issue, c)
-		if err != nil {
-			return err
-		}
-		if !gets {
-			store.OnCommit(ctx, func() {
-				w.log.Info("wake: the release of a claim without work arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
-					"issue", issue.Key, "role", c.Role, "claim", c.Token, "serving", facts.ServingGeneration, "generation", issue.Generation,
-					"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
-					"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
-			})
-			return nil
-		}
-		due := at.Add(w.outbox.backstop)
-		if err := store.ArmPodBackstopTx(ctx, tx, store.PodWakeBackstop{
-			Project: w.projectID, Issue: issue.Key, Role: c.Role, ArmedAt: at, DueAt: due,
-		}); err != nil {
-			return err
-		}
-		store.OnCommit(ctx, func() {
-			w.log.Info("wake: the release of a claim without work arms the backstop of an open step's worker",
-				"issue", issue.Key, "role", c.Role, "due", due.Format(time.RFC3339))
-		})
-		return nil
-	}); err != nil {
-		return time.Time{}, err
-	}
-	return markedAt, nil
-}
-
-// mayWakeReleasedMessage is supervise.Deps.MayWakeReleasedMessage: answers whether a MessageMarked
-// event reaching a released claim may wake it in process now.
-func (w *workflowRuntime) mayWakeReleasedMessage(st *store.Store) func(ctx context.Context, c supervise.Claim) (bool, error) {
-	return func(ctx context.Context, c supervise.Claim) (bool, error) {
-		if w.outbox == nil || st == nil || c.Issue == "" || claim.IsController(c.Role, c.Issue, c.Tree) {
-			return false, nil
-		}
-		var issue *record.Issue
-		var root *record.Issue
-		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
-				return err
-			}
-			root, err = w.records.Issue(ctx, tx, issue.Tree)
-			return err
-		}); err != nil {
-			return false, fmt.Errorf("read %s before waking released claim %s on message mark: %w", c.Issue, c.Token, err)
-		}
-		if issue == nil || root == nil {
-			return false, nil
-		}
-		live := pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow)
-		if !live {
-			var err error
-			if live, err = w.outbox.retroHoldsClaim(ctx, *issue, c.Token); err != nil {
-				return false, err
-			}
-		}
-		if !live {
-			return false, nil
-		}
-		return st.MayWakeReleasedMessage(ctx, w.projectID, issue.Key, c.Token, c.Role, issue.GenerationOf("start", c.Role))
-	}
-}
-
-// tickWakes fires the backstops that came due and warns about the resumes that are stuck, on the
-// daemon's own period (wakeTick). It runs only where release runs: with no idle period and no
-// store there is no released pod to wake and no resume to measure. Its first tick after the boot
-// also arms the backstop of each owner that a release before released at its acceptance with none
-// (armMissedOwnerBackstops). The repair of the owners' acceptances runs at the boot, where release
-// runs and where it does not (runBooted).
+// tickWakes fires the backstops that came due and warns about the resumes that are stuck.
+// Pause and historical release recovery need these services independently of quiet time.
+// Its first tick also arms the backstop of each owner released at acceptance with none
+// (armMissedOwnerBackstops).
 func (w *workflowRuntime) tickWakes(ctx context.Context) {
-	if w.idlePeriod <= 0 || w.idleStore == nil {
+	if w.idleStore == nil {
 		return
 	}
 	interval := w.idleTick
@@ -487,7 +309,7 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 // on when that comes first, and reads the claim again then. The turn lives only in the machine's
 // memory, and the park can end before it — an operator's request, a restart or a suspension
 // (parkedWakeBound says how) — so a row that slept to the turn could publish long after the pod
-// came back and would hold that pod from idle release the whole time; the bound caps what such an
+// came back and could hold back the pod's update round the whole time; the bound caps what such an
 // early end costs. A row that climbed its backoff instead would try again every 64 s and log a
 // Warn at every attempt from the seventh (settle), about once a minute for as long as the turn is
 // away; this wait is routine (routineWaiting), so its attempts stay at debug. A turn already past
@@ -961,19 +783,18 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // getsBackstop is whether c, a claim of the role that works the phase issue stands at (at,
 // issue.Phase, of its run generation, issue.Generation, with the running steps issue carries,
 // whose role works it at step), gets a backstop when its pod is released or a pause stops it: it
-// owes that phase its
-// completion, by the rule the owed answer and the idle release's reminder hold read
-// (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and still get
-// one: a claim that holds a task of the issue's run and phase that no turn has confirmed, of its
+// owes that phase its completion, by record.PhaseOwed, or it is of one of the two kinds of claim
+// that owe nothing and still get one: a claim that holds a task of the issue's run and phase that
+// no turn has confirmed, of its
 // row's entry, of an earlier one or of no entry, while it is behind its entry
 // or still serves an earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds
 // a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes
 // and whatever entry it serves (holdsUndeliveredNewsTask). It is the one statement of that rule
 // in code, which docs/kubernetes.md's restatements name, and those two functions are the one
-// statement of the terms of each kind. It reads the run and the entry c serves as the owed answer
-// and the reminder hold read them (supervise.Claim.ServingAt, through pods.IdleClaim.ReadServing),
-// so a fresh claim whose first task of the issue's run is not yet delivered serves that task's run
-// and entry and owes its phase, and a claim kept across a new run of its issue whose first task of
+// statement of the terms of each kind. It reads the run and the entry c serves through
+// pods.IdleClaim.ReadServing, so a fresh claim whose first task of the issue's run is not yet
+// delivered serves that task's run and entry and owes its phase, and a claim kept across a new
+// run of its issue whose first task of
 // that run is not yet delivered still serves the earlier run. It reads, through tx as the idle
 // view reads them (record.FillIdleClaims), the entry its role's phases row stands on, whether that
 // row records its completion, whether a merge forward of the issue's pull request holds its role
@@ -985,15 +806,14 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // is that pending delivery.
 //
 // Each writer of an open phase's backstop asks it before it arms one, and none of them reads the
-// run c serves before it asks, so all five hold the worker to one rule, its run included: a
-// release (armBackstops), a release of a claim with no work
-// (workflowRuntime.releaseWithoutWorkTx), a pause's stop (projectPause.stopTx), a cancel of a
-// release while the project is paused (outbox.cancelRelease) and a workspace check's decline of a
-// release while the project is paused (outbox.declineRelease), the last two through
-// store.ReleaseCancelPause's GetsBackstop, which outbox.pausedCancel sets for both. Each hands it
-// the claim with the pending delivery the store holds: the release, the cancel and the decline
-// read the claim whole (store.ClaimTx), and the release of a claim with no work and the stop each
-// hand it the claim they write, with that delivery, in the same transaction.
+// run c serves before it asks, so all four hold the worker to one rule, its run included: a
+// release (armBackstops), a pause's stop (projectPause.stopTx), a cancel of a release while the
+// project is paused (outbox.cancelRelease) and a workspace check's decline of a release while the
+// project is paused (outbox.declineRelease), the last two through store.ReleaseCancelPause's
+// GetsBackstop, which outbox.pausedCancel sets for both. Each hands it the claim with the pending
+// delivery the store holds: the release, the cancel and the decline read the claim whole
+// (store.ClaimTx), and the stop hands it the claim it writes, with that delivery, in the same
+// transaction.
 func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, c supervise.Claim) (pods.IdleClaim, bool, error) {
 	at, generation := issue.Phase, issue.Generation
 	facts := []pods.IdleClaim{{Role: c.Role}}
@@ -1035,9 +855,9 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 // it still works, of whatever entry and whatever run the claim was left serving (admit's owedOf,
 // which reads supervise.Delivery.StillWorked), so the backstop is then the one wake that brings
 // the pod back for that delivery. at is the phase the issue stands at,
-// generation its run, and f what getsBackstop read of c's role. The reminder hold takes no such
-// exception (workflow's IdleRelease): a claim behind its entry, or still serving an earlier run,
-// is reminded of nothing.
+// generation its run, and f what getsBackstop read of c's role. The owed answer the session's
+// reminder reads takes no such exception: a claim behind its entry, or still serving an earlier
+// run, is reminded of nothing.
 //
 // c holds such a task while its pending delivery is one it still works as the task of the
 // issue's run in that phase, read as admission's repair reads it (supervise.Delivery.StillWorked),
@@ -1077,8 +897,8 @@ func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Pha
 // admission's repair, nor the silence sweep sends it again, so for a claim level with its row's
 // entry the backstop is the one wake that delivers it. For a claim behind its entry, admission's
 // owed-entry repair also sends that entry's task in the news task's place, which wakes the pod
-// (supervise's Machine.supersedes), and the backstop costs one wake more there. The reminder hold
-// takes no such exception either (workflow's IdleRelease).
+// (supervise's Machine.supersedes), and the backstop costs one wake more there. The owed answer
+// takes no such exception either.
 //
 // c holds such a task while its pending delivery is a task of the issue's run generation and of
 // the phase at (supervise.HoldsTaskOf, which passes over the daemon's own delivery of a
@@ -1131,12 +951,12 @@ func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.
 	}
 }
 
-// forgetIdleRelease takes a released pod's issue over and forgets the decline of an idle release
-// of it (store.ForgetIdleDecline): the issue is done, or its tree is closing, so no idle release of
-// its pod is coming. It deletes the record of the disks of the issue's pods too
+// forgetIdleRelease takes a released pod's issue over and forgets the decline on record for it
+// (store.ForgetIdleDecline): the issue is done, or its tree is closing, so no workspace read of its
+// pod needs that decline. It deletes the record of the disks of the issue's pods too
 // (store.DeleteIssuePodDisks), which the issue's update rounds read (workOnRoundPod): no round of
 // the issue's pods is left to name a role by it. Both records expire together, at the end of the
-// issue's work, which is the one event of every caller, so a change to the idle release here must
+// issue's work, which is the one event of every caller, so a change here must
 // keep the delete of the disks' record. A linger and a park keep both, because their issue comes
 // back. A runner with no tree store does nothing, as takeOverRelease says.
 func (r *outbox) forgetIdleRelease(ctx context.Context, issue string) {

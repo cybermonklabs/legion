@@ -1,17 +1,25 @@
 package daemon
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -22,31 +30,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// idleRigPods runs the processes of every pod the rig's Kubernetes stand-in reports Ready: one
-// real `legion launcher` per role of the pod, started in this process as
-// packages/daemon/cmd/legion/launcher_test.go starts the command's launcher (launcher.Run over the
-// address the daemon's worker stream bound, with the role's own token), and stopped when the pod
-// is deleted.
-//
-// It is the launcher's single-role form, one Run per role rather than one Run for the whole pod's
-// roles directory. An issue pod's container runs the roles-dir form, which starts every role
-// generation as the init of new user, mount, PID and IPC namespaces over the worker image's
-// layout (`legion launcher role-init`, internal/launcher/roleinit_linux.go), and this container
-// has neither that layout nor a way to make its mount points. The daemon's side of the protocol is
-// the same either way: one authenticated launcher connection per role, each reporting its own
-// child's state.
-//
-// Each launcher's generations keep their Oh My Pi session in the rig's Postgres, through the
-// launcher's own session proxy: the runtime is configured with the cloudsql-iam store, so a
-// resume's session lookup goes through the proxy's socket (internal/launcher's startSession and
-// resumable) rather than through a providers mount this container cannot have, and the proxy's
-// upstream dialer is a plain TCP dial of the test database.
+// The single-role launcher form exercises the authenticated protocol without pretending to
+// reproduce production's multi-role namespace-init isolation. Child launchers use mapped
+// scratch mounts and the isolated PostgreSQL directly; existing callers retain their injected
+// Cloud SQL proxy dialer.
 type idleRigPods struct {
-	t *testing.T
+	t              *testing.T
+	childBinary    string
+	sessionDSNFile string
+	children       []*idleRigLauncherChild
+	processStarts  []idleRigProcessStart
+	// statesSent is when each launcher, by pod uid and role, last had a state frame written to the
+	// daemon. A launcher sends its state only after the daemon acknowledged its hello, and the
+	// daemon reads a pod's workspace only through a launcher whose state it has.
+	statesSent map[string]time.Time
 	// launch is how the launchers of a pod run, asked when the pod is Ready: the worker stream
 	// they dial and whether they run as a microVM pod's (launcher.Config's Connect and MicroVM),
 	// or ok false where none of them may start.
@@ -168,6 +170,10 @@ func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, reco
 		}
 		processes.dirs = append(processes.dirs, dir)
 		record(role, dir, processes)
+		if p.childBinary != "" {
+			p.startLauncherChild(pod, podUID, role, token, dir, gh, microVM, processes)
+			continue
+		}
 		cfg := launcher.Config{
 			Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
 			Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
@@ -282,6 +288,237 @@ func (p *idleRigPods) starts(pod string) int {
 
 // log is every launcher's output so far.
 func (p *idleRigPods) log() string { return p.logs.String() }
+
+type idleRigLauncherChild struct {
+	pod, podUID, role string
+	pid               int
+	done              chan struct{}
+}
+
+type idleRigProcessStart struct {
+	pod, podUID, role string
+	generation        uint64
+	pid               int
+}
+
+func idleRigLauncherBinary(t *testing.T) string {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "legion")
+	build := exec.Command("go", "build", "-p=1", "-o", binary, "./cmd/legion")
+	build.Dir = testcheckout.In(t, "../..")
+	build.Env = append(os.Environ(), "GOFLAGS=")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the launcher's legion binary: %v\n%s", err, output)
+	}
+	return binary
+}
+
+// privateSessionFile writes the session database the launchers' resume reads, the rig's own
+// PostgreSQL. A launcher opens one connection to it (ompsessions), and PostgreSQL refuses pgxpool's
+// own pool_* settings as unknown run-time parameters, so they are dropped from the DSN.
+func (p *idleRigPods) privateSessionFile(dsn string) string {
+	p.t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil || parsed.Scheme == "" {
+		p.t.Fatalf("the rig's session database DSN is not a URL: %v", err)
+	}
+	query := parsed.Query()
+	for key := range query {
+		if strings.HasPrefix(key, "pool_") {
+			query.Del(key)
+		}
+	}
+	parsed.RawQuery = query.Encode()
+	file := filepath.Join(p.dirRoot, "session-dsn")
+	if err := os.WriteFile(file, []byte(parsed.String()), 0o600); err != nil {
+		p.t.Fatalf("write the launchers' isolated session database pointer: %v", err)
+	}
+	return file
+}
+
+func (p *idleRigPods) startLauncherChild(pod, uid, role, token, dir, gh string, microVM bool, processes *idleRigPodProcesses) {
+	tokenFile := filepath.Join(dir, "launcher-token")
+	if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
+		p.t.Errorf("write %s/%s launcher token: %v", pod, role, err)
+		return
+	}
+	relay, err := testnats.ListenLoopback()
+	if err != nil {
+		p.t.Errorf("listen for %s/%s launcher: %v", pod, role, err)
+		return
+	}
+	processes.run(func(ctx context.Context) {
+		defer relay.Close()
+		stop := context.AfterFunc(ctx, func() { _ = relay.Close() })
+		defer stop()
+		for {
+			local, err := relay.Accept()
+			if err != nil {
+				return
+			}
+			processes.run(func(ctx context.Context) {
+				defer local.Close()
+				upstream, err := (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(processes.connect, "tcp://"))
+				if err != nil {
+					if ctx.Err() == nil {
+						fmt.Fprintf(p.logs, "dial %s/%s launcher upstream: %v\n", pod, role, err)
+					}
+					return
+				}
+				defer upstream.Close()
+				stop := context.AfterFunc(ctx, func() { _ = local.Close(); _ = upstream.Close() })
+				defer stop()
+				copied := make(chan struct{})
+				go func() {
+					defer close(copied)
+					p.forwardLauncher(local, upstream, pod, uid, role, gh, true)
+					_ = local.Close()
+				}()
+				p.forwardLauncher(upstream, local, pod, uid, role, gh, false)
+				_ = upstream.Close()
+				_ = local.Close()
+				<-copied
+			})
+		}
+	})
+	args := []string{"launcher", "--connect", "tcp://" + relay.Addr().String(), "--sandbox", pod, "--pod-uid", uid,
+		"--token-file", tokenFile, "--role", role, "--private-dir", dir, "--stop-grace", "10s"}
+	if microVM {
+		args = append(args, "--"+launcher.MicroVMFlag)
+	}
+	cmd := exec.CommandContext(processes.ctx, p.childBinary, args...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = p.workspace, p.logs, p.logs
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 15 * time.Second
+	if err := cmd.Start(); err != nil {
+		p.t.Errorf("start %s/%s launcher child: %v", pod, role, err)
+		return
+	}
+	child := &idleRigLauncherChild{pod: pod, podUID: uid, role: role, pid: cmd.Process.Pid, done: make(chan struct{})}
+	p.mu.Lock()
+	p.children = append(p.children, child)
+	p.mu.Unlock()
+	processes.run(func(ctx context.Context) {
+		err := cmd.Wait()
+		close(child.done)
+		if ctx.Err() == nil {
+			p.t.Errorf("launcher child %s/%s PID %d exited while its pod remained: %v\n%s", pod, role, child.pid, err, p.log())
+		}
+	})
+}
+
+// The rig models container mounts; authentication and control frames cross unchanged.
+func (p *idleRigPods) forwardLauncher(dst io.Writer, src io.Reader, pod, uid, role, gh string, fromDaemon bool) {
+	reader := bufio.NewReader(src)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var header struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(line, &header); err != nil {
+			p.t.Errorf("decode launcher frame header: %v", err)
+			return
+		}
+		if fromDaemon && header.Type == shimwire.TypeLauncherStart {
+			var start shimwire.LauncherStart
+			if err := json.Unmarshal(line, &start); err != nil {
+				p.t.Errorf("decode launcher start for mount mapping: %v", err)
+				return
+			}
+			oldGH := shimwire.EnvValue(start.Env, "LEGION_GH_OWNERS_DIR")
+			for i, entry := range start.Env {
+				name, value, _ := strings.Cut(entry, "=")
+				switch name {
+				case ompsessions.DSNFileVariable:
+					value = p.sessionDSNFile
+				case "LEGION_GH_OWNERS_DIR":
+					value = gh
+				case "GH_CONFIG_DIR":
+					if oldGH != "" && strings.HasPrefix(value, oldGH+"/") {
+						value = gh + strings.TrimPrefix(value, oldGH)
+					}
+				case "LEGION_WORKSPACE":
+					value = p.workspace
+				}
+				start.Env[i] = name + "=" + value
+			}
+			line, err = json.Marshal(start)
+			if err != nil {
+				p.t.Errorf("encode mapped launcher start: %v", err)
+				return
+			}
+			line = append(line, '\n')
+		}
+		if !fromDaemon && header.Type == shimwire.TypeLauncherState {
+			var state shimwire.LauncherState
+			if err := json.Unmarshal(line, &state); err != nil {
+				p.t.Errorf("decode launcher's actual process state: %v", err)
+				return
+			}
+			if state.Child != nil {
+				seen := idleRigProcessStart{pod: pod, podUID: uid, role: role, generation: state.Child.Generation, pid: state.Child.PID}
+				p.mu.Lock()
+				found := false
+				for _, prior := range p.processStarts {
+					if prior == seen {
+						found = true
+						break
+					}
+				}
+				if !found {
+					p.processStarts = append(p.processStarts, seen)
+				}
+				p.mu.Unlock()
+			}
+		}
+		if _, err := io.Copy(dst, bytes.NewReader(line)); err != nil {
+			return
+		}
+		if !fromDaemon && header.Type == shimwire.TypeLauncherState {
+			p.mu.Lock()
+			if p.statesSent == nil {
+				p.statesSent = map[string]time.Time{}
+			}
+			p.statesSent[uid+"/"+role] = time.Now()
+			p.mu.Unlock()
+		}
+	}
+}
+
+func (p *idleRigPods) launcherChildren(pod string) []*idleRigLauncherChild {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var children []*idleRigLauncherChild
+	for _, child := range p.children {
+		if child.pod == pod {
+			children = append(children, child)
+		}
+	}
+	return children
+}
+
+// stateSentSince reports whether the launcher of role in the pod with uid podUID had a state
+// frame written to the daemon after since.
+func (p *idleRigPods) stateSentSince(podUID, role string, since time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.statesSent[podUID+"/"+role].After(since)
+}
+
+func (p *idleRigPods) actualStarts(pod, role string) []idleRigProcessStart {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var starts []idleRigProcessStart
+	for _, start := range p.processStarts {
+		if start.pod == pod && start.role == role {
+			starts = append(starts, start)
+		}
+	}
+	return starts
+}
 
 // idleRigDialer dials the rig's Postgres for the launcher's session proxy: the upstream a pod's
 // Cloud SQL connector is in production, here a plain TCP connection to the test database's server.

@@ -829,9 +829,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// waiting start (planSlotsDrift, runtime.PlanSlotsDrift); and nothing of the drift breaks
 		// the pod, so the round's read keeps a pod whose workspace holds work that origin does not
 		// hold (roundKeeps). While a decline of this pod stands whose read came after the oldest
-		// such wait began (podKeepStands, waitBegan) — an earlier round's keep, the idle release's
-		// own decline or a left pod's close, one row of the issue — the walk opens none: no role of
-		// the issue has started or run a turn since that read, so a round now would ask every role
+		// such wait began (podKeepStands, waitBegan) — an earlier round's keep, a historical release's
+		// decline or a left pod's close, one row of the issue — the walk opens none: no role of the
+		// issue has started or run a turn since that read, so a round now would ask every role
 		// again and its read would find the same work. The controller is told of each start and
 		// each claim that waits on the pod then, once for the decline (tellWaitHeld): a claim
 		// records the pod, so the walk owns it (walkOwnsPod) and the fence of a start tells nothing
@@ -863,8 +863,8 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// opening on runtime.BreakingDrift (runtime.DriftReasons.String), so the record opens on the
 	// mark where one of its reasons does.
 	// No earlier round's keep of the pod for work on its disk (keepPodForRound) holds back a round
-	// over drift that breaks it (R7 of #5285); the keep's row is the idle release's to read, as its
-	// own decline, and holds back only a round that a waiting start alone opens (above). Over drift
+	// over drift that breaks it; that keep holds back only a round that a waiting start alone opens
+	// (above). Over drift
 	// that breaks the pod, the one exception is a held pod that only a launch waiting for its round
 	// needs, whose keep the controller was told of: while that keep stands, the sweep opens no round
 	// over the pod (podHolds.keptForWaitingLaunch, below).
@@ -3980,10 +3980,10 @@ func (s *supervision) roundKeptVolume(issue string, group []supervise.Claim, rou
 // there says nothing, and the next launch into the issue builds a pod from the configuration the
 // runtime has now. Its line says the issue's claims record that pod, and the tick's group, read
 // from the store before the walk reached the issue, can be older than that: a machine may have
-// let the pod's process go since, as the release of a claim with no work does when it clears the
-// claim's locator. So the line is written only where a claim as roundGroup reads it now still
-// records the pod (podLocator) and its machine was deciding nothing at that read: the claim as
-// its machine publishes it, or the store's row of a claim no machine of this daemon holds. A
+// let the pod's process go since, clearing the claim's locator. So the line is written only where
+// a claim as roundGroup reads it now still records the pod (podLocator) and its machine was
+// deciding nothing at that read: the claim as its machine publishes it, or the store's row of a
+// claim no machine of this daemon holds. A
 // claim whose machine is deciding is left to the next sweep, as the replacement leaves one
 // (replaceForRound), since its published view may be the one that decision is about to replace.
 //
@@ -4587,8 +4587,7 @@ type podDrift struct {
 // The repository is asked once for the group, through the one helper every reader of the pod's
 // repository asks it by (podRepository), because it is the pod's and not the claim's: every role
 // of the issue runs in that one pod and works the one workspace its fetch cloned, so one
-// correction opens one round rather than one per claim, and the idle rule's repository hold
-// reads the pod through the same claim (podRepositoryDrifted). A runtime that answers nothing —
+// correction opens one round rather than one per claim. A runtime that answers nothing —
 // one whose processes share no such place, a pod that clones no repository — and a group no
 // claim of which records a process end the question there. A read that fails reads podUnread, as
 // a failed drift read does: a round opened on it would record no repository for its whole life,
@@ -4828,9 +4827,8 @@ func (l startLack) Any() bool { return l.PodLack.Any() || l.Branch }
 // another than pod; the first is zero too where plans could not read role for a slot of another
 // name. A claim names no branch: only a start waits for one. It is the one rule of what a pod lacks
 // of a start. waitReasons reads it, which opens the round and dates the wait (waitBegan);
-// waitingRoles and awaitingPodClaims read it, which name the wait in a notice; and so does the idle
-// release's notice (unownedPodWaiters). The walk's readers judge a start by the sweep's one reading
-// of the plan (podDrift.plans); a claim, and a start the idle release names, are judged by the zero
+// waitingRoles and awaitingPodClaims read it to name the wait in a notice. The walk's readers judge
+// a start by the sweep's one reading of the plan (podDrift.plans); a claim is judged by the zero
 // reading, by the role of the step. So one rule judges the waits that are dated and the waits that
 // are named, but each reader calls it apart: where the pod is replaced between two calls, the waits
 // one call dates and the waits another names can differ.
@@ -4913,8 +4911,8 @@ func waitingTaskBranchReason(role claim.Role, branch, pod string) string {
 // (runtime.IssuePodMergedHeads), and the issue's record names a merged head
 // (store.Store.MergedHeads), one reason of runtime.DriftMergedHeads, which breaks. Such a pod's
 // read counts a squash-merged pull request's final head as work that origin does not hold, so
-// every read of it, the idle release's and a round's, keeps it for ever; a round over a kind that
-// breaks replaces the pod whatever its read finds (roundKeeps), and the pod made in its place
+// every workspace read keeps it for ever; a round over a kind that breaks replaces the pod
+// whatever its read finds (roundKeeps), and the pod made in its place
 // reads the heads. The heads are read only for a pod that lacks the entry, so a pod at or above
 // it costs no store read. A runtime with no pods, another live pod or none, a pod at or above the
 // entry and a record that names no merged head add none. A read of the heads that fails is

@@ -120,7 +120,7 @@ func idleReleaseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome
 	rig := newIdleRig(t)
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	read(rig.rt.Runtime, rig.issue.Key, readerPod)
-	rig.w.releaseIdlePods(context.Background())
+	seedHistoricalIdleRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Token != mustClaimToken(t, rig.issue.Key, claim.RoleImplementer) {
 		t.Fatalf("the release read the workspace %+v, want once through its live implementer", reads)
@@ -135,7 +135,7 @@ func unownedReleaseOverRead(t *testing.T, read readerRead) readerOutcome {
 	rig, _ := noRoleRig(t, false)
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	read(rig.rt.Runtime, rig.issue.Key, readerPod)
-	rig.w.releaseUnownedPods(context.Background())
+	seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 	if launcher, role := launcherReads(rig), roleReads(rig); launcher != 1 || role != 0 {
 		t.Fatalf("the release read %d times through the launcher and %d through a role, want once through the launcher", launcher, role)
@@ -151,7 +151,7 @@ func unusedReleaseOverRead(t *testing.T, read readerRead) readerOutcome {
 	pausedUnusedPod(t, rig)
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	read(rig.rt.Runtime, rig.issue.Key, readerPod)
-	rig.w.releaseUnownedPods(context.Background())
+	seedHistoricalUnownedRelease(t, rig.w, rig.issue.Key)
 	rig.drain(t)
 	if reads := rig.rt.CallsOf("PodWorkspaceWork"); len(reads) != 1 || !reads[0].AllHeads {
 		t.Fatalf("the post-pause release read %+v, want one read of every head through the launcher", reads)
@@ -180,7 +180,7 @@ func leftPodCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcom
 	rig := leftPodCloseRig(t)
 	parked := suspendedPods(rig)
 	read(rig.rt.Runtime, rig.issue.Key, readerPod)
-	idlePasses(rig)
+	lifecyclePass(rig)
 	rig.drain(t)
 	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Token != mustClaimToken(t, rig.issue.Key, claim.RolePlanner) {
 		t.Fatalf("the close read the workspace %+v, want once through its live planner", reads)
@@ -195,7 +195,7 @@ func launcherCloseOverRead(t *testing.T, read readerRead) readerOutcome {
 	rig, _ := noRoleRig(t, true)
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	read(rig.rt.Runtime, rig.issue.Key, readerPod)
-	idlePasses(rig)
+	lifecyclePass(rig)
 	rig.drain(t)
 	if launcher, role := launcherReads(rig), roleReads(rig); launcher != 1 || role != 0 {
 		t.Fatalf("the close read %d times through the launcher and %d through a role, want once through the launcher", launcher, role)

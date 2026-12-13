@@ -305,7 +305,9 @@ func recordedContractAtOrBelow(n int) int {
 // On the other side, a caller below fixAttemptsContract is served the two keys that contract
 // removed, each as a stand-in, the one row of the numbered entries' stand-ins (standIns). A
 // settings key no reader types is owed neither a stand-in nor a band, whatever a contract did to
-// it (answers.go's typedSettings). Any caller at this daemon's own contract — a pod at it, the
+// it (answers.go's typedSettings); an entry still gives one where the key's absence would mislead
+// a reader that knew it, as the idle-release-setting-removal entry gives `idle_minutes` 0, which
+// that reader reads as no idle release. Any caller at this daemon's own contract — a pod at it, the
 // operator's `legion state`, a tmux pane — is served the state as this contract writes it,
 // neither restored nor stripped.
 //
@@ -1333,7 +1335,7 @@ const assignmentPlanContract = 220
 const intakeGiveUpsContract = 228
 
 // podHoldContract is the daemon contract that added each issue's `podHold` to the state
-// (version.go's 246): the standing hold of the issue's pod, which the idle rule wrote only to its
+// (version.go's 246): the standing hold of the issue's pod, which the pod rules wrote only to their
 // own table before. A plugin before it reads each issue with a
 // strict schema that names no `podHold` and refuses the whole body for it, so every caller below
 // it is served the issues without the key (withoutPodHold). intakeGiveUpsContract stands below
