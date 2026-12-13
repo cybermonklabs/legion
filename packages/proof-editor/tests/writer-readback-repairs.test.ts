@@ -136,6 +136,9 @@ test("runs after NEL beside a marker or a touching run read back with every mark
   const rows = [
     [plain("x"), strong("Zed\u0085"), emphasis("~Mid"), plain("y")],
     [plain("x"), emphasis("Zed\u0085"), strong("~Mid"), { type: "hardbreak" }, plain("y")],
+    // A one-character mark touching another, with U+0085 beyond the pair's other run.
+    [plain("x\u0085"), strong("d"), emphasis("e"), plain("y")],
+    [plain("x"), emphasis("de"), strong("f"), plain("\u0085y")],
   ] as DocumentJSON[][];
   for (const content of rows) {
     const tree = { type: "doc", content: [{ type: "paragraph", content }] } as DocumentJSON;
