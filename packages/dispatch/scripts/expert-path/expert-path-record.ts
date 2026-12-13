@@ -356,7 +356,7 @@ function validateBuildShares(
   const wholes = rows.filter((row) => !isBuildShare(row.build));
   const seen = new Set<string>();
   for (const whole of wholes) {
-    const { title, target } = format.steps[whole.step] ?? { title: "Timing table", target: 0 };
+    const title = format.steps[whole.step]?.title ?? "Timing table";
     const key = rowKey({ ...whole, build: "" });
     if (seen.has(key)) {
       throw new TimingError(`${title}: two ${whole.part} rows split by build.`);
@@ -386,12 +386,6 @@ function validateBuildShares(
     if (count !== whole.count || overBound !== (whole.overBound ?? 0)) {
       throw new TimingError(
         `${title}: the per-build ${whole.part} rows for ${cohort} do not add up to their row.`
-      );
-    }
-    const slow = own.filter(({ p90 }) => p90 !== undefined && figureRank(p90) > target);
-    if (slow.length > 0 && !namesReviewedCause(whole.cause)) {
-      throw new TimingError(
-        `${title}: the p90 of ${slow.map(({ build }) => build).join("; ")} exceeds ${target} ms, and its ${whole.part} row for ${cohort} names no reviewed cause and evidence link.`
       );
     }
   }

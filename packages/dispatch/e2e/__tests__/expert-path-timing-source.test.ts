@@ -950,6 +950,27 @@ test("a deployment file of two builds reads both assets and counts each press by
   expect(() => checkRecord(relabelled)).toThrow();
 });
 
+test("a build ending at the window boundary still attributes its draining requests", async () => {
+  const directory = dirs();
+  const { flags, env, preload } = await postRollFixture(directory, servers);
+  const deployments = join(directory, "deployments.json");
+  const [first, second] = twoDeployments.deployments;
+  await Bun.write(
+    deployments,
+    JSON.stringify({
+      ...twoDeployments,
+      deployments: [
+        { ...first, since: stamp(window.from - 1), until: stamp(window.from) },
+        { ...second, since: stamp(window.from) },
+      ],
+    })
+  );
+  const run = await cli([...flags, "--deployments", deployments], env, preload);
+  expect(run.status).toBe(0);
+  expect(count(run.stdout, "Inbox open row", `Server GET ${ROUTES.ask}`, firstBuild)).toBe("20");
+  checkRecord(run.stdout);
+});
+
 test("one deployment in a deployment file reads as the single-build flags do", async () => {
   const directory = dirs();
   const { flags, env, preload } = await postRollFixture(directory, servers);

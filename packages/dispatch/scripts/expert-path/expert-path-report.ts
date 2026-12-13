@@ -184,9 +184,6 @@ function rankedRow(
   };
 }
 
-// With several deployments, each row is followed by its share of each build, and by the share
-// whose build cannot be read: those rows split the row's samples, in its window. A step's cause
-// is named once, on the row they split, also where only one build's share is over its target.
 function buildShares(selection: Selection | undefined): BuildShare[] {
   if (selection === undefined || selection.deployments.length < 2) return [];
   return [
@@ -248,8 +245,7 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
           )
         );
         rows.push(row, ...split);
-        const slowShares = split.filter(slow);
-        if (row.rankedSample === undefined || (!slow(row) && slowShares.length === 0)) continue;
+        if (row.rankedSample === undefined || !slow(row)) continue;
         const cause = reviewed.get(rowKey(row));
         const sample = row.rankedSample.map((ref) => ref.id).join(",");
         const linkedCause = cause?.sample === sample ? formatReviewedCause(cause) : undefined;
@@ -257,14 +253,8 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
           row.cause = linkedCause;
           continue;
         }
-        const over = slow(row)
-          ? `p90 exceeds ${target} ms`
-          : `the p90 of ${slowShares.map(({ build }) => build).join("; ")} exceeds ${target} ms`;
-        const links = [row, ...slowShares].flatMap(({ rankedSample = [] }) =>
-          rankedSample.flatMap((ref) => ref.url ?? [])
-        );
         missingCauses.push(
-          `${title}: ${over} without a reviewed cause for ${rowKey(row)}. Ranked sample: ${sample}. ${links.join(" ")}`.trim()
+          `${title}: p90 exceeds ${target} ms without a reviewed cause for ${rowKey(row)}. Ranked sample: ${sample}. ${row.rankedSample.flatMap((ref) => ref.url ?? []).join(" ")}`.trim()
         );
       }
     }

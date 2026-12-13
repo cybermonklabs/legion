@@ -429,7 +429,7 @@ test("a request line counts for its pod's build at any time, and an unnamed pod 
   expect(() => makeReport({ ...input, listeners: [listener] })).not.toThrow();
 });
 
-test("a step's cause is named on its row, also where only one build's share is over target", () => {
+test("a step owes a cause only where its row is over target, not where one build's share is", () => {
   const input = twoBuilds(overlapping, (n) => n % 2 === 0);
   // Three of the first build's opens drew in 201 ms: its share's p90, but not the row's.
   const marks = input.marks.map((mark) =>
@@ -437,24 +437,13 @@ test("a step's cause is named on its row, also where only one build's share is o
       ? { ...mark, elapsed: 201, pressToMark: 201 }
       : mark
   );
-  expect(() => makeReport({ ...input, marks })).toThrow(firstBuild);
-  const reviewed = [
-    {
-      row: `inbox-open / Whole step / all / ${build}, ${otherBuild}`,
-      sample: "rum:inbox-open-38,request:press-inbox-open-38",
-      cause: "The first build's trace shows a long task before three opens drew.",
-      evidence: "https://rum.example.test/trace/37",
-    },
-  ];
-  const summary = makeReport({ ...input, marks, reviewed });
+  const summary = makeReport({ ...input, marks });
   expect(figures(summary.rows, "inbox-open", "all").p90).toBe(58);
   expect(share(summary.rows, "inbox-open", "all", firstBuild).p90).toBe(201);
   const markdown = renderReport(summary, [], []);
   checkRecord(markdown);
   const row = timingRow(markdown, "Inbox open row", "Whole step", "All people");
-  const withoutCause = row.replace(/\| [^|]+ \[Reviewed evidence\]\([^)]*\) \|$/, "| — |");
-  expect(withoutCause).not.toBe(row);
-  expect(() => checkRecord(markdown.replace(row, withoutCause))).toThrow("Inbox open row");
+  expect(row).toMatch(/\| — \|$/);
 });
 
 const firstRecordSteps = [

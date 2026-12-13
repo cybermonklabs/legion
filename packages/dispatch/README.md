@@ -576,7 +576,8 @@ Each deployment names its server build, its exact browser asset and when it serv
 The process drains requests before deregistering, so its `dispatch: shutting down` time is not the end of its span.
 The time `dispatch deploys` recorded is not that span; give it as `recordedAt` where it is known, and the record prints it beside the span, or says it is unknown.
 Deployments may overlap during a rollout, but every moment of the selected window must fall inside one of them.
-The reader refuses a gap, naming the time it leaves uncovered, and refuses a deployment that serves no moment of the window.
+The reader refuses a gap, naming the time it leaves uncovered.
+An earlier build whose serving span ends at the window's start can still name pods that finish draining requests inside the window.
 It checks with `git merge-base --is-ancestor` that each server build contains `--merge`, so the runner needs every commit locally, and it names a build that does not.
 Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the deployment settings.
 
@@ -618,6 +619,7 @@ Each deployment must give `rumEvidence`, an HTTPS link to the evidence of whethe
 The file may also give `listenerImages`, a list of objects with `image`, `commit` and `proof`.
 Each `image` is a registry reference pinned by `@sha256:<64 hex digits>`, such as `ghcr.io/example/envoy@sha256:<digest>`, `commit` is its 40-digit commit, and `proof` an HTTPS link.
 The record names these listener images as provenance only: listener lines contribute times, never a listener build's attribution, and the telemetry merge changes no listener code.
+Without listener image provenance, the record states that it cannot answer the production-day check.
 Run after the last day of the window ends:
 
 ```bash
@@ -652,9 +654,8 @@ Listener lines contribute times alone: they are never refused or attributed by t
 With two or more deployments, each row is followed by one row for each server build (`Server <commit>, asset <asset>`) and one `Unattributed server build` row.
 They split that row's events in its window, so their counts add up to its count.
 A build's row gives figures only from 20 events of its cohort in that build.
-Per-build rows need no reviewed cause of their own; the row they split carries the step's cause.
-If one build alone is over target, that row's cause says which build and why, even when the row's own p90 is under target.
-Its ranked sample remains its own p90, not the slow build's sample.
+Per-build rows need no reviewed cause of their own.
+Only a whole row whose p90 is over its target needs a cause; a build-only over-target row shows its figures without one.
 
 Every count is of real use.
 In a post-roll record, a RUM event counts only from the selected RUM application, environment and assets, and names the login it signed in with; a historical record reads no RUM and states the request and delivery rules alone.
@@ -932,7 +933,7 @@ Format 3 has one answer row and one comment row for both issues, `Issue answer a
 A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
 Each record must hold every row its own format requires.
 In format 5, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must be followed by per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
-A row whose per-build row has a p90 over target must name a reviewed cause, even when its own p90 is under target; the per-build rows name none.
+The per-build rows need no reviewed cause: a cause is owed only where their whole row's p90 is over its target.
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,
 and a row without that count counts none, so a record written before the bound marks still validates.
 It refuses a figure whose kind disagrees with that count, with the runs over the bound ranked on top:

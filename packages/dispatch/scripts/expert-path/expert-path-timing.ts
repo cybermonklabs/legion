@@ -212,17 +212,18 @@ function checkCoverage({ deployments }: Selection, { from, to }: Window, now: nu
   let covered = from;
   for (const deployment of [...deployments].sort((a, b) => a.since - b.since)) {
     const end = deployment.until ?? now;
-    if (deployment.since >= to || end <= from) {
-      fail(
-        `Server build ${deployment.server}, which served from ${deploymentSpan(deployment)}, serves no moment of the selected window, ${stamp(from)} to ${stamp(to)}.`
-      );
-    }
+    if (deployment.since >= to || end <= from) continue;
     if (deployment.since > covered) {
       fail(
         `No deployment given serves from ${stamp(covered)} to ${stamp(deployment.since)}. Give deployments that leave no gap in the selected window.`
       );
     }
     covered = Math.max(covered, end);
+  }
+  if (covered < to) {
+    fail(
+      `No deployment given serves from ${stamp(covered)} to ${stamp(to)}. Give deployments that leave no gap in the selected window.`
+    );
   }
 }
 
@@ -245,10 +246,18 @@ function deploymentLines(
         rumEvidence === undefined
           ? "No evidence is given of whether its serving intervals had RUM's settings; this record cannot answer the production-day check."
           : `[Evidence of whether its serving intervals had RUM's settings](<${rumEvidence}>), which names each setting's presence and no value.`;
-      return `- Server build ${server}, browser asset ${md(browser)}: served from ${deploymentSpan(deployment)}; in the selected window from ${stamp(Math.max(since, window.from))} to ${stamp(Math.min(until ?? now, window.to))}. ${recorded} [Release and serving proof](<${proof}>). ${rum}`;
+      const clippedFrom = Math.max(since, window.from);
+      const clippedTo = Math.min(until ?? now, window.to);
+      const serving =
+        clippedFrom < clippedTo
+          ? `in the selected window from ${stamp(clippedFrom)} to ${stamp(clippedTo)}`
+          : "no serving interval inside the selected window; its pod identities still attribute draining requests";
+      return `- Server build ${server}, browser asset ${md(browser)}: served from ${deploymentSpan(deployment)}; ${serving}. ${recorded} [Release and serving proof](<${proof}>). ${rum}`;
     }),
     ...(listenerImages.length === 0
-      ? []
+      ? [
+          "No listener image provenance is given; this record cannot answer the production-day check.",
+        ]
       : [
           "",
           `Listener image metadata is provenance only. Listener lines contribute times, never a listener build's attribution. Merge ${merge} changes no listener code.`,
