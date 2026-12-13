@@ -14,8 +14,9 @@ import type { IssueSummary, LegionBoardResponse } from "../../api/types";
 import type { ClosedWindow } from "../../lib/closed-window";
 import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentText } from "../refs/AgentName";
-import type { AgentRegistry } from "../refs/agent-registry";
+import { useAgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
+import { claimHolders } from "./issue-filters";
 import { itemsWindows, type LegionFacts, listedDoneRows } from "./issues-legion";
 import { buildItems, type LegionReads, type ReadStatus } from "./issues-table-model";
 
@@ -165,12 +166,9 @@ export function listingsOf(statusPicks: readonly string[]): {
 }
 
 /**
- * Which done issues a view of the Issues tab reads (the spec's Loading section): one page of
- * them in their close order, newest first (`page`), while the view is sorted by Closed and
- * narrowed by nothing but a Closed window; else every done issue the window holds (`all`), which
- * the browser sorts, narrows and pages. `window` is the view's Closed window, none for every done
- * issue. `nowMs` is the clock the caller holds, which the items of a read of every done row run
- * to.
+ * Which done issues a view of the Issues tab reads: one page in close order while no other
+ * narrowing or sorting needs the whole window, and every matching row otherwise. An all-row
+ * read holds its clock so rebuilding on a registry answer does not change its window.
  */
 export type DoneRead =
   | {
@@ -181,47 +179,35 @@ export type DoneRead =
     }
   | { readonly kind: "all"; readonly window: ClosedWindow | undefined; readonly nowMs: number };
 
-/** What a view of the Issues tab reads beside the project's open issues. */
 export interface ProjectReads {
-  /** The view lists open issues: the open listing is read. A view that lists only done issues
-   *  reads no open row. */
   readonly open: boolean;
-  /** The done issues the view lists, or undefined for a view that lists none. The caller holds
-   *  one object per read (a memo), since the rows and their facts are derived from it. */
   readonly done: DoneRead | undefined;
-  /** The project has a Legion daemon: its board is read, and the items of the done rows the
-   *  board's map does not hold once the board has answered. */
   readonly legion: boolean;
-  /** `done` as it stood before the hour's step moved its rolling Closed window on
-   *  (`useTabReads`), while the reads the step moved on to are out: the read whose answer stays on
-   *  screen, its rows, their facts and what is counted of them, until `done`'s read and the items
-   *  read of its rows have answered, through a failure of either, so the step takes no reader's
-   *  place. Unset for any other change of `done`, whose rows wait for its own read under the
-   *  view's loading state. */
+  /** Keeps the last complete answer through hourly steps until both rows and facts answer. */
   readonly steppedFrom?: DoneRead;
 }
 
 const NO_ISSUES: readonly IssueSummary[] = [];
 const NO_FACTS: Readonly<Record<string, LegionFacts>> = {};
 
-/** How long a close waits before the items are read once more, where the read the close started
- *  held no row for it: a stored facts row is never more than 60 s behind the event that changed
- *  it (dispatch://INFRA-2916's R21). */
+/** A close can reach the listing before its stored facts reach the items read. */
 export const CLOSE_ITEMS_AGAIN_MS = 60_000;
 
-/** The rows of `all` as a table draws them (`buildItems`), with the names the agents go by. A row
- *  is free where nobody holds its claim or the server would hand the claim over
- *  (`claimIsTakeable`, against `registry`). `legion` is a project's Legion reads, where it has a
- *  daemon. A listing's `nowMs` holds its answer clock through builds caused by registry changes. */
+/**
+ * Names claim holders before filtering, including rows no card or table row draws yet.
+ * A listing's `nowMs` stays bound to its answer through registry-only rebuilds.
+ */
 function useBuiltItems(
   all: readonly IssueSummary[],
-  registry: AgentRegistry,
+  readsRegistry: boolean,
   viewer: string | undefined,
   legion?: LegionReads,
   nowMs?: number
 ) {
-  const text = useAgentText();
-  return useMemo(
+  const text = useAgentText(all);
+  const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
+  const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
+  const allItems = useMemo(
     () =>
       buildItems(
         all,
@@ -231,6 +217,7 @@ function useBuiltItems(
       ),
     [all, text, registry, legion, viewer, nowMs]
   );
+  return { allItems, registry };
 }
 
 /**
@@ -250,9 +237,9 @@ export function useProjectTableItems(
   project: string,
   {
     reads,
-    registry,
+    readsRegistry,
     viewer,
-  }: { reads: ProjectReads; registry: AgentRegistry; viewer?: string | undefined }
+  }: { reads: ProjectReads; readsRegistry: boolean; viewer?: string | undefined }
 ) {
   const done = reads.done;
   const stepped = reads.steppedFrom;
@@ -416,7 +403,7 @@ export function useProjectTableItems(
   // Each build is of its own moment (`Item.at`): the board's facts that grow are closed at it,
   // and the rows' times count to it. A board frame builds the rows again, and the board's header
   // moves with each read of the daemon, once a minute (`legionBoardView` in `api/live_frames.go`).
-  const allItems = useBuiltItems(all, registry, viewer, legionReads);
+  const { allItems, registry } = useBuiltItems(all, readsRegistry, viewer, legionReads);
   const listingError =
     done !== undefined && doneRead.isError
       ? doneRead
@@ -436,6 +423,7 @@ export function useProjectTableItems(
     items,
     itemsStatus: shown.itemsStatus,
     listingError,
+    registry,
   };
 }
 
@@ -451,9 +439,9 @@ export function useAdvancesTableItems(
   listing: AdvancesListing,
   {
     closed,
-    registry,
+    readsRegistry,
     viewer,
-  }: { closed: boolean; registry: AgentRegistry; viewer?: string | undefined }
+  }: { closed: boolean; readsRegistry: boolean; viewer?: string | undefined }
 ) {
   const whole = useListingRead(listing, false, closed);
   const wholeIn = closed && whole.data !== undefined;
@@ -461,9 +449,15 @@ export function useAdvancesTableItems(
   // The whole listing once it has answered; else the open read.
   const issues = wholeIn ? whole : open;
   const all = issues.data ?? NO_ISSUES;
-  const allItems = useBuiltItems(all, registry, viewer, undefined, issues.dataUpdatedAt);
+  const { allItems, registry } = useBuiltItems(
+    all,
+    readsRegistry,
+    viewer,
+    undefined,
+    issues.dataUpdatedAt
+  );
   const listingError = closed && whole.isError ? whole : open.isError ? open : undefined;
-  return { allItems, issues, whole, wholeIn, listingError };
+  return { allItems, issues, whole, wholeIn, listingError, registry };
 }
 
 /**

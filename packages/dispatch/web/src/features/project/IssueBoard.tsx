@@ -60,6 +60,7 @@ import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityCon
 import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
+import type { AgentRegistry } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { closeRefPreview } from "../refs/RefPreview";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -98,7 +99,7 @@ import {
 } from "./board-model";
 import { asChanged, type OnPlaced, othersMoved, useBoardMoves } from "./board-moves";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
-import { useIssueFilters } from "./issue-filters";
+import type { IssueFiltersState } from "./issue-filters";
 import { formatPhaseTime, formatWorkTime, sinceMs } from "./issues-legion";
 import { type Item, MEASURE_METHODS, workerNames, workHoursOf } from "./issues-table-model";
 import type { IssuePageControls } from "./issues-table-page";
@@ -633,10 +634,12 @@ const BoardLineView = memo(function BoardLineView({
 export function BoardControlRow({
   chips,
   controls,
+  filters,
   groupBy,
   labelOptions,
   onClear,
   onSearch,
+  registry,
   search,
   selection,
 }: {
@@ -645,6 +648,7 @@ export function BoardControlRow({
   chips: readonly FilterChip[];
   /** The page's own controls (`IssuePageControls`): Save view, and the (i) hint. */
   controls: IssuePageControls;
+  filters: IssueFiltersState;
   /** The Board's grouping and the way to change it, in a project with a Legion daemon; unset,
    *  no Group by menu draws, since Status would be its one choice. */
   groupBy?: { readonly value: BoardBy; readonly onChange: (by: BoardBy) => void };
@@ -652,12 +656,12 @@ export function BoardControlRow({
   labelOptions: readonly string[];
   onClear: (() => void) | undefined;
   onSearch: (search: string) => void;
+  registry: AgentRegistry;
   /** The view's search. */
   search: string;
   /** The chip of the issues a link names (`only=`), drawn first. */
   selection?: FilterChip;
 }): ReactNode {
-  const filters = useIssueFilters();
   const { labels, setLabels } = filters;
   const count = chips.length;
   const noIdentityFiltersExpanded = labels.length > 0;
@@ -751,7 +755,15 @@ export function BoardControlRow({
           stacked: true,
         }}
       />
-      <UnclaimedUnchecked reason={filters.unclaimedUnchecked} />
+      <UnclaimedUnchecked
+        reason={
+          filters.unclaimed && registry.isError
+            ? registry.refilling
+              ? "refilling"
+              : "unreachable"
+            : undefined
+        }
+      />
     </>
   );
 }

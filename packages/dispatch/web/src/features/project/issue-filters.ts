@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 
+import type { IssueSummary } from "../../api/types";
 import { flagParam, repeatedParam, useAddressFields } from "../../lib/page-address";
-import { useAgentRegistry } from "../refs/agent-registry";
 
 export interface IssueFiltersState {
   /** The project's `?label=` values (every one required, case-insensitively). */
@@ -14,15 +14,18 @@ export interface IssueFiltersState {
    *  inside that grace keeps the issue, and the server refuses the take, so it stays out of
    *  this list (dispatch://INFRA-392). */
   readonly unclaimed: boolean;
-  /** Why the Unclaimed filter cannot tell which claims are takeable while it is on: the agent
-   *  list is `refilling`, or its read failed (`unreachable`). Until it can, every session's
-   *  claim counts as held - no claim is called free from a list that did not answer - and the
-   *  control row says so. `undefined` while the filter is off or the list is current or loading. */
-  readonly unclaimedUnchecked: "refilling" | "unreachable" | undefined;
   readonly setLabels: (next: string[]) => void;
   readonly setNeedsYou: (next: boolean) => void;
   readonly setUnclaimed: (next: boolean) => void;
   readonly setUnread: (next: boolean) => void;
+}
+
+/** The sessions holding a claim among `issues`: the ones the Unclaimed filter and the Claimed by
+ *  filter's free facet judge before a row is drawn, so the registry read names every one. */
+export function claimHolders(issues: readonly IssueSummary[]): readonly string[] {
+  return issues.flatMap((issue) =>
+    issue.claim?.actor.kind === "session" ? [issue.claim.actor.id] : []
+  );
 }
 
 /** The project page's own parameters, under the names they have always had. A module-level
@@ -48,10 +51,8 @@ export function readIssueFlags(
 
 /**
  * The project page's issue filters, read from and written to the URL - `?label=` (repeatable),
- * `?needs-you=1`, `?unread=1`, `?unclaimed=1` - so the control row and the issues table share one
- * filter state and a filtered view survives a reload. Every write replaces the history entry, as
- * the label filter always has. The table's own `?q=` search and `?status=` column filter are its
- * business, not this hook's.
+ * `?needs-you=1`, `?unread=1`, `?unclaimed=1` - so a reload keeps the view. The table owns
+ * `?q=` and `?status=`, and its row read names the claim holders before narrowing by Unclaimed.
  */
 export function useIssueFilters(): IssueFiltersState {
   const [params, setParams] = useAddressFields(ISSUE_FILTER_PARAMS);
@@ -59,9 +60,6 @@ export function useIssueFilters(): IssueFiltersState {
   const needsYou = params["needs-you"];
   const unread = params.unread;
   const unclaimed = params.unclaimed;
-  // The one ["agents"] registry read every claim chip on the page already shares, fetched only
-  // while the filter that needs it is on.
-  const registry = useAgentRegistry(unclaimed);
   const setLabels = useCallback((next: string[]) => setParams({ label: next }), [setParams]);
   const setNeedsYou = useCallback((next: boolean) => setParams({ "needs-you": next }), [setParams]);
   const setUnread = useCallback((next: boolean) => setParams({ unread: next }), [setParams]);
@@ -74,12 +72,6 @@ export function useIssueFilters(): IssueFiltersState {
     setUnclaimed,
     setUnread,
     unclaimed,
-    unclaimedUnchecked:
-      unclaimed && registry.isError
-        ? registry.refilling
-          ? "refilling"
-          : "unreachable"
-        : undefined,
     unread,
   };
 }

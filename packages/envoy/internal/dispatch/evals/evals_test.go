@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/evals/ports"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -81,11 +80,11 @@ func newRig(t *testing.T) rig {
 	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('EVAL', 'Evaluation', 'alice')`); err != nil {
 		t.Fatalf("make project EVAL: %v", err)
 	}
-	return rig{database: database, documents: documents, registry: New(database, evaladapter.Documents(documents, broker), evaladapter.Delivery(delivery.NewAttributor(refs.Renames{}))), project: "EVAL"}
+	return rig{database: database, documents: documents, registry: New(database, evaladapter.Documents(documents, broker), evaladapter.Delivery(delivery.NewAttributor())), project: "EVAL"}
 }
 
 func newReadStore() *Store {
-	return New(nil, nil, evaladapter.Delivery(delivery.NewAttributor(refs.Renames{})))
+	return New(nil, nil, evaladapter.Delivery(delivery.NewAttributor()))
 }
 
 // row is one reading as a caller's JSON body carries it.

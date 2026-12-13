@@ -12,7 +12,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { disarm } from "../__tests__/armed-press";
 import { layOutBar, layOutLine } from "../__tests__/chips-line";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
@@ -24,6 +23,7 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../__tests__/live-socket-harness";
+import { answerRegistry } from "../__tests__/registry-states";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { ApiError, api } from "../api/client";
 import type {
@@ -46,6 +46,7 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { PendingWritesIndicator } from "../features/writes/PendingWritesIndicator";
 import { plainWrite, writesOf } from "../features/writes/write-store";
+import { newestTimeFirst } from "../lib/timestamps";
 import { ControlRow } from "./ControlRow";
 import { DataTable, DataTableCells, useDataTable } from "./DataTable";
 import { DisplayMenu } from "./DisplayMenu";
@@ -596,12 +597,9 @@ const AGENTS = [
   },
 ] satisfies Agent[];
 
-/** The Agents page, its reads answered as `AgentsPage.test.tsx` answers them, and its list's
- *  region once the agents are listed. */
 async function drawAgents(): Promise<HTMLElement> {
   answering(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue(AGENTS),
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
@@ -903,6 +901,7 @@ function drawList(issues: IssueSummary[], search = "", open?: Promise<IssueSumma
     (each: IssueSummary) =>
       (!options.open || each.status !== "done") &&
       (options.status === undefined || options.status.includes(each.status));
+  const registry = answerRegistry([]);
   answering(
     spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
       if (options.open && open) return open;
@@ -910,13 +909,22 @@ function drawList(issues: IssueSummary[], search = "", open?: Promise<IssueSumma
     }),
     spyOn(api, "listIssuePage").mockImplementation(async (options) => {
       const rows = issues.filter(answers(options));
+      if (options.sort === "-closed_at")
+        rows.sort((a, b) => newestTimeFirst(a.closed_at ?? "", b.closed_at ?? ""));
       const offset = options.offset ?? 0;
       const limit = options.limit ?? rows.length;
-      return { issues: rows.slice(offset, offset + limit), limit, offset, total: rows.length };
+      return {
+        issues: rows.slice(offset, offset + limit),
+        limit,
+        offset,
+        sort: options.sort,
+        total: rows.length,
+      };
     }),
     spyOn(api, "getLegionDaemon").mockResolvedValue(null),
     spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    registry.listAgents,
+    registry.listAgentStates,
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" })
   );
   // The unit DOM lays nothing out: the box the rows scroll in gets a window's height.

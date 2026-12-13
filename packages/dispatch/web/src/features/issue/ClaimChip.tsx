@@ -289,10 +289,12 @@ function HeldClaimChip({
   stacked = false,
   wraps = false,
 }: ClaimChipProps & { claim: IssueClaim }): ReactNode {
-  const registry = useAgentRegistry(claim.actor.kind === "session");
+  const registry = useAgentRegistry({
+    sessions: claim.actor.kind === "session" ? [claim.actor.id] : [],
+  });
   const tooltips = useTooltips();
   const page = usePageWords();
-  const text = useAgentText();
+  const text = useAgentText(claim.actor, inRow, author);
   const tooltip = useTooltip();
   const inDetails = page !== null && inRow;
   // Inside `NoTooltips`, and where the host asks it to (`wraps`), nothing of the claim stops its

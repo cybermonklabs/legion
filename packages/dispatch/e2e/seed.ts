@@ -6,16 +6,9 @@ import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
+import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
-
-// What the reset empties is read from the schema: every ordinary or partitioned table of `public`
-// except the ones `keptTables` names. A table a later migration adds is emptied between
-// scenarios with nobody writing it down here.
-//
-// Nothing has to be named here for the reset to reach a table, and the control that holds this
-// is `e2e/reset-unnamed-table.e2e.ts`: its row writes into a table nothing here names, runs the
-// reset, and reads that table back empty.
 
 /** The tables the reset must not empty, each beside the reason it stays.
  *
@@ -156,11 +149,6 @@ const keptTables: readonly { table: string; why: string; writeBack?: string }[] 
   },
 ];
 
-// Beside the rows a scenario itself wrote, the reset empties the tables below, and what
-// emptying each one does is the reason it is safe to empty.
-//
-// Among the cursors, horizons, queues and markers of this schema, the reset empties these:
-//
 // - event_horizon, the highest event id a reader may read. The row names an event by its id and
 //   by that event's created_at, and both statements that touch it skip a row whose event is gone
 //   (events/horizon.go), so a row kept past a reset of the event log already answered nothing.
@@ -204,6 +192,16 @@ const keptTables: readonly { table: string; why: string; writeBack?: string }[] 
 // pg_class each time it runs, so a table a later migration adds is emptied the day it exists,
 // and a list of today's names repeated in this comment is a thing that migration would make
 // false with nobody reading it.
+
+// A recorded creating migration promises its kept table; a later version alone does not,
+// since migrations can merge out of order. Discovery and stub rows import seed helpers too,
+// so the migration scan waits until a reset or schema census needs it.
+let migrationCreators: ReadonlyMap<string, bigint> | undefined;
+
+function recordedTables(names: readonly string[]): string {
+  migrationCreators ??= scanMigrationTableCreators();
+  return recordedMigrationRegclassSql(names, migrationCreators);
+}
 
 // The node and tuple store (migration 20261109013400) is the one place the reset empties only
 // part of a table. Migration 20261109051232 and the type migrations after it seed one `supertag`
@@ -258,9 +256,7 @@ export function sqlLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-// The kept tables as one SQL list. The reset interpolates it twice, into the check that every
-// kept name is a table of this schema and into the read that leaves those tables out of the
-// targets, and one list is what makes those two the same set.
+// The target query and migration guard must derive their kept names from the same list.
 const keptTableList = keptTables.map((kept) => sqlLiteral(kept.table)).join(", ");
 
 // The store's own tables as one SQL list, which the reset leaves out of the schema read's targets
@@ -588,7 +584,6 @@ async function resetDatabaseOnce(): Promise<void> {
         counts text[] := '{}';
         contended regclass;
         holders text;
-        missing text[];
         others int[];
         other int;
         ended int[] := '{}';
@@ -637,22 +632,11 @@ async function resetDatabaseOnce(): Promise<void> {
         IF cardinality(ended) > 0 THEN
           RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
-        -- A kept name that no table of this schema carries excuses nothing, and the migration
-        -- that renamed or dropped the table would leave the name here unread. The list is
-        -- checked against the schema instead, so such a name fails the reset and names itself.
-        SELECT array_agg(name ORDER BY name) INTO missing
-          FROM unnest(ARRAY[${keptTableList}]::text[])
-            AS kept(name)
-          WHERE to_regclass('public.' || quote_ident(name)) IS NULL;
-        IF missing IS NOT NULL THEN
-          RAISE EXCEPTION 'the reset keeps tables this schema has not got: %', missing;
-        END IF;
+        PERFORM unnest(${recordedTables(keptTables.map(({ table }) => table))});
         SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM (${resetTargets}) AS reset_targets;
-        -- Every table this block empties, which is the targets plus the store's own two, and the
-        -- table of each kept row it writes back (\`rewrites\`): the locks cover what the scoped
-        -- deletes and the write-backs below touch as well, so nothing writes a node or a tuple
-        -- between the projection's delete and theirs, and no pass reads a cursor between the
-        -- log's delete and its write-back.
+        -- A writer between the projection's delete and the store's delete would leave a node
+        -- without its projection; a cursor reader between the log's delete and its write-back
+        -- would miss the next scenario's events.
         locked := targets || ARRAY[${storeTableList}]::regclass[]
           || ARRAY[${rewriteTableList}]::regclass[];
         LOOP
@@ -855,18 +839,16 @@ export async function resetDatabase(): Promise<void> {
   forgetSessions();
 }
 
-/**
- * Names every schema table the reset neither empties nor handles separately, whether or not it
- * holds rows. The probe shares the reset's target query so a later change that excludes a table
- * without keeping it or handling its rows separately fails e2e/reset.e2e.ts.
- */
+/** Sharing the reset's target query makes an excluded table without separate handling fail
+ *  e2e/reset.e2e.ts, even when that table holds no rows yet. */
 export async function tablesTheResetMisses(): Promise<string[]> {
   const missed = await sql(
     `WITH reset_targets AS (${resetTargets})
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM reset_targets)
-            AND c.oid <> ALL (ARRAY[${keptTableList}, ${storeTableList}]::regclass[]::oid[])
+            AND c.oid <> ALL ((ARRAY[${storeTableList}, ${rewriteTableList}]::regclass[]
+              || ${recordedTables(keptTables.map(({ table }) => table))})::oid[])
             AND c.relname <> ${sqlLiteral(retiredBuildsTable)}
           ORDER BY c.relname`
   );

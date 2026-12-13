@@ -339,7 +339,7 @@ function IssuesTabView({
     hasLegion,
     onBoard,
     project,
-    registry: panel.registry,
+    readsRegistry: panel.readsRegistry,
     userState,
     viewer,
   });
@@ -360,6 +360,7 @@ function IssuesTabView({
     mode: { kind: "tab", hasLegion, phases },
     onBoard,
     panel,
+    registry: reads.registry,
     serverRowCount: doneTotal,
     userState: userState.data,
     viewKey: reads.viewKey,

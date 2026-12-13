@@ -141,7 +141,11 @@ export function ListingTable({
   // picks Done; any other reads its whole listing once the Status filter lets Done through.
   const whole = answeredWhole(listing);
   const closed = !whole && listingsOf(picksOf(view.filters, "status")).done;
-  const rows = useAdvancesTableItems(listing, { closed, registry: panel.registry, viewer });
+  const rows = useAdvancesTableItems(listing, {
+    closed,
+    readsRegistry: panel.readsRegistry,
+    viewer,
+  });
   const { issues, listingError, wholeIn } = rows;
   const actions = useIssueTableActions(listing);
   const loading = issues.isPending || userState.isPending;
@@ -168,6 +172,7 @@ export function ListingTable({
     mode: { kind: "embedded", priorityTitles, wrapTitles: ownLayout?.wrapTitles },
     onBoard: false,
     panel,
+    registry: rows.registry,
     serverRowCount: undefined,
     userState: userState.data,
     viewKey: params.toString(),

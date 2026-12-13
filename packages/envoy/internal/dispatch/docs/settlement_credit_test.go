@@ -406,6 +406,11 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	agent := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "agent-session"}}
 	delta := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "delta-session"}}
 
+	// Carol connects before the transaction takes the document's locks: a socket's token step reads
+	// the document's count of deletes under its advisory lock, so a page that connects while a
+	// transaction holds it waits for that transaction.
+	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
+
 	// Hold the document's locks, in their order, for the whole agent transaction, from before
 	// carol edits, so her durable append queues behind it.
 	tx, err := service.store.Pool.Begin(ctx)
@@ -426,7 +431,6 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	// advisory lock, so her durable append - which the room's persistence worker drives
 	// asynchronously - queues behind it. She stays connected until the issue's close ends her
 	// connection, so no last-browser settlement runs before delta's version.
-	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 	editAsBrowser(t, service, artifactID, carol, "# Decision\n\nContext.\n\nCarol's paragraph.\n")
 	if !service.hasDurableAppend(artifactID) {
 		t.Fatal("carol's durable append finished before the agent's transaction released the document lock")
@@ -458,14 +462,16 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	}
 }
 
-// connectBrowser connects login's browser to artifactID's room (connectPeer) and returns once the
-// browser holds the room's document. The browser stays connected until the caller closes it or the
+// connectBrowser connects login's browser to artifactID's room (connectPeer), sends its token as a
+// page does as its socket opens, and returns once the browser holds the room's document. A socket
+// joins its room read-only and takes part in it as the answer to its token says, so a browser that
+// sent none is not applied. The browser stays connected until the caller closes it or the
 // room closes it. A room's last browser leaving settles what the room is owed at once
 // (settleLastPeer), so a test that needs credit left pending keeps a browser connected until the
 // issue's close, which stops that settlement first.
 func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
-	browser := connectPeer(t, serverURL, artifactID, login)
+	browser := connectWriter(t, serverURL, artifactID, login)
 	if err := browser.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
 	}
@@ -592,6 +598,10 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 	editAsBrowser(t, service, artifactID, carol, "# Decision\n\nContext.\n\nCarol's paragraph.\n")
+	// Dave connects before the transaction takes the document's lock: a socket's token step reads the
+	// document's count of deletes under that lock, so a page that connects while a transaction holds
+	// it waits for that transaction.
+	daveBrowser := connectBrowser(t, httpServer.URL, artifactID, "dave")
 
 	// Hold the document's advisory lock for the whole agent transaction, as ApplyOps does for a
 	// joined write, so a connected peer's durable append queues behind it.
@@ -613,11 +623,11 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 		t.Fatalf("agent's version authors = %+v, want at least the agent and carol", authors)
 	}
 
-	// Dave connects, then carol leaves, so dave is the sole connected browser for his edit and
-	// carol's leaving is not the room's last (which would settle at once, settleLastPeer). Dave
-	// edits while the agent's transaction still holds the document's advisory lock, so his durable
-	// append queues behind it too; he stays connected until the issue's close ends his connection.
-	daveBrowser := connectBrowser(t, httpServer.URL, artifactID, "dave")
+	// Carol leaves, so dave, who connected before the transaction, is the sole connected browser
+	// for his edit and carol's leaving is not the room's last (which would settle at once,
+	// settleLastPeer). Dave edits while the agent's transaction still holds the document's
+	// advisory lock, so his durable append queues behind it too; he stays connected until the
+	// issue's close ends his connection.
 	carol.Close()
 	waitFor(t, 5*time.Second, "the room to forget carol's connection", func() bool {
 		return connectedBrowsers(service, artifactID) == 1
@@ -760,6 +770,12 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 	bob := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "user", ID: "bob", Proven: true}}
 	uploader := model.Actor{ActorRecord: dispatchwire.ActorRecord{Kind: "session", ID: "uploader-session"}}
 
+	// The browser connects before the upload's transaction takes the document's lock: a socket's token
+	// step reads the document's count of deletes under that lock, so a page that connects while a
+	// transaction holds it waits for that transaction.
+	browser := connectBrowser(t, httpServer.URL, artifactID, bob.ID)
+	testcleanup.Add(t, browser.Close)
+
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the upload transaction: %v", err)
@@ -779,8 +795,6 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 	// upload's own transaction already holds, so it queues behind this transaction's eventual
 	// commit rather than racing it - waiting for it here would deadlock against the open
 	// transaction below, so the only wait is the final one, after that commit.
-	browser := connectBrowser(t, httpServer.URL, artifactID, bob.ID)
-	testcleanup.Add(t, browser.Close)
 	editAsBrowser(t, service, artifactID, browser, "First.\n\nSecond, bob.\n")
 
 	var nextNumber int

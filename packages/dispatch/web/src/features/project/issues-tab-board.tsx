@@ -133,6 +133,7 @@ export function IssuesTabBoard({
           ...viewChips({ columns: table.getAllLeafColumns(), flags, narrowings: excluded, own }),
         ]}
         controls={controls}
+        filters={flags}
         groupBy={
           hasLegion
             ? {
@@ -144,6 +145,7 @@ export function IssuesTabBoard({
         labelOptions={labelOptions}
         onClear={onClear}
         onSearch={setSearch}
+        registry={state.panel.registry}
         search={search}
         selection={state.pickedChip}
       />

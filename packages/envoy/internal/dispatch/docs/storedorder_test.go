@@ -735,7 +735,7 @@ func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 // stores do not grow with the time its checks take.
 func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, paused *atomic.Bool) {
 	t.Helper()
-	peer := connectPeer(t, serverURL, artifactID, "alice")
+	peer := connectWriter(t, serverURL, artifactID, "alice")
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	var done sync.WaitGroup

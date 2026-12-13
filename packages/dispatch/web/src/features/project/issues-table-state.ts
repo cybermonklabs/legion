@@ -14,7 +14,7 @@ import {
   useNavigationState,
   usePageAddress,
 } from "../../lib/page-address";
-import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
+import type { AgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
 import { type IssueFiltersState, useIssueFilters } from "./issue-filters";
 import type { IssueTableActions } from "./issues-table-actions";
@@ -91,30 +91,28 @@ export function passesNarrowings({ facts, issue }: Item, narrowings: Narrowings)
   );
 }
 
-/** The column filter whose panel stands open, and the agent registry the Claimed by filter
- *  reads to tell which claims have lapsed. */
-export interface FilterPanel {
+/** The panel's open state precedes the row read, which names the holders its counts need. */
+export interface FilterPanelControls {
   readonly openFilter: string | undefined;
   readonly setOpenFilter: (id: string | undefined) => void;
-  readonly registry: AgentRegistry;
-  /** Whether the Claimed by filter picks Nobody or lapsed (`UNCLAIMED_FACET`). */
   readonly wantsFree: boolean;
-  /** Why the Claimed by filter cannot tell which claims have lapsed, while it is asked to. */
+  readonly readsRegistry: boolean;
+}
+
+export interface FilterPanel extends FilterPanelControls {
+  readonly registry: AgentRegistry;
   readonly unclaimedUnchecked: "refilling" | "unreachable" | undefined;
 }
 
-/** The open column filter of a table whose view holds `filters`. Which claims have lapsed is the
- *  agent registry's answer, read only while the Claimed by filter asks for it: because it is
- *  picked, or because its panel is open and counting. A table's rows are built against it, so
- *  it is held above the read of the rows. */
-export function useFilterPanel(filters: View["filters"]): FilterPanel {
+export function useFilterPanel(filters: View["filters"]): FilterPanelControls {
   const [openFilter, setOpenFilter] = useState<string>();
   const wantsFree = picksOf(filters, "claim").includes(UNCLAIMED_FACET);
-  const registry = useAgentRegistry(wantsFree || openFilter === "claim");
-  let unclaimedUnchecked: FilterPanel["unclaimedUnchecked"];
-  if (wantsFree && registry.isError)
-    unclaimedUnchecked = registry.refilling ? "refilling" : "unreachable";
-  return { openFilter, setOpenFilter, registry, wantsFree, unclaimedUnchecked };
+  return {
+    openFilter,
+    setOpenFilter,
+    wantsFree,
+    readsRegistry: wantsFree || openFilter === "claim",
+  };
 }
 
 /** What every issue table reads as it opens, beside its rows: the project page's flags
@@ -182,6 +180,7 @@ export function useIssueTable({
   mode,
   onBoard,
   panel,
+  registry,
   serverRowCount,
   userState,
   viewKey,
@@ -206,7 +205,8 @@ export function useIssueTable({
   loaded: boolean;
   mode: IssueTableMode;
   onBoard: boolean;
-  panel: FilterPanel;
+  panel: FilterPanelControls;
+  registry: AgentRegistry;
   /** The count of every row of a server's page of rows, which the table pages by. */
   serverRowCount: number | undefined;
   userState: UserState | undefined;
@@ -393,11 +393,21 @@ export function useIssueTable({
     () => (openFilter ? facetCounts(items, openFilter, filters, search, closedAt) : EMPTY_FACETS),
     [items, openFilter, filters, search, closedAt]
   );
-  const registryPending = panel.wantsFree && !panel.registry.known && !panel.registry.isError;
+  const registryPending = panel.wantsFree && !registry.known && !registry.isError;
   const filterCounted = (column: string, value: string) =>
     counted &&
     !registryPending &&
-    (column !== "claim" || value === NOBODY_FACET || panel.registry.known);
+    (column !== "claim" || value === NOBODY_FACET || registry.known);
+  const answeredPanel: FilterPanel = {
+    ...panel,
+    registry,
+    unclaimedUnchecked:
+      panel.wantsFree && registry.isError
+        ? registry.refilling
+          ? "refilling"
+          : "unreachable"
+        : undefined,
+  };
 
   return {
     model,
@@ -405,7 +415,7 @@ export function useIssueTable({
     listedRows,
     lastMarked,
     pickedChip,
-    panel,
+    panel: answeredPanel,
     openFacets,
     filterCounted,
     startNext: (keys, confirmFirst) =>

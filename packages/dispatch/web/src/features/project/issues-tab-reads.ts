@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { UnsortedPageError } from "../../api/queries";
 import { HOUR_MS, readWindow } from "../../lib/closed-window";
 import type { TableAddress } from "../../lib/page-address";
-import type { AgentRegistry } from "../refs/agent-registry";
 import type { IssueFiltersState } from "./issue-filters";
 import { narrowsByBoard } from "./issues-tab-counts";
 import { type DoneRead, listingsOf, useProjectTableItems } from "./issues-table-data";
@@ -78,7 +77,7 @@ export function useTabReads({
   hasLegion,
   onBoard,
   project,
-  registry,
+  readsRegistry,
   userState,
   viewer,
 }: {
@@ -90,7 +89,7 @@ export function useTabReads({
   /** The view draws the Board, which reads every done issue rather than a page. */
   onBoard: boolean;
   project: string;
-  registry: AgentRegistry;
+  readsRegistry: boolean;
   /** The read of the reader's read state, which every view waits for. */
   userState: { readonly isPending: boolean; readonly isError: boolean };
   viewer: string | undefined;
@@ -162,7 +161,7 @@ export function useTabReads({
   const steppedFrom = useDoneRead(listings.done, pageRead, closed, held.from, offset, size);
   const rows = useProjectTableItems(project, {
     reads: { open: readsOpen, done, legion: hasLegion, steppedFrom },
-    registry,
+    readsRegistry,
     viewer,
   });
   const { board, doneRead, issues, itemsStatus, doneHeld } = rows;
