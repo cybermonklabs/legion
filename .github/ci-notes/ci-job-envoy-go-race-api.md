@@ -43,13 +43,29 @@ in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an an
 on each part; `bazel-shards plan` spreading the sorted targets across the unit's three legs;
 and ci-ok reads the legs through ci.yaml's caller.
 
+Each test added later lands in `api_test`, so the groups drift apart: in main run
+[49124773451](https://github.com/cybermonklabs/legion/actions/runs/49124773451) the three targets
+took 259, 359 and 2,535 s, and the share that ran `api_test` took 44 min 52 s. They were dealt
+again from race times on this lane's runner, longest first to the group with the least modelled
+time, as `.github/scripts/go_legs_groups.py` deals. The header of `test_groups.bzl` names the run
+the times came from and the modelled time of each group.
+
+`api_no_database_test` runs `NO_DATABASE`, of the same file: the tests that pass with no database
+variable set, none of whose subtests skip without one, and that run no command and read no
+checkout. It starts no service, runs sandboxed and blanks both database variables, so it carries
+no `external` tag and the remote cache serves it while none of its inputs changes.
+`bazel-shards plan` deals the sorted labels to the legs in order, which puts the part in the
+second leg beside `api_group2_test`, so the deal starts that group at the part's modelled time. A
+test of the part that comes to need a database skips there, and the database skip count below
+fails it.
+
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
 `-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds
 each api target's `test.log` from the legs to `packages/envoy/scripts/database-skips.sh --report`
 with that target's own `-test.run` or `-test.skip`, which it reads with `bazel query`. The
-package's `EXPECTED_SKIPS` lines name tests of all three targets, and `--report` holds each line
-whose test the target's pattern takes to a test the report holds, so the job holds the lines of
-every target that ran and none of a target the change did not reach, and a deleted or renamed
+package's `EXPECTED_SKIPS` lines name tests of every target of the legs, and `--report` holds each
+line whose test the target's pattern takes to a test the report holds, so the job holds the lines
+of every target that ran and none of a target the change did not reach, and a deleted or renamed
 test's line still reads `UNKNOWN` in the report of the target that would take it.
 
 Every `packages/envoy` package lands in a Bazel unit: `envoy-go`'s `//packages/envoy/...` takes
