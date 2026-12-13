@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -18,9 +19,11 @@ import (
 // assertion rather than through docs.API, so the API every handler and test double implements
 // does not carry test hooks.
 type documentTestHooks interface {
+	TestHooksEnabled() bool
 	ResidentRooms() []string
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
+	DurableTree(ctx context.Context, artifactID string) (docs.DurableTree, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
@@ -120,6 +123,55 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, counters)
+}
+
+// durableTreeSource is the source every durable-tree answer names, so a reader holding the answer
+// can tell it from a tree a resident room answered.
+const durableTreeSource = "stored updates"
+
+// durableTreeAnswer is the body GET /api/v1/artifacts/{id}/_test/durable-tree answers.
+type durableTreeAnswer struct {
+	Tree        json.RawMessage `json:"tree"`
+	Connections int             `json:"connections"`
+	Resident    bool            `json:"resident"`
+	Source      string          `json:"source"`
+}
+
+// getDurableTree answers {"tree": ..., "connections": n, "resident": bool, "source": "stored
+// updates"}: the document rebuilt from its stored updates in Node.JSON's shape, not a room's tree,
+// with the browsers this process has connected to it and whether a room of it is resident here
+// (docs.Service.DurableTree). The document is read as the text route reads it, so an id that
+// names no document is ARTIFACT_NOT_FOUND.
+func (s *server) getDurableTree(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	// Gated before the document is looked up, so a server without test hooks reads nothing.
+	if !hooks.TestHooksEnabled() {
+		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
+		return
+	}
+	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if artifact.Kind != "doc" {
+		writeError(w, r, apicode.NotDocument, "artifact is not a document")
+		return
+	}
+	durable, err := hooks.DurableTree(r.Context(), artifact.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	tree, err := durable.Tree.JSON()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, durableTreeAnswer{Tree: tree, Connections: durable.Connections, Resident: durable.Resident, Source: durableTreeSource})
 }
 
 // holdPersistenceInput is the body of POST /api/v1/artifacts/{id}/_test/hold-persistence.

@@ -38,7 +38,7 @@ const (
 // cannot answer is the text's literal characters (literalDocument). No block id is minted: a block
 // carries the id its markdown names and no other (readForDisplay says why).
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	return readForDisplay(markdown, mode, false).doc
+	return readForDisplay(markdown, mode, false, false).doc
 }
 
 // displayModeSteps is doc, a tree the display read drew in mode, rewritten in place by the steps

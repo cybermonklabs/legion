@@ -381,7 +381,8 @@ type QuotePrefixFacts struct {
 }
 
 // Refusal is a strict read's refusal of its Markdown, in the reader's words, with the 1-based line
-// it names, or 0 where it names none.
+// it names, or 0 where it names none, or a bounded write's refusal (WriteWithin), whose Kind is
+// RefusalPastCeiling.
 type Refusal struct {
 	Message string `json:"message"`
 	Line    int    `json:"line,omitempty"`
@@ -390,6 +391,10 @@ type Refusal struct {
 }
 
 func (r *Refusal) Error() string { return r.Message }
+
+// RefusalPastCeiling is the Kind of WriteWithin's Refusal: one writing the serializer assembled
+// passed the write's ceiling, and the write stopped there.
+const RefusalPastCeiling = "ceiling"
 
 // ScriptError is a throw of the engine that is no refusal: a defect, or a request it cannot answer.
 type ScriptError struct {

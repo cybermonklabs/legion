@@ -44,7 +44,7 @@ func (places displayPlaces) drawsCode() bool {
 // it draws no code and is one block, and its marks are the literal text's. Each offset of the
 // read is mapped back to the byte of markdown it stands for (offsetsBack).
 func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
-	read := readForDisplay(markdown, mode, true)
+	read := readForDisplay(markdown, mode, true, false)
 	_, marks := highlightSnippet(read.doc, start, stop, false)
 	if read.syntax == nil {
 		return displayPlaces{blocks: []textRange{{0, len(markdown)}}, marks: marks}

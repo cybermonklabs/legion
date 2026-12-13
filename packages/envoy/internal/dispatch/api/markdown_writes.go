@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -24,9 +25,16 @@ func (s *server) postMarkdownWrite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidMarkdown, err.Error())
 		return
 	}
-	markdown, err := pmdoc.Render(doc)
+	markdown, err := pmdoc.RenderBuiltTree(doc)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		switch {
+		case errors.Is(err, pmdoc.ErrRenderTooLarge):
+			writeError(w, r, apicode.CapExceededTooLarge, err.Error())
+		case errors.Is(err, pmdoc.ErrSchema):
+			writeError(w, r, apicode.InvalidMarkdown, err.Error())
+		default:
+			s.writeHandlerError(w, r, err)
+		}
 		return
 	}
 	WriteJSON(w, http.StatusOK, markdownRoundTripResponse{Markdown: markdown})

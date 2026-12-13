@@ -174,7 +174,14 @@ func (e *Engine) ReadGeneration() (int, error) {
 
 // Write writes a ProseMirror document, as its JSON, into Markdown.
 func (e *Engine) Write(ctx context.Context, doc json.RawMessage) (WriteResult, error) {
-	request, err := json.Marshal(writeRequest{Op: "write", Doc: doc})
+	return e.WriteWithin(ctx, doc, 0)
+}
+
+// WriteWithin is Write held to ceiling UTF-16 units: the serializer counts what each of its
+// writings assembles as it assembles it, and a writing that passes ceiling stops there and answers
+// a *Refusal of the kind RefusalPastCeiling. A ceiling of 0 holds the write to nothing.
+func (e *Engine) WriteWithin(ctx context.Context, doc json.RawMessage, ceiling int) (WriteResult, error) {
+	request, err := json.Marshal(writeRequest{Op: "write", Doc: doc, Ceiling: ceiling})
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -288,8 +295,9 @@ type readRequest struct {
 }
 
 type writeRequest struct {
-	Op  string          `json:"op"`
-	Doc json.RawMessage `json:"doc"`
+	Op      string          `json:"op"`
+	Doc     json.RawMessage `json:"doc"`
+	Ceiling int             `json:"ceiling,omitempty"`
 }
 
 type writeAttributesRequest struct {
