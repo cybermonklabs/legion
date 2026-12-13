@@ -161,6 +161,39 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 	}
 }
 
+func TestPrivateNamesNullCheckRunsAreUnknown(t *testing.T) {
+	fixture := readFixture[privateNamesRecord](t, "private-names", "success-before-pass")
+	checkRuns := `{"total_count":0,"check_runs":null}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/cybermonklabs/legion":
+			_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
+		case r.URL.Path == "/api/v2/merge-bot/groups":
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": fixture.Groups})
+		case r.URL.Path == "/graphql":
+			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}`)
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			_, _ = fmt.Fprint(w, checkRuns)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL}, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), "UNKNOWN") {
+		t.Fatalf("null check-runs exit=%d stdout=%s stderr=%s; want UNKNOWN", code, &stdout, &stderr)
+	}
+	checkRuns = `{"total_count":0,"check_runs":[]}`
+	stdout.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"private-names", "--day", "2026-12-09", "--github-api", server.URL}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "PASS: private-names") {
+		t.Fatalf("empty check-runs exit=%d stdout=%s stderr=%s; want PASS", code, &stdout, &stderr)
+	}
+}
+
 func TestPrivateNamesLiveRecordsFailedReadsAsUnknown(t *testing.T) {
 	fixture := readFixture[privateNamesRecord](t, "private-names", "success-before-pass")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
