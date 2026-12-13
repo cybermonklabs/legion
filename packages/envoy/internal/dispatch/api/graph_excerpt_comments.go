@@ -303,11 +303,15 @@ func (s *server) graphExcerptLog() *slog.Logger {
 }
 
 // excerptTreeWithout is the tree registerBlockTree reads of an excerpt, markdown read in mode with
-// source beside it, with the comments whose Starts are hidden left out (pmdoc.DisplayJSONWithout):
-// read with a stand-in definition of each label source holds after it, the stand-ins then taken out
-// (withoutStandInDefinitions), or, where that tree does not end in them, read alone. It is read
-// where it stands, for one answer, and cached and stored nowhere.
-func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, source blockTreeSource, hidden []int) displaymodel.DisplayTree {
+// source beside it, a piece spelled as one (pmdoc.PieceMarkdown), with the comments whose Starts
+// are hidden left out (pmdoc.DisplayJSONWithout): read with a stand-in definition of each label
+// source holds after it, the stand-ins then taken out (withoutStandInDefinitions), or, where that
+// tree does not end in them, read alone. It is read where it stands, for one answer, and cached
+// and stored nowhere.
+func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, piece bool, source blockTreeSource, hidden []int) displaymodel.DisplayTree {
+	if piece {
+		markdown, hidden = pieceHidden(markdown, hidden)
+	}
 	if len(source.labels) > 0 {
 		tree := pmdoc.DisplayJSONWithout(pmdoc.WithStandInDefinitions(markdown, source.labels), mode, hidden)
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
@@ -315,4 +319,28 @@ func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, source blockTre
 		}
 	}
 	return displaymodel.DisplayTree(pmdoc.DisplayJSONWithout(markdown, mode, hidden))
+}
+
+// pieceHidden is markdown spelled as a piece is read (pmdoc.PieceMarkdown) and hidden moved past
+// the line feed the spelling puts in front of a leading U+FEFF. The spelled read keeps that
+// character as the first of the text, where a read of the cut alone drops it as a byte order mark,
+// so a comment the cut's reading takes as a task form's can stand in a paragraph of the spelled
+// read: a Start the spelled reading takes as no form's is shown, as that reading draws it.
+func pieceHidden(markdown string, hidden []int) (string, []int) {
+	spelled := pmdoc.PieceMarkdown(markdown)
+	lead := len(spelled) - len(markdown)
+	if lead == 0 {
+		return markdown, hidden
+	}
+	form := map[int]bool{}
+	for _, place := range pmdoc.ReadTaskFormComments(spelled).Comments {
+		form[place.Start] = place.Form
+	}
+	var kept []int
+	for _, start := range hidden {
+		if form[start+lead] {
+			kept = append(kept, start+lead)
+		}
+	}
+	return spelled, kept
 }

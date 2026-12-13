@@ -198,6 +198,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
       preservePaintedNodes
       softBreaks="line"
       surface="agent-turn-text"
+      wholeText
     />
   );
 };
@@ -213,6 +214,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
         preservePaintedNodes
         softBreaks="line"
         surface="agent-turn-reasoning"
+        wholeText
       />
     </div>
   );

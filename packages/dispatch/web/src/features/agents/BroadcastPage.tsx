@@ -180,6 +180,7 @@ function BroadcastRecipientRow({
               source={textSourceOf("message", reply.id, reply.issue_key)}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
+              wholeText
             />
           </div>
         </div>
@@ -236,6 +237,7 @@ export function BroadcastPage(): ReactNode {
             surface="broadcast-sent-body"
             taskComments={WHOLE_TEXT}
             tree={sent.body_tree}
+            wholeText
           />
         </div>
         {excluded.length === 0 ? null : (

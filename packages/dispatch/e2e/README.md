@@ -189,8 +189,9 @@ The complete result also includes the writer-comparison report, the progress-upg
 records, and the separate browser-parser and Go-parser control Jobs; the attachments alone do
 not claim those checks ran.
 
-For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
-must pass at the head to prove the change.
+For a spec you add or change, the browser CI checks that run it must pass at the head to prove
+the change: `dispatch-browser-pr` on a pull request, and `dispatch-browser` under the
+`lane:dispatch_browser` label and in the merge queue.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
