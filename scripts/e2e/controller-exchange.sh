@@ -35,7 +35,9 @@ pg=$cluster-postgres
 driver=$cluster-driver
 test_name=TestControllerOnlyExchangeLive
 base=${CONTROLLER_EXCHANGE_BASE:-2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b}
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+# The store's image: the pinned Postgres the repository's CI tests against, with pg_textsearch
+# preloaded, since Dispatch's migrations create that extension.
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
 source=$work/source
 begin() { check=$1; echo "== $check"; }
 note() { echo "   $*"; }
@@ -107,7 +109,7 @@ node_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddres
 [ -n "$node_ip" ] || fail 'kind has no node address'
 
 begin postgres
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" -c pg_textsearch.compress_segments=off >/dev/null
 for _ in $(seq 1 60); do
   if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
