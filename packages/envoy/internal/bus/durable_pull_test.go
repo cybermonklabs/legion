@@ -3,6 +3,7 @@ package bus_test
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,41 @@ func TestFetchPullHonorsMaxBytesAndConsumerDeleted(t *testing.T) {
 	})
 	require.NoError(t, js.DeleteConsumer(pullStreamName, info.Name))
 	require.ErrorIs(t, testwait.Receive(t, "deleted consumer error", done), natsgo.ErrConsumerDeleted)
+}
+
+// Fetch joins its connection-status watcher before it returns, so no goroutine or status listener
+// of a pull outlives it, both for a pull its message answered and for one whose wait ran out.
+func TestFetchJoinsItsStatusWatcherBeforeReturning(t *testing.T) {
+	// Not parallel: it reads every goroutine of the binary, where another test's pull would show.
+	conn, js := pullStream(t)
+	info, err := js.AddConsumer(pullStreamName, &natsgo.ConsumerConfig{Durable: "pull-watcher-durable", FilterSubject: pullStreamSubjects, AckPolicy: natsgo.AckExplicitPolicy})
+	require.NoError(t, err)
+	pull, err := bus.BindPull(conn, info, pullStreamSubjects)
+	require.NoError(t, err)
+	const watcher = "bus.DurablePull.Fetch.func1"
+	stacks := make([]byte, 1<<20)
+	requireNoWatcher := func(i int, which string) {
+		t.Helper()
+		n := runtime.Stack(stacks, true)
+		require.NotContains(t, string(stacks[:n]), watcher, "pull %d (%s) returned with its status watcher still running", i, which)
+	}
+	for i := range 50 {
+		_, err := js.Publish(fmt.Sprintf("pull.bind.watcher.%02d", i), []byte(`{"ok":true}`))
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
+		msgs, err := pull.Fetch(ctx, 1, 1<<20)
+		cancel()
+		requireNoWatcher(i, "answered")
+		require.NoError(t, err)
+		require.Len(t, msgs, 1)
+		require.NoError(t, msgs[0].AckSync())
+
+		ctx, cancel = context.WithTimeout(testwait.Context(t), 20*time.Millisecond)
+		_, err = pull.Fetch(ctx, 1, 1<<20)
+		cancel()
+		requireNoWatcher(i, "waited out")
+		require.Error(t, err)
+	}
 }
 
 // A push consumer, a durable with a deliver subject, is refused at the bind, from the info its

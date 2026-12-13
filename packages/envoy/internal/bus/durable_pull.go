@@ -72,11 +72,11 @@ func (p DurablePull) Fetch(ctx context.Context, batch, maxBytes int) ([]*nats.Ms
 	}
 
 	waitCtx, cancelWait := context.WithCancel(ctx)
-	defer cancelWait()
-
 	var disconnected atomic.Bool
 	statusChanged := p.conn.StatusChanged()
+	watched := make(chan struct{})
 	go func() {
+		defer close(watched)
 		select {
 		case <-waitCtx.Done():
 		case <-statusChanged:
@@ -84,6 +84,11 @@ func (p DurablePull) Fetch(ctx context.Context, batch, maxBytes int) ([]*nats.Ms
 			cancelWait()
 		}
 		p.conn.RemoveStatusListener(statusChanged)
+	}()
+	// The watcher is joined before Fetch returns, so no listener of this call outlives it.
+	defer func() {
+		cancelWait()
+		<-watched
 	}()
 
 	attempt := func(noWait bool) ([]*nats.Msg, bool, error) {
