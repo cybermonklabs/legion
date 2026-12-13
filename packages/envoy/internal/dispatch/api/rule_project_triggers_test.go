@@ -288,6 +288,8 @@ func TestEachFollowedColumnChangeLocksItsRow(t *testing.T) {
 			value := "'BETA'"
 			if column == "key" {
 				value = "'ACME-2'"
+				// The base refuses a key change while its stored projection still names the issue.
+				copiedProjectExec(t, tx, `delete from issue_resolved where issue_key='ACME-1'`)
 			}
 			copiedProjectExec(t, tx, "update issues set "+column+"="+value+" where key='ACME-1'")
 			probe, err := database.Pool.Begin(t.Context())

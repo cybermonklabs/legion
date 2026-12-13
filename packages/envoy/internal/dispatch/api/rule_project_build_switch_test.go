@@ -30,7 +30,7 @@ func TestTheCopiesActOnlyWhileNoEarlierBuildServes(t *testing.T) {
 			t.Fatalf("earlier process did not turn copies off: %+v", state)
 		}
 		copiedProjectExec(t, database.Pool, `update comments set issue_key='BETA-1' where id=$1::uuid`, copiedFixtureComment)
-		copiedProjectExec(t, database.Pool, `insert into comment_blocks(comment_id,block_id,position,type,text_sha256,excerpt,node_id) values ($1::uuid,'second',1,'paragraph','hash','A second block','comment/'||$1||'#second')`, copiedFixtureComment)
+		copiedProjectExec(t, database.Pool, `insert into comment_blocks(comment_id,block_id,position,type,text_sha256,excerpt,node_id,changed_revision,changed_at) values ($1::uuid,'second',1,'paragraph','hash','A second block','comment/'||$1||'#second',1,now())`, copiedFixtureComment)
 		copiedProjectExec(t, database.Pool, `update comment_blocks set excerpt=excerpt||' changed' where block_id='second'`)
 		copiedProjectExec(t, database.Pool, `delete from comment_blocks where block_id='second'`)
 		if got := w.text(`select rule_project from comment_blocks limit 1`); got != "ACME" {
@@ -95,7 +95,7 @@ func TestTheCopiesActOnlyWhileNoEarlierBuildServes(t *testing.T) {
 					seedCopiedTriggerSources(t, database)
 					w := newRuleProjectFillWorld(t, database)
 					w.register("00000000-0000-4000-8000-000000000204", 0, 0)
-					copiedProjectExec(t, database.Pool, `insert into document_blocks(artifact_id,block_id,type,text_sha256,excerpt,changed_version,node_id) values ($1::uuid,'b','paragraph','hash','Block',1,'ACME-1/fixture#b'),($1::uuid,'c','paragraph','hash','Block',1,'ACME-1/fixture#c')`, copiedFixtureArtifact)
+					copiedProjectExec(t, database.Pool, `insert into document_blocks(artifact_id,block_id,type,text_sha256,excerpt,changed_version,node_id,changed_at) values ($1::uuid,'b','paragraph','hash','Block',1,'ACME-1/fixture#b',now()),($1::uuid,'c','paragraph','hash','Block',1,'ACME-1/fixture#c',now())`, copiedFixtureArtifact)
 					copiedProjectExec(t, database.Pool, `insert into artifact_versions(artifact_id,number,markdown,authors) values ($1::uuid,2,'A second version','[]')`, copiedFixtureArtifact)
 					from := copiedFixtureArtifact
 					if index == 6 {
@@ -220,7 +220,7 @@ func TestTheCopiesActOnlyWhileNoEarlierBuildServes(t *testing.T) {
 func testRuleProjectActingDeadlockControl(t *testing.T) {
 	database := storetest.Open(t)
 	seedCopiedTriggerSources(t, database)
-	copiedProjectExec(t, database.Pool, `insert into document_blocks(artifact_id,block_id,type,text_sha256,excerpt,changed_version,node_id) values ($1::uuid,'b','paragraph','hash','Block',1,'ACME-1/fixture#b'),($1::uuid,'c','paragraph','hash','Block',1,'ACME-1/fixture#c')`, copiedFixtureArtifact)
+	copiedProjectExec(t, database.Pool, `insert into document_blocks(artifact_id,block_id,type,text_sha256,excerpt,changed_version,node_id,changed_at) values ($1::uuid,'b','paragraph','hash','Block',1,'ACME-1/fixture#b',now()),($1::uuid,'c','paragraph','hash','Block',1,'ACME-1/fixture#c',now())`, copiedFixtureArtifact)
 	copiedProjectExec(t, database.Pool, `insert into refs(from_kind,from_id,to_kind,to_id) values ('artifact',$1,'block','ACME-1/fixture#b'),('artifact',$1,'block','ACME-1/fixture#c')`, copiedFixtureArtifact)
 	earlier, err := database.Pool.Begin(t.Context())
 	if err != nil {

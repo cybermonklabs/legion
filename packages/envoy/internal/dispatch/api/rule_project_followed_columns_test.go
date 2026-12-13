@@ -78,10 +78,15 @@ func testCopiedFollowedColumns(t *testing.T) {
 
 func clearCopiedSourceChildren(t *testing.T, database *store.Store, table string) {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `with recursive children(id) as (
+	// A foreign-key cycle would make a cascading truncate erase the source fixture too.
+	rows, err := database.Pool.Query(t.Context(), `with recursive source_parents(id) as (
+		select $1::regclass::oid
+		union select c.confrelid from source_parents p join pg_constraint c on c.contype='f' and c.conrelid=p.id
+	), children(id) as (
 		select conrelid from pg_constraint where contype='f' and confrelid=$1::regclass and conrelid<>$1::regclass
 		union select c.conrelid from children p join pg_constraint c on c.contype='f' and c.confrelid=p.id where c.conrelid<>$1::regclass
-	) select distinct id::regclass::text from children order by 1`, "public."+table)
+	) select distinct id::regclass::text from children
+		where id not in (select id from source_parents) order by 1`, "public."+table)
 	if err != nil {
 		t.Fatal(err)
 	}
