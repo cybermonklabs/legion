@@ -204,6 +204,12 @@ interface MarkdownBodyProps {
    *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
   variant?: "block" | "inline";
+  /** Whether the text this body's references are read from (`referenceText`) is a whole stored
+   *  text read from its start (`TextExtent.wholeText`) - a record's own body or field, a draft, a
+   *  live turn - read past the one byte order mark it may start with, as the server reads it and
+   *  as the parse that draws it drops it. Left out for a piece of a text - an excerpt, a quoted
+   *  block, a heading cut from a decision - in which a leading U+FEFF is its first character. */
+  wholeText?: boolean;
 }
 
 /**
@@ -244,7 +250,7 @@ interface MarkdownBodyProps {
  * record this text is in `source`, and the server says which document its `#id`s resolve
  * against; text that is no record's passes nothing and gets no `#id` links, which is right.
  * The text those references are read from is `markdown`, unless the caller names another in
- * `referenceText`.
+ * `referenceText`; a caller whose text is a whole stored text says so (`wholeText`).
  *
  * A body that is one reference and nothing else draws its card under itself (`Unfurl`); a body
  * of two or more references draws each inline and no card. One renderer draws the record and
@@ -275,7 +281,11 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 function BodyReferences(props: MarkdownBodyProps): ReactNode {
   const text = props.referenceText ?? props.markdown;
   const origins = dispatchOrigins();
-  const written = useMemo(() => readTextReferences(text, { origins }), [origins, text]);
+  const wholeText = props.wholeText ?? false;
+  const written = useMemo(
+    () => readTextReferences(text, { origins }, { wholeText }),
+    [origins, text, wholeText]
+  );
   const references = useMemo<TextReferences | undefined>(() => {
     const { keys, prefixes, questions } = written.needs;
     // A preserving host keeps one paint component even when an edit first adds a reference.
@@ -304,6 +314,7 @@ function ReadBody({ written, ...props }: MarkdownBodyProps & { written: TextRead
   const references = useTextReferences(
     props.referenceText ?? props.markdown,
     props.source,
+    { wholeText: props.wholeText ?? false },
     written
   );
   return <PaintedBody {...props} references={references} />;

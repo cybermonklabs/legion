@@ -2,6 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
+import type { TextExtent } from "./code-ranges";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import { ReferenceReadsHeld } from "./reference-reads-held";
@@ -21,11 +22,16 @@ import {
   type TextSource,
 } from "./text-references";
 
-/** The one reading of what a caller handed over: a body's markdown, read as one text, or the
- *  distinct candidates a document editor reported, each read as the whole mention it is. */
-function readText(text: string | readonly string[], facts: TextReferenceFacts): TextReading {
+/** The one reading of what a caller handed over: a body's markdown, read as one text, whole or a
+ *  piece as `extent` says, or the distinct candidates a document editor reported, each read as
+ *  the whole mention it is and each a piece. */
+function readText(
+  text: string | readonly string[],
+  facts: TextReferenceFacts,
+  extent: TextExtent
+): TextReading {
   return typeof text === "string"
-    ? readTextReferences(text, facts)
+    ? readTextReferences(text, facts, extent)
     : readTextCandidates(text, facts);
 }
 
@@ -63,7 +69,9 @@ export interface TextReferences extends ReferenceLinking {
  * so nothing is ever cached under a prefix.
  *
  * `text` is a body's markdown, or the distinct candidates a document editor's own reader found,
- * which are read one by one rather than joined into a text (`readTextCandidates`).
+ * which are read one by one rather than joined into a text (`readTextCandidates`). `extent` says
+ * whether a body's markdown is a whole stored text, read past the byte order mark it may start
+ * with (`TextExtent.wholeText`); the candidates are pieces whatever it says.
  *
  * A body that writes no key, no `#id` and no prefix - almost every body - starts no query at all
  * and is read once. A body drawn under a hold (`ReferenceReadsHeld`) asks none of its queries
@@ -72,15 +80,18 @@ export interface TextReferences extends ReferenceLinking {
 export function useTextReferences(
   text: string | readonly string[],
   source?: TextSource,
+  { wholeText = false }: TextExtent = {},
   firstReading?: TextReading
 ): TextReferences {
   const origins = dispatchOrigins();
   // The first reading: it resolves every `dispatch://` reference and dashboard address on its
   // own, and says which keys, question and prefixes the rest waits on. It is read again when the
   // origins whoami names change (`dispatchOrigins` keeps one list while they do not).
+  // A caller that already read the same text with the same extent passes that reading
+  // (`firstReading`), which is used instead of a second read.
   const written = useMemo(
-    () => firstReading ?? readText(text, { origins }),
-    [firstReading, origins, text]
+    () => firstReading ?? readText(text, { origins }, { wholeText }),
+    [firstReading, origins, text, wholeText]
   );
   const { keys: writtenKeys, prefixes, questions } = written.needs;
 
@@ -131,8 +142,10 @@ export function useTextReferences(
   );
   const reading: TextReading = useMemo(
     () =>
-      keys.length === 0 && prefixes.length === 0 && !questions ? written : readText(text, facts),
-    [facts, keys.length, prefixes.length, questions, text, written]
+      keys.length === 0 && prefixes.length === 0 && !questions
+        ? written
+        : readText(text, facts, { wholeText }),
+    [facts, keys.length, prefixes.length, questions, text, wholeText, written]
   );
   return useMemo(() => {
     const cited = new Set<string>();
